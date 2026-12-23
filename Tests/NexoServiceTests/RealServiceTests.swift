@@ -4,9 +4,13 @@ import Foundation
 @testable import NexoService
 import Testing
 
-/// Some sandboxes refuse a PTY. On CI it exists, and the tests are never skipped.
+/// GitHub Actions has PTYs and Unix sockets, so there the tests are never skipped.
+/// `CI` alone does not tell: local sandboxes also set it and may refuse both.
+private let isGitHubActions = ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true"
+
+/// Some sandboxes refuse a PTY.
 let hasPTY: Bool = {
-    if ProcessInfo.processInfo.environment["CI"] != nil { return true }
+    if isGitHubActions { return true }
     let master = posix_openpt(O_RDWR | O_NOCTTY)
     if master >= 0 { close(master) }
     return master >= 0
@@ -292,7 +296,7 @@ struct RealServiceTests {
 
 @Suite(.serialized, .timeLimit(.minutes(2))) struct SocketTests {
     private static let isSupported: Bool = {
-        if ProcessInfo.processInfo.environment["CI"] != nil { return true }
+        if isGitHubActions { return true }
         let address = ServiceAddress(base: URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory))
         defer { try? FileManager.default.removeItem(at: address.base) }
         guard (try? address.prepareFolder()) != nil, let descriptor = try? address.startListening() else { return false }
