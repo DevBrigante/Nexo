@@ -10,14 +10,16 @@ public enum Server {
         signal(SIGPIPE, SIG_IGN)
         signal(SIGHUP, SIG_IGN)
 
-        let core = ServiceCore(onFinish: { exit(0) })
         if let i = arguments.firstIndex(of: "--descriptors") {
             let list = arguments.dropFirst(i + 1).first?.split(separator: ",").compactMap { Int32($0) } ?? []
             guard !list.isEmpty else { return EX_USAGE }
+            let shell = shell(from: arguments)
+            let core = ServiceCore(shell: { shell }, onFinish: { exit(0) })
             for descriptor in list { serve(descriptor, core) }
             dispatchMain()
         }
 
+        let core = ServiceCore(onFinish: { exit(0) })
         let address = ServiceAddress.standard()
         let listener: Int32
         do {
@@ -44,6 +46,17 @@ public enum Server {
         source.activate()
         Task { await core.start() }
         withExtendedLifetime(source) { dispatchMain() }
+    }
+
+    /// `--shell` takes the rest of the line: the path and the options. It is read only along with `--descriptors`,
+    /// which is how the tests launch the service, so that they do not load the personal shell configuration.
+    static func shell(from arguments: [String]) -> UserShell {
+        var shell = UserShell.fromAccount()
+        guard let i = arguments.firstIndex(of: "--shell"), i + 1 < arguments.count else { return shell }
+        shell.path = arguments[i + 1]
+        shell.environment["SHELL"] = shell.path
+        shell.options = Array(arguments[(i + 2)...])
+        return shell
     }
 
     private static func serve(_ descriptor: Int32, _ core: ServiceCore) {

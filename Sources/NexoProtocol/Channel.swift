@@ -25,6 +25,8 @@ public final class Channel: @unchecked Sendable {
     private var sentOfFirst = 0
     private var queued = 0
     private var closed = false
+    /// After a discard, only the system saying the socket has room counts as the other side reading again.
+    private var awaitingRoom = false
     private var onDrain: (@Sendable () -> Void)?
 
     private struct PendingFrame {
@@ -46,7 +48,7 @@ public final class Channel: @unchecked Sendable {
         let writeSource = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: queue)
         // The sources keep the channel alive until `shutDown`, which runs whenever one of the sides closes.
         readSource.setEventHandler { self.readAvailable() }
-        writeSource.setEventHandler { self.writePending() }
+        writeSource.setEventHandler { self.writePending(hasRoom: true) }
         let group = DispatchGroup()
         for source in [readSource as any DispatchSourceProtocol, writeSource] {
             group.enter()
@@ -141,21 +143,28 @@ public final class Channel: @unchecked Sendable {
             let kept = outgoing.prefix(inProgress) + outgoing.dropFirst(inProgress).filter { $0.kind == .control }
             outgoing = Array(kept)
             queued = outgoing.reduce(0) { $0 + $1.bytes.count } - sentOfFirst
+            awaitingRoom = true
         }
-        // If nothing is left, this pass is the one that reports it.
+        // An empty queue is not enough to report: small frames enter the socket whole or not at all, so the discard
+        // may leave nothing here while the other side is still stalled. This pass only starts waiting for room.
         queue.async { self.writePending() }
     }
 
-    /// Called every time the queue becomes empty.
+    /// Called every time the queue becomes empty because the other side took what was in it.
     public func whenDrained(_ action: @escaping @Sendable () -> Void) {
         lock.withLock { onDrain = action }
     }
 
-    private func writePending() {
+    private func writePending(hasRoom: Bool = false) {
         guard end == nil else { return }
         var failed = false
         var blocked = false
         let drained: (@Sendable () -> Void)? = lock.withLock {
+            if hasRoom { awaitingRoom = false }
+            guard !awaitingRoom else {
+                blocked = true
+                return nil
+            }
             var completed = 0
             defer { outgoing.removeFirst(completed) }
             while completed < outgoing.count {

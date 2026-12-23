@@ -4,6 +4,8 @@ import Foundation
 public struct UserShell: Sendable {
     public var path: String
     public var environment: [String: String]
+    /// Empty for the account shell: Nexo adds nothing to it.
+    var options: [String] = []
 
     public init(path: String, environment: [String: String]) {
         self.path = path
@@ -14,7 +16,7 @@ public struct UserShell: Sendable {
     public var name: String { URL(filePath: path).lastPathComponent }
 
     /// The dash before the name is how macOS asks for a login shell.
-    var arguments: [String] { ["-" + name] }
+    var arguments: [String] { ["-" + name] + options }
 
     /// Reads the account again on every call: the user may change shells while the service is up.
     public static func fromAccount(serviceEnvironment: [String: String] = ProcessInfo.processInfo.environment) -> UserShell {

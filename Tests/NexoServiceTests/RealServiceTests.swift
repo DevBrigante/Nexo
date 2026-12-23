@@ -38,6 +38,7 @@ final class RealService {
         var arguments = [executable]
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
+            arguments += ["--shell", "/bin/zsh", "-f"]
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         environment["NEXO_HOME"] = base.path
@@ -64,8 +65,7 @@ final class RealService {
     }
 }
 
-/// The test shell is `/bin/zsh -f`, which does not load the personal configuration. The account shell is what opens,
-/// so the test switches shells with `exec` and stays in the same process.
+/// The window side of one channel, with everything that arrived through it.
 private struct Session {
     let client: NexoClient
     let inbox: Inbox
@@ -116,12 +116,11 @@ struct RealServiceTests {
         return (service, Session(window1), Session(window2))
     }
 
-    /// Opens with the account shell and replaces it, under the same PID, with a login zsh without configuration.
+    /// Opens and waits for a prompt the test recognizes.
     private func open(_ session: Session, folder: String = NSHomeDirectory()) async throws -> TerminalState {
         let id = TerminalID()
         let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
-        session.sendInput(id, "exec -l /bin/zsh -f\n")
         session.sendInput(id, "PS1='rea''dy> '\n")
         try #require(await session.saw(id, "ready> "))
         return state
@@ -252,23 +251,25 @@ struct RealServiceTests {
         let (window2, service2) = try socketPair()
         let service = try RealService(channels: [service1, service2])
         let active = Session(window1)
-        let stalled = Channel(descriptor: window2, inputLimit: Frame.serviceToWindowLimit)
         let state = try await open(active)
-        stalled.send(try Message.encode(.attach(state.id), n: 1))
-        #expect(try await stalled.next()?.kind == .control)
-        #expect(try await stalled.next()?.kind == .snapshot)
+        try await attachWithoutReading(window2, state.id)
 
         active.sendInput(state.id, "yes 0123456789012345678901234567890 | head -c 20971520; echo; echo END''-20MIB\n")
         try #require(await waitUntil(.seconds(60)) { await active.text(state.id).suffix(400).contains("END-20MIB") })
 
-        var snapshots = 0, last = ""
+        let stalled = Channel(descriptor: window2, inputLimit: Frame.serviceToWindowLimit)
+        #expect(try await stalled.next()?.kind == .control)
+        #expect(try await stalled.next()?.kind == .snapshot)
+        var snapshots = 0, last = "", lastKind = Frame.Kind.output
         while !last.contains("END-20MIB") {
             let frame = try #require(try await stalled.next())
             guard let (_, bytes) = frame.terminal else { continue }
             if frame.kind == .snapshot { snapshots += 1 }
             last = String(decoding: bytes.suffix(400), as: UTF8.self)
+            lastKind = frame.kind
         }
         #expect(snapshots == 1)
+        #expect(lastKind == .snapshot)
         #expect(try await active.client.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
         stalled.close()
         withExtendedLifetime(service) {}

@@ -228,6 +228,13 @@ let dark = Palette(
         #expect(UserShell.fromAccount(serviceEnvironment: [:]).environment["SSH_AUTH_SOCK"] == nil)
     }
 
+    @Test func `the tests can ask for a shell without configuration, still as a login shell`() {
+        let shell = Server.shell(from: ["nexo-service", "--descriptors", "3", "--shell", "/bin/zsh", "-f"])
+        #expect(shell.path == "/bin/zsh")
+        #expect(shell.arguments == ["-zsh", "-f"])
+        #expect(Server.shell(from: ["nexo-service", "--descriptors", "3"]).arguments == UserShell.fromAccount().arguments)
+    }
+
     @Test func `a language the system does not have falls back to one it has`() {
         #expect(UserShell.language(Locale(identifier: "pt_BR")) == "pt_BR.UTF-8")
         #expect(UserShell.language(Locale(identifier: "en_BR")) == "en_US.UTF-8")

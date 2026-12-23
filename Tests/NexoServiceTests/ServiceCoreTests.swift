@@ -84,6 +84,18 @@ func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () async throws 
     return try await condition()
 }
 
+/// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
+/// right to take that as a window reading again.
+func attachWithoutReading(_ descriptor: Int32, _ id: TerminalID) async throws {
+    let bytes = try Message.encode(.attach(id), n: 1).encoded
+    try #require(bytes.withUnsafeBytes { write(descriptor, $0.baseAddress, $0.count) } == bytes.count)
+    // The response is there to be read, so the service already counts this window.
+    try #require(await waitUntil {
+        var byte: UInt8 = 0
+        return recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 1
+    })
+}
+
 func socketPair() throws -> (Int32, Int32) {
     var ends: [Int32] = [0, 0]
     try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
@@ -271,30 +283,39 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         #expect(!factory.created[0].terminated)
     }
 
-    @Test func `a window that does not read loses its queue and gets a new snapshot`() async throws {
+    /// A PTY delivers around 1 KB at a time, and a socket takes chunks that small whole or not at all.
+    @Test(arguments: [1, 64])
+    func `a window that does not read loses its queue and gets a new snapshot`(linesPerChunk: Int) async throws {
         let core = core()
         let (other, otherInbox) = try window(core)
         let state = try await open(other)
-        let slow = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
-        slow.send(try Message.encode(.attach(state.id), n: 1))
-        #expect(try await slow.next()?.kind == .control)
-        #expect(try await slow.next()?.kind == .snapshot)
+        let stalled = try connect(core)
+        try await attachWithoutReading(stalled, state.id)
 
-        // The channel reads a little ahead even when nobody asks. The rest stays in the service queue.
         let line = String(repeating: "x", count: 1022) + "\r\n"
-        let block = String(repeating: line, count: 64)
-        for _ in 0..<320 { factory.created[0].emit(block) }
-        factory.created[0].emit("END-20MIB")
+        let block = String(repeating: line, count: linesPerChunk)
+        for _ in 0..<(20 << 10) / linesPerChunk { factory.created[0].emit(block) }
+        // The rest comes only after the queue was discarded: a service that took the stalled window for a recovered one
+        // would already have sent the snapshot, without the end.
+        factory.created[0].emit("20MIB")
+        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[state.id]?.hasSuffix("20MIB") == true })
+        factory.created[0].emit("\r\nEND-20MIB")
         #expect(await waitUntil(.seconds(60)) { await otherInbox.text[state.id]?.hasSuffix("END-20MIB") == true })
 
-        var snapshots = 0, outputBytes = 0, last = Data()
+        let slow = Channel(descriptor: stalled, inputLimit: Frame.serviceToWindowLimit)
+        #expect(try await slow.next()?.kind == .control)
+        #expect(try await slow.next()?.kind == .snapshot)
+        var snapshots = 0, outputBytes = 0, last = Data(), lastKind = Frame.Kind.output
         while !String(decoding: last.suffix(64), as: UTF8.self).contains("END-20MIB") {
             let frame = try #require(try await slow.next())
             guard let (_, bytes) = frame.terminal else { continue }
             if frame.kind == .snapshot { snapshots += 1 } else { outputBytes += bytes.count }
             last = bytes
+            lastKind = frame.kind
         }
         #expect(snapshots == 1)
+        // It is taken when the window reads again, not while it is still stalled.
+        #expect(lastKind == .snapshot)
         #expect(outputBytes < 12 << 20)
 
         factory.created[0].emit("afterwards")
