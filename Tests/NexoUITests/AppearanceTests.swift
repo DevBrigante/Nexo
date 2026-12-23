@@ -98,7 +98,10 @@ struct FontTests {
         #expect(Fonts.terminal.familyName == "JetBrains Mono")
         for font in [Fonts.terminal, terminalBold] {
             let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
-            #expect(file?.resolvingSymlinksInPath().path == Resources.url(Fonts.monoFile)?.resolvingSymlinksInPath().path)
+            // Apart from the macro, which would write the folder of the project in the log.
+            let isFromTheApp = file != nil
+                && file?.resolvingSymlinksInPath().path == Resources.url(Fonts.monoFile)?.resolvingSymlinksInPath().path
+            #expect(isFromTheApp)
         }
     }
 

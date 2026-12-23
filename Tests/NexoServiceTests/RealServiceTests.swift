@@ -2,6 +2,7 @@ import CNexoPosix
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import Synchronization
 import Testing
 
 /// GitHub Actions has PTYs and Unix sockets, so there the tests are never skipped.
@@ -15,6 +16,21 @@ let hasPTY: Bool = {
     if master >= 0 { close(master) }
     return master >= 0
 }()
+
+/// What a real shell prints and the folders of this Mac never enter a macro: Swift Testing writes the values it compares
+/// in the log. Only the result and a code of ours do.
+private func check(_ passed: Bool, _ code: Comment, sourceLocation: SourceLocation = #_sourceLocation) {
+    #expect(passed, code, sourceLocation: sourceLocation)
+}
+
+/// The output between two markers, or `nil` when either is missing.
+private func output(in text: String, from start: String, to end: String) -> String? {
+    guard let first = text.range(of: start, options: .backwards),
+          let last = text.range(of: end, range: first.upperBound..<text.endIndex)
+    else { return nil }
+    return text[first.upperBound..<last.lowerBound]
+        .replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+}
 
 private final class Marker {}
 
@@ -49,7 +65,8 @@ final class RealService {
         var c = arguments.map { strdup($0) } + [nil]
         var a = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer { (c + a).forEach { free($0) } }
-        try #require(nexo_spawn_detached(executable, &c, &a, channels, Int32(channels.count), &pid) == 0)
+        let started = nexo_spawn_detached(executable, &c, &a, channels, Int32(channels.count), &pid) == 0
+        try #require(started)
         channels.forEach { close($0) }
     }
 
@@ -103,9 +120,10 @@ private struct Session {
         let n = Int.random(in: 1000...9999)
         sendInput(id, "echo sta''rt-\(n); \(command); echo e''nd-\(n)\n")
         try #require(await saw(id, "end-\(n)"))
-        let parts = await text(id).components(separatedBy: "start-\(n)\r\n")
-        return try #require(parts.last?.components(separatedBy: "end-\(n)").first)
-            .replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let found = output(in: await text(id), from: "start-\(n)\r\n", to: "end-\(n)")
+        let hasMarkers = found != nil
+        try #require(hasMarkers, "output-without-markers")
+        return found ?? ""
     }
 }
 
@@ -120,8 +138,8 @@ struct RealServiceTests {
         return (service, Session(window1), Session(window2))
     }
 
-    /// Opens and waits for a prompt the test recognizes.
-    private func open(_ session: Session, folder: String = NSHomeDirectory()) async throws -> TerminalState {
+    /// Opens and waits for a prompt the test recognizes. Not in the home folder, which would show in the states compared.
+    private func open(_ session: Session, folder: String = "/") async throws -> TerminalState {
         let id = TerminalID()
         let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
@@ -150,7 +168,8 @@ struct RealServiceTests {
         try #require(await first.saw(a.id, "hist-6000\r\n", .seconds(60)))
         first.sendInput(b.id, "i=0; while true; do i=$((i+1)); echo count-$i; sleep 0.1; done\n")
         try #require(await first.saw(b.id, "count-5\r\n"))
-        let before = try #require(numbers(await first.text(b.id)).last)
+        let counted = numbers(await first.text(b.id))
+        let before = try #require(counted.last)
 
         first.client.close()
         // Longer than the time the service waits while idle.
@@ -169,9 +188,9 @@ struct RealServiceTests {
         try await second.attach(a.id)
         try #require(await second.saw(a.id, "hist-6000"))
         let history = await second.text(a.id).components(separatedBy: "\r\n")
-        #expect(history.contains("hist-1500") && !history.contains("hist-1"))
-        #expect(history.count <= TerminalEmulator.historyLines + defaultGrid.rows)
-        #expect(try await second.run(a.id, "echo $MARK $$ $PWD") == "blue42 \(a.pid) /private/tmp")
+        check(history.contains("hist-1500") && !history.contains("hist-1"), "history-range")
+        check(history.count <= TerminalEmulator.historyLines + defaultGrid.rows, "history-length")
+        check(try await second.run(a.id, "echo $MARK $$ $PWD") == "blue42 \(a.pid) /private/tmp", "same-shell")
         withExtendedLifetime(service) {}
     }
 
@@ -181,26 +200,27 @@ struct RealServiceTests {
 
     @Test func `login shell with a clean environment, no service descriptors and isolated`() async throws {
         let (service, window, _) = try service()
-        let a = try await open(window), b = try await open(window)
+        let home = NSHomeDirectory()
+        let a = try await open(window, folder: home), b = try await open(window)
 
-        #expect(try await window.run(a.id, "echo só-em-A-ação") == "só-em-A-ação")
-        #expect(try await window.run(a.id, "pwd -P") == URL(filePath: NSHomeDirectory()).resolvingSymlinksInPath().path)
-        #expect(try await window.run(a.id, "stty size") == "13 62")
-        #expect(try await window.run(a.id, "[[ -o login ]] && echo login") == "login")
+        check(try await window.run(a.id, "echo só-em-A-ação") == "só-em-A-ação", "accents")
+        check(try await window.run(a.id, "pwd -P") == URL(filePath: home).resolvingSymlinksInPath().path, "home-folder")
+        check(try await window.run(a.id, "stty size") == "13 62", "grid")
+        check(try await window.run(a.id, "[[ -o login ]] && echo login") == "login", "login-shell")
         for (name, value) in ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Nexo", "SERVICE_ONLY": ""] {
-            #expect(try await window.run(a.id, "echo $\(name)") == value)
+            check(try await window.run(a.id, "echo $\(name)") == value, "variable-\(name)")
         }
         for name in ["HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG"] {
-            #expect(try await window.run(a.id, "[[ -n $\(name) ]] && echo present") == "present")
+            check(try await window.run(a.id, "[[ -n $\(name) ]] && echo present") == "present", "variable-\(name)")
         }
-        #expect(try await window.run(a.id, "echo x >&3").contains("bad file descriptor"))
+        check(try await window.run(a.id, "echo x >&3").contains("bad file descriptor"), "closed-descriptor")
 
         try await makeBusy(window, a.id, "sleep 30", with: "sleep")
         window.sendInput(a.id, "\u{03}")
         #expect(try await waitUntil(.seconds(2)) {
             try await window.client.request(.list, as: [TerminalState].self).map(\.program) == [nil, nil]
         })
-        #expect(await !window.text(b.id).contains("só-em-A-ação"))
+        check(await !window.text(b.id).contains("só-em-A-ação"), "isolated")
         withExtendedLifetime(service) {}
     }
 
@@ -221,7 +241,8 @@ struct RealServiceTests {
         // Ignores SIGHUP and prints its own PID.
         window.sendInput(stubborn.id, "/bin/sh -c 'trap \"\" HUP; echo pid-$$-; while :; do sleep 0.2; done'\n")
         try #require(await waitUntil { await window.text(stubborn.id).contains(/pid-\d+-/) })
-        let pid = try #require(await window.text(stubborn.id).firstMatch(of: /pid-(\d+)-/).flatMap { Int32($0.1) })
+        let printed = await window.text(stubborn.id).firstMatch(of: /pid-(\d+)-/).flatMap { Int32($0.1) }
+        let pid = try #require(printed)
         #expect(try await close(window, stubborn.id, evenIfRunning: true) == .closed)
         #expect(isAlive(pid))
         #expect(await waitUntil(.seconds(4)) { !isAlive(pid) })
@@ -240,13 +261,13 @@ struct RealServiceTests {
         let state = try await open(window)
         // Reads the terminal's response up to the BEL and prints it without the controls.
         let query = "stty -echo -icanon; printf '\\e]11;?\\a'; read -r -d $'\\a' r; stty echo icanon; echo ${r#*;}"
-        #expect(try await window.run(state.id, query) == "rgb:ffff/ffff/ffff")
+        check(try await window.run(state.id, query) == "rgb:ffff/ffff/ffff", "light-background")
         _ = try await window.client.request(.appearance(dark), as: Done.self)
-        #expect(try await window.run(state.id, query) == "rgb:1c1c/1d1d/2020")
+        check(try await window.run(state.id, query) == "rgb:1c1c/1d1d/2020", "dark-background")
 
         window.client.close()
         try await second.attach(state.id)
-        #expect(try await second.run(state.id, "echo $$ $(stty size)") == "\(state.pid) 13 62")
+        check(try await second.run(state.id, "echo $$ $(stty size)") == "\(state.pid) 13 62", "same-shell")
         withExtendedLifetime(service) {}
     }
 
@@ -291,6 +312,37 @@ struct RealServiceTests {
         }
         #expect(try await window.client.request(.list, as: [TerminalState].self).isEmpty)
         window.client.close()
+    }
+}
+
+@Suite struct DiagnosticsTests {
+    @Test func `output without its markers is nothing, and not everything the shell printed`() {
+        #expect(output(in: "start-1\r\none\r\ntwo\r\nend-1\r\n", from: "start-1\r\n", to: "end-1") == "one\ntwo")
+        for text in ["fake-secret end-1", "start-1\r\nfake-secret", "end-1 start-1\r\nfake-secret", ""] {
+            let isNothing = output(in: text, from: "start-1\r\n", to: "end-1") == nil
+            #expect(isNothing)
+        }
+    }
+
+    @Test func `a failed check writes its code and none of the values`() {
+        let actual = "/fake/home/person", expected = "/fake/home/other"
+        let safe = diagnostic { check(actual == expected, "home-folder") }
+        #expect(safe.contains("home-folder") && !safe.contains(actual) && !safe.contains(expected))
+        // The macro alone keeps them, so the line above would notice.
+        let unsafe = diagnostic { #expect(actual == expected) }
+        #expect(unsafe.contains(actual))
+    }
+
+    /// Everything a failure records, including the values the macro kept.
+    private func diagnostic(of failure: () -> Void) -> String {
+        let text = Mutex("")
+        withKnownIssue {
+            failure()
+        } matching: { issue in
+            text.withLock { _ = dump(issue, to: &$0) }
+            return true
+        }
+        return text.withLock { $0 }
     }
 }
 

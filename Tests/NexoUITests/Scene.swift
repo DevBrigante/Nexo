@@ -115,6 +115,36 @@ final class TestService: @unchecked Sendable {
     func crash() { lock.withLock { _channels }.forEach { $0.close() } }
 }
 
+/// Stands between a window and the service, and keeps the first snapshot until it is released.
+actor SnapshotHolder {
+    private(set) var isHolding = false
+    private var released = false
+
+    func release() { released = true }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() { far.send(frame) }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                if frame.kind == .snapshot { await hold() }
+                near.send(frame)
+            }
+            near.close()
+        }
+        return windowSide
+    }
+
+    private func hold() async {
+        isHolding = true
+        while !released { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+}
+
 final class FakeClipboard: Clipboard {
     var text: String?
 }
@@ -154,9 +184,9 @@ final class Scene {
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
-    func reopen() async -> Scene {
+    func reopen(connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base)
+        let reopened = Scene(service: service, base: base, connect: connect)
         await reopened.controller.start()
         return reopened
     }
@@ -276,11 +306,11 @@ extension TerminalScreenView {
 
 /// Waits for a condition, with a timeout. Returns whether it happened.
 @MainActor
-func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () -> Bool) async -> Bool {
+func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
-        if condition() { return true }
+        if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
-    return condition()
+    return await condition()
 }

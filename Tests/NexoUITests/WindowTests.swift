@@ -299,6 +299,33 @@ struct CanvasTerminalTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
+    @Test func `what is typed or pasted before the screen comes back waits for the modes of the shell`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let shell = scene.service.shells[0]
+        // Delimited paste and arrows in application mode, as a shell at its prompt asks for.
+        shell.emit("\u{1B}[?2004h\u{1B}[?1hready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+
+        let holder = SnapshotHolder()
+        let reopened = await scene.reopen { [service = scene.service] in try await holder.connect(to: service) }
+        try #require(await waitUntil { await holder.isHolding })
+        let screen = try #require(reopened.window.firstResponder as? TerminalScreenView)
+        reopened.key("a")
+        reopened.clipboard.text = "echo one\necho two\n"
+        screen.paste(self)
+        // What counts is the text at the moment of the paste.
+        reopened.clipboard.text = "later"
+        reopened.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
+        screen.insertText("ç", replacementRange: NSRange(location: NSNotFound, length: 0))
+        reopened.key("\r", code: 36)
+
+        await holder.release()
+        #expect(await waitUntil { shell.typed.hasSuffix("ç\r") })
+        #expect(shell.typed == "a\u{1B}[200~echo one\recho two\r\u{1B}[201~\u{1B}OAç\r")
+    }
+
     @Test(arguments: [
         ("\r", "\r", [], 36, "\r"), ("\t", "\t", [], 48, "\t"), ("\u{1B}", "\u{1B}", [], 53, "\u{1B}"),
         ("\u{03}", "c", .control, 8, "\u{03}"), ("\u{F700}", "\u{F700}", [.function, .numericPad], 126, "\u{1B}[A"),

@@ -59,6 +59,8 @@ struct TerminalSurfaceTests {
         surface.frame = CGRect(x: 0, y: 0, width: 540, height: 282)
         window.contentView?.addSubview(surface)
         surface.onInput = { [input] in input.text += String(decoding: $0, as: UTF8.self) }
+        // As in every attached terminal. Before it, what is typed waits.
+        surface.show(snapshot: Data())
     }
 
     private func show(_ output: String) { surface.show(output: Data(output.utf8)) }
@@ -364,7 +366,9 @@ struct TerminalSurfaceTests {
         try #require(await waitUntil { text().contains("DER") })
         client.sendInput(id, Data([0x03]))
         try #require(await waitUntil { text().hasSuffix("ready>") })
-        #expect(!text().contains("INTRUDER"))
+        // Apart from the macro, which would write the screen of a real shell in the log.
+        let ranIntruder = text().contains("INTRUDER")
+        #expect(!ranIntruder)
         _ = try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
     }
 

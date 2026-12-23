@@ -499,19 +499,25 @@ let dark = Palette(
 @Suite struct UserShellTests {
     @Test func `the environment is built from scratch`() {
         let shell = UserShell.fromAccount(serviceEnvironment: ["SERVICE_ONLY": "do-not-inherit", "SSH_AUTH_SOCK": "/tmp/agent"])
-        #expect(Set(shell.environment.keys) == [
+        // Apart from the macro, which would write the values of the account in the log.
+        let names = Set(shell.environment.keys)
+        let isUTF8 = shell.environment["LANG"]?.hasSuffix("UTF-8") == true
+        let inventsAgent = UserShell.fromAccount(serviceEnvironment: [:]).environment["SSH_AUTH_SOCK"] != nil
+        #expect(names == [
             "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "LANG", "TERM", "COLORTERM", "TERM_PROGRAM", "SSH_AUTH_SOCK",
         ])
-        #expect(shell.environment["LANG"]?.hasSuffix("UTF-8") == true)
-        #expect(shell.arguments == ["-" + shell.name])
-        #expect(UserShell.fromAccount(serviceEnvironment: [:]).environment["SSH_AUTH_SOCK"] == nil)
+        #expect(isUTF8)
+        let isLogin = shell.arguments == ["-" + shell.name]
+        #expect(isLogin)
+        #expect(!inventsAgent)
     }
 
     @Test func `the tests can ask for a shell without configuration, still as a login shell`() {
         let shell = Server.shell(from: ["nexo-service", "--descriptors", "3", "--shell", "/bin/zsh", "-f"])
         #expect(shell.path == "/bin/zsh")
         #expect(shell.arguments == ["-zsh", "-f"])
-        #expect(Server.shell(from: ["nexo-service", "--descriptors", "3"]).arguments == UserShell.fromAccount().arguments)
+        let isFromAccount = Server.shell(from: ["nexo-service", "--descriptors", "3"]).arguments == UserShell.fromAccount().arguments
+        #expect(isFromAccount)
     }
 
     @Test func `a language the system does not have falls back to one it has`() {

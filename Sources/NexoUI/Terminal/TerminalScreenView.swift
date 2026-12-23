@@ -19,6 +19,15 @@ final class TerminalScreenView: TerminalView {
     /// The library hands its engine only to the callbacks, and `CellTextLimit` has to measure a cell.
     private let engine = Mutex<Engine?>(nil)
     private let isReading = Mutex(false)
+    /// What the person did before the first snapshot. The modes come in it, and without them a paste would run its lines
+    /// and an arrow would go out in the wrong form. `nil` from then on.
+    private var held: [HeldInput]? = []
+
+    private enum HeldInput {
+        case key(NSEvent)
+        case paste(String)
+        case bytes(Data)
+    }
 
     /// A full reset. By itself, the library would keep the cursor hidden.
     private static let reset = Array("\u{1B}c\u{1B}[?25h\u{1B}[0 q".utf8)
@@ -79,6 +88,7 @@ final class TerminalScreenView: TerminalView {
         read(snapshot)
         // The snapshot may bring no color, and those of before must not stay.
         showColors()
+        releaseHeld()
     }
 
     func show(output: Data) {
@@ -198,9 +208,29 @@ final class TerminalScreenView: TerminalView {
         super.mouseDown(with: event)
     }
 
+    private func releaseHeld() {
+        guard let inputs = held else { return }
+        held = nil
+        for input in inputs {
+            switch input {
+            case .key(let event): if !takes(event) { keyDown(with: event) }
+            case .paste(let text): sendPasted(text)
+            case .bytes(let bytes): onInput?(bytes)
+            }
+        }
+    }
+
+    private func sendInput(_ bytes: Data) {
+        if held != nil { held?.append(.bytes(bytes)) } else { onInput?(bytes) }
+    }
+
     /// Handles the keys the library would keep for itself. The window asks before delivering a key, because `keyDown` of
     /// the library cannot be overridden.
     func takes(_ event: NSEvent) -> Bool {
+        if held != nil {
+            held?.append(.key(event))
+            return true
+        }
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
         // The library would turn Option into Meta, and the accents would be gone.
         if modifiers == [.option, .command], event.charactersIgnoringModifiers == "o" { return true }
@@ -233,7 +263,7 @@ final class TerminalScreenView: TerminalView {
     private func confirmMarkedText() {
         guard let text = markedText else { return }
         unmarkText()
-        onInput?(Data(text.utf8))
+        sendInput(Data(text.utf8))
     }
 
     /// A frame that leaves the canvas does not come back, and the library asks to be told.
@@ -252,6 +282,10 @@ final class TerminalScreenView: TerminalView {
     /// The library lets some control characters through, and any of them may be a shortcut of the program.
     override func paste(_ sender: Any) {
         guard let text = clipboard.text, !text.isEmpty else { return }
+        if held != nil { held?.append(.paste(text)) } else { sendPasted(text) }
+    }
+
+    private func sendPasted(_ text: String) {
         send(txt: Self.pasted(text, bracketed: terminalInputStateSnapshot()?.bracketedPasteMode == true))
     }
 
@@ -273,7 +307,7 @@ extension TerminalScreenView: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         // A key that is not text confirms the accent still pending, and the library would lose it.
         confirmMarkedText()
-        onInput?(Data(data))
+        sendInput(Data(data))
     }
 
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
