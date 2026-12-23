@@ -64,9 +64,6 @@ enum Metrics {
     enum Terminal {
         static let margin: CGFloat = 15
         static let lineHeight: CGFloat = 19
-        static let strikethrough: CGFloat = 1
-        static let cursorWidth: CGFloat = 4
-        static let cursorWidthOverText: CGFloat = 2
     }
 
     enum Dialog {

@@ -194,7 +194,7 @@ struct CloseTests {
         }
         let remaining = end == .cancelled ? 2 : 1
         #expect(await waitUntil { scene.canvas.dialog == nil && scene.canvas.frameViews.count == remaining })
-        #expect(scene.window.firstResponder === inUse.surface)
+        #expect(scene.window.firstResponder === inUse.surface.screen)
         #expect(inUse.isFocused)
         scene.key("a")
         #expect(await waitUntil { scene.service.shells[1].typed == "a" })
@@ -282,19 +282,19 @@ struct CanvasTerminalTests {
         try await scene.open(at: 300, 100)
         let frameView = try await scene.open(at: 700, 400)
         let shell = scene.service.shells[1]
-        let surface = frameView.surface
+        let screen = frameView.surface.screen
 
         // A dead key stays marked until the letter arrives, and only the result goes to the program.
-        surface.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        #expect(surface.hasMarkedText())
-        surface.insertText("á", replacementRange: NSRange(location: NSNotFound, length: 0))
-        #expect(!surface.hasMarkedText())
+        screen.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(screen.hasMarkedText())
+        screen.insertText("á", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!screen.hasMarkedText())
         scene.esc()
         scene.key("\u{03}", without: "c", .control, code: 8)
         scene.key("\r", code: 36)
         scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
         scene.clipboard.text = "one\ntwo\u{1B}[31m"
-        surface.paste(nil)
+        screen.paste(self)
         #expect(await waitUntil { shell.typed == "á\u{1B}\u{03}\r\u{1B}[Aone\rtwo[31m" })
         #expect(scene.service.shells[0].typed.isEmpty)
     }
@@ -308,10 +308,10 @@ struct CanvasTerminalTests {
     ) async throws {
         let scene = Scene()
         await scene.controller.start()
-        let surface = try await scene.open().surface
-        surface.setMarkedText("~", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        let screen = try await scene.open().surface.screen
+        screen.setMarkedText("~", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
         scene.key(text, without: plain, modifiers, code: code)
-        #expect(!surface.hasMarkedText())
+        #expect(!screen.hasMarkedText())
         scene.key("\r", code: 36)
         #expect(await waitUntil { scene.service.shells[0].typed == "~" + bytes + "\r" })
     }
@@ -329,8 +329,50 @@ struct CanvasTerminalTests {
         scene.mouse(.leftMouseDown, origin.x + 16, origin.y + 20)
         scene.mouse(.leftMouseDragged, origin.x + 500, origin.y + 20)
         scene.mouse(.leftMouseUp, origin.x + 500, origin.y + 20)
-        frameView.surface.copy(nil)
+        frameView.surface.screen.copy(self)
         #expect(scene.clipboard.text == "copy this")
+    }
+
+    @Test func `two fingers on the window never reach the terminal, and Page Up goes to the program`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let shell = scene.service.shells[0], screen = frameView.surface.screen
+        let wheel = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0
+        ).flatMap(NSEvent.init(cgEvent:)))
+        // With the mouse on, the library would tell the program.
+        shell.emit("\u{1B}[?1000h\u{1B}[?1006hready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        screen.scrollWheel(with: wheel)
+        try #require(await waitUntil { shell.typed.hasPrefix("\u{1B}[<64;") })
+        // AppKit delivers nothing to a window that never appeared, so what counts is that this one keeps the event.
+        #expect(scene.window.keeps(wheel))
+
+        shell.emit("\u{1B}[?1000l\u{1B}[H\u{1B}[2Joff")
+        try #require(await waitUntil { frameView.text.contains("off") })
+        let typed = shell.typed
+        scene.key(String(UnicodeScalar(NSPageUpFunctionKey)!), .function, code: 116)
+        #expect(await waitUntil { shell.typed == typed + "\u{1B}[5~" })
+    }
+
+    @Test func `the margins belong to the text, and a closed terminal is let go`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        weak var screen: TerminalScreenView?
+        do {
+            let frameView = try await scene.open()
+            screen = frameView.surface.screen
+            scene.mouse(.leftMouseDown, 20, 700)
+            scene.mouse(.leftMouseUp, 20, 700)
+            #expect(!frameView.isFocused)
+            let corner = frameView.surface.convert(CGPoint(x: 5, y: 5), to: scene.canvas)
+            scene.mouse(.leftMouseDown, corner.x, corner.y)
+            scene.mouse(.leftMouseUp, corner.x, corner.y)
+            #expect(frameView.isFocused)
+            scene.click(frameView.closeButton)
+        }
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty && screen == nil })
     }
 
     @Test func `changing the theme recolors what is already on the screen`() async throws {
@@ -342,14 +384,16 @@ struct CanvasTerminalTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         let fixed = ColorValue(r: 10, g: 200, b: 30)
         let light = try scene.screenshot(frameView.surface)
-        #expect(light.color(300, 200).isClose(ColorValue(0xFFFFFF)))
+        #expect(light.color(5, 200).isClose(ColorValue(0xFFFFFF)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0xFFFFFF))
         #expect(light.color(25, 25).isClose(TerminalPalette.of(.light).ansi[1]))
         #expect(light.color(50, 25).isClose(fixed))
 
         scene.window.appearance = NSAppearance(named: .darkAqua)
         #expect(await waitUntil(.seconds(1)) { scene.canvas.theme == .dark })
         let dark = try scene.screenshot(frameView.surface)
-        #expect(dark.color(300, 200).isClose(ColorValue(0x1C1D20)))
+        #expect(dark.color(5, 200).isClose(ColorValue(0x1C1D20)))
+        #expect(frameView.surface.screen.layerBackground == ColorValue(0x1C1D20))
         #expect(dark.color(25, 25).isClose(ColorValue(0xF28B82)))
         #expect(dark.color(50, 25).isClose(fixed))
 
@@ -396,7 +440,8 @@ struct DrawingTests {
         #expect(screenshot.color(560, 15).isClose(tokens.toolbarBackground))
         #expect(screenshot.color(500, 288).isClose(tokens.frameHeader))
         #expect(screenshot.color(600, 620).isClose(tokens.frameFooter))
-        #expect(screenshot.color(600, 500).isClose(TerminalPalette.of(theme).background))
+        #expect(screenshot.color(298, 500).isClose(TerminalPalette.of(theme).background))
+        #expect(frameView.surface.screen.layerBackground == TerminalPalette.of(theme).background)
         #expect(screenshot.color(288, 450).isClose(tokens.blue))
         let shellIcon = CGRect(x: 303, y: 291, width: 18, height: 18), close = CGRect(x: 802, y: 293, width: 14, height: 14)
         #expect(screenshot.has(tokens.blue, in: shellIcon) && !screenshot.has(tokens.frameIcons, in: shellIcon))

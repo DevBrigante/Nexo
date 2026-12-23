@@ -45,8 +45,8 @@ public enum NexoApp {
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
         ]))
         menuBar.addItem(submenu("Editar", [
-            NSMenuItem(title: "Copiar", action: #selector(TerminalSurface.copy(_:)), keyEquivalent: "c"),
-            NSMenuItem(title: "Colar", action: #selector(TerminalSurface.paste(_:)), keyEquivalent: "v"),
+            NSMenuItem(title: "Copiar", action: #selector(TerminalScreenView.copy(_:)), keyEquivalent: "c"),
+            NSMenuItem(title: "Colar", action: #selector(TerminalScreenView.paste(_:)), keyEquivalent: "v"),
         ]))
         return menuBar
     }

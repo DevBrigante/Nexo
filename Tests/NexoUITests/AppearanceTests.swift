@@ -88,12 +88,18 @@ struct FontTests {
         text.flatMap { glyphs(String($0), font).glyphs }
     }
 
+    /// SwiftTerm gets the bold this way.
+    private var terminalBold: NSFont { NSFontManager.shared.convert(Fonts.terminal, toHaveTrait: .boldFontMask) }
+
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
         #expect(Fonts.secondaryText.familyName?.hasPrefix("Inter") == true)
         #expect(Fonts.terminal.familyName == "JetBrains Mono")
-        #expect(Fonts.terminal === Fonts.mono(13.5))
+        for font in [Fonts.terminal, terminalBold] {
+            let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
+            #expect(file?.resolvingSymlinksInPath().path == Resources.url(Fonts.monoFile)?.resolvingSymlinksInPath().path)
+        }
     }
 
     @Test("weights change the width or the stroke")
@@ -112,18 +118,7 @@ struct FontTests {
             }
             return inside
         }
-        #expect(area(Fonts.terminalBold) > area(Fonts.terminal))
-    }
-
-    @Test("italic leans the same letters without changing the cell", arguments: [false, true])
-    func italic(bold: Bool) {
-        let upright = bold ? Fonts.terminalBold : Fonts.terminal
-        let italic = bold ? Fonts.terminalBoldItalic : Fonts.terminalItalic
-        #expect(italic.familyName == "JetBrains Mono")
-        #expect(glyphs("abc", italic).glyphs == glyphs("abc", upright).glyphs)
-        #expect(abs(glyphs("abc", italic).width - glyphs("abc", upright).width) < 0.001)
-        func box(_ font: NSFont) -> CGRect { CTFontCreatePathForGlyph(font, isolated("H", font)[0], nil)!.boundingBox }
-        #expect(box(italic).maxX > box(upright).maxX + 1)
+        #expect(area(terminalBold) > area(Fonts.terminal))
     }
 
     @Test("the mono cell is 8.1 wide", arguments: [400.0, 700.0])
@@ -136,7 +131,7 @@ struct FontTests {
 
     @Test("mono without ligatures", arguments: ["--", "=>", "!=", "->", "==="])
     func withoutLigatures(text: String) {
-        for font in [Fonts.terminal, Fonts.terminalBold] {
+        for font in [Fonts.terminal, terminalBold] {
             #expect(glyphs(text, font).glyphs == isolated(text, font))
         }
     }

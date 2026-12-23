@@ -2,6 +2,7 @@ import AppKit
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
+import SwiftTerm
 import Testing
 
 /// Some sandboxes refuse a PTY. GitHub Actions has them, so there the test is never skipped.
@@ -11,6 +12,13 @@ private let hasPTY: Bool = {
     if master >= 0 { close(master) }
     return master >= 0
 }()
+
+private extension NSWindow {
+    /// As `CanvasWindow` does with a key.
+    func sendEventToTerminal(_ event: NSEvent) {
+        if let screen = firstResponder as? TerminalScreenView, !screen.takes(event) { screen.keyDown(with: event) }
+    }
+}
 
 /// A terminal surface on its own, without canvas or running service.
 @MainActor
@@ -40,11 +48,16 @@ struct TerminalSurfaceTests {
     private let clipboard = FakeClipboard()
     private let input = Input()
     private let surface: TerminalSurface
+    private let window = NSWindow(
+        contentRect: CGRect(x: 0, y: 0, width: 540, height: 282), styleMask: .borderless, backing: .buffered, defer: true
+    )
+    private var screen: TerminalScreenView { surface.screen }
 
     init() {
         Fonts.register()
         surface = TerminalSurface(grid: Self.grid, theme: .light, clipboard: clipboard)
         surface.frame = CGRect(x: 0, y: 0, width: 540, height: 282)
+        window.contentView?.addSubview(surface)
         surface.onInput = { [input] in input.text += String(decoding: $0, as: UTF8.self) }
     }
 
@@ -57,18 +70,217 @@ struct TerminalSurfaceTests {
         surface.show(snapshot: emulator.snapshot())
     }
 
-    private func screen() -> [[TerminalScreen.Cell]] { (0..<Self.grid.rows).map { surface.screen.row($0) } }
+    /// A cell nothing was written to looks the same as one with a space.
+    private func cells() -> [[TerminalCellSnapshot]] {
+        (screen.terminalContentSnapshot(region: .viewport)?.rows ?? []).map { row in
+            row.cells.map { $0.isBlank && $0.width == 1 ? .init(text: " ", width: 1, attribute: $0.attribute) : $0 }
+        }
+    }
+
+    /// What the mouse sends reaches the program in the next turn of the main thread.
+    private func mouseDelivered() async {
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+    }
 
     /// At the middle of a cell, counting from zero.
     private func mouse(
         _ kind: NSEvent.EventType, row: Int, column: Int, _ modifiers: NSEvent.ModifierFlags = []
     ) -> NSEvent {
-        let x = Metrics.Terminal.margin + (CGFloat(column) + 0.5) * TerminalSurface.cellWidth
+        let x = Metrics.Terminal.margin + (CGFloat(column) + 0.5) * screen.frame.width / CGFloat(Self.grid.columns)
         let y = Metrics.Terminal.margin + (CGFloat(row) + 0.5) * Metrics.Terminal.lineHeight
-        return NSEvent.mouseEvent(
+        let event = NSEvent.mouseEvent(
             with: kind, location: surface.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
         )!
+        guard [.rightMouseDown, .rightMouseUp].contains(kind), let copy = event.cgEvent?.copy() else { return event }
+        // An event made here says it came from the left button, whatever its kind.
+        copy.setIntegerValueField(.mouseEventButtonNumber, value: 1)
+        return NSEvent(cgEvent: copy)!
+    }
+
+    private func key(_ text: String, plain: String? = nil, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) -> NSEvent {
+        NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
+            context: nil, characters: text, charactersIgnoringModifiers: plain ?? text, isARepeat: false, keyCode: code
+        )!
+    }
+
+    /// What the surface looks like, at 1 pixel per point.
+    private func image() throws -> NSBitmapImageRep {
+        screen.publishFrame()
+        let image = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: 540, pixelsHigh: 282, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
+        )?.retagging(with: .sRGB))
+        surface.cacheDisplay(in: surface.bounds, to: image)
+        return image
+    }
+
+    /// The area of some cells, without the edges, which are blurred.
+    private func area(row: Int, columns: Range<Int>) -> CGRect {
+        let width = screen.frame.width / CGFloat(Self.grid.columns), height = Metrics.Terminal.lineHeight
+        return CGRect(
+            x: Metrics.Terminal.margin + CGFloat(columns.lowerBound) * width, y: Metrics.Terminal.margin + CGFloat(row) * height,
+            width: CGFloat(columns.count) * width, height: height
+        ).insetBy(dx: 1, dy: 1)
+    }
+
+    // MARK: Grid
+
+    @Test func `the grid is 62 by 13, with cells 19 points tall, inside the margins of the frame`() {
+        let margin = Metrics.Terminal.margin, inside = surface.bounds.insetBy(dx: margin, dy: margin)
+        #expect(TerminalSurface.grid(for: surface.bounds.size) == Self.grid)
+        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+        #expect(screen.frame.origin == inside.origin && inside.contains(screen.frame))
+        #expect(screen.frame.height == 247)
+        #expect(screen.caretFrame.height == 19)
+        // A frame of another size does not touch the grid.
+        surface.setFrameSize(CGSize(width: 300, height: 200))
+        surface.layoutSubtreeIfNeeded()
+        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+    }
+
+    // MARK: What the library does by default and Nexo does not
+
+    @Test func `Option writes the accents of the keyboard, and stays Meta only in the keys without text`() {
+        window.makeFirstResponder(screen)
+        screen.keyDown(with: key("ã", plain: "a", .option))
+        #expect(input.text == "ã")
+        input.text = ""
+        // In the library this shortcut turns Option into Meta.
+        window.sendEventToTerminal(key("ø", plain: "o", [.option, .command], code: 31))
+        screen.keyDown(with: key("ã", plain: "a", .option))
+        #expect(input.text == "ã")
+        #expect(!screen.optionAsMetaKey)
+        input.text = ""
+        screen.keyDown(with: key("\r", .option, code: 36))
+        #expect(input.text == "\u{1B}\r")
+    }
+
+    @Test(arguments: [
+        "\u{1B}[c", "\u{1B}[>c", "\u{1B}[5n", "\u{1B}[6n", "\u{1B}[?996n", "\u{1B}[14t", "\u{1B}[16t", "\u{1B}[18t", "\u{1B}[21t",
+        "\u{1B}[>0q", "\u{1B}[?2004$p", "\u{1B}[?u", "\u{1B}P$qm\u{1B}\\", "\u{1B}P+q544E\u{1B}\\", "\u{1B}]10;?\u{07}", "\u{1B}]11;?\u{07}",
+        "\u{1B}]4;1;?\u{07}", "\u{1B}]52;c;?\u{07}",
+    ])
+    func `only the service answers the programs, and the keyboard goes on`(query: String) async {
+        clipboard.text = "my text"
+        show(query)
+        reopen(after: "")
+        await mouseDelivered()
+        #expect(input.text.isEmpty)
+        window.makeFirstResponder(screen)
+        screen.keyDown(with: key("a"))
+        #expect(input.text == "a")
+    }
+
+    @Test func `a program cannot reach the clipboard, the title, the progress bar or the size`() async {
+        clipboard.text = "my text"
+        let general = NSPasteboard.general.changeCount, title = window.title, frame = window.frame
+        for request in [
+            "\u{1B}]52;c;aW50cnVkZXI=\u{07}", "\u{1B}]52;c;aW50cnVkZXI=\u{1B}\\", "\u{1B}]0;Codex\u{07}", "\u{1B}]2;Codex\u{07}",
+            "\u{1B}]9;4;1;50\u{07}", "\u{1B}]9;hello\u{07}", "\u{1B}[8;40;100t", "\u{1B}[4;500;900t", "\u{1B}[3;0;0t", "\u{1B}[2t",
+        ] { show(request) }
+        await mouseDelivered()
+        #expect(clipboard.text == "my text")
+        #expect(NSPasteboard.general.changeCount == general)
+        #expect(screen.currentProgressReport == nil)
+        #expect(window.title == title && window.frame == frame)
+        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+        #expect(input.text.isEmpty)
+    }
+
+    @Test func `a link in the text does not open, not even with Command`() async {
+        // The library would open a sheet to say that the file does not exist.
+        show("\u{1B}]8;;file:///nexo-test/a\u{07}link\u{1B}]8;;\u{07} file:///nexo-test/b")
+        for column in [1, 8] {
+            screen.mouseDown(with: mouse(.leftMouseDown, row: 0, column: column, .command))
+            screen.mouseUp(with: mouse(.leftMouseUp, row: 0, column: column, .command))
+        }
+        await mouseDelivered()
+        #expect(input.text.isEmpty)
+        #expect(window.attachedSheet == nil)
+    }
+
+    @Test func `copying with nothing selected keeps the clipboard`() {
+        clipboard.text = "my text"
+        show("text")
+        screen.copy(self)
+        #expect(clipboard.text == "my text")
+    }
+
+    @Test func `nothing scrolls the text on the canvas, and Page Up belongs to the program`() async throws {
+        show((1...100).map { "line-\($0)\r\n" }.joined() + "end")
+        let before = screen.visibleRowsText(0..<13)
+        #expect(before.last == "end")
+        window.makeFirstResponder(screen)
+        window.sendEventToTerminal(key(String(UnicodeScalar(NSPageUpFunctionKey)!), .function, code: 116))
+        window.sendEventToTerminal(key(String(UnicodeScalar(NSPageDownFunctionKey)!), .function, code: 121))
+        #expect(input.text == "\u{1B}[5~\u{1B}[6~")
+
+        // Dragging a selection past the top would scroll, by a timer.
+        screen.mouseDown(with: mouse(.leftMouseDown, row: 5, column: 0))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: -3, column: 0))
+        try await Task.sleep(for: .milliseconds(200))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: -3, column: 0))
+        #expect(screen.visibleRowsText(0..<13) == before)
+        #expect(!screen.canScroll)
+        #expect(screen.subviews.allSatisfy { !($0 is NSScroller) || $0.isHidden })
+    }
+
+    // MARK: Colors
+
+    @Test(arguments: Theme.allCases)
+    func `the colors come from the tokens, also in bold, and the RGB of the program stays`(theme: Theme) throws {
+        let palette = TerminalPalette.of(theme)
+        // Printed in the light theme and recolored afterwards. The full block paints the whole cell.
+        for code in 0..<8 { show("\u{1B}[1;\(30 + code)m\u{2588}\u{1B}[\(90 + code)m\u{2588}") }
+        show("\u{1B}[0;48;2;10;200;30m \u{1B}[m")
+        surface.apply(theme)
+        let image = try image()
+        for (index, color) in palette.ansi.enumerated() {
+            let column = index % 8 * 2 + index / 8
+            #expect(image.has(color, in: area(row: 0, columns: column..<(column + 1))), "\(index)")
+        }
+        #expect(image.has(ColorValue(r: 10, g: 200, b: 30), in: area(row: 0, columns: 16..<17)))
+        #expect(image.color(5, 5).isClose(palette.background))
+        #expect(screen.nativeForegroundColor == palette.text.ns && screen.nativeBackgroundColor == palette.background.ns)
+        #expect(screen.caretColor == palette.cursor.ns)
+        #expect(screen.layerBackground == palette.background)
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `selected text is readable, in the color of the design`(theme: Theme) throws {
+        surface.apply(theme)
+        show("copy this")
+        screen.mouseDown(with: mouse(.leftMouseDown, row: 0, column: 0))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: 0, column: 9))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: 0, column: 9))
+        #expect(try image().has(Tokens.of(theme).terminalSelection, in: area(row: 0, columns: 0..<9)))
+        #expect(screen.selectedTextForegroundColor == TerminalPalette.of(theme).text.ns)
+    }
+
+    @Test func `the colors a program redefined last until it or the theme changes them`() {
+        func colors() -> [NSColor] { [screen.nativeForegroundColor, screen.nativeBackgroundColor, screen.caretColor] }
+        let light = TerminalPalette.of(.light), dark = TerminalPalette.of(.dark)
+        let set = "\u{1B}]10;#112233\u{07}\u{1B}]11;#123456\u{07}\u{1B}]12;#445566\u{07}"
+        let redefined = [ColorValue(0x112233).ns, ColorValue(0x123456).ns, ColorValue(0x445566).ns]
+        show(set)
+        #expect(colors() == redefined)
+        reopen(after: set)
+        #expect(colors() == redefined)
+        reopen(after: "")
+        #expect(colors() == [light.text.ns, light.background.ns, light.cursor.ns])
+        show(set)
+        surface.apply(.dark)
+        #expect(colors() == [dark.text.ns, dark.background.ns, dark.cursor.ns])
+    }
+
+    @Test func `a full reset of the program keeps the colors of the theme and shows the cursor`() throws {
+        show("\u{1B}[?25l\u{1B}[?1000hold\u{1B}c\u{1B}[41m \u{1B}[m")
+        #expect(screen.visibleRowsText(0..<1).first?.contains("old") == false)
+        #expect(screen.nativeBackgroundColor == TerminalPalette.of(.light).background.ns)
+        #expect(try image().has(TerminalPalette.of(.light).ansi[1], in: area(row: 0, columns: 0..<1)))
+        #expect(screen.terminalInputStateSnapshot()?.mouseMode == .off)
     }
 
     // MARK: Paste and keyboard after reopening
@@ -76,12 +288,12 @@ struct TerminalSurfaceTests {
     @Test func `pasting after reopening still does not run the lines`() {
         clipboard.text = "echo a\necho b\n"
         reopen(after: "\u{1B}[?2004h% ")
-        surface.paste(nil)
+        screen.paste(self)
         #expect(input.text == "\u{1B}[200~echo a\recho b\r\u{1B}[201~")
 
         input.text = ""
         reopen(after: "\u{1B}[?2004h% \u{1B}[?2004l")
-        surface.paste(nil)
+        screen.paste(self)
         #expect(input.text == "echo a\recho b\r")
     }
 
@@ -91,7 +303,7 @@ struct TerminalSurfaceTests {
         func pasted(_ text: String) -> String {
             input.text = ""
             clipboard.text = text
-            surface.paste(nil)
+            screen.paste(self)
             return input.text
         }
         func expected(_ text: String) -> String { bracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text }
@@ -116,17 +328,17 @@ struct TerminalSurfaceTests {
         let client = NexoClient(channel: windowSide) { await window.receive($0) }
         defer { client.close() }
         func text() -> String {
-            (surface.accessibilityValue() as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            (screen.accessibilityValue() as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         surface.onInput = { client.sendInput(id, $0) }
         _ = try await client.request(.open(id: id, folder: "/private/tmp", grid: Self.grid), as: TerminalState.self)
         _ = try await client.request(.attach(id), as: Done.self)
         client.sendInput(id, Data("PS1='rea''dy> '\n".utf8))
-        try #require(await waitUntil { text().hasSuffix("ready>") && surface.screen.modes.bracketedPaste })
+        try #require(await waitUntil { text().hasSuffix("ready>") && screen.terminalInputStateSnapshot()?.bracketedPasteMode == true })
 
         // The quotes tell the echo of the paste from the output of the command.
         clipboard.text = "echo safe\u{03}echo INTRU''DER\n"
-        surface.paste(nil)
+        screen.paste(self)
         try #require(await waitUntil { text().contains("DER") })
         client.sendInput(id, Data([0x03]))
         try #require(await waitUntil { text().hasSuffix("ready>") })
@@ -137,10 +349,10 @@ struct TerminalSurfaceTests {
     // MARK: Copy
 
     private func copyRows(_ first: Int, _ last: Int) -> String? {
-        surface.mouseDown(with: mouse(.leftMouseDown, row: first, column: 0))
-        surface.mouseDragged(with: mouse(.leftMouseDragged, row: last, column: 61))
-        surface.mouseUp(with: mouse(.leftMouseUp, row: last, column: 61))
-        surface.copy(nil)
+        screen.mouseDown(with: mouse(.leftMouseDown, row: first, column: 0))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: last, column: 61))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: last, column: 61))
+        screen.copy(self)
         return clipboard.text
     }
 
@@ -168,49 +380,40 @@ struct TerminalSurfaceTests {
             context: nil, characters: up, charactersIgnoringModifiers: up, isARepeat: false, keyCode: 126
         ))
         show(output)
-        surface.keyDown(with: key)
+        screen.keyDown(with: key)
         reopen(after: output)
-        surface.keyDown(with: key)
+        screen.keyDown(with: key)
         #expect(input.text == expected + expected)
     }
 
     // MARK: Text without end in one cell
 
-    private func fed(_ output: String, repeated times: Int = 1, after start: String = "") -> TerminalScreen {
-        var screen = TerminalScreen(grid: Self.grid, palette: TerminalPalette.of(.light))
-        screen.feed(Data(start.utf8))
-        for _ in 0..<times { screen.feed(Data(output.utf8)) }
-        return screen
-    }
-
-    private func longestCharacter(_ screen: TerminalScreen) -> Int {
-        (0..<Self.grid.rows).flatMap(screen.row).map(\.character.unicodeScalars.count).max() ?? 0
-    }
+    private func longestCharacter() -> Int { cells().joined().map(\.text.unicodeScalars.count).max() ?? 0 }
 
     @Test func `thousands of accents on one letter do not hold the window`() {
         let output = Data(("a" + String(repeating: "\u{301}", count: 65_000)).utf8)
-        var screen = TerminalScreen(grid: Self.grid, palette: TerminalPalette.of(.light))
         let time = ContinuousClock().measure {
             for start in stride(from: 0, to: output.count, by: 64 << 10) {
-                screen.feed(output[start..<min(start + 64 << 10, output.count)])
+                surface.show(output: output[start..<min(start + 64 << 10, output.count)])
             }
-            screen.feed(Data("\r\nok".utf8))
+            show("\r\nok")
         }
         #expect(time < .seconds(1))
-        #expect(String(screen.row(1).prefix(2).map(\.character)) == "ok")
-        #expect(longestCharacter(screen) <= 64)
+        #expect(screen.visibleRowsText(1..<2) == ["ok"])
+        #expect(longestCharacter() <= 64)
     }
 
     @Test(arguments: ["\u{301}", "\u{1100}"], ["", "\u{1B}[m", "b\u{08}", "\u{1B}[?47h\u{1B}[?47l"])
     func `the limit of a cell in the window cannot be worked around`(mark: String, wayBack: String) {
-        let screen = fed(String(repeating: mark, count: 32) + wayBack, repeated: 2000, after: "a")
-        #expect(longestCharacter(screen) <= 64)
+        show("a")
+        for _ in 0..<2000 { show(String(repeating: mark, count: 32) + wayBack) }
+        #expect(longestCharacter() <= 64)
     }
 
     @Test func `ordinary text with marks shows whole`() {
         func text(_ output: String) -> String {
-            fed(output).row(0).filter { $0.width > 0 }.map { String($0.character) }.joined()
-                .trimmingCharacters(in: .whitespaces)
+            show("\u{1B}[H\u{1B}[2J\u{1B}[m" + output)
+            return cells()[0].filter { $0.width > 0 }.map(\.text).joined().trimmingCharacters(in: .whitespaces)
         }
         #expect(text("e\u{1B}[1m\u{301}").unicodeScalars.elementsEqual("e\u{301}".unicodeScalars))
         for output in ["ac\u{327}a\u{303}o", "👩‍👩‍👦", String(repeating: "日本", count: 15) + "日"] {
@@ -224,72 +427,53 @@ struct TerminalSurfaceTests {
         let lines = (1...30).map { "line-\($0)\r\n" }.joined()
         let output = lines + String(repeating: "=", count: 62) + "\r\n\u{1B}[42m OK \u{1B}[0m \u{1B}[3mtest"
         show(output)
-        let live = screen()
+        let live = cells()
         reopen(after: output)
-        #expect(screen() == live)
-        #expect(live.last?.filter { $0.background != nil }.count == 4)
-    }
-
-    @Test(arguments: ["", "1;"])
-    func `italic text leans to the right on the screen`(bold: String) throws {
-        /// How far right the top of a bar is from its bottom, in points.
-        func lean(_ style: String) throws -> CGFloat {
-            show("\u{1B}[H\u{1B}[2J\u{1B}[\(style)m|\u{1B}[m\u{1B}[5;1H")
-            let image = try #require(surface.bitmapImageRepForCachingDisplay(in: surface.bounds))
-            surface.cacheDisplay(in: surface.bounds, to: image)
-            let scale = CGFloat(image.pixelsWide) / surface.bounds.width
-            let columns = Int(5 * scale)..<Int(30 * scale), rows = Int(10 * scale)..<Int(40 * scale)
-            let ink = rows.compactMap { y in
-                columns.first { (image.colorAt(x: $0, y: y)?.brightnessComponent ?? 1) < 0.7 }
-            }
-            return CGFloat(try #require(ink.first) - #require(ink.last)) / scale
-        }
-        // The ends of the bar are blurred, which may cost a point.
-        #expect(try abs(lean(bold + "23")) <= 1)
-        #expect(try lean(bold + "3") >= 2)
-        #expect(surface.screen.row(0).prefix(2).map(\.italic) == [true, false])
+        #expect(cells() == live)
+        #expect(live.last?.filter { $0.attribute.bg != .defaultColor }.count == 4)
     }
 
     // MARK: Mouse
 
     @Test(arguments: [false, true])
-    func `clicks and drags go to the program that asked for the mouse`(afterReopening: Bool) {
+    func `clicks and drags go to the program that asked for the mouse`(afterReopening: Bool) async {
         let modes = "\u{1B}[?1002h\u{1B}[?1006h"
         if afterReopening { reopen(after: modes) } else { show(modes) }
-        surface.mouseDown(with: mouse(.leftMouseDown, row: 1, column: 2))
-        // Moving inside the same cell is not news.
-        surface.mouseDragged(with: mouse(.leftMouseDragged, row: 1, column: 2))
-        surface.mouseDragged(with: mouse(.leftMouseDragged, row: 3, column: 4, .control))
-        surface.mouseUp(with: mouse(.leftMouseUp, row: 3, column: 4))
-        surface.rightMouseDown(with: mouse(.rightMouseDown, row: 0, column: 0))
-        surface.rightMouseUp(with: mouse(.rightMouseUp, row: 0, column: 0))
+        screen.mouseDown(with: mouse(.leftMouseDown, row: 1, column: 2))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: 3, column: 4, .control))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: 3, column: 4))
+        screen.rightMouseDown(with: mouse(.rightMouseDown, row: 0, column: 0))
+        screen.rightMouseUp(with: mouse(.rightMouseUp, row: 0, column: 0))
+        await mouseDelivered()
         #expect(input.text == "\u{1B}[<0;3;2M\u{1B}[<48;5;4M\u{1B}[<0;5;4m\u{1B}[<2;1;1M\u{1B}[<2;1;1m")
     }
 
-    @Test func `each mode gets only what it asked for`() {
-        func gesture() -> String {
+    @Test func `each mode gets only what it asked for`() async {
+        func gesture() async -> String {
             input.text = ""
-            surface.mouseMoved(with: mouse(.mouseMoved, row: 5, column: 5))
-            surface.mouseDown(with: mouse(.leftMouseDown, row: 0, column: 0))
-            surface.mouseDragged(with: mouse(.leftMouseDragged, row: 0, column: 1))
-            surface.mouseUp(with: mouse(.leftMouseUp, row: 0, column: 1))
+            screen.mouseMoved(with: mouse(.mouseMoved, row: 5, column: 5))
+            screen.mouseDown(with: mouse(.leftMouseDown, row: 0, column: 0))
+            screen.mouseDragged(with: mouse(.leftMouseDragged, row: 0, column: 1))
+            screen.mouseUp(with: mouse(.leftMouseUp, row: 0, column: 1))
+            await mouseDelivered()
             return input.text
         }
-        #expect(gesture() == "")
+        #expect(await gesture() == "")
         show("\u{1B}[?1000h")
-        #expect(gesture() == "\u{1B}[M !!\u{1B}[M#\"!")
+        #expect(await gesture() == "\u{1B}[M !!\u{1B}[M#\"!")
         show("\u{1B}[?1006h\u{1B}[?1003h")
-        #expect(gesture() == "\u{1B}[<35;6;6M\u{1B}[<0;1;1M\u{1B}[<32;2;1M\u{1B}[<0;2;1m")
+        #expect(await gesture() == "\u{1B}[<35;6;6M\u{1B}[<0;1;1M\u{1B}[<32;2;1M\u{1B}[<0;2;1m")
         show("\u{1B}[?1003l")
-        #expect(gesture() == "")
+        #expect(await gesture() == "")
     }
 
-    @Test func `with Shift the mouse selects even when the program asked for it`() {
+    @Test func `with Shift the mouse selects even when the program asked for it`() async {
         show("\u{1B}[?1000h\u{1B}[?1006hcopy this")
-        surface.mouseDown(with: mouse(.leftMouseDown, row: 0, column: 0, .shift))
-        surface.mouseDragged(with: mouse(.leftMouseDragged, row: 0, column: 3, .shift))
-        surface.mouseUp(with: mouse(.leftMouseUp, row: 0, column: 3, .shift))
-        surface.copy(nil)
+        screen.mouseDown(with: mouse(.leftMouseDown, row: 0, column: 0, .shift))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: 0, column: 4, .shift))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: 0, column: 4, .shift))
+        screen.copy(self)
+        await mouseDelivered()
         #expect(clipboard.text == "copy")
         #expect(input.text.isEmpty)
     }

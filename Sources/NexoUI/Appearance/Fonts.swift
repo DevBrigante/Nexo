@@ -8,10 +8,25 @@ enum Fonts {
 
     static var frameTitle: NSFont { inter(14, weight: 600) }
     static var footer: NSFont { mono(11) }
-    static var terminal: NSFont { mono(13.5) }
-    static var terminalBold: NSFont { mono(13.5, weight: 700) }
-    static var terminalItalic: NSFont { mono(13.5, italic: true) }
-    static var terminalBoldItalic: NSFont { mono(13.5, weight: 700, italic: true) }
+    /// SwiftTerm asks macOS for the bold of this font, and macOS only finds it when the font was found by name. The name
+    /// may lead to a copy installed on this Mac, and then the one from the app file stays, without bold.
+    ///
+    /// The app carries no italic of this font. SwiftTerm writes italic with the one installed on this Mac, if there is
+    /// one, and upright otherwise.
+    static let terminal: NSFont = {
+        let font = mono(13.5) as CTFont
+        let named = CTFontCreateWithName(CTFontCopyPostScriptName(font), CTFontGetSize(font), nil)
+        func file(_ font: CTFont) -> URL? { CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL }
+        guard file(named) == file(font) else { return font }
+        let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFeatureSettingsAttribute: withoutLigatures] as CFDictionary)
+        return CTFontCreateCopyWithAttributes(named, CTFontGetSize(font), nil, descriptor)
+    }()
+    /// What makes the line of the terminal font as tall as in the design. SwiftTerm rounds the line up to a whole point:
+    /// aiming at the middle of the last one, no rounding error adds another.
+    static var terminalLineSpacing: CGFloat {
+        let font = terminal as CTFont
+        return (Metrics.Terminal.lineHeight - 0.5) / (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
+    }
     static var dialogTitle: NSFont { inter(18, weight: 630) }
     static var dialogText: NSFont { inter(15, weight: 550) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
@@ -25,11 +40,12 @@ enum Fonts {
         let file: String
         let size: CGFloat
         let weight: CGFloat
-        var italic = false
     }
 
-    /// The app only carries the upright mono font, so italic is the same letter leaning about 12 degrees.
-    private static let slant: CGFloat = 0.21
+    /// With ligatures, "--" becomes a single stroke and misaligns the terminal cells.
+    private static let withoutLigatures: [[CFString: Any]] = [
+        [kCTFontOpenTypeFeatureTag: "calt", kCTFontOpenTypeFeatureValue: 0],
+    ]
 
     private static var cache: [Key: NSFont] = [:]
 
@@ -53,8 +69,8 @@ enum Fonts {
         }
     }
 
-    static func mono(_ size: CGFloat, weight: CGFloat = 400, italic: Bool = false) -> NSFont {
-        font(Key(file: monoFile, size: size, weight: weight, italic: italic)) {
+    static func mono(_ size: CGFloat, weight: CGFloat = 400) -> NSFont {
+        font(Key(file: monoFile, size: size, weight: weight)) {
             .monospacedSystemFont(ofSize: size, weight: systemWeight(weight))
         }
     }
@@ -79,15 +95,11 @@ enum Fonts {
             // Optical size follows the point size, as in the design study (CoreText clamps it to the axis range).
             axes[axis("opsz")] = NSNumber(value: Double(key.size))
         } else {
-            // With ligatures, "--" becomes a single stroke and misaligns the terminal cells.
-            attributes[kCTFontFeatureSettingsAttribute] = [
-                [kCTFontOpenTypeFeatureTag: "calt", kCTFontOpenTypeFeatureValue: 0] as [CFString: Any],
-            ]
+            attributes[kCTFontFeatureSettingsAttribute] = withoutLigatures
         }
         attributes[kCTFontVariationAttribute] = axes
         let descriptor = CTFontDescriptorCreateCopyWithAttributes(base, attributes as CFDictionary)
-        var shape = CGAffineTransform(a: 1, b: 0, c: key.italic ? slant : 0, d: 1, tx: 0, ty: 0)
-        return CTFontCreateWithFontDescriptor(descriptor, key.size, &shape) as NSFont
+        return CTFontCreateWithFontDescriptor(descriptor, key.size, nil) as NSFont
     }
 
     private static func axis(_ tag: String) -> NSNumber {

@@ -37,7 +37,10 @@ let package = Package(
             dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service"]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
-        .testTarget(name: "NexoUITests", dependencies: ["NexoUI", "NexoService"]),
+        .testTarget(
+            name: "NexoUITests",
+            dependencies: ["NexoUI", "NexoService", .product(name: "SwiftTerm", package: "SwiftTerm")]
+        ),
     ],
     swiftLanguageModes: [.v6]
 )

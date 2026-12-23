@@ -222,6 +222,7 @@ final class Scene {
     func screenshot(_ view: NSView? = nil) throws -> NSBitmapImageRep {
         let view = view ?? canvas
         window.layoutIfNeeded()
+        canvas.frameViews.forEach { $0.surface.screen.publishFrame() }
         let screenshot = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
@@ -255,7 +256,22 @@ extension ColorValue {
 }
 
 extension TerminalFrameView {
-    var text: String { surface.accessibilityValue() as? String ?? "" }
+    var text: String { surface.screen.accessibilityValue() as? String ?? "" }
+}
+
+extension TerminalScreenView {
+    /// Behind the empty cells. SwiftTerm leaves it to the layer, which AppKit does not put in an image.
+    var layerBackground: ColorValue? {
+        guard let parts = layer?.backgroundColor?.components, parts.count == 4, parts[3] == 1 else { return nil }
+        return ColorValue(r: UInt8((parts[0] * 255).rounded()), g: UInt8((parts[1] * 255).rounded()), b: UInt8((parts[2] * 255).rounded()))
+    }
+
+    /// SwiftTerm draws the last published frame, and publishes on its own only while the window is on a screen. Without
+    /// this the image comes out blank.
+    func publishFrame() {
+        suspendsRenderingWhenNotVisible = false
+        viewDidUnhide()
+    }
 }
 
 /// Waits for a condition, with a timeout. Returns whether it happened.

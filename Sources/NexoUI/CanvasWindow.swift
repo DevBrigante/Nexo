@@ -95,7 +95,18 @@ final class CanvasWindow: NSWindow {
     }
 
     override func sendEvent(_ event: NSEvent) {
-        if !canvasView.handleDrag(event) { super.sendEvent(event) }
+        if !keeps(event) { super.sendEvent(event) }
+    }
+
+    /// Whether the event ends here, before any view sees it.
+    func keeps(_ event: NSEvent) -> Bool {
+        if canvasView.handleDrag(event) { return true }
+        switch event.type {
+        // On the canvas, two fingers and pinch never belong to the terminal, which would scroll or tell the program.
+        case .scrollWheel, .magnify: return true
+        case .keyDown: return (firstResponder as? TerminalScreenView)?.takes(event) == true
+        default: return false
+        }
     }
 
     @objc func closeTerminal(_ sender: Any?) {

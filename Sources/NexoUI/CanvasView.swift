@@ -4,7 +4,7 @@ import NexoProtocol
 
 /// The canvas: the grid, the frames and whatever sits above them. It only shows and reports. `CanvasController` decides.
 ///
-/// Two fingers and pinch do nothing in this version, because no view handles them.
+/// Two fingers and pinch do nothing in this version: the window keeps them.
 final class CanvasView: NSView {
     var onDropTerminal: ((CGRect) -> Void)?
     var onThemeChange: ((Theme) -> Void)?

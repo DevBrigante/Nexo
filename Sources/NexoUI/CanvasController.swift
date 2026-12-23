@@ -273,7 +273,7 @@ final class CanvasController {
     }
 
     private func giveKeyboard(_ frameView: TerminalFrameView) {
-        canvasView.window?.makeFirstResponder(frameView.surface)
+        frameView.surface.takeKeyboard()
     }
 
     private func reorder() {
