@@ -46,6 +46,37 @@ let dark = Palette(
             + "\u{1B}]12;rgb:e7e7/e8e8/ebeb\u{07}\u{1B}]4;1;rgb:f2f2/8b8b/8282\u{07}")
     }
 
+    /// All 256 colors redefined, and then many short sequences. The work of each one cannot depend on how many colors
+    /// changed before.
+    @Test(arguments: ["0;t", "4;1;#123456", "4;1;?", "112"])
+    func `redefined colors do not make the next sequences hold the service`(content: String) {
+        let (emulator, responses) = emulator()
+        let palette = (0...255).map { "\u{1B}]4;\($0);#123456\u{07}" }.joined()
+        #expect(feed(emulator, palette) == palette)
+        let output = String(repeating: "\u{1B}]\(content)\u{07}", count: 6000)
+        let time = ContinuousClock().measure { #expect(feed(emulator, output).isEmpty) }
+        #expect(time < .seconds(1))
+        let expected = content.hasSuffix("?") ? String(repeating: "\u{1B}]4;1;rgb:1212/3434/5656\u{07}", count: 6000) : ""
+        #expect(responses.text == expected)
+    }
+
+    @Test func `only a real color change reaches the windows`() {
+        let (emulator, _) = emulator()
+        let changes = [
+            "4;1;#123456", "4;1;#654321", "4;2;#654321;3;#654321", "10;#123456;#123456", "12;#123456",
+            "104;1", "104", "110", "111", "112",
+        ]
+        for change in changes {
+            let sequence = "\u{1B}]\(change)\u{1B}\\"
+            #expect(feed(emulator, sequence) == sequence)
+            #expect(feed(emulator, sequence).isEmpty, "\(change) again")
+        }
+        // Next to a query, or to a color that stays, a change still passes.
+        for mixed in ["\u{1B}]4;1;?;2;#123456\u{07}", "\u{1B}]4;2;#123456;3;#123456\u{07}"] {
+            #expect(feed(emulator, mixed) == mixed)
+        }
+    }
+
     @Test func `without a reported theme no response is made up`() {
         let (emulator, responses) = emulator(nil)
         _ = feed(emulator, "\u{1B}]11;?\u{07}")

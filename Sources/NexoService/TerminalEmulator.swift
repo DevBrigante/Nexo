@@ -94,13 +94,11 @@ final class TerminalEmulator {
     }
 
     private func interpret(_ content: ArraySlice<UInt8>, _ terminator: [UInt8], _ forWindows: inout Data) {
-        guard var updated = colors else { return }
-        let before = updated.overrideSequences
-        for response in updated.interpret(osc: content) {
+        let before = colors?.changeCount
+        for response in colors?.interpret(osc: content) ?? [] {
             onResponse(Data("\u{1B}]\(response)".utf8) + terminator)
         }
-        colors = updated
-        guard updated.overrideSequences != before else { return }
+        guard colors?.changeCount != before else { return }
         forWindows.append(contentsOf: Array("\u{1B}]".utf8) + content + terminator)
     }
 

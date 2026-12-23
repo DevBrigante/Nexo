@@ -5,6 +5,9 @@ import Foundation
 /// The service uses this to answer queries, and the window, to draw. Both read the same sequences.
 public struct TerminalColors: Sendable {
     public private(set) var palette: Palette
+    /// Goes up when a program really changes a color. Comparing it costs the same however many colors are redefined,
+    /// and a program may send thousands of sequences at once.
+    public private(set) var changeCount = 0
     private var overrides: [Target: ColorValue] = [:]
 
     private enum Target: Hashable {
@@ -55,14 +58,14 @@ public struct TerminalColors: Sendable {
             }
         case 104:
             if data.allSatisfy(\.isEmpty) {
-                overrides = overrides.filter { target, _ in
-                    if case .index = target { false } else { true }
+                for target in overrides.keys {
+                    if case .index = target { override(target, nil) }
                 }
             }
-            for index in data.compactMap({ UInt8($0) }) { overrides[.index(index)] = nil }
-        case 110: overrides[.text] = nil
-        case 111: overrides[.background] = nil
-        case 112: overrides[.cursor] = nil
+            for index in data.compactMap({ UInt8($0) }) { override(.index(index), nil) }
+        case 110: override(.text, nil)
+        case 111: override(.background, nil)
+        case 112: override(.cursor, nil)
         default: break
         }
         return []
@@ -85,8 +88,15 @@ public struct TerminalColors: Sendable {
 
     private mutating func queryOrSet(_ target: Target, _ value: String) -> String? {
         if value == "?" { return Self.format(color(target)) }
-        if let updated = Self.parse(value) { overrides[target] = updated }
+        if let updated = Self.parse(value) { override(target, updated) }
         return nil
+    }
+
+    /// `nil` gives the color back to the theme.
+    private mutating func override(_ target: Target, _ color: ColorValue?) {
+        guard overrides[target] != color else { return }
+        overrides[target] = color
+        changeCount += 1
     }
 
     private func color(_ target: Target) -> ColorValue {
