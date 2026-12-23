@@ -270,6 +270,23 @@ struct CanvasTerminalTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
+    @Test(arguments: [
+        ("\r", "\r", [], 36, "\r"), ("\t", "\t", [], 48, "\t"), ("\u{1B}", "\u{1B}", [], 53, "\u{1B}"),
+        ("\u{03}", "c", .control, 8, "\u{03}"), ("\u{F700}", "\u{F700}", [.function, .numericPad], 126, "\u{1B}[A"),
+    ] as [(String, String, NSEvent.ModifierFlags, UInt16, String)])
+    func `a key that is not text confirms the pending accent and still reaches the program`(
+        text: String, plain: String, modifiers: NSEvent.ModifierFlags, code: UInt16, bytes: String
+    ) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let surface = try await scene.open().surface
+        surface.setMarkedText("~", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        scene.key(text, without: plain, modifiers, code: code)
+        #expect(!surface.hasMarkedText())
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { scene.service.shells[0].typed == "~" + bytes + "\r" })
+    }
+
     @Test func `selecting copies the text, and the program cannot reach the clipboard`() async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -313,6 +330,20 @@ struct CanvasTerminalTests {
         })
         #expect(scene.service.shells.count == 1)
     }
+
+    @Test func `what is typed right after a theme change finds the service already in the new theme`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open()
+        let shell = scene.service.shells[0]
+        shell.answerToTyping = "\u{1B}]11;?\u{07}"
+        scene.window.appearance = NSAppearance(named: .darkAqua)
+        #expect(scene.canvas.theme == .dark)
+        // Nothing waits in between: the key goes out in the same turn as the theme.
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { shell.typed.hasSuffix("\u{07}") })
+        #expect(shell.typed == "\r\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+    }
 }
 
 @MainActor
@@ -338,6 +369,9 @@ struct DrawingTests {
         #expect(screenshot.color(600, 620).isClose(tokens.frameFooter))
         #expect(screenshot.color(600, 500).isClose(TerminalPalette.of(theme).background))
         #expect(screenshot.color(288, 450).isClose(tokens.blue))
+        let shellIcon = CGRect(x: 303, y: 291, width: 18, height: 18), close = CGRect(x: 802, y: 293, width: 14, height: 14)
+        #expect(screenshot.has(tokens.blue, in: shellIcon) && !screenshot.has(tokens.frameIcons, in: shellIcon))
+        #expect(!screenshot.has(tokens.blue, in: close))
 
         #expect(frameView.surface.frame == CGRect(x: 0, y: 34, width: 540, height: 282))
         #expect(frameView.focusFrame == CGRect(x: -3, y: -3, width: 546, height: 348))
@@ -356,6 +390,50 @@ struct DrawingTests {
         let withDialog = try scene.screenshot()
         #expect(withDialog.color(620, 455).isClose(tokens.destructiveButtonBackground))
         #expect(withDialog.color(400, 480).isClose(tokens.dialogBackground))
+    }
+
+    @Test func `the notice has the width and the action place of the design`() throws {
+        let scene = Scene()
+        scene.canvas.show(notice: .shellFailedToOpen)
+        scene.window.layoutIfNeeded()
+        let notice = try #require(scene.canvas.notice), button = try #require(notice.button)
+        #expect(isClose(notice.frame.minX, 316) && isClose(notice.frame.maxX, 804))
+        #expect(notice.frame.minY == 654 && notice.frame.height == 46)
+        #expect(notice.text.frame.minX == 17)
+        #expect(isClose(button.frame.midX - button.label.naturalWidth / 2, notice.frame.width - 70))
+
+        // In the smallest window every notice still fits, with the whole text.
+        scene.window.setContentSize(Metrics.minWindow)
+        for kind in [CanvasNotice.shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout] {
+            scene.canvas.show(notice: kind)
+            scene.window.layoutIfNeeded()
+            let notice = try #require(scene.canvas.notice)
+            #expect(scene.canvas.bounds.contains(notice.frame))
+            #expect(notice.text.frame.width >= notice.text.naturalWidth)
+        }
+    }
+
+    @Test func `the macOS buttons line up with the toolbar, also after resizing`() async throws {
+        let scene = Scene()
+        let closeButton = try #require(scene.window.standardWindowButton(.closeButton))
+        let place = closeButton.convert(CGPoint.zero, to: nil)
+        // macOS redoes the title bar here, and the buttons come back once it is done.
+        scene.window.title = "Other"
+        scene.window.layoutIfNeeded()
+        #expect(await waitUntil { closeButton.convert(CGPoint.zero, to: nil) == place })
+        for size in [Metrics.window, Metrics.minWindow, CGSize(width: 1400, height: 900)] {
+            scene.window.setContentSize(size)
+            scene.window.layoutIfNeeded()
+            for (kind, x) in [(NSWindow.ButtonType.closeButton, 26), (.miniaturizeButton, 45), (.zoomButton, 64)] as [(NSWindow.ButtonType, CGFloat)] {
+                let button = try #require(scene.window.standardWindowButton(kind))
+                let middle = CGPoint(x: button.bounds.midX, y: button.bounds.midY)
+                let center = scene.canvas.convert(middle, from: button)
+                #expect(isClose(center.x, x) && isClose(center.y, 31), "\(center)")
+                // Outside its container a button shows but does not take the click.
+                let windowView = try #require(scene.canvas.superview)
+                #expect(windowView.hitTest(windowView.convert(middle, from: button)) === button)
+            }
+        }
     }
 
     @Test(arguments: ["a program with a really long name, one that takes more than a whole line and still goes on a bit", "npm"])
@@ -543,6 +621,34 @@ struct WindowLayoutTests {
         #expect(reopened.canvas.frameView(other.id)?.frame == frame)
         #expect(reopened.canvas.frameView(frameView.id)?.frame.intersects(frame) == false)
         #expect(reopened.canvas.notice == nil)
+    }
+
+    @Test func `terminals placed in a larger window come back in view, and the saved place stays`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        let other = try await scene.open()
+        let document = CanvasDocument(id: Scene.project, nodes: [
+            CanvasNode(terminal: other.id.value, frame: CGRect(x: 1400, y: 900, width: 540, height: 342)),
+            CanvasNode(terminal: frameView.id.value, frame: CGRect(x: 1500, y: 950, width: 540, height: 342)),
+        ])
+        try scene.layoutFile.write(document)
+        let reopened = await scene.reopen()
+        let shown = reopened.canvas.frameViews
+        try #require(shown.map(\.id) == [other.id, frameView.id])
+        #expect(shown[0].frame != shown[1].frame)
+        #expect(shown.allSatisfy { reopened.canvas.bounds.contains($0.frame) })
+        #expect(reopened.controller.document == document)
+        #expect(reopened.layoutFile.read() == .current(document))
+    }
+
+    @Test func `the window grows to show a terminal, and goes no further than the screen`() {
+        let window = CanvasWindow()
+        window.grow(toShow: CGSize(width: 800, height: 600))
+        #expect(window.canvasView.bounds.size == Metrics.window)
+        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 5000, height: 5000)
+        window.grow(toShow: CGSize(width: 1130, height: 790))
+        #expect(window.canvasView.bounds.size == CGSize(
+            width: max(1120, min(1130, screen.width)), height: max(780, min(790, screen.height))
+        ))
     }
 
     @Test func `nothing typed or printed goes to disk`() async throws {

@@ -57,6 +57,7 @@ struct ContrastTests {
         let t = Tokens.of(theme)
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame header", t.frameIcons, t.frameHeader),
+            ("shell", t.blue, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),

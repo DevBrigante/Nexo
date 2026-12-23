@@ -16,6 +16,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _terminated = false
     private var _inForeground = Foreground.shell
     private var _folder: String
+    private var _answerToTyping: String?
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -34,6 +35,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         set { lock.withLock { _folder = newValue } }
     }
 
+    /// What the program prints as soon as something is typed.
+    var answerToTyping: String? {
+        get { lock.withLock { _answerToTyping } }
+        set { lock.withLock { _answerToTyping = newValue } }
+    }
+
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
     func exit() { queue.async { self.onFinish?() } }
 
@@ -42,7 +49,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         self.onFinish = onFinish
     }
 
-    func send(_ bytes: Data) { lock.withLock { _typed += bytes } }
+    func send(_ bytes: Data) {
+        lock.withLock { _typed += bytes }
+        // The responses to queries also come through here, and they are not typing.
+        if let answerToTyping, bytes.first != 0x1B { emit(answerToTyping) }
+    }
     func resize(_ grid: Grid) {}
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
@@ -228,8 +239,10 @@ extension NSBitmapImageRep {
         return ColorValue(r: UInt8(values[0]), g: UInt8(values[1]), b: UInt8(values[2]))
     }
 
-    func has(_ color: ColorValue) -> Bool {
-        (0..<pixelsHigh).contains { y in (0..<pixelsWide).contains { x in self.color(x, y).isClose(color) } }
+    func has(_ color: ColorValue, in area: CGRect) -> Bool {
+        (Int(area.minY)..<Int(area.maxY)).contains { y in
+            (Int(area.minX)..<Int(area.maxX)).contains { x in self.color(x, y).isClose(color) }
+        }
     }
 }
 

@@ -167,10 +167,19 @@ let dark = Palette(
         (["sh"], "sh", "sh"),
         (["sh", "-c", "curl --option=fake-argument"], "sh", "sh"),
         (["bash", "-lc", "fake-argument"], "bash", "bash"),
+        (["bash", "-s", "--", "fake-argument"], "bash", "bash"),
+        (["sh", "-s", "fake-argument"], "sh", "sh"),
+        (["zsh", "-es", "fake-argument"], "zsh", "zsh"),
+        (["bash", "-euo", "pipefail", "/tmp/task.sh"], "bash", "task.sh"),
         (["/usr/local/bin/node", "--inspect", "-r", "./hook.js", "/x/codex.js", "fake-argument"], "node", "codex.js"),
         (["node", "-e", "fake-argument"], "node", "node"),
         (["node", "--eval=fake-argument"], "node", "node"),
         (["python3", "-m", "http.server"], "python3", "python3"),
+        (["/Library/Python.app/Contents/MacOS/Python", "/tmp/task.py", "fake-argument"], "Python", "task.py"),
+        (["/Library/Python.app/Contents/MacOS/Python", "-m", "http.server"], "Python", "python3"),
+        (["python3.15", "-u", "task.py"], "python3.15", "task.py"),
+        (["python", "-c", "fake-argument"], "python3.15", "python"),
+        ([], "Python", "python3"),
         (["perl", "-ne", "fake-argument"], "perl", "perl"),
         (["", "fake-argument"], "empty-test", "empty-test"),
         ([], "empty-test", "empty-test"),
@@ -214,6 +223,29 @@ let dark = Palette(
         try process.run()
         defer { process.terminate() }
         #expect(ProgramName.read(process.processIdentifier) == "claude")
+    }
+
+    /// On macOS, `python3` replaces itself with an executable called `Python`.
+    @Test(arguments: ["/usr/bin/python3", "/opt/homebrew/bin/python3"].filter(FileManager.default.isExecutableFile))
+    func `a real Python goes by the script`(python: String) async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let script = "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(30)"
+        try Data(script.utf8).write(to: folder.appending(path: "task.py"))
+
+        for (arguments, expected) in [(["task.py", "started-1"], "task.py"), (["-m", "task", "started-2"], "python3")] {
+            let process = Process()
+            process.executableURL = URL(filePath: python)
+            process.arguments = arguments
+            process.currentDirectoryURL = folder
+            try process.run()
+            defer { process.terminate() }
+            // Once the script runs, the replacement is over.
+            let started = folder.appending(path: arguments.last!).path
+            try #require(await waitUntil(.seconds(30)) { FileManager.default.fileExists(atPath: started) })
+            #expect(ProgramName.read(process.processIdentifier) == expected)
+        }
     }
 }
 

@@ -29,6 +29,8 @@ final class TerminalSurface: NSView {
     private var theme: Theme
     private let clipboard: any Clipboard
     private var markedText = ""
+    /// What the key being handled by the input method means to the program, if it turns out not to be text.
+    private var pendingKey: Data?
     private var selection: (start: TerminalScreen.Position, end: TerminalScreen.Position, text: String)?
     private var anchor: TerminalScreen.Position?
 
@@ -228,15 +230,21 @@ final class TerminalSurface: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
-        if markedText.isEmpty, let bytes = TerminalKeyboard.bytes(for: event, modes: screen.modes) {
-            send(bytes)
-        } else {
-            interpretKeyEvents([event])
-        }
+        let bytes = TerminalKeyboard.bytes(for: event, modes: screen.modes)
+        if let bytes, markedText.isEmpty { return send(bytes) }
+        // With an accent or a composition in progress, the input method sees the key first: Return may only confirm it.
+        pendingKey = bytes
+        interpretKeyEvents([event])
+        pendingKey = nil
     }
 
-    /// Without this, a key the input method does not know would make the Mac beep.
-    override func doCommand(by selector: Selector) {}
+    /// Called for a key the input method did not use. Also keeps the Mac from beeping.
+    override func doCommand(by selector: Selector) {
+        guard let bytes = pendingKey else { return }
+        pendingKey = nil
+        if hasMarkedText() { insertText(markedText, replacementRange: markedRange()) }
+        send(bytes)
+    }
 
     private func send(_ bytes: Data) {
         NSCursor.setHiddenUntilMouseMoves(true)

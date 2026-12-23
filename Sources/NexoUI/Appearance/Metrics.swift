@@ -6,6 +6,13 @@ enum Metrics {
     static let gridStep: CGFloat = 20
     static let gridThickness: CGFloat = 0.8
 
+    /// Close, minimize and zoom, in line with the middle of the toolbar.
+    enum MacButtons {
+        static let firstCenterX: CGFloat = 26
+        static let spacing: CGFloat = 19
+        static let centerY: CGFloat = 31
+    }
+
     enum Toolbar {
         static let size = CGSize(width: 48, height: 38)
         static let radius: CGFloat = 13
@@ -81,7 +88,12 @@ enum Metrics {
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
         static let margin: CGFloat = 17
-        static let actionSpacing: CGFloat = 24
+        /// The design sizes the notice by the number of letters, not by the drawn text.
+        static let textLetter: CGFloat = 7.6
+        static let actionLetter: CGFloat = 8
+        static let slack: CGFloat = 90
+        /// From the estimated end of the action to the right edge.
+        static let actionInset: CGFloat = 22
         static let shadow: CGFloat = 14
     }
 

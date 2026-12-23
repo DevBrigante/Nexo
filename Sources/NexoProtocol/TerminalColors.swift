@@ -21,8 +21,10 @@ public struct TerminalColors: Sendable {
     public var cursor: ColorValue { color(.cursor) }
     public func index(_ code: UInt8) -> ColorValue { color(.index(code)) }
 
-    /// A color set by a program lasts until the next theme change.
+    /// A color set by a program lasts until the next theme change. Every window that connects reports the theme, and
+    /// the same one again is not a change.
     public mutating func apply(_ updated: Palette) {
+        guard updated != palette else { return }
         palette = updated
         overrides = [:]
     }

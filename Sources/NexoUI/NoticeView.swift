@@ -61,12 +61,20 @@ final class NoticeView: NSView {
         needsDisplay = true
     }
 
-    private var buttonWidth: CGFloat { button.map { $0.label.naturalWidth + Metrics.Notice.margin * 2 } ?? 0 }
+    /// The estimated width of the action, as in the design.
+    private var actionWidth: CGFloat { CGFloat(button?.label.text.count ?? 0) * Metrics.Notice.actionLetter }
+
+    /// The label is centered in the button, so this width is what makes it start where the design puts it.
+    private var buttonWidth: CGFloat {
+        button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
+    }
 
     func place(in area: CGRect) {
         typealias A = Metrics.Notice
-        let natural = A.margin + text.naturalWidth + (button == nil ? A.margin : A.actionSpacing - A.margin + buttonWidth)
-        let width = min(max(natural, A.minWidth), A.maxWidth, area.width - A.margin * 2)
+        // Without an action there is nothing to keep apart from the text.
+        let wanted = button == nil
+            ? text.naturalWidth + A.margin * 2 : CGFloat(text.text.count) * A.textLetter + actionWidth + A.slack
+        let width = min(max(wanted, A.minWidth), A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - A.bottomInset - A.height,
             width: width, height: A.height

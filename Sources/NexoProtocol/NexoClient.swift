@@ -47,6 +47,12 @@ public actor NexoClient {
         return response
     }
 
+    /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.
+    public nonisolated func post(_ request: Request) {
+        // Requests that wait start at 1.
+        if let frame = try? Message.encode(request, n: 0) { channel.send(frame) }
+    }
+
     public nonisolated func sendInput(_ id: TerminalID, _ bytes: Data) {
         // Pasted text may exceed the limit of one frame.
         let maximum = Frame.windowToServiceLimit - Frame.idSize

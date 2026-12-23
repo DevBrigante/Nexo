@@ -70,6 +70,20 @@ public final class CanvasModel {
         return document.nodes != before
     }
 
+    /// Where to show each node, in document order. One that does not fit the area goes to a free spot in it, because
+    /// nothing moves the canvas yet. The document keeps its place, for when the area is large enough again.
+    public func framesInView(_ area: CGRect) -> [CGRect] {
+        var reach = area
+        reach.size.height += CanvasMetrics.footer
+        var shown = document.nodes.map(\.frame).filter(reach.contains)
+        return document.nodes.map { node in
+            if reach.contains(node.frame) { return node.frame }
+            let spot = CGRect(origin: Self.freeSpot(among: shown, visibleArea: area).origin, size: node.frame.size)
+            shown.append(spot)
+            return spot
+        }
+    }
+
     static func freeSpot(among occupied: [CGRect], visibleArea area: CGRect) -> CGRect {
         let attempts: [(margin: CGFloat, overflow: CGFloat)] = [(gap, 0), (0, 0), (0, CanvasMetrics.footer)]
         for (margin, overflow) in attempts {

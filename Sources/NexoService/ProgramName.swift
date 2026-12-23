@@ -7,10 +7,14 @@ enum ProgramName {
     /// `invocation` is the process arguments, starting with the name used to launch it.
     static func choose(invocation: [String], systemName: String?) -> String? {
         let invokedName = name(invocation.first ?? "")
-        let name = CleanName.clean(
-            script(of: invokedName, arguments: invocation.dropFirst()) ?? (invokedName.isEmpty ? systemName ?? "" : invokedName)
-        )
+        let script = script(of: invokedName, arguments: invocation.dropFirst())
+        let name = CleanName.clean(script ?? typed(invokedName.isEmpty ? systemName ?? "" : invokedName))
         return name.isEmpty ? nil : name
+    }
+
+    /// On macOS, `python3` replaces itself with the executable inside its framework, called `Python`. Nobody typed that.
+    private static func typed(_ name: String) -> String {
+        name == "Python" ? "python3" : name
     }
 
     static func read(_ pid: pid_t) -> String? {
@@ -40,9 +44,10 @@ enum ProgramName {
         )
     }
 
-    /// Options of each interpreter: those that carry the code on the line itself and those that take the next argument.
+    /// Options of each interpreter: those after which no argument is a script file, because the code comes on the line
+    /// itself or, with `-s` in the shells, from the input; and those that take the next argument.
     private static let interpreters: [String: (code: Set<Character>, takingValue: Set<String>)] = {
-        let shell: (Set<Character>, Set<String>) = (["c"], ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+        let shell: (Set<Character>, Set<String>) = (["c", "s"], ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
         return [
             "node": (["e", "p"], ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C"]),
             "python3": (["c", "m"], ["-W", "-X"]),
@@ -52,9 +57,17 @@ enum ProgramName {
         ]
     }()
 
+    /// `python`, `python3.15` and `Python` take the same options.
+    private static func withoutVersion(_ interpreter: String) -> String {
+        let isPython = interpreter.lowercased().hasPrefix("python")
+            && interpreter.dropFirst("python".count).allSatisfy { $0.isNumber || $0 == "." }
+        return isPython ? "python3" : interpreter
+    }
+
     /// The script file. Code passed on the command line may hold a secret and never becomes a name.
     private static func script(of interpreter: String, arguments: ArraySlice<String>) -> String? {
-        guard let options = interpreters[interpreter] else { return nil }
+        guard let options = interpreters[withoutVersion(interpreter)] else { return nil }
+        let isShell = options.code.contains("s")
         var rest = arguments
         while let argument = rest.popFirst() {
             if argument == "--" { return rest.first.map(lastComponent) }
@@ -68,6 +81,9 @@ enum ProgramName {
             } else if argument.hasPrefix("-"), !argument.hasPrefix("--"),
                       argument.contains(where: options.code.contains) {
                 return nil
+            } else if isShell, !argument.hasPrefix("--"), argument.last == "o" {
+                // Grouped, as in `-euo pipefail`.
+                rest = rest.dropFirst()
             }
         }
         return nil

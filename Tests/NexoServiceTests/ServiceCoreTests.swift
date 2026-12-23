@@ -246,6 +246,28 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:1c1c/1d1d/2020\u{1B}\\" })
     }
 
+    @Test func `a color the program redefined survives reopening in the same theme, but not a theme change`() async throws {
+        let core = core()
+        let (first, _) = try window(core)
+        _ = try await first.request(.appearance(light), as: Done.self)
+        let state = try await open(first)
+        let redefined = "\u{1B}]11;rgb:1212/3434/5656\u{07}"
+        factory.created[0].emit("\u{1B}]11;#123456\u{07}\u{1B}]11;?\u{07}")
+        try #require(await waitUntil { factory.created[0].typed == redefined })
+        first.close()
+
+        let (second, inbox) = try window(core)
+        _ = try await second.request(.appearance(light), as: Done.self)
+        _ = try await second.request(.attach(state.id), as: Done.self)
+        #expect(await waitUntil { await inbox.text[state.id]?.contains("11;rgb:1212/3434/5656") == true })
+        factory.created[0].emit("\u{1B}]11;?\u{07}")
+        #expect(await waitUntil { factory.created[0].typed == redefined + redefined })
+
+        _ = try await second.request(.appearance(dark), as: Done.self)
+        factory.created[0].emit("\u{1B}]11;?\u{07}")
+        #expect(await waitUntil { factory.created[0].typed.hasSuffix("\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}") })
+    }
+
     // MARK: Bad connections
 
     @Test(arguments: [[0x00, 0x10, 0x00, 0x01, 0x01], [0x00, 0x00, 0x00, 0x01, 0x01, 0x7B]] as [[UInt8]])

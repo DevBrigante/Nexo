@@ -65,6 +65,17 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.document.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(560, 62))])
     }
 
+    @Test func outOfViewIsShownInViewWithoutChangingTheDocument() {
+        let m = model([terminalRect(1400, 900), terminalRect(100, 100), terminalRect(1500, 950), terminalRect(290, 464)])
+        let before = m.document
+        let shown = m.framesInView(screen)
+        #expect(m.document == before)
+        // With only the footer out, it stays.
+        #expect(shown[1] == terminalRect(100, 100) && shown[3] == terminalRect(290, 464))
+        #expect(screen.contains(shown[0]) && screen.contains(shown[2]) && Set(shown.map(\.minX)).count == 4)
+        #expect(m.framesInView(CGRect(x: 0, y: 0, width: 2100, height: 1300)) == before.nodes.map(\.frame))
+    }
+
     @Test func freeSpotLeavesAGap() {
         let area = CGRect(x: 0, y: 0, width: 1200, height: 800)
         #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))

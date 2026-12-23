@@ -42,9 +42,7 @@ final class CanvasController {
         canvasView.onDropTerminal = { [weak self] frame in
             Task { await self?.openTerminal(at: frame) }
         }
-        canvasView.onThemeChange = { [weak self] _ in
-            Task { await self?.sendTheme() }
-        }
+        canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
     }
 
     var document: CanvasDocument { model.document }
@@ -124,7 +122,7 @@ final class CanvasController {
         }
         connection = .connected(client)
         dismiss(.noService)
-        if theme != canvasView.theme { Task { await sendTheme() } }
+        if theme != canvasView.theme { sendTheme() }
         resume(alive, client)
         return client
     }
@@ -155,7 +153,14 @@ final class CanvasController {
     private func resume(_ alive: [TerminalState], _ client: NexoClient) {
         canvasView.layoutSubtreeIfNeeded()
         let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.bounds)
-        for state in alive { showFrameView(state, client) }
+        // The window opens in its default size, and some terminal may have been placed in a larger one.
+        let nodes = model.document.nodes
+        let extent = nodes.reduce(CGRect.zero) { $0.union($1.frame) }
+        (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
+        let frames = Dictionary(uniqueKeysWithValues: zip(nodes.map(\.terminal), model.framesInView(canvasView.bounds)))
+        for state in alive {
+            if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
+        }
         reorder()
         if changed { save() }
         if let front = canvasView.frameViews.last { giveKeyboard(front) }
@@ -181,9 +186,11 @@ final class CanvasController {
         notify(.serviceStopped)
     }
 
-    private func sendTheme() async {
+    /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
+    /// service has to know the new ones by then.
+    private func sendTheme() {
         guard case .connected(let client) = connection else { return }
-        _ = try? await client.request(.appearance(TerminalPalette.of(canvasView.theme)), as: Done.self)
+        client.post(.appearance(TerminalPalette.of(canvasView.theme)))
     }
 
     // MARK: Open
@@ -211,17 +218,16 @@ final class CanvasController {
         dismiss(.serviceStopped)
         dismiss(.shellFailedToOpen)
         model.add(state.id.value, at: frame)
-        showFrameView(state, client)
+        showFrameView(state, client, at: frame)
         reorder()
         save()
         if canvasView.dialog == nil, let frameView = canvasView.frameView(state.id) { giveKeyboard(frameView) }
     }
 
-    private func showFrameView(_ state: TerminalState, _ client: NexoClient) {
-        guard let node = model.document.nodes.first(where: { $0.terminal == state.id.value }) else { return }
+    private func showFrameView(_ state: TerminalState, _ client: NexoClient, at frame: CGRect) {
         let id = state.id
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
-        frameView.frame = node.frame
+        frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }

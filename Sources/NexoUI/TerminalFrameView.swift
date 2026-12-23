@@ -106,14 +106,14 @@ final class TerminalFrameView: NSView {
             roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: M.radius - 0.5, yRadius: M.radius - 0.5
         ).stroke()
 
-        let icons = tokens.frameIcons.ns
+        // Blue, to stand out from the X and the folder.
         Icon.terminal.draw(
-            in: CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon), color: icons
+            in: CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon), color: tokens.blue.ns
         )
         let icon = Metrics.Footer.icon
         Icon.folder.draw(
             in: CGRect(x: Metrics.Footer.iconX, y: bounds.height - (M.footer + icon) / 2, width: icon, height: icon),
-            color: icons
+            color: tokens.frameIcons.ns
         )
     }
 

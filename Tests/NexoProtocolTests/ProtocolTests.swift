@@ -217,7 +217,12 @@ import Testing
 
         _ = interpret(&colors, "111")
         #expect(colors.background == ProtocolTests.palette.background)
+        // A window that connects reports the theme again, and that is not a change.
         colors.apply(ProtocolTests.palette)
+        #expect(colors.index(1) == ColorValue(0xFF8000))
+        var other = ProtocolTests.palette
+        other.background = ColorValue(0x1C1D20)
+        colors.apply(other)
         #expect(colors.index(1) == ProtocolTests.black)
     }
 
