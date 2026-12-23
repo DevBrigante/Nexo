@@ -22,6 +22,8 @@ public struct SequenceSplitter: Sendable {
     private static let esc: UInt8 = 0x1B
     /// Color queries and changes are short. Anything longer is an image or clipboard data, and is discarded.
     private static let limit = 4096
+    /// DCS, SOS, OSC, PM and APC in their 8-bit form.
+    private static let stringOpeners: Set<UInt8> = [0x90, 0x98, 0x9D, 0x9E, 0x9F]
 
     private enum State {
         case text, escape, short, csi, string
@@ -49,7 +51,7 @@ public struct SequenceSplitter: Sendable {
                 state = .escape
                 i += 1
             } else {
-                // An ESC inside a string that was not an ST is read again, as the start of another sequence.
+                // What interrupts a sequence is read again: an ESC starts another one, a byte outside ASCII is text.
                 if consume(input[i], deliver) { i += 1 }
             }
             textStart = i
@@ -97,6 +99,15 @@ public struct SequenceSplitter: Sendable {
             deliver(.text([byte]))
             return true
         }
+        // DEL has no effect inside a sequence. Delivered, it would leave the engine waiting for the rest.
+        if byte == 0x7F { return true }
+        // No sequence has bytes outside ASCII, and to the engine some of them open a string that was not filtered here.
+        if byte >= 0x80 {
+            reset()
+            guard Self.stringOpeners.contains(byte) else { return false }
+            discardString()
+            return true
+        }
 
         held.append(byte)
         switch state {
@@ -142,6 +153,9 @@ public struct SequenceSplitter: Sendable {
             deliverString(Self.bel, deliver)
         case 0x18, 0x1A:
             reset()
+        case 0x80...0x9F where held[1] == UInt8(ascii: "P"):
+            // The engine would leave the DCS here, and what follows could open another string.
+            discardString()
         default:
             if held.count < Self.limit {
                 held.append(byte)
@@ -150,6 +164,13 @@ public struct SequenceSplitter: Sendable {
             }
         }
         return true
+    }
+
+    /// Skips to the next BEL or ST without delivering anything.
+    private mutating func discardString() {
+        state = .string
+        held = [Self.esc, UInt8(ascii: "]")]
+        overflowed = true
     }
 
     private mutating func deliverString(_ terminator: [UInt8], _ deliver: (Piece) -> Void) {

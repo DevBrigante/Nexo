@@ -61,6 +61,37 @@ let dark = Palette(
         #expect(!String(decoding: emulator.snapshot(), as: UTF8.self).contains("Codex"))
     }
 
+    /// The engine takes the 8-bit controls and DEL in the middle of a sequence differently from text. None of them may
+    /// open there a string that was not filtered here.
+    @Test(arguments: [
+        [0x1B, 0x9D], [0x1B, 0x7F, 0x5D], [0x1B, 0x28, 0x9D], [0x1B, 0x28, 0x7F, 0x9D], [0x1B, 0x5B, 0x9D], [0x1B, 0x5B, 0x33, 0x9D],
+        [0x1B, 0x50, 0x9D], [0x1B, 0x50, 0x71, 0x9D], [0x1B, 0x9F], [0x1B, 0x5B, 0x9F], [0x1B, 0x50, 0x71, 0x9F],
+    ] as [[UInt8]])
+    func `an 8-bit control inside a sequence does not get past the filter`(opening: [UInt8]) {
+        for content in ["5522;type=read:id=INTRUDER;Lg==", "11;#123456", "Ga=q,i=1,s=1,v=1,f=32;AAAAAA=="] {
+            let output = opening + Array(content.utf8) + [0x07] + Array("ok".utf8)
+            for chunks in [[output], output.map { [$0] }] {
+                let (emulator, responses) = emulator()
+                let forWindows = chunks.reduce(into: Data()) { $0 += emulator.feed(Data($1)) }
+                #expect(responses.text.isEmpty)
+                #expect(!String(decoding: forWindows, as: UTF8.self).contains("INTRUDER"))
+                #expect(forWindows.suffix(2).elementsEqual("ok".utf8))
+                // The engine is back to plain text, and not waiting for the end of a string.
+                #expect(String(decoding: emulator.snapshot(), as: UTF8.self).contains("ok"))
+            }
+        }
+    }
+
+    @Test(arguments: [[0x1B, 0x9D], [0x1B, 0x5B, 0x9D], [0x1B, 0x50, 0x71, 0x9D]] as [[UInt8]])
+    func `a color query opened by an 8-bit control gets no response`(opening: [UInt8]) {
+        let (emulator, responses) = emulator()
+        _ = emulator.feed(Data(opening + Array("11;?".utf8) + [0x07]))
+        #expect(responses.text.isEmpty)
+        // The next one, well formed, is answered as always.
+        _ = feed(emulator, "\u{1B}]11;?\u{07}")
+        #expect(responses.text == "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}")
+    }
+
     @Test func `the service is the one answering the cursor position`() {
         let (emulator, responses) = emulator()
         _ = feed(emulator, "abc\u{1B}[6n")

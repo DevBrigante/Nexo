@@ -26,6 +26,15 @@ tcp="${import}Network${end}|${before}(NWListener|NWConnection|AF_INET6?|PF_INET6
 color="${before}(NSColor|CGColor)[[:space:]]*[(.]|${before}UIColor|\"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\""
 swiftUIColor='(^|[^A-Za-z0-9_.]|SwiftUI\.)Color[[:space:]]*[(.]'
 font="${before}NSFont[[:space:]]*[(.]|CTFontCreate|[sS]ystemFont|Font\\.system|\\.font\\(\\."
+# Inside the window, a color or font also comes without its type: `.systemBlue`, `.labelColor`, `.menuFont(ofSize:)`.
+# Attribute keys such as `.foregroundColor` and the color cases of SwiftTerm are not colors.
+implicit='(^|[^]A-Za-z0-9_.)}?!\])\.'
+colorName='black|white|gray|darkGray|lightGray|red|green|blue|cyan|yellow|magenta|orange|purple|brown|pink|indigo|mint|teal|clear'
+colorName="${colorName}|system(Blue|Brown|Cyan|Gray|Green|Indigo|Mint|Orange|Pink|Purple|Red|Teal|Yellow|Fill)|[a-z]+SystemFill|quinaryLabel"
+colorName="${colorName}|(accent|control|grid|highlight|label|link|separator|shadow|text)Color"
+colorName="${colorName}|[a-z][A-Za-z]*(Accent|Background|Control|Highlight|Indicator|Label|Text)Colors?"
+implicitColor="${implicit}(${colorName})${after}|[cC]olor[?]?[[:space:]]*[=:][[:space:]]*[.]init[[:space:]]*[(]"
+implicitFont="${implicit}[a-z][A-Za-z]*Font[[:space:]]*[(]|[fF]ont[?]?[[:space:]]*[=:][[:space:]]*[.]init[[:space:]]*[(]"
 # Zero, halves and doubles are positions, not sizes: `x: 0`, `/ 2` and `* 2` are fine anywhere.
 measure="${before}[0-9]+\\.[0-9]+${after}|${before}(x|y|dx|dy|width|height|[xy]Radius|size|lineWidth)[[:space:]]*[:=][[:space:]]*[1-9]"
 measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|height|size|[a-z]+[XY])[[:space:]]*([-+][[:space:]]*[1-9]|[*/][[:space:]]*[13-9])"
@@ -47,6 +56,13 @@ while IFS= read -r file; do
     case "$file" in
         Sources/NexoUI/Appearance/*) ;;
         Sources/NexoUI/*) check "$file" "measure outside Appearance" "$measure" ;;
+    esac
+    case "$file" in
+        Sources/NexoUI/Appearance/*) ;;
+        Sources/NexoUI/* | Sources/Nexo/*)
+            check "$file" "color outside Appearance" "$implicitColor"
+            check "$file" "font outside Appearance" "$implicitFont"
+            ;;
     esac
     case "$file" in
         Sources/NexoUI/Appearance/*) ;;

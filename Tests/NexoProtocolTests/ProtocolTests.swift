@@ -184,6 +184,18 @@ import Testing
         #expect(pieces([Array("\u{1B}]0;x\u{1B}[mend".utf8)]) == ["c:\u{1B}[m", "t:end"])
         #expect(pieces([Array("\u{1B}[3\u{18}end".utf8)]) == ["t:end"])
     }
+
+    @Test func `a byte outside ASCII cancels the sequence, and the text goes on whole`() {
+        // The UTF-8 of "ß" and of "”" ends in the bytes that open an 8-bit APC and OSC.
+        for text in ["ßend", "”end", "🐈end"] {
+            for opening in ["\u{1B}", "\u{1B}(", "\u{1B}[3"] {
+                let output = Array((opening + text).utf8)
+                #expect(pieces([output]) == ["t:" + text])
+                #expect(pieces(output.map { [$0] }) == ["t:" + text])
+            }
+        }
+        #expect(pieces([Array("\u{1B}]0;ß”\u{07}\u{1B}]11;ß\u{07}end".utf8)]) == ["o:0;ß”|1", "o:11;ß|1", "t:end"])
+    }
 }
 
 @Suite struct ColorTests {
