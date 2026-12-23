@@ -40,6 +40,7 @@ struct TerminalScreen {
     /// The engine does not retain its delegate.
     private let outbox = Outbox()
     private var splitter = SequenceSplitter()
+    private var textLimit = CellTextLimit()
 
     /// Takes what the engine sends only while a mouse event is being written.
     private final class Outbox: TerminalDelegate {
@@ -68,12 +69,14 @@ struct TerminalScreen {
         splitter.split(output) { piece in
             switch piece {
             case .text(let text):
-                engine.feed(buffer: text)
+                textLimit.pass(text, cellSize: { engine.cellSize }) { engine.feed(buffer: $0) }
             case .other(let sequence):
                 engine.feed(buffer: sequence)
+                textLimit.cursorMayHaveMoved()
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) { modes = ScreenModes() }
             case .csi(let sequence):
                 engine.feed(buffer: sequence)
+                textLimit.cursorMayHaveMoved()
                 modes.observe(sequence)
             case .osc(let content, _):
                 _ = colors.interpret(osc: content)
@@ -194,6 +197,18 @@ private extension SwiftTerm.Terminal {
     /// which also knows composed characters.
     func getCharacter(for cell: CharData, _ fallback: Void = ()) -> Character {
         cell.getCharacter()
+    }
+
+    /// How much text the cell that takes the next accent already has.
+    var cellSize: Int {
+        let (column, row) = getCursorLocation()
+        guard let line = getLine(row: row) else { return 0 }
+        return CellTextLimit.cellSize(
+            cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
+            size: { getText(for: line[$0]).unicodeScalars.count },
+            // SwiftTerm keeps this state in an internal field.
+            pendingWrap: { Mirror(reflecting: buffer).descendant("pendingWrap") as? Bool ?? false }
+        )
     }
 }
 

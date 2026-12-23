@@ -44,18 +44,61 @@ enum ProgramName {
         )
     }
 
-    /// Options of each interpreter: those after which no argument is a script file, because the code comes on the line
-    /// itself or, with `-s` in the shells, from the input; and those that take the next argument.
-    private static let interpreters: [String: (code: Set<Character>, takingValue: Set<String>)] = {
-        let shell: (Set<Character>, Set<String>) = (["c", "s"], ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"])
+    /// How an interpreter reads its options. A letter in no group is a plain switch, and so is a long option missing from
+    /// `longTakingValue`: if it takes the next argument, that argument passes for the script.
+    private struct Options {
+        /// No argument is a script file: the code comes on the line itself or, with `-s` in the shells, from the input.
+        var code: Set<Character>
+        /// The rest of the argument is the value or, without a rest, the next argument is.
+        var takingValue: Set<Character>
+        /// The rest of the argument is the value, and the next argument never is.
+        var takingAttachedValue: Set<Character> = []
+        var longTakingValue: Set<String> = []
+        var isShell = false
+    }
+
+    private static let interpreters: [String: Options] = {
+        let shell = Options(
+            code: ["c", "s"], takingValue: ["o", "O"],
+            longTakingValue: ["--rcfile", "--init-file", "--emulate"], isShell: true
+        )
         return [
-            "node": (["e", "p"], ["-r", "--require", "--import", "--loader", "--experimental-loader", "-C"]),
-            "python3": (["c", "m"], ["-W", "-X"]),
-            "ruby": (["e"], ["-r", "-I", "-C", "-E"]),
-            "perl": (["e", "E"], ["-I"]),
+            "node": Options(code: ["e", "p"], takingValue: ["r", "C"], longTakingValue: nodeLongTakingValue),
+            "python3": Options(
+                code: ["c", "m"], takingValue: ["W", "X"], longTakingValue: ["--check-hash-based-pycs"]
+            ),
+            "ruby": Options(
+                code: ["e"], takingValue: ["r", "I", "C", "X", "E"], takingAttachedValue: ["i", "F", "K", "W", "x"],
+                longTakingValue: ["--encoding", "--external-encoding", "--internal-encoding", "--enable", "--disable"]
+            ),
+            "perl": Options(
+                code: ["e", "E"], takingValue: ["I"], takingAttachedValue: ["M", "m", "i", "F", "x", "C", "D", "V"]
+            ),
             "sh": shell, "bash": shell, "zsh": shell,
         ]
     }()
+
+    /// From `node --help` in version 26, plus the most used ones of V8.
+    private static let nodeLongTakingValue: Set<String> = [
+        "--allow-fs-read", "--allow-fs-write", "--bench-isolation", "--bench-name-pattern", "--bench-reporter",
+        "--bench-reporter-destination", "--bench-samples", "--bench-warmup", "--build-sea", "--build-snapshot-config",
+        "--conditions", "--cpu-prof-dir", "--cpu-prof-interval", "--cpu-prof-name", "--debug-port", "--diagnostic-dir",
+        "--disable-proto", "--disable-warning", "--dns-result-order", "--env-file", "--env-file-if-exists",
+        "--experimental-config-file", "--experimental-loader", "--experimental-package-map", "--experimental-sea-config",
+        "--experimental-test-isolation", "--experimental-test-tag-filter", "--heap-prof-dir", "--heap-prof-interval",
+        "--heap-prof-name", "--heapsnapshot-near-heap-limit", "--heapsnapshot-signal", "--icu-data-dir", "--import",
+        "--input-type", "--inspect-port", "--inspect-publish-uid", "--loader", "--localstorage-file",
+        "--max-http-header-size", "--max-old-space-size", "--max-old-space-size-percentage", "--max-semi-space-size",
+        "--network-family-autoselection-attempt-timeout", "--openssl-config", "--process-timeout", "--redirect-warnings",
+        "--report-dir", "--report-directory", "--report-filename", "--report-signal", "--require", "--secure-heap",
+        "--secure-heap-min", "--snapshot-blob", "--stack-trace-limit", "--test-concurrency", "--test-coverage-branches",
+        "--test-coverage-exclude", "--test-coverage-functions", "--test-coverage-include", "--test-coverage-lines",
+        "--test-global-setup", "--test-isolation", "--test-name-pattern", "--test-random-seed", "--test-reporter",
+        "--test-reporter-destination", "--test-rerun-failures", "--test-shard", "--test-skip-pattern", "--test-timeout",
+        "--title", "--tls-cipher-list", "--tls-keylog", "--trace-event-categories", "--trace-event-file-pattern",
+        "--trace-require-module", "--unhandled-rejections", "--use-largepages", "--v8-pool-size", "--vfs-load",
+        "--watch-kill-signal", "--watch-path",
+    ]
 
     /// `python`, `python3.15` and `Python` take the same options.
     private static func withoutVersion(_ interpreter: String) -> String {
@@ -66,27 +109,49 @@ enum ProgramName {
 
     /// The script file. Code passed on the command line may hold a secret and never becomes a name.
     private static func script(of interpreter: String, arguments: ArraySlice<String>) -> String? {
-        guard let options = interpreters[withoutVersion(interpreter)] else { return nil }
-        let isShell = options.code.contains("s")
+        let interpreter = withoutVersion(interpreter)
+        guard let options = interpreters[interpreter] else { return nil }
         var rest = arguments
         while let argument = rest.popFirst() {
             if argument == "--" { return rest.first.map(lastComponent) }
-            guard argument.hasPrefix("-") || argument.hasPrefix("+"), argument.count > 1 else {
+            let isOption = argument.hasPrefix("-") || (options.isShell && argument.hasPrefix("+"))
+            guard isOption, argument.count > 1 else {
                 return argument == "-" || argument.isEmpty ? nil : lastComponent(argument)
             }
-            if options.takingValue.contains(argument) {
-                rest = rest.dropFirst()
-            } else if ["--eval", "--print"].contains(where: argument.hasPrefix) {
-                return nil
-            } else if argument.hasPrefix("-"), !argument.hasPrefix("--"),
-                      argument.contains(where: options.code.contains) {
-                return nil
-            } else if isShell, !argument.hasPrefix("--"), argument.last == "o" {
-                // Grouped, as in `-euo pipefail`.
-                rest = rest.dropFirst()
+            let effect = argument.hasPrefix("--")
+                ? effect(ofLong: argument, options, isNode: interpreter == "node")
+                : effect(ofShort: argument, options)
+            switch effect {
+            case .code: return nil
+            case .takesNext: rest = rest.dropFirst()
+            case .plain: break
             }
         }
         return nil
+    }
+
+    private enum Effect {
+        case plain, code, takesNext
+    }
+
+    private static func effect(ofLong argument: String, _ options: Options, isNode: Bool) -> Effect {
+        let typed = String(argument.prefix { $0 != "=" })
+        let name = isNode ? typed.replacing("_", with: "-") : typed
+        if isNode, ["--eval", "--print", "--run"].contains(name) { return .code }
+        return options.longTakingValue.contains(name) && typed == argument ? .takesNext : .plain
+    }
+
+    /// Letter by letter, as the interpreter does: what comes after a letter that takes a value is not an option.
+    private static func effect(ofShort argument: String, _ options: Options) -> Effect {
+        var letters = argument.dropFirst()
+        while let letter = letters.popFirst() {
+            // A value such as the `NYTProf` of `-d:NYTProf`.
+            if letter == ":" { return .plain }
+            if argument.hasPrefix("-"), options.code.contains(letter) { return .code }
+            if options.takingValue.contains(letter) { return letters.isEmpty ? .takesNext : .plain }
+            if options.takingAttachedValue.contains(letter) { return .plain }
+        }
+        return .plain
     }
 
     private static func lastComponent(_ path: String) -> String {

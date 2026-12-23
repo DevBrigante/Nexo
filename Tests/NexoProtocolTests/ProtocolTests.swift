@@ -198,6 +198,86 @@ import Testing
     }
 }
 
+@Suite struct CellTextLimitTests {
+    private static let accent = "\u{301}"
+
+    /// What passes when the cell has the sizes given, in the order they are asked for, and what had passed at each one.
+    private func pass(_ chunks: [String], sizes: [Int]) -> (text: String, measuredAfter: [String]) {
+        var limit = CellTextLimit(), text = "", measuredAfter: [String] = [], sizes = sizes[...]
+        for chunk in chunks {
+            limit.pass(Array(chunk.utf8)[...], cellSize: {
+                measuredAfter.append(text)
+                return sizes.popFirst() ?? 0
+            }, deliver: { text += String(decoding: $0, as: UTF8.self) })
+        }
+        return (text, measuredAfter)
+    }
+
+    @Test func `ASCII passes without measuring, and so do the marks that fit`() {
+        let accents = String(repeating: Self.accent, count: 31)
+        let (text, measuredAfter) = pass(["ls\r\n\u{7F}a", accents, "b" + accents], sizes: [])
+        #expect(text.utf8.elementsEqual(("ls\r\n\u{7F}a" + accents + "b" + accents).utf8))
+        #expect(measuredAfter.isEmpty)
+    }
+
+    @Test func `what does not fit is dropped without measuring again, up to the next ASCII`() {
+        let accents = String(repeating: Self.accent, count: 31), many = String(repeating: Self.accent, count: 1000)
+        let (text, measuredAfter) = pass(["a" + accents + many, many, "b" + Self.accent], sizes: [32])
+        #expect(text.utf8.elementsEqual(("a" + accents + "b" + Self.accent).utf8))
+        #expect(measuredAfter.count == 1)
+        #expect(measuredAfter.first?.utf8.elementsEqual(("a" + accents).utf8) == true)
+    }
+
+    @Test func `after a control the cell is measured again`() {
+        let (text, measuredAfter) = pass(["b\u{08}" + Self.accent, "b\u{08}" + Self.accent], sizes: [31, 32])
+        #expect(text.utf8.elementsEqual(("b\u{08}" + Self.accent + "b\u{08}").utf8))
+        #expect(measuredAfter.count == 2)
+    }
+
+    @Test func `after a sequence the cell is measured again`() {
+        var limit = CellTextLimit(), measures = 0
+        for _ in 0..<2 {
+            limit.pass(Array("a\u{301}".utf8)[...], cellSize: { measures += 1; return 1 }, deliver: { _ in })
+        }
+        #expect(measures == 0)
+        limit.cursorMayHaveMoved()
+        limit.pass(Array(Self.accent.utf8)[...], cellSize: { measures += 1; return 1 }, deliver: { _ in })
+        #expect(measures == 1)
+    }
+
+    @Test func `wide text measures once in a while and passes whole`() {
+        let wide = String(repeating: "日本", count: 320)
+        let (text, measuredAfter) = pass([wide], sizes: Array(repeating: 1, count: 100))
+        #expect(text == wide)
+        #expect((20...22).contains(measuredAfter.count))
+    }
+
+    @Test func `broken UTF-8 passes as it came`() {
+        let bytes: [UInt8] = [0xCC, 0x61, 0xF0, 0x81, 0x9F, 0xCC, 0x81, 0xFF, 0xE2]
+        var limit = CellTextLimit(), output: [UInt8] = []
+        limit.pass(bytes[...], cellSize: { 1 }, deliver: { output += $0 })
+        #expect(output == bytes)
+    }
+
+    @Test func `the cell measured is the one the next mark joins`() {
+        let sizes = [40, 1, 50, 2], secondHalves: Set = [1]
+        func size(_ cursor: Int, pendingWrap: Bool) -> Int {
+            CellTextLimit.cellSize(
+                cursor: cursor, columns: sizes.count, isSecondHalf: secondHalves.contains, size: { sizes[$0] },
+                pendingWrap: { pendingWrap }
+            )
+        }
+        #expect(size(2, pendingWrap: false) == 40)
+        #expect(size(3, pendingWrap: false) == 50)
+        #expect(size(3, pendingWrap: true) == 2)
+        #expect(size(0, pendingWrap: false) == 0)
+        #expect(CellTextLimit.cellSize(
+            cursor: 1, columns: 2, isSecondHalf: { _ in false }, size: { [3, 5][$0] },
+            pendingWrap: { Issue.record("asked without need"); return false }
+        ) == 5)
+    }
+}
+
 @Suite struct ColorTests {
     private func interpret(_ colors: inout TerminalColors, _ osc: String) -> [String] {
         colors.interpret(osc: Array(osc.utf8)[...])

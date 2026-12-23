@@ -174,6 +174,50 @@ struct TerminalSurfaceTests {
         #expect(input.text == expected + expected)
     }
 
+    // MARK: Text without end in one cell
+
+    private func fed(_ output: String, repeated times: Int = 1, after start: String = "") -> TerminalScreen {
+        var screen = TerminalScreen(grid: Self.grid, palette: TerminalPalette.of(.light))
+        screen.feed(Data(start.utf8))
+        for _ in 0..<times { screen.feed(Data(output.utf8)) }
+        return screen
+    }
+
+    private func longestCharacter(_ screen: TerminalScreen) -> Int {
+        (0..<Self.grid.rows).flatMap(screen.row).map(\.character.unicodeScalars.count).max() ?? 0
+    }
+
+    @Test func `thousands of accents on one letter do not hold the window`() {
+        let output = Data(("a" + String(repeating: "\u{301}", count: 65_000)).utf8)
+        var screen = TerminalScreen(grid: Self.grid, palette: TerminalPalette.of(.light))
+        let time = ContinuousClock().measure {
+            for start in stride(from: 0, to: output.count, by: 64 << 10) {
+                screen.feed(output[start..<min(start + 64 << 10, output.count)])
+            }
+            screen.feed(Data("\r\nok".utf8))
+        }
+        #expect(time < .seconds(1))
+        #expect(String(screen.row(1).prefix(2).map(\.character)) == "ok")
+        #expect(longestCharacter(screen) <= 64)
+    }
+
+    @Test(arguments: ["\u{301}", "\u{1100}"], ["", "\u{1B}[m", "b\u{08}", "\u{1B}[?47h\u{1B}[?47l"])
+    func `the limit of a cell in the window cannot be worked around`(mark: String, wayBack: String) {
+        let screen = fed(String(repeating: mark, count: 32) + wayBack, repeated: 2000, after: "a")
+        #expect(longestCharacter(screen) <= 64)
+    }
+
+    @Test func `ordinary text with marks shows whole`() {
+        func text(_ output: String) -> String {
+            fed(output).row(0).filter { $0.width > 0 }.map { String($0.character) }.joined()
+                .trimmingCharacters(in: .whitespaces)
+        }
+        #expect(text("e\u{1B}[1m\u{301}").unicodeScalars.elementsEqual("e\u{301}".unicodeScalars))
+        for output in ["ac\u{327}a\u{303}o", "👩‍👩‍👦", String(repeating: "日本", count: 15) + "日"] {
+            #expect(text(output).unicodeScalars.elementsEqual(output.unicodeScalars))
+        }
+    }
+
     // MARK: Style
 
     @Test func `the screen after a snapshot is the same, cell by cell`() {

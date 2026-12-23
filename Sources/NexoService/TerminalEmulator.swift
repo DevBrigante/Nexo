@@ -13,6 +13,7 @@ final class TerminalEmulator {
     private let responses: Responses
     private let onResponse: (Data) -> Void
     private var splitter = SequenceSplitter()
+    private var textLimit = CellTextLimit()
     /// `nil` until the first window reports the theme. Without it, there is nothing to answer.
     private var colors: TerminalColors?
     private var pen = Pen()
@@ -31,24 +32,34 @@ final class TerminalEmulator {
         options.scrollback = Self.historyLines
         terminal = SwiftTerm.Terminal(delegate: responses, options: options)
         responses.onSend = onResponse
+        if let palette { terminal.updateColorScheme(palette.scheme, notify: false) }
     }
 
-    /// Interprets the program output and returns what should reach the windows: without queries, title, clipboard
-    /// or notifications, and always with whole sequences.
+    /// Interprets the program output and returns what should reach the windows: without color queries, title, clipboard,
+    /// notifications or what Nexo does not do, and always with whole sequences.
     func feed(_ bytes: Data) -> Data {
         var forWindows = Data()
         splitter.split(bytes) { piece in
             switch piece {
-            case .text(let text), .other(let text):
-                terminal.feed(buffer: text)
-                forWindows.append(contentsOf: text)
-                if text.elementsEqual([0x1B, UInt8(ascii: "c")]) {
+            case .text(let text):
+                textLimit.pass(text, cellSize: { cellSize }) { fitting in
+                    terminal.feed(buffer: fitting)
+                    forWindows.append(contentsOf: fitting)
+                }
+            case .other(let sequence):
+                if Self.asksCapabilities(sequence) { return }
+                terminal.feed(buffer: sequence)
+                forWindows.append(contentsOf: sequence)
+                textLimit.cursorMayHaveMoved()
+                if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
                     pen = Pen()
                     cursor = Cursor()
                 }
             case .csi(let sequence):
+                if Self.isExtendedKeyboard(sequence) || (colors == nil && Self.asksThemePreference(sequence)) { return }
                 terminal.feed(buffer: sequence)
                 forWindows.append(contentsOf: sequence)
+                textLimit.cursorMayHaveMoved()
                 pen.observe(sequence)
                 cursor.observe(sequence)
             case .osc(let content, let terminator):
@@ -56,6 +67,40 @@ final class TerminalEmulator {
             }
         }
         return forWindows
+    }
+
+    // MARK: What the engine would answer, and Nexo does not do
+
+    /// The Kitty keyboard protocol, `CSI ? u` and its variants with `<`, `=` and `>`. The window only sends the classic
+    /// keys, and a program that believed otherwise would wait for a Shift+Enter that never comes. The plain `CSI u`
+    /// restores the cursor.
+    private static func isExtendedKeyboard(_ csi: ArraySlice<UInt8>) -> Bool {
+        csi.last == UInt8(ascii: "u") && csi.dropFirst(2).first.map { (0x3C...0x3F).contains($0) } == true
+    }
+
+    /// XTGETTCAP, `DCS + q`. The engine answers with its own table, which also promises the extended keyboard. What Nexo
+    /// does is already in `TERM` and `COLORTERM`.
+    private static func asksCapabilities(_ sequence: ArraySlice<UInt8>) -> Bool {
+        guard sequence.starts(with: [0x1B, UInt8(ascii: "P")]) else { return false }
+        let body = sequence.dropFirst(2)
+        guard let final = body.firstIndex(where: { (0x40...0x7E).contains($0) }) else { return false }
+        return body[final] == UInt8(ascii: "q") && body[..<final].contains(UInt8(ascii: "+"))
+    }
+
+    /// `CSI ? 996 n`. Before the first window there is no theme, and the engine would say it is dark.
+    private static func asksThemePreference(_ csi: ArraySlice<UInt8>) -> Bool {
+        guard csi.last == UInt8(ascii: "n"), csi.dropFirst(2).first == UInt8(ascii: "?") else { return false }
+        return Int(String(decoding: csi.dropFirst(3).prefix { (0x30...0x39).contains($0) }, as: UTF8.self)) == 996
+    }
+
+    /// How much text the cell that takes the next accent already has.
+    private var cellSize: Int {
+        let (column, row) = terminal.getCursorLocation()
+        guard let line = terminal.getLine(row: row) else { return 0 }
+        return CellTextLimit.cellSize(
+            cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
+            size: { terminal.getText(for: line[$0]).unicodeScalars.count }, pendingWrap: { pendingWrap }
+        )
     }
 
     private func interpret(_ content: ArraySlice<UInt8>, _ terminator: [UInt8], _ forWindows: inout Data) {
@@ -72,14 +117,18 @@ final class TerminalEmulator {
     func resize(_ grid: Grid) {
         rows = grid.rows
         terminal.resize(cols: grid.columns, rows: grid.rows)
+        textLimit.cursorMayHaveMoved()
     }
 
+    /// Tells the program that asked to know about theme changes. Only at the end, because it may query the colors at once.
     func apply(_ palette: Palette) {
+        if colors?.palette == palette { return }
         if colors == nil {
             colors = TerminalColors(palette: palette)
         } else {
             colors?.apply(palette)
         }
+        terminal.updateColorScheme(palette.scheme)
     }
 
     // MARK: Snapshot
@@ -232,6 +281,17 @@ private extension SwiftTerm.Terminal {
     func getCharacter(for cell: CharData, _ fallback: Void = ()) -> Character {
         cell.getCharacter()
     }
+}
+
+private extension Palette {
+    var scheme: TerminalColorScheme {
+        background.brightness > text.brightness ? .light : .dark
+    }
+}
+
+private extension ColorValue {
+    /// Enough to tell which of two colors is lighter.
+    var brightness: Int { 299 * Int(r) + 587 * Int(g) + 114 * Int(b) }
 }
 
 private extension Attribute {

@@ -98,6 +98,158 @@ let dark = Palette(
         #expect(responses.text == "\u{1B}[1;4R")
     }
 
+    // MARK: Theme preference
+
+    @Test func `the theme preference follows the palette, and only a change is announced`() {
+        let (emulator, responses) = emulator()
+        func query() -> String {
+            responses.text = ""
+            _ = feed(emulator, "\u{1B}[?996n")
+            return responses.text
+        }
+        #expect(query() == "\u{1B}[?997;2n")
+        responses.text = ""
+        emulator.apply(dark)
+        #expect(responses.text.isEmpty)
+        #expect(query() == "\u{1B}[?997;1n")
+
+        // A background the program chose is not the theme.
+        _ = feed(emulator, "\u{1B}]11;#ffffff\u{07}\u{1B}[?2031h")
+        #expect(query() == "\u{1B}[?997;1n")
+        responses.text = ""
+        emulator.apply(dark)
+        #expect(responses.text.isEmpty)
+        emulator.apply(light)
+        emulator.apply(light)
+        #expect(responses.text == "\u{1B}[?997;2n")
+    }
+
+    @Test func `who is told of the theme change already gets the new colors`() {
+        var emulator: TerminalEmulator?
+        var text = ""
+        emulator = TerminalEmulator(grid: Grid(columns: 62, rows: 13), palette: light) {
+            let response = String(decoding: $0, as: UTF8.self)
+            text += response
+            if response.hasSuffix("n") { _ = emulator?.feed(Data("\u{1B}]11;?\u{07}".utf8)) }
+        }
+        _ = emulator?.feed(Data("\u{1B}[?2031h".utf8))
+        emulator?.apply(dark)
+        #expect(text == "\u{1B}[?997;1n\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+        emulator = nil
+    }
+
+    @Test(arguments: ["\u{1B}[?996n", "\u{1B}[?0996n", "\u{1B}[?996;1n"])
+    func `without a reported theme no preference is made up`(query: String) {
+        let (emulator, responses) = emulator(nil)
+        _ = feed(emulator, query)
+        #expect(responses.text.isEmpty)
+        emulator.apply(light)
+        _ = feed(emulator, query)
+        #expect(responses.text == "\u{1B}[?997;2n")
+    }
+
+    // MARK: Extended keyboard
+
+    /// `fullkbd` is the last one, asked for by its terminfo name.
+    @Test(arguments: [
+        "\u{1B}[?u", "\u{1B}[>1u", "\u{1B}[=1u", "\u{1B}[=1;2u", "\u{1B}[<u", "\u{1B}[<1u",
+        "\u{1B}P+q66756C6C6B6264\u{1B}\\", "\u{1B}P1+q66756C6C6B6264\u{1B}\\",
+    ])
+    func `the extended keyboard, which the window does not have, is not announced`(sequence: String) {
+        for chunks in [[Data(sequence.utf8)], sequence.utf8.map { Data([$0]) }] {
+            let (emulator, responses) = emulator()
+            let forWindows = chunks.reduce(into: Data()) { $0 += emulator.feed($1) }
+            #expect(forWindows.isEmpty)
+            #expect(responses.text.isEmpty)
+            #expect(feed(emulator, "ok") == "ok")
+        }
+    }
+
+    @Test func `an 8-bit sequence does not get the extended keyboard announced`() {
+        let (emulator, responses) = emulator()
+        _ = emulator.feed(Data([0x9B] + Array("?u".utf8)))
+        _ = emulator.feed(Data([0x90] + Array("+q66756C6C6B6264".utf8) + [0x9C]))
+        #expect(responses.text.isEmpty)
+    }
+
+    @Test func `the neighbors of the extended keyboard still work`() {
+        let (emulator, responses) = emulator()
+        #expect(feed(emulator, "ab\u{1B}[s\u{1B}[5;9H\u{1B}[u\u{1B}[6n") == "ab\u{1B}[s\u{1B}[5;9H\u{1B}[u\u{1B}[6n")
+        #expect(responses.text == "\u{1B}[1;3R")
+        responses.text = ""
+        _ = feed(emulator, "\u{1B}P$qm\u{1B}\\")
+        #expect(responses.text.hasPrefix("\u{1B}P1$r"))
+    }
+
+    // MARK: Text without end in one cell
+
+    private static let accents = String(repeating: "\u{301}", count: 32)
+    private static let jamo = String(repeating: "\u{1100}", count: 32)
+    private static let waysBack: [String] = [
+        accents + "\u{1B}[m", accents + "b\u{08}", accents + "\u{1B}[?47h\u{1B}[?47l", accents + "\u{1B}[C\u{1B}[D",
+        accents + "\u{1B}7\u{1B}8", jamo, jamo + "\u{1B}[m", String(repeating: "\u{600}", count: 31) + "1",
+    ]
+    private static let ordinary: [String] = [
+        "e\u{1B}[1m\u{301}", "ac\u{327}a\u{303}o", "👩‍👩‍👦", String(repeating: "日本", count: 31),
+        String(repeating: "─", count: 62), "한국어 \u{1112}\u{1161}\u{11AB}",
+    ]
+
+    private func longestCharacter(_ emulator: TerminalEmulator) -> Int {
+        String(decoding: emulator.snapshot(), as: UTF8.self).map(\.unicodeScalars.count).max() ?? 0
+    }
+
+    @Test func `thousands of accents on one letter do not hold the service`() {
+        let (emulator, _) = emulator()
+        let output = Array(("a" + String(repeating: "\u{301}", count: 65_000)).utf8)
+        let time = ContinuousClock().measure {
+            for start in stride(from: 0, to: output.count, by: 64 << 10) {
+                _ = emulator.feed(Data(output[start..<min(start + 64 << 10, output.count)]))
+            }
+            _ = feed(emulator, "\r\nok")
+        }
+        #expect(time < .seconds(1))
+        #expect(String(decoding: emulator.snapshot(), as: UTF8.self).contains("\r\nok"))
+        #expect(longestCharacter(emulator) <= 64)
+    }
+
+    /// Each one comes back to the same cell by another way.
+    @Test(arguments: waysBack)
+    func `the limit of a cell cannot be worked around`(output: String) {
+        for start in ["a", String(repeating: "x", count: 61) + "a"] {
+            let (emulator, _) = emulator()
+            _ = feed(emulator, start)
+            for _ in 0..<2000 { _ = feed(emulator, output) }
+            #expect(longestCharacter(emulator) <= 64)
+            _ = feed(emulator, "\r\nok")
+            #expect(String(decoding: emulator.snapshot(), as: UTF8.self).contains("ok"))
+        }
+    }
+
+    @Test func `a resize that moves the cursor to another cell does not restart its count`() {
+        let (emulator, _) = emulator()
+        // On the alternate screen the text stays in place, and the cursor is what the narrower grid pulls back.
+        _ = feed(emulator, "\u{1B}[?1049h\u{1B}[1;20Ha")
+        for _ in 0..<5 {
+            _ = feed(emulator, "\u{1B}[1;40Hb")
+            emulator.resize(Grid(columns: 20, rows: 13))
+            _ = feed(emulator, Self.accents)
+            emulator.resize(Grid(columns: 62, rows: 13))
+        }
+        #expect((2...64).contains(longestCharacter(emulator)))
+    }
+
+    @Test(arguments: ordinary)
+    func `ordinary text with marks passes untouched`(output: String) {
+        let (whole, _) = emulator(), (split, _) = emulator()
+        #expect(feed(whole, output) == output)
+        let pieces = output.utf8.map { split.feed(Data([$0])) }
+        #expect(String(decoding: Data(pieces.joined()), as: UTF8.self) == output)
+        #expect(split.snapshot() == whole.snapshot())
+        // By scalars: to a String, the accent is part of the "m".
+        let text = output.unicodeScalars.split(separator: "\u{1B}[1m".unicodeScalars).joined()
+        #expect(String(decoding: whole.snapshot(), as: UTF8.self).unicodeScalars.starts(with: text))
+    }
+
     // MARK: Snapshot
 
     /// Feeds a new emulator with the first one's snapshot and compares the snapshots of both.
@@ -231,6 +383,30 @@ let dark = Palette(
         (["python", "-c", "fake-argument"], "python3.15", "python"),
         ([], "Python", "python3"),
         (["perl", "-ne", "fake-argument"], "perl", "perl"),
+        // A value glued to its option is not a list of options.
+        (["ruby", "-Itest", "a.rb"], "ruby", "a.rb"),
+        (["ruby", "-rbundler/setup", "a.rb"], "ruby", "a.rb"),
+        (["ruby", "-W:no-deprecated", "a.rb"], "ruby", "a.rb"),
+        (["ruby", "--encoding", "utf-8", "a.rb"], "ruby", "a.rb"),
+        (["perl", "-MData::Dumper", "a.pl"], "perl", "a.pl"),
+        (["perl", "-i.orig", "a.pl"], "perl", "a.pl"),
+        (["perl", "-d:NYTProf", "a.pl"], "perl", "a.pl"),
+        (["perl", "-MData::Dumper", "-e", "fake-argument"], "perl", "perl"),
+        (["perl", "-lane", "fake-argument"], "perl", "perl"),
+        (["perl", "-pi.bak", "-e", "fake-argument"], "perl", "perl"),
+        (["python3", "-Wonce", "a.py"], "python3", "a.py"),
+        (["python3", "-W", "once", "a.py"], "python3", "a.py"),
+        (["python3", "-Im", "http.server"], "python3", "python3"),
+        (["node", "--env-file", ".env", "app.js"], "node", "app.js"),
+        (["node", "--env-file=.env", "app.js"], "node", "app.js"),
+        (["node", "--max-old-space-size", "4096", "app.js"], "node", "app.js"),
+        (["node", "--max_old_space_size=4096", "app.js"], "node", "app.js"),
+        (["node", "--max_old_space_size", "4096", "app.js"], "node", "app.js"),
+        (["node", "-pe", "fake-argument"], "node", "node"),
+        (["node", "--run", "dev"], "node", "node"),
+        (["zsh", "+o", "nomatch", "/tmp/task.sh"], "zsh", "task.sh"),
+        (["zsh", "-onomatch", "/tmp/task.sh"], "zsh", "task.sh"),
+        (["zsh", "--emulate", "sh", "/tmp/task.sh"], "zsh", "task.sh"),
         (["", "fake-argument"], "empty-test", "empty-test"),
         ([], "empty-test", "empty-test"),
         (["\u{07}" + String(repeating: "a", count: 100)], "x", String(repeating: "a", count: 80)),
