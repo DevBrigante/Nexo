@@ -16,7 +16,14 @@ struct BoundaryTests {
         return destination
     }
 
-    private func run(_ folder: URL) throws -> (code: Int32, output: String) {
+    /// Waits outside the threads the async tests share: blocking those delays every other test, and some have a deadline.
+    private func run(_ folder: URL) async throws -> (code: Int32, output: String) {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async { continuation.resume(with: Result { try Self.runBlocking(folder) }) }
+        }
+    }
+
+    private static func runBlocking(_ folder: URL) throws -> (code: Int32, output: String) {
         let process = Process()
         let pipe = Pipe()
         process.executableURL = URL(filePath: "/bin/bash")
@@ -30,10 +37,10 @@ struct BoundaryTests {
     }
 
     @Test("an intact copy passes")
-    func intact() throws {
+    func intact() async throws {
         let folder = try copy()
         defer { try? FileManager.default.removeItem(at: folder) }
-        let result = try run(folder)
+        let result = try await run(folder)
         #expect(result.code == 0, "\(result.output)")
     }
 
@@ -46,14 +53,14 @@ struct BoundaryTests {
         ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
         ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
     ])
-    func violation(file: String, line: String) throws {
+    func violation(file: String, line: String) async throws {
         let folder = try copy()
         defer { try? FileManager.default.removeItem(at: folder) }
         let target = folder.appending(path: file)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "// header\n\(line)\n".write(to: target, atomically: true, encoding: .utf8)
 
-        let result = try run(folder)
+        let result = try await run(folder)
         #expect(result.code != 0)
         #expect(result.output.contains("\(file):2:"), "\(result.output)")
         #expect(!result.output.contains(line))

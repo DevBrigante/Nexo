@@ -131,10 +131,12 @@ struct RealServiceTests {
         try await session.client.request(.close(id, evenIfRunning: evenIfRunning), as: CloseResult.self)
     }
 
-    private func makeBusy(_ session: Session, _ id: TerminalID, _ command: String) async throws {
+    /// Runs the command and waits until `program` is in the foreground. It only looks: asking to close would end
+    /// the terminal whenever the shell had not launched the program yet.
+    private func makeBusy(_ session: Session, _ id: TerminalID, _ command: String, with program: String) async throws {
         session.sendInput(id, command + "\n")
         try #require(await waitUntil {
-            if case .busy = try await close(session, id, evenIfRunning: false) { true } else { false }
+            try await session.client.request(.list, as: [TerminalState].self).contains { $0.id == id && $0.program == program }
         })
     }
 
@@ -190,7 +192,7 @@ struct RealServiceTests {
         }
         #expect(try await window.run(a.id, "echo x >&3").contains("bad file descriptor"))
 
-        try await makeBusy(window, a.id, "sleep 30")
+        try await makeBusy(window, a.id, "sleep 30", with: "sleep")
         window.sendInput(a.id, "\u{03}")
         #expect(try await waitUntil(.seconds(2)) {
             try await window.client.request(.list, as: [TerminalState].self).map(\.program) == [nil, nil]
@@ -208,7 +210,7 @@ struct RealServiceTests {
         #expect(try await close(window, idle.id, evenIfRunning: false) == .closed)
         #expect(try await close(window, background.id, evenIfRunning: false) == .closed)
 
-        try await makeBusy(window, busy.id, "cd /private/tmp; sleep 300")
+        try await makeBusy(window, busy.id, "cd /private/tmp; sleep 300", with: "sleep")
         #expect(try await close(window, busy.id, evenIfRunning: false) == .busy(program: "sleep", folder: "/private/tmp"))
         #expect(isAlive(busy.pid))
         #expect(try await close(window, busy.id, evenIfRunning: true) == .closed)
