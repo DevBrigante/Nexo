@@ -1,0 +1,333 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import Testing
+
+/// A fake shell: the test decides what it prints and what is in the foreground.
+final class FakeProcess: TerminalProcess, @unchecked Sendable {
+    let pid: pid_t
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    private var onOutput: ((Data) -> Void)?
+    private var onFinish: (() -> Void)?
+    private var _typed = Data()
+    private var _terminated = false
+    private var _inForeground = Foreground.shell
+
+    init(pid: pid_t, queue: DispatchQueue) {
+        self.pid = pid
+        self.queue = queue
+    }
+
+    var typed: String { lock.withLock { String(decoding: _typed, as: UTF8.self) } }
+    var terminated: Bool { lock.withLock { _terminated } }
+    var inForeground: Foreground {
+        get { lock.withLock { _inForeground } }
+        set { lock.withLock { _inForeground = newValue } }
+    }
+
+    func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
+    func exit() { queue.async { self.onFinish?() } }
+
+    func monitor(onOutput: @escaping (Data) -> Void, onFinish: @escaping () -> Void) {
+        self.onOutput = onOutput
+        self.onFinish = onFinish
+    }
+
+    func send(_ bytes: Data) { lock.withLock { _typed += bytes } }
+    func resize(_ grid: Grid) {}
+    func foreground() -> Foreground { inForeground }
+    func currentFolder() -> String? { "/private/tmp" }
+    func terminate() { lock.withLock { _terminated = true } }
+}
+
+final class Factory: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _created: [FakeProcess] = []
+    var created: [FakeProcess] { lock.withLock { _created } }
+
+    func create(_ queue: DispatchQueue) -> FakeProcess {
+        lock.withLock {
+            let process = FakeProcess(pid: pid_t(1000 + _created.count), queue: queue)
+            _created.append(process)
+            return process
+        }
+    }
+}
+
+/// Keeps everything that reaches a window.
+actor Inbox {
+    private(set) var text: [TerminalID: String] = [:]
+    private(set) var snapshots: [TerminalID: Int] = [:]
+    private(set) var events: [Event] = []
+    private(set) var disconnected = false
+
+    func receive(_ notice: ServiceNotice) {
+        switch notice {
+        case .snapshot(let id, let bytes):
+            text[id] = String(decoding: bytes, as: UTF8.self)
+            snapshots[id, default: 0] += 1
+        case .output(let id, let bytes): text[id, default: ""] += String(decoding: bytes, as: UTF8.self)
+        case .event(let event): events.append(event)
+        case .disconnected: disconnected = true
+        }
+    }
+}
+
+/// Waits for a condition, with a timeout. Returns whether it happened.
+func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () async throws -> Bool) async rethrows -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if try await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return try await condition()
+}
+
+func socketPair() throws -> (Int32, Int32) {
+    var ends: [Int32] = [0, 0]
+    try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+    return (ends[0], ends[1])
+}
+
+let defaultGrid = Grid(columns: 62, rows: 13)
+
+@Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
+    private let factory = Factory()
+
+    private func core(idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}) -> ServiceCore {
+        let factory = factory
+        return ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish
+        ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
+    }
+
+    private func connect(_ core: ServiceCore) throws -> Int32 {
+        let (windowSide, serviceSide) = try socketPair()
+        let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
+        Task { await core.serve(channel) }
+        return windowSide
+    }
+
+    private func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
+        let channel = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
+        let inbox = Inbox()
+        return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
+    }
+
+    private func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
+        let state = try await client.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: Done.self)
+        return state
+    }
+
+    @Test func `opening again with the same id returns the same terminal`() async throws {
+        let (client, _) = try window(core())
+        let first = try await open(client)
+        let second = try await open(client, first.id)
+        #expect(first == second)
+        #expect(first.shell == "zsh")
+        #expect(factory.created.count == 1)
+        #expect(try await client.request(.list, as: [TerminalState].self).count == 1)
+    }
+
+    @Test func `what is typed or printed in one terminal does not reach the other`() async throws {
+        let (client, inbox) = try window(core())
+        let a = try await open(client), b = try await open(client)
+        client.sendInput(a.id, Data("só-em-A-ação".utf8))
+        factory.created[0].emit("output from A")
+        factory.created[1].emit("output from B")
+        #expect(await waitUntil { await inbox.text[a.id]?.contains("output from A") == true })
+        #expect(await waitUntil { await inbox.text[b.id]?.contains("output from B") == true })
+        #expect(await waitUntil { factory.created[0].typed == "só-em-A-ação" })
+        #expect(await inbox.text[b.id]?.contains("output from A") == false)
+        #expect(factory.created[1].typed.isEmpty)
+    }
+
+    @Test func `without a window the terminal goes on, and the next one gets the output`() async throws {
+        let core = core()
+        let (first, _) = try window(core)
+        let state = try await open(first)
+        first.close()
+        factory.created[0].emit("while it was closed")
+
+        let (second, inbox) = try window(core)
+        #expect(await waitUntil {
+            _ = try? await second.request(.attach(state.id), as: Done.self)
+            return await inbox.text[state.id]?.contains("while it was closed") == true
+        })
+        #expect(!factory.created[0].terminated)
+    }
+
+    @Test func `closing is refused with a program in the foreground`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client)
+        factory.created[0].inForeground = .program("sleep")
+        #expect(try await client.request(.close(state.id, evenIfRunning: false), as: CloseResult.self)
+            == .busy(program: "sleep", folder: "/private/tmp"))
+        factory.created[0].inForeground = .program(nil)
+        #expect(try await client.request(.close(state.id, evenIfRunning: false), as: CloseResult.self)
+            == .busy(program: nil, folder: "/private/tmp"))
+        #expect(!factory.created[0].terminated)
+
+        #expect(try await client.request(.close(state.id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(factory.created[0].terminated)
+        #expect(await waitUntil { await inbox.events.contains(.ended(state.id)) })
+        #expect(try await client.request(.list, as: [TerminalState].self).isEmpty)
+    }
+
+    @Test func `when the shell exits on its own the window is told`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client)
+        factory.created[0].exit()
+        #expect(await waitUntil { await inbox.events.contains(.ended(state.id)) })
+        await #expect(throws: NexoError.unknownTerminal) {
+            try await client.request(.attach(state.id), as: Done.self)
+        }
+    }
+
+    @Test func `folder and program changes arrive within 3 seconds`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client)
+        factory.created[0].inForeground = .program("npm")
+        #expect(await waitUntil(.seconds(3)) {
+            await inbox.events.contains { event in
+                if case .changed(let updated) = event { updated.id == state.id && updated.program == "npm" } else { false }
+            }
+        })
+    }
+
+    @Test func `out of range values get an error and change nothing`() async throws {
+        let (client, _) = try window(core())
+        _ = try await client.request(.appearance(light), as: Done.self)
+        let state = try await open(client)
+        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+            let grid = Grid(columns: columns, rows: rows)
+            await #expect(throws: NexoError.invalidGrid) {
+                try await client.request(.resize(state.id, grid), as: TerminalState.self)
+            }
+            await #expect(throws: NexoError.invalidGrid) {
+                try await client.request(.open(id: TerminalID(), folder: "/", grid: grid), as: TerminalState.self)
+            }
+        }
+        var short = dark
+        short.ansi.removeLast()
+        await #expect(throws: NexoError.invalidPalette) { try await client.request(.appearance(short), as: Done.self) }
+        for folder in ["/does/not/exist", "relative", "/etc/hosts"] {
+            await #expect(throws: NexoError.invalidFolder) {
+                try await client.request(.open(id: TerminalID(), folder: folder, grid: defaultGrid), as: TerminalState.self)
+            }
+        }
+
+        #expect(try await client.request(.list, as: [TerminalState].self).map(\.grid) == [defaultGrid])
+        factory.created[0].emit("\u{1B}]11;?\u{07}")
+        #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}" })
+    }
+
+    @Test func `changing the theme changes the responses, and they hold with the window closed`() async throws {
+        let (client, _) = try window(core())
+        _ = try await client.request(.appearance(light), as: Done.self)
+        _ = try await open(client)
+        _ = try await client.request(.appearance(dark), as: Done.self)
+        client.close()
+        factory.created[0].emit("\u{1B}]11;?\u{1B}\\")
+        #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:1c1c/1d1d/2020\u{1B}\\" })
+    }
+
+    // MARK: Bad connections
+
+    @Test(arguments: [[0x00, 0x10, 0x00, 0x01, 0x01], [0x00, 0x00, 0x00, 0x01, 0x01, 0x7B]] as [[UInt8]])
+    func `an invalid frame closes only the connection that sent it`(bytes: [UInt8]) async throws {
+        let core = core()
+        let (good, _) = try window(core)
+        let state = try await open(good)
+        let bad = try connect(core)
+        defer { close(bad) }
+        #expect(write(bad, bytes, bytes.count) == bytes.count)
+        var byte: UInt8 = 0
+        #expect(read(bad, &byte, 1) == 0)
+        #expect(try await good.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+    }
+
+    @Test func `an unknown request gets an error and the connection goes on`() async throws {
+        let raw = try connect(core())
+        let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
+        channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
+        channel.send(try Message.encode(.hello(version: 1), n: 2))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":1}},"n":2}"#.utf8))
+        channel.close()
+    }
+
+    @Test func `a window of another version is refused without touching the terminals`() async throws {
+        let core = core()
+        let (good, _) = try window(core)
+        let state = try await open(good)
+        let (other, _) = try window(core)
+        #expect(try await other.request(.hello(version: 2), as: HelloResponse.self).terminals.count == 1)
+        await #expect(throws: NexoError.versionMismatch) {
+            try await other.request(.close(state.id, evenIfRunning: true), as: CloseResult.self)
+        }
+        #expect(!factory.created[0].terminated)
+    }
+
+    @Test func `a window that does not read loses its queue and gets a new snapshot`() async throws {
+        let core = core()
+        let (other, otherInbox) = try window(core)
+        let state = try await open(other)
+        let slow = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
+        slow.send(try Message.encode(.attach(state.id), n: 1))
+        #expect(try await slow.next()?.kind == .control)
+        #expect(try await slow.next()?.kind == .snapshot)
+
+        // The channel reads a little ahead even when nobody asks. The rest stays in the service queue.
+        let line = String(repeating: "x", count: 1022) + "\r\n"
+        let block = String(repeating: line, count: 64)
+        for _ in 0..<320 { factory.created[0].emit(block) }
+        factory.created[0].emit("END-20MIB")
+        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[state.id]?.hasSuffix("END-20MIB") == true })
+
+        var snapshots = 0, outputBytes = 0, last = Data()
+        while !String(decoding: last.suffix(64), as: UTF8.self).contains("END-20MIB") {
+            let frame = try #require(try await slow.next())
+            guard let (_, bytes) = frame.terminal else { continue }
+            if frame.kind == .snapshot { snapshots += 1 } else { outputBytes += bytes.count }
+            last = bytes
+        }
+        #expect(snapshots == 1)
+        #expect(outputBytes < 12 << 20)
+
+        factory.created[0].emit("afterwards")
+        #expect(try await slow.next()?.terminal?.bytes == Data("afterwards".utf8))
+        slow.close()
+    }
+
+    // MARK: End of the service
+
+    @Test func `shutting down the service closes every terminal before exiting`() async throws {
+        let (ended, notify) = AsyncStream.makeStream(of: Void.self)
+        let factory = factory
+        let (client, _) = try window(core { notify.yield() })
+        _ = try await open(client)
+        _ = try await open(client)
+        _ = try await client.request(.shutdownService, as: Done.self)
+        #expect(factory.created.allSatisfy { $0.terminated })
+        for await _ in ended { break }
+    }
+
+    @Test func `exits only after having no terminal and no window`() async throws {
+        let (ended, notify) = AsyncStream.makeStream(of: Void.self)
+        let core = core(idleTimeout: .milliseconds(200)) { notify.yield() }
+        let finished = Task { for await _ in ended { return ContinuousClock.now }; return ContinuousClock.now }
+        await core.start()
+
+        let (client, _) = try window(core)
+        _ = try await open(client)
+        client.close()
+        // With a live terminal, going past the timeout is not enough.
+        try await Task.sleep(for: .milliseconds(600))
+        let exitedAt = ContinuousClock.now
+        factory.created[0].exit()
+        #expect(await finished.value >= exitedAt + .milliseconds(200))
+    }
+}

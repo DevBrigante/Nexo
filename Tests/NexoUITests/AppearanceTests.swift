@@ -1,0 +1,140 @@
+import AppKit
+import CoreText
+import NexoProtocol
+import Testing
+@testable import NexoUI
+
+private enum Contrast {
+    static func ratio(_ a: ColorValue, _ b: ColorValue) -> Double {
+        func channel(_ value: UInt8) -> Double {
+            let c = Double(value) / 255
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ color: ColorValue) -> Double {
+            0.2126 * channel(color.r) + 0.7152 * channel(color.g) + 0.0722 * channel(color.b)
+        }
+        let (x, y) = (luminance(a), luminance(b))
+        return (max(x, y) + 0.05) / (min(x, y) + 0.05)
+    }
+}
+
+@Suite("Contrast")
+struct ContrastTests {
+    @Test("readable terminal", arguments: Theme.allCases)
+    func terminal(theme: Theme) {
+        let palette = TerminalPalette.of(theme)
+        #expect(palette.isValid)
+        #expect(Contrast.ratio(palette.text, palette.background) >= 4.5)
+        #expect(Contrast.ratio(palette.cursor, palette.background) >= 4.5)
+        for (index, color) in palette.ansi.enumerated() where !(theme == .dark && index == 0) {
+            #expect(Contrast.ratio(color, palette.background) >= 4.5, "ANSI \(index)")
+        }
+        #expect(Contrast.ratio(palette.text, Tokens.of(theme).terminalSelection) >= 4.5)
+    }
+
+    @Test("interface texts", arguments: Theme.allCases)
+    func texts(theme: Theme) {
+        let t = Tokens.of(theme)
+        let pairs: [(String, ColorValue, ColorValue)] = [
+            ("frame title", t.frameTitle, t.frameHeader),
+            ("footer", t.frameFooterText, t.frameFooter),
+            ("notice", t.text, t.toolbarBackground),
+            ("error notice", t.error, t.toolbarBackground),
+            ("notice action", t.blue, t.toolbarBackground),
+            ("dialog", t.text, t.dialogBackground),
+            ("secondary dialog text", t.secondary, t.dialogBackground),
+            ("button", t.buttonText, t.buttonBackground),
+            ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
+            ("tip", t.tipText, t.tipBackground),
+        ]
+        for (name, foreground, background) in pairs {
+            #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
+        }
+    }
+
+    @Test("icons", arguments: Theme.allCases)
+    func icons(theme: Theme) {
+        let t = Tokens.of(theme)
+        let pairs: [(String, ColorValue, ColorValue)] = [
+            ("frame header", t.frameIcons, t.frameHeader),
+            ("frame footer", t.frameIcons, t.frameFooter),
+            ("toolbar", t.text, t.toolbarBackground),
+            ("dialog close", t.secondary, t.dialogBackground),
+            ("dragged", t.draggedIcon, t.blue),
+            ("in use", t.blue, t.activeIconBackground),
+        ]
+        for (name, foreground, background) in pairs {
+            #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
+        }
+    }
+}
+
+@MainActor
+@Suite("Fonts")
+struct FontTests {
+    private func glyphs(_ text: String, _ font: NSFont) -> (glyphs: [CGGlyph], width: Double) {
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        var all: [CGGlyph] = []
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            var part = [CGGlyph](repeating: 0, count: CTRunGetGlyphCount(run))
+            CTRunGetGlyphs(run, CFRange(), &part)
+            all += part
+        }
+        return (all, CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    private func isolated(_ text: String, _ font: NSFont) -> [CGGlyph] {
+        text.flatMap { glyphs(String($0), font).glyphs }
+    }
+
+    @Test("come from the files")
+    func origin() {
+        #expect(Fonts.register().isEmpty)
+        #expect(Fonts.secondaryText.familyName?.hasPrefix("Inter") == true)
+        #expect(Fonts.terminal.familyName == "JetBrains Mono")
+        #expect(Fonts.terminal === Fonts.mono(13.5))
+    }
+
+    @Test("weights change the width or the stroke")
+    func weights() {
+        let text = "Fechar terminal"
+        #expect(glyphs(text, Fonts.inter(14, weight: 700)).width > glyphs(text, Fonts.inter(14, weight: 400)).width)
+
+        // In the mono font the width is fixed: the weight shows in the painted area of the letter.
+        func area(_ font: NSFont) -> Int {
+            let path = CTFontCreatePathForGlyph(font, isolated("H", font)[0], nil)!
+            var inside = 0
+            for x in stride(from: 0.0, to: 9, by: 0.1) {
+                for y in stride(from: 0.0, to: 11, by: 0.1) where path.contains(CGPoint(x: x, y: y)) {
+                    inside += 1
+                }
+            }
+            return inside
+        }
+        #expect(area(Fonts.terminalBold) > area(Fonts.terminal))
+    }
+
+    @Test("the mono cell is 8.1 wide", arguments: [400.0, 700.0])
+    func cell(weight: Double) {
+        let font = Fonts.mono(13.5, weight: weight)
+        for text in ["a", "M", "--", "=>", "!=", "ção"] {
+            #expect(abs(glyphs(text, font).width - 8.1 * Double(text.count)) < 0.001, "\(text)")
+        }
+    }
+
+    @Test("mono without ligatures", arguments: ["--", "=>", "!=", "->", "==="])
+    func withoutLigatures(text: String) {
+        for font in [Fonts.terminal, Fonts.terminalBold] {
+            #expect(glyphs(text, font).glyphs == isolated(text, font))
+        }
+    }
+
+    @Test("accents are present")
+    func accents() {
+        var units = Array("áàâãéêíóôõúçÁÀÂÃÉÊÍÓÔÕÚÇ".utf16)
+        for font in [Fonts.secondaryText, Fonts.terminal] {
+            var output = [CGGlyph](repeating: 0, count: units.count)
+            #expect(CTFontGetGlyphsForCharacters(font, &units, &output, units.count))
+        }
+    }
+}

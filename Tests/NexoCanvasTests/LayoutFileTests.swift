@@ -1,0 +1,187 @@
+import Foundation
+import Testing
+@testable import NexoCanvas
+
+private struct Fixture {
+    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let id = UUID()
+    var layoutFile: LayoutFile { LayoutFile(base: base, id: id) }
+    var folder: URL { base.appendingPathComponent("projects") }
+    var current: URL { folder.appendingPathComponent("\(id.uuidString.lowercased()).json") }
+    var previous: URL { URL(fileURLWithPath: current.path + ".previous") }
+    var corrupted: URL { URL(fileURLWithPath: current.path + ".corrupted") }
+
+    func document(_ count: Int = 1) -> CanvasDocument {
+        CanvasDocument(id: id, nodes: (0..<count).map {
+            CanvasNode(terminal: UUID(), frame: CGRect(x: $0 * 20, y: 62, width: 540, height: 342))
+        })
+    }
+
+    func write(_ text: String, to url: URL? = nil) throws {
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(text.utf8).write(to: url ?? current)
+    }
+
+    func json(version: Int = 1, id other: UUID? = nil, nodes: [String] = []) -> String {
+        "{\"version\":\(version),\"id\":\"\((other ?? id).uuidString)\",\"nodes\":[\(nodes.joined(separator: ","))]}"
+    }
+
+    func cleanUp() {
+        chmod(base.path, 0o700)
+        chmod(folder.path, 0o700)
+        try? FileManager.default.removeItem(at: base)
+    }
+}
+
+private func node(x: String = "0", y: String = "62", width: String = "540", height: String = "342") -> String {
+    let terminal = "00000000-0000-0000-0000-000000000001"
+    return "{\"terminal\":\"\(terminal)\",\"x\":\(x),\"y\":\(y),\"width\":\(width),\"height\":\(height)}"
+}
+
+private func mode(_ url: URL) -> mode_t {
+    var info = stat()
+    return lstat(url.path, &info) == 0 ? info.st_mode & 0o7777 : 0
+}
+
+private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
+
+@Suite struct LayoutFileTests {
+    @Test func writesAndReadsInOrderWithClosedPermissions() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        #expect(c.layoutFile.read() == .missing)
+        let d = c.document(3)
+        try c.layoutFile.write(d)
+        #expect(c.layoutFile.read() == .current(d))
+        #expect(mode(c.base) == 0o700)
+        #expect(mode(c.folder) == 0o700)
+        #expect(mode(c.current) == 0o600)
+    }
+
+    @Test func nodeUsesFlatSortedKeys() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        try c.layoutFile.write(c.document())
+        let text = try String(contentsOf: c.current, encoding: .utf8)
+        let positions = try ["\"height\"", "\"terminal\"", "\"width\"", "\"x\"", "\"y\""].map {
+            try #require(text.range(of: $0)).lowerBound
+        }
+        #expect(positions == positions.sorted())
+    }
+
+    @Test func secondWriteKeepsThePreviousOne() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let first = c.document(1)
+        let second = c.document(2)
+        try c.layoutFile.write(first)
+        #expect(!exists(c.previous))
+        try c.layoutFile.write(second)
+        #expect(mode(c.previous) == 0o600)
+        let copy = try JSONDecoder().decode(CanvasDocument.self, from: Data(contentsOf: c.previous))
+        #expect(copy == first)
+        #expect(c.layoutFile.read() == .current(second))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: c.folder.path).count == 2)
+
+        try FileManager.default.removeItem(at: c.current)
+        #expect(c.layoutFile.read() == .recovered(previous: first))
+        try c.write("garbage")
+        #expect(c.layoutFile.read() == .recovered(previous: first))
+        #expect(!exists(c.current))
+        #expect(try String(contentsOf: c.corrupted, encoding: .utf8) == "garbage")
+    }
+
+    @Test func onlyRemovesGroupAndOtherBits() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        try c.write("x", to: c.folder.appendingPathComponent("other"))
+        chmod(c.base.path, 0o755)
+        chmod(c.folder.path, 0o777)
+        try c.layoutFile.write(c.document())
+        #expect(mode(c.base) == 0o700)
+        #expect(mode(c.folder) == 0o700)
+    }
+
+    @Test func unwritableFolderFailsAndWritesAgainOnceRestored() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let d = c.document()
+        try c.layoutFile.write(d)
+        chmod(c.folder.path, 0o500)
+        #expect(throws: LayoutError.noPermissionOrSpace) { try c.layoutFile.write(c.document(2)) }
+        #expect(mode(c.folder) == 0o500)
+        #expect(c.layoutFile.read() == .current(d))
+        chmod(c.folder.path, 0o700)
+        let updated = c.document(2)
+        try c.layoutFile.write(updated)
+        #expect(c.layoutFile.read() == .current(updated))
+    }
+
+    @Test func newerVersionIsNotTouched() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        try c.write("{\"version\":99,\"format\":\"other\"}")
+        let before = try Data(contentsOf: c.current)
+        #expect(c.layoutFile.read() == .newerVersion)
+        #expect(throws: LayoutError.newerVersion) { try c.layoutFile.write(c.document()) }
+        #expect(try Data(contentsOf: c.current) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: c.folder.path).count == 1)
+    }
+
+    @Test(arguments: [
+        "json", "id", "version", "x1e999", "x", "y", "width", "zeroHeight", "negativeHeight", "huge",
+        "repeated", "tooLarge",
+    ])
+    func invalidContentBecomesCorrupted(scenario: String) throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let text: String
+        switch scenario {
+        case "json": text = "{"
+        case "id": text = c.json(id: UUID())
+        case "version": text = c.json(version: 0)
+        case "x1e999": text = c.json(nodes: [node(x: "1e999")])
+        case "x": text = c.json(nodes: [node(x: "-1000001")])
+        case "y": text = c.json(nodes: [node(y: "1000001")])
+        case "width": text = c.json(nodes: [node(width: "-5")])
+        case "zeroHeight": text = c.json(nodes: [node(height: "0")])
+        case "negativeHeight": text = c.json(nodes: [node(height: "-1")])
+        case "huge": text = c.json(nodes: [node(width: "100001")])
+        case "repeated": text = c.json(nodes: [node(), node()])
+        default: text = c.json() + String(repeating: " ", count: 8 * 1024 * 1024)
+        }
+        try c.write("old", to: c.corrupted)
+        try c.write(text)
+        #expect(c.layoutFile.read() == .recovered(previous: nil))
+        #expect(!exists(c.current))
+        let stored = try Data(contentsOf: c.corrupted)
+        #expect(stored == Data(text.utf8))
+    }
+
+    @Test func symbolicLinkIsNotFollowed() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let target = c.base.appendingPathComponent("target.json")
+        try c.write(c.json(), to: c.folder.appendingPathComponent("other"))
+        try c.write(c.json(), to: target)
+        try FileManager.default.createSymbolicLink(at: c.current, withDestinationURL: target)
+        #expect(c.layoutFile.read() == .recovered(previous: nil))
+        #expect(!exists(c.current))
+
+        try FileManager.default.removeItem(at: c.corrupted)
+        try FileManager.default.createSymbolicLink(at: c.current, withDestinationURL: target)
+        try c.layoutFile.write(c.document())
+        #expect(try String(contentsOf: target, encoding: .utf8) == c.json())
+        #expect(!exists(c.previous))
+        #expect(mode(c.current) == 0o600)
+    }
+
+    @Test func invalidDocumentDoesNotReplaceTheGoodOne() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let d = c.document()
+        try c.layoutFile.write(d)
+        #expect(throws: LayoutError.noPermissionOrSpace) { try c.layoutFile.write(CanvasDocument(id: UUID())) }
+        #expect(c.layoutFile.read() == .current(d))
+    }
+}

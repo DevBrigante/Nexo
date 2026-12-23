@@ -1,0 +1,43 @@
+// swift-tools-version: 6.2
+import PackageDescription
+
+let package = Package(
+    name: "Nexo",
+    platforms: [.macOS(.v26)],
+    products: [
+        .executable(name: "Nexo", targets: ["Nexo"]),
+        .executable(name: "nexo-service", targets: ["nexo-service"]),
+    ],
+    dependencies: [
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+    ],
+    targets: [
+        .target(
+            name: "CNexoPosix",
+            // SwiftPM runs clang in the folder above the package. Without read permission there, as in a sandbox,
+            // clang fails to write the index.
+            cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
+        ),
+        .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
+        .target(
+            name: "NexoService",
+            dependencies: ["CNexoPosix", "NexoProtocol", .product(name: "SwiftTerm", package: "SwiftTerm")]
+        ),
+        .target(name: "NexoCanvas"),
+        .target(
+            name: "NexoUI",
+            dependencies: ["NexoProtocol", "NexoCanvas", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            resources: [.copy("Resources/Fonts")]
+        ),
+        .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
+        .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
+        .testTarget(
+            name: "NexoServiceTests",
+            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service"]
+        ),
+        .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
+        .testTarget(name: "NexoUITests", dependencies: ["NexoUI", "NexoService"]),
+    ],
+    swiftLanguageModes: [.v6]
+)

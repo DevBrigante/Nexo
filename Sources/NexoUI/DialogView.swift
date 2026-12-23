@@ -1,0 +1,147 @@
+import AppKit
+import NexoProtocol
+
+/// The question before closing a busy terminal. Covers the whole canvas, and nothing behind it gets clicks or keys.
+final class DialogView: NSView {
+    let terminal: TerminalID
+    let card: DialogCard
+    let title: TextLabel
+    let text: TextLabel
+    let secondary: TextLabel
+    let cancelButton: ActionButton
+    let confirmButton: ActionButton
+    let closeButton: CloseButton
+    private var tokens: Tokens
+    private let onCancel: () -> Void
+
+    init(
+        terminal: TerminalID, program: String?, folder: String, home: String, theme: Theme,
+        onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void
+    ) {
+        self.terminal = terminal
+        self.onCancel = onCancel
+        tokens = .of(theme)
+        card = DialogCard(theme: theme)
+        title = TextLabel("Fechar este terminal?", font: Fonts.dialogTitle, color: tokens.text.ns)
+        text = TextLabel(
+            Self.describe(program: program, folder: folder, home: home), font: Fonts.dialogText,
+            color: tokens.text.ns, lines: Metrics.Dialog.textLines
+        )
+        secondary = TextLabel("Fechar interrompe a tarefa.", font: Fonts.secondaryText, color: tokens.secondary.ns)
+        cancelButton = ActionButton("Cancelar", style: .normal, theme: theme)
+        confirmButton = ActionButton("Fechar terminal", style: .destructive, theme: theme)
+        closeButton = CloseButton(label: "Cancelar", icon: Metrics.Dialog.close, theme: theme)
+        super.init(frame: .zero)
+        for view in [title, text, secondary, cancelButton, confirmButton, closeButton] { card.addSubview(view) }
+        addSubview(card)
+        cancelButton.onClick = onCancel
+        closeButton.onClick = onCancel
+        confirmButton.onClick = onConfirm
+        setAccessibilityRole(.group)
+        setAccessibilitySubrole(.dialog)
+        setAccessibilityLabel(title.text)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// The folder is only the last component, or `~`.
+    static func describe(program: String?, folder: String, home: String) -> String {
+        let name = folder == home ? "~" : CleanName.withoutControls(URL(filePath: folder).lastPathComponent)
+        return "\(program ?? "Um programa") está em execução em \(name)."
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        card.apply(theme)
+        title.color = tokens.text.ns
+        text.color = tokens.text.ns
+        secondary.color = tokens.secondary.ns
+        cancelButton.apply(theme)
+        confirmButton.apply(theme)
+        closeButton.apply(theme)
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        typealias D = Metrics.Dialog
+        card.frame = CGRect(
+            x: ((bounds.width - D.size.width) / 2).rounded(), y: ((bounds.height - D.size.height) / 2).rounded(),
+            width: D.size.width, height: D.size.height
+        )
+        let width = D.size.width - D.margin * 2
+        let highlight = Metrics.TerminalFrame.highlight
+        let closeCenter = CGPoint(
+            x: D.size.width - D.closeInset + D.close / 2, y: D.closeY + D.close / 2
+        )
+        closeButton.frame = CGRect(
+            x: closeCenter.x - highlight.width / 2, y: closeCenter.y - highlight.height / 2,
+            width: highlight.width, height: highlight.height
+        )
+        title.frame = CGRect(
+            x: D.margin, y: D.titleY, width: closeButton.frame.minX - D.margin, height: title.height(forWidth: width)
+        )
+        text.frame = CGRect(x: D.margin, y: D.textY, width: width, height: text.height(forWidth: width))
+        // A long name takes more lines and pushes the text below.
+        secondary.frame = CGRect(
+            x: D.margin, y: max(D.secondaryY, text.frame.maxY + D.textSpacing),
+            width: width, height: secondary.height(forWidth: width)
+        )
+        let buttonsTop = D.size.height - D.buttonsBottom - D.buttonHeight
+        confirmButton.frame = CGRect(
+            x: D.size.width - D.margin - D.closeWidth, y: buttonsTop,
+            width: D.closeWidth, height: D.buttonHeight
+        )
+        cancelButton.frame = CGRect(
+            x: confirmButton.frame.minX - D.buttonSpacing - D.cancelWidth, y: buttonsTop,
+            width: D.cancelWidth, height: D.buttonHeight
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        tokens.dialogOverlay.ns.setFill()
+        bounds.fill()
+    }
+
+    // MARK: Keyboard and mouse
+
+    override var acceptsFirstResponder: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {}
+
+    /// Only Esc does something. Return does not confirm: someone typing in the terminal could close it by accident.
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == "\u{1B}" { onCancel() }
+    }
+}
+
+/// The dialog rectangle, with the header separated by a line.
+final class DialogCard: NSView {
+    private var tokens: Tokens
+
+    init(theme: Theme) {
+        tokens = .of(theme)
+        super.init(frame: .zero)
+        applyShadow(tokens, Metrics.Dialog.shadow)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        applyShadow(tokens, Metrics.Dialog.shadow)
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawCard(bounds, radius: Metrics.Dialog.radius, background: tokens.dialogBackground.ns, border: tokens.dialogBorder.ns)
+        tokens.dialogBorder.ns.setFill()
+        CGRect(x: 0, y: Metrics.Dialog.header, width: bounds.width, height: 1).fill()
+    }
+}

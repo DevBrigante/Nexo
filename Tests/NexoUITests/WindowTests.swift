@@ -1,0 +1,564 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct OpenTests {
+    @Test(arguments: [(560, 300, 290, 283), (30, 770, 0, 438), (560, 65, 290, 62)] as [(CGFloat, CGFloat, CGFloat, CGFloat)])
+    func `the terminal appears exactly at the preview`(x: CGFloat, y: CGFloat, left: CGFloat, top: CGFloat) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.drag(to: x, y)
+        let frame = CGRect(x: left, y: top, width: 540, height: 342)
+        #expect(scene.canvas.preview?.frame == frame)
+        #expect(scene.canvas.preview?.folder.text == "~")
+        #expect(scene.canvas.frameViews.isEmpty)
+
+        scene.mouse(.leftMouseUp, x, y)
+        #expect(scene.canvas.preview == nil)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [frame] })
+        #expect(scene.service.shells.count == 1)
+        #expect(scene.canvas.frameViews.first?.isFocused == true)
+        #expect(scene.canvas.frameViews.first?.state.grid == Grid(columns: 62, rows: 13))
+        scene.key("a")
+        #expect(await waitUntil { scene.service.shells[0].typed == "a" })
+    }
+
+    enum AbortedGesture: CaseIterable {
+        case click, threePoints, esc, overToolbar, outsideWindow, otherApp
+    }
+
+    @Test(arguments: AbortedGesture.allCases)
+    func `a gesture without a valid drop creates nothing`(scenario: AbortedGesture) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let icon = Scene.icon
+        switch scenario {
+        case .click:
+            scene.mouse(.leftMouseDown, icon.x, icon.y)
+            scene.mouse(.leftMouseUp, icon.x, icon.y)
+        case .threePoints:
+            scene.drag(to: icon.x + 3, icon.y)
+            #expect(scene.canvas.preview == nil)
+            scene.mouse(.leftMouseUp, icon.x + 3, icon.y)
+        case .esc:
+            scene.drag(to: 560, 300)
+            #expect(scene.canvas.preview != nil)
+            scene.esc()
+            #expect(scene.canvas.preview == nil)
+            scene.mouse(.leftMouseUp, 560, 300)
+        case .overToolbar:
+            scene.drag(to: 560, 300)
+            scene.mouse(.leftMouseDragged, 560, 30)
+            scene.mouse(.leftMouseUp, 560, 30)
+        case .outsideWindow:
+            scene.drag(to: 1200, 300)
+            scene.mouse(.leftMouseUp, 1200, 300)
+        case .otherApp:
+            scene.drag(to: 560, 300)
+            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+            scene.mouse(.leftMouseUp, 560, 300)
+        }
+        #expect(scene.canvas.preview == nil)
+        // A valid drop afterwards shows that no earlier one was left pending.
+        try await scene.open()
+        #expect(scene.service.shells.count == 1)
+        #expect(scene.controller.document.nodes.count == 1)
+    }
+
+    @Test func `the frame waits for the service to confirm`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.service.holdsOpening = true
+        scene.drag(to: 560, 300)
+        scene.mouse(.leftMouseUp, 560, 300)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(scene.canvas.frameViews.isEmpty)
+        #expect(scene.controller.document.nodes.isEmpty)
+        #expect(scene.layoutFile.read() == .missing)
+        scene.service.gate.signal()
+        #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
+    }
+
+    @Test func `a shell that fails to open shows the notice, and Voltar dismisses it`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.service.refusesToOpen = true
+        scene.drag(to: 560, 300)
+        scene.mouse(.leftMouseUp, 560, 300)
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        #expect(scene.canvas.notice?.text.text == "O Mac não conseguiu abrir o shell configurado.")
+        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
+        #expect(scene.canvas.frameViews.isEmpty)
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(scene.canvas.notice == nil)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct CloseTests {
+    @Test func `an idle terminal closes without asking`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.click(frameView.closeButton)
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.service.shells[0].terminated)
+        #expect(scene.layoutFile.read() == .current(CanvasDocument(id: Scene.project)))
+    }
+
+    enum Answer: CaseIterable {
+        case cancel, x, esc, enter
+    }
+
+    @Test(arguments: Answer.allCases)
+    func `only the red button interrupts the task`(answer: Answer) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].folder = "/private/tmp/projects/api"
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        let dialog = try #require(scene.canvas.dialog)
+        scene.window.layoutIfNeeded()
+        #expect(dialog.title.text == "Fechar este terminal?")
+        #expect(dialog.text.text == "npm está em execução em api.")
+        #expect(dialog.secondary.text == "Fechar interrompe a tarefa.")
+        #expect(dialog.cancelButton.label.text == "Cancelar")
+        #expect(dialog.confirmButton.label.text == "Fechar terminal")
+
+        switch answer {
+        case .cancel: scene.click(dialog.cancelButton)
+        case .x: scene.click(dialog.closeButton)
+        case .esc: scene.esc()
+        case .enter:
+            scene.key("\r", code: 36)
+            #expect(scene.canvas.dialog === dialog)
+            scene.esc()
+        }
+        #expect(scene.canvas.dialog == nil)
+        #expect(frameView.isFocused)
+        #expect(!scene.service.shells[0].terminated)
+        #expect(scene.service.shells[0].typed.isEmpty)
+
+        scene.click(frameView.closeButton)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.dialog?.confirmButton))
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.service.shells[0].terminated)
+    }
+
+    @Test func `if the shell exits while the question is open, the question goes away too`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let other = try await scene.open(at: 300, 100)
+        try await scene.open(at: 700, 400)
+        scene.service.shells[1].inForeground = .program(nil)
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.canvas.dialog?.text.text == "Um programa está em execução em ~.")
+        scene.service.shells[1].exit()
+        #expect(await waitUntil { scene.canvas.dialog == nil })
+        #expect(scene.canvas.frameViews.map(\.id) == [other.id])
+    }
+
+    @Test func `without a focused terminal the shortcut does nothing`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.mouse(.leftMouseDown, 20, 700)
+        scene.mouse(.leftMouseUp, 20, 700)
+        #expect(!frameView.isFocused)
+        scene.window.closeTerminal(nil)
+        scene.service.shells[0].emit("still here")
+        #expect(await waitUntil { frameView.text.contains("still here") })
+        #expect(scene.canvas.frameViews.count == 1)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct CanvasTerminalTests {
+    @Test func `reopening brings back the place, the order and the screen`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let a = try await scene.open(at: 370, 137)
+        try await scene.open(at: 670, 317)
+        scene.service.shells[0].emit("\r\ntext from A")
+        #expect(await waitUntil { a.text.contains("text from A") })
+        // Clicking the one behind brings it to the front, and that is remembered too.
+        scene.mouse(.leftMouseDown, 110, 130)
+        scene.mouse(.leftMouseUp, 110, 130)
+        let before = scene.canvas.frameViews
+        #expect(before.last === a)
+
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.frameViews.map(\.id) == before.map(\.id))
+        #expect(reopened.canvas.frameViews.map(\.frame) == before.map(\.frame))
+        #expect(reopened.canvas.frameViews.map(\.state.pid) == before.map(\.state.pid))
+        #expect(reopened.canvas.frameViews.last?.frame == CGRect(x: 100, y: 120, width: 540, height: 342))
+        #expect(await waitUntil { reopened.canvas.frameViews.last?.text.contains("text from A") == true })
+        #expect(reopened.canvas.frameViews.last?.isFocused == true)
+        #expect(scene.service.shells.count == 2)
+    }
+
+    @Test func `the header has the shell and the footer follows the folder`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let shell = scene.service.shells[0]
+        #expect(frameView.name.text == "zsh")
+        #expect(frameView.folder.text == "~")
+
+        shell.inForeground = .program("claude")
+        shell.folder = Scene.home + "/projects/api"
+        shell.emit("\u{1B}]0;Codex\u{07}\u{1B}]2;Codex\u{07}")
+        #expect(await waitUntil(.seconds(3)) { frameView.folder.text == "~/projects/api" })
+        #expect(frameView.name.text == "zsh")
+        #expect(scene.window.title == "Nexo")
+
+        shell.folder = Scene.home + "/start/" + String(repeating: "long-folder/", count: 12) + "end"
+        #expect(await waitUntil(.seconds(3)) { frameView.folder.text.contains("…") })
+        #expect(frameView.folder.text.hasPrefix("~/start/"))
+        #expect(frameView.folder.text.hasSuffix("/end"))
+        #expect(frameView.folder.naturalWidth <= frameView.folder.frame.width)
+    }
+
+    @Test func `the tip shows only with the pointer over the X`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let event = NSEvent.enterExitEvent(
+            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, trackingNumber: 0, userData: nil
+        )!
+        frameView.closeButton.mouseEntered(with: event)
+        #expect(scene.canvas.tip?.text.text == "Fechar terminal")
+        frameView.closeButton.mouseExited(with: event)
+        #expect(scene.canvas.tip == nil)
+    }
+
+    @Test func `accents, control keys and pasted text reach the focused program`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 300, 100)
+        let frameView = try await scene.open(at: 700, 400)
+        let shell = scene.service.shells[1]
+        let surface = frameView.surface
+
+        // A dead key stays marked until the letter arrives, and only the result goes to the program.
+        surface.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(surface.hasMarkedText())
+        surface.insertText("á", replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(!surface.hasMarkedText())
+        scene.esc()
+        scene.key("\u{03}", without: "c", .control, code: 8)
+        scene.key("\r", code: 36)
+        scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
+        scene.clipboard.text = "one\ntwo\u{1B}[31m"
+        surface.paste(nil)
+        #expect(await waitUntil { shell.typed == "á\u{1B}\u{03}\r\u{1B}[Aone\rtwo[31m" })
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `selecting copies the text, and the program cannot reach the clipboard`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.clipboard.text = "my text"
+        scene.service.shells[0].emit("\u{1B}]52;c;aW50cnVkZXI=\u{07}\u{1B}[H\u{1B}[2Jcopy this\r\nother")
+        try #require(await waitUntil { frameView.text.contains("other") })
+        #expect(scene.clipboard.text == "my text")
+
+        let origin = frameView.surface.convert(CGPoint.zero, to: scene.canvas)
+        scene.mouse(.leftMouseDown, origin.x + 16, origin.y + 20)
+        scene.mouse(.leftMouseDragged, origin.x + 500, origin.y + 20)
+        scene.mouse(.leftMouseUp, origin.x + 500, origin.y + 20)
+        frameView.surface.copy(nil)
+        #expect(scene.clipboard.text == "copy this")
+    }
+
+    @Test func `changing the theme recolors what is already on the screen`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let block = "\u{1B}[H\u{1B}[41m   \u{1B}[0m\u{1B}[48;2;10;200;30m   \u{1B}[0m"
+        scene.service.shells[0].emit(block + "\r\nready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        let fixed = ColorValue(r: 10, g: 200, b: 30)
+        let light = try scene.screenshot(frameView.surface)
+        #expect(light.color(300, 200).isClose(ColorValue(0xFFFFFF)))
+        #expect(light.color(25, 25).isClose(TerminalPalette.of(.light).ansi[1]))
+        #expect(light.color(50, 25).isClose(fixed))
+
+        scene.window.appearance = NSAppearance(named: .darkAqua)
+        #expect(await waitUntil(.seconds(1)) { scene.canvas.theme == .dark })
+        let dark = try scene.screenshot(frameView.surface)
+        #expect(dark.color(300, 200).isClose(ColorValue(0x1C1D20)))
+        #expect(dark.color(25, 25).isClose(ColorValue(0xF28B82)))
+        #expect(dark.color(50, 25).isClose(fixed))
+
+        #expect(await waitUntil(.seconds(1)) {
+            scene.service.shells[0].emit("\u{1B}]11;?\u{07}")
+            return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
+        })
+        #expect(scene.service.shells.count == 1)
+    }
+}
+
+@MainActor
+@Suite(.serialized)
+struct DrawingTests {
+    private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 1 }
+
+    @Test(arguments: Theme.allCases)
+    func `metrics and colors follow the design`(theme: Theme) async throws {
+        let scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        let tokens = Tokens.of(theme)
+
+        #expect(scene.canvas.bounds.size == CGSize(width: 1120, height: 780))
+        #expect(scene.window.contentMinSize == CGSize(width: 640, height: 480))
+        #expect(scene.canvas.toolbar.frame == CGRect(x: 536, y: 12, width: 48, height: 38))
+        let screenshot = try scene.screenshot()
+        #expect(screenshot.color(10, 410).isClose(tokens.canvas))
+        #expect(screenshot.color(560, 15).isClose(tokens.toolbarBackground))
+        #expect(screenshot.color(500, 288).isClose(tokens.frameHeader))
+        #expect(screenshot.color(600, 620).isClose(tokens.frameFooter))
+        #expect(screenshot.color(600, 500).isClose(TerminalPalette.of(theme).background))
+        #expect(screenshot.color(288, 450).isClose(tokens.blue))
+
+        #expect(frameView.surface.frame == CGRect(x: 0, y: 34, width: 540, height: 282))
+        #expect(frameView.focusFrame == CGRect(x: -3, y: -3, width: 546, height: 348))
+        #expect(isClose(frameView.closeButton.frame.midX, 540 - 28 + 7) && isClose(frameView.closeButton.frame.midY, 17))
+        #expect(frameView.closeButton.frame.size == CGSize(width: 24, height: 24))
+        #expect(frameView.name.frame.minX == 40 && frameView.folder.frame.minX == 34)
+
+        scene.service.shells[0].inForeground = .program("sleep")
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.window.layoutIfNeeded()
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.card.frame == CGRect(x: 330, y: 279, width: 460, height: 222))
+        #expect(dialog.confirmButton.frame == CGRect(x: 280, y: 167, width: 157, height: 32))
+        #expect(dialog.cancelButton.frame == CGRect(x: 157, y: 167, width: 111, height: 32))
+        let withDialog = try scene.screenshot()
+        #expect(withDialog.color(620, 455).isClose(tokens.destructiveButtonBackground))
+        #expect(withDialog.color(400, 480).isClose(tokens.dialogBackground))
+    }
+
+    @Test(arguments: ["a program with a really long name, one that takes more than a whole line and still goes on a bit", "npm"])
+    func `the dialog text does not touch the buttons`(program: String) {
+        Fonts.register()
+        let dialog = DialogView(
+            terminal: TerminalID(), program: String(program.prefix(80)), folder: "/tmp/" + String(repeating: "p", count: 40), home: "/",
+            theme: .light, onCancel: {}, onConfirm: {}
+        )
+        dialog.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
+        dialog.layout()
+        #expect(dialog.secondary.frame.minY >= dialog.text.frame.maxY)
+        #expect(dialog.secondary.frame.maxY <= dialog.confirmButton.frame.minY)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ConnectionTests {
+    @Test func `a silent service becomes a notice, and trying again connects`() async throws {
+        let service = TestService()
+        let silentService = SilentService()
+        let scene = Scene(service: service, timeout: .seconds(2)) {
+            if silentService.isSilent { return try silentService.channel() }
+            return try service.connect()
+        }
+        let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342))])
+        try scene.layoutFile.write(document)
+        await scene.controller.start()
+        #expect(scene.canvas.notice?.text.text == "Não foi possível iniciar o serviço do Nexo.")
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+        #expect(scene.layoutFile.read() == .current(document))
+
+        // Meanwhile, dropping the icon creates nothing and does not retry on its own.
+        scene.drag(to: 560, 300)
+        scene.mouse(.leftMouseUp, 560, 300)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(silentService.attempts == 1)
+
+        silentService.isSilent = false
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(await waitUntil { service.connections == 1 && scene.canvas.notice == nil })
+        try await scene.open()
+    }
+
+    @Test func `if the service goes down the frames leave and the next drag starts another`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 300, 100)
+        try await scene.open(at: 700, 400)
+        scene.service.crash()
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.notice?.text.text == "O serviço parou e os terminais foram encerrados.")
+        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
+        #expect(scene.service.connections == 1)
+
+        scene.drag(to: 560, 300)
+        scene.mouse(.leftMouseUp, 560, 300)
+        #expect(await waitUntil { scene.service.connections == 2 && scene.service.shells.count == 3 })
+        #expect(await waitUntil { scene.canvas.notice == nil })
+    }
+
+    @Test func `a service of another version is not touched`() async throws {
+        let other = OtherVersion()
+        let scene = Scene { try await other.connect() }
+        let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342))])
+        try scene.layoutFile.write(document)
+        let before = try Data(contentsOf: scene.json)
+        await scene.controller.start()
+        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        scene.drag(to: 560, 300)
+        scene.mouse(.leftMouseUp, 560, 300)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await other.requests == [.hello(version: 1)])
+        #expect(try Data(contentsOf: scene.json) == before)
+    }
+
+    /// Accepts the connection and never answers.
+    private final class SilentService: @unchecked Sendable {
+        private let lock = NSLock()
+        private var otherEnds: [Channel] = []
+        private var _isSilent = true
+        var isSilent: Bool {
+            get { lock.withLock { _isSilent } }
+            set { lock.withLock { _isSilent = newValue } }
+        }
+        var attempts: Int { lock.withLock { otherEnds.count } }
+
+        func channel() throws -> Channel {
+            let (windowSide, serviceSide) = try TestService.pair()
+            lock.withLock { otherEnds.append(serviceSide) }
+            return windowSide
+        }
+    }
+
+    private actor OtherVersion {
+        private(set) var requests: [Request] = []
+
+        func connect() throws -> Channel {
+            let (windowSide, serviceSide) = try TestService.pair()
+            Task {
+                while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
+                    if let request = call.request { requests.append(request) }
+                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: 2, terminals: [.init(program: nil, folder: "/")]))
+                    if let frame = try? Message.encode(response, n: call.n) { serviceSide.send(frame) }
+                }
+            }
+            return windowSide
+        }
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct WindowLayoutTests {
+    /// A live terminal at (200,150), saved twice so that a previous copy exists.
+    private func withTerminal() async throws -> (Scene, TerminalFrameView) {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 470, 167)
+        try scene.layoutFile.write(scene.controller.document)
+        return (scene, frameView)
+    }
+
+    @Test func `a corrupted layout is set aside and the previous copy is used`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        let garbage = Data("{ this is not json".utf8)
+        try garbage.write(to: scene.json)
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.frameViews.map(\.frame) == [CGRect(x: 200, y: 150, width: 540, height: 342)])
+        #expect(reopened.canvas.frameViews.map(\.state.pid) == [frameView.state.pid])
+        #expect(try Data(contentsOf: URL(filePath: scene.json.path + ".corrupted")) == garbage)
+    }
+
+    @Test func `without a previous copy the live terminal gets a visible place`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        try FileManager.default.removeItem(atPath: scene.json.path + ".previous")
+        let text = try String(contentsOf: scene.json, encoding: .utf8)
+        let broken = text.replacing(/"x" : [0-9.]+/, with: "\"x\" : 1e999")
+        #expect(broken != text)
+        try Data(broken.utf8).write(to: scene.json)
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.frameViews.map(\.id) == [frameView.id])
+        #expect(reopened.canvas.frameViews.allSatisfy { reopened.canvas.bounds.contains($0.frame) && $0.frame.minY >= 62 })
+        #expect(reopened.layoutFile.read() == .current(reopened.controller.document))
+    }
+
+    @Test func `a layout of a newer version is not overwritten`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        let newer = Data(#"{"version":99,"field":"future"}"#.utf8)
+        try newer.write(to: scene.json)
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.notice?.text.text == "Este layout é de uma versão mais nova do Nexo.")
+        #expect(reopened.canvas.frameViews.map(\.id) == [frameView.id])
+        try await reopened.open()
+        reopened.controller.shutDown()
+        #expect(try Data(contentsOf: scene.json) == newer)
+    }
+
+    @Test func `a save failure shows a notice, and trying again writes it`() async throws {
+        let (scene, _) = try await withTerminal()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: scene.folder.path)
+        try await scene.open()
+        #expect(scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac.")
+        #expect(scene.canvas.frameViews.count == 2)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scene.folder.path)
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(scene.canvas.notice == nil)
+        #expect(scene.layoutFile.read() == .current(scene.controller.document))
+    }
+
+    @Test func `a terminal without a position does not cover another, and a position without a terminal goes away`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        let other = try await scene.open(at: 370, 117)
+        let frame = CGRect(x: 100, y: 100, width: 540, height: 342)
+        #expect(other.frame == frame)
+        try scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: [
+            CanvasNode(terminal: other.id.value, frame: frame),
+            CanvasNode(terminal: UUID(), frame: CGRect(x: 400, y: 300, width: 540, height: 342)),
+        ]))
+        let reopened = await scene.reopen()
+        #expect(Set(reopened.controller.document.nodes.map(\.terminal)) == [other.id.value, frameView.id.value])
+        #expect(reopened.canvas.frameView(other.id)?.frame == frame)
+        #expect(reopened.canvas.frameView(frameView.id)?.frame.intersects(frame) == false)
+        #expect(reopened.canvas.notice == nil)
+    }
+
+    @Test func `nothing typed or printed goes to disk`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        scene.key("fake-text-123")
+        scene.service.shells[0].emit("fake-text-123")
+        try #require(await waitUntil { frameView.text.contains("fake-text-123") })
+        let reopened = await scene.reopen()
+        reopened.controller.shutDown()
+        let files = try #require(FileManager.default.enumerator(at: scene.base, includingPropertiesForKeys: nil))
+            .compactMap { $0 as? URL }
+        #expect(files.contains { $0.lastPathComponent == scene.json.lastPathComponent })
+        for file in files where !file.hasDirectoryPath {
+            #expect(try Data(contentsOf: file).range(of: Data("fake-text-123".utf8)) == nil)
+            let permissions = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
+            #expect(permissions == 0o600)
+        }
+    }
+}
