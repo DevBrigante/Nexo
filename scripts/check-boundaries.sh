@@ -26,6 +26,9 @@ tcp="${import}Network${end}|${before}(NWListener|NWConnection|AF_INET6?|PF_INET6
 color="${before}(NSColor|CGColor)[[:space:]]*[(.]|${before}UIColor|\"#([0-9A-Fa-f]{3}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})\""
 swiftUIColor='(^|[^A-Za-z0-9_.]|SwiftUI\.)Color[[:space:]]*[(.]'
 font="${before}NSFont[[:space:]]*[(.]|CTFontCreate|[sS]ystemFont|Font\\.system|\\.font\\(\\."
+# Zero, halves and doubles are positions, not sizes: `x: 0`, `/ 2` and `* 2` are fine anywhere.
+measure="${before}[0-9]+\\.[0-9]+${after}|${before}(x|y|dx|dy|width|height|[xy]Radius|size|lineWidth)[[:space:]]*[:=][[:space:]]*[1-9]"
+measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|height|size|[a-z]+[XY])[[:space:]]*([-+][[:space:]]*[1-9]|[*/][[:space:]]*[13-9])"
 
 while IFS= read -r file; do
     case "$file" in
@@ -41,6 +44,10 @@ while IFS= read -r file; do
     esac
     check "$file" "TCP or network" "$tcp"
     check "$file" "force option" '--force'
+    case "$file" in
+        Sources/NexoUI/Appearance/*) ;;
+        Sources/NexoUI/*) check "$file" "measure outside Appearance" "$measure" ;;
+    esac
     case "$file" in
         Sources/NexoUI/Appearance/*) ;;
         *)

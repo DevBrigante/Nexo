@@ -32,7 +32,10 @@ final class TerminalSurface: NSView {
     /// What the key being handled by the input method means to the program, if it turns out not to be text.
     private var pendingKey: Data?
     private var selection: (start: TerminalScreen.Position, end: TerminalScreen.Position, text: String)?
+    /// Where the selection in progress started. `nil` while the mouse belongs to the program.
     private var anchor: TerminalScreen.Position?
+    /// The last cell the program was told about.
+    private var reportedPosition: TerminalScreen.Position?
 
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreen(grid: grid, palette: TerminalPalette.of(theme))
@@ -118,8 +121,9 @@ final class TerminalSurface: NSView {
         drawCursor(context)
 
         tokens.frameBorder.ns.setFill()
-        CGRect(x: 0, y: 0, width: 1, height: bounds.height).fill()
-        CGRect(x: bounds.width - 1, y: 0, width: 1, height: bounds.height).fill()
+        let border = Metrics.border
+        CGRect(x: 0, y: 0, width: border, height: bounds.height).fill()
+        CGRect(x: bounds.width - border, y: 0, width: border, height: bounds.height).fill()
     }
 
     private func drawBackgrounds(_ cells: [TerminalScreen.Cell], _ row: Int, _ tokens: Tokens) {
@@ -158,25 +162,35 @@ final class TerminalSurface: NSView {
     }
 
     private static func sameStyle(_ a: TerminalScreen.Cell, _ b: TerminalScreen.Cell) -> Bool {
-        a.foreground == b.foreground && a.bold == b.bold && a.underlined == b.underlined && a.struckThrough == b.struckThrough
+        a.foreground == b.foreground && a.bold == b.bold && a.italic == b.italic && a.underlined == b.underlined
+            && a.struckThrough == b.struckThrough
     }
 
     private func drawText(
         _ text: String, style: TerminalScreen.Cell, _ row: Int, _ column: Int, _ context: CGContext
     ) {
-        let font = style.bold ? Fonts.terminalBold : Fonts.terminal
+        let font = switch (style.bold, style.italic) {
+        case (false, false): Fonts.terminal
+        case (true, false): Fonts.terminalBold
+        case (false, true): Fonts.terminalItalic
+        case (true, true): Fonts.terminalBoldItalic
+        }
         var attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: style.foreground.ns]
         if style.underlined { attributes[.underlineStyle] = NSUnderlineStyle.single.rawValue }
         let textLine = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
 
         let rect = rect(row: row, column: column, columns: text.count)
         let slack = (rect.height - font.ascender + font.descender) / 2
-        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
-        context.textPosition = CGPoint(x: rect.minX, y: rect.minY + slack + font.ascender)
+        // Flipping the context, and not the text matrix, keeps the italic leaning to the right.
+        context.saveGState()
+        context.concatenate(CGAffineTransform(a: 1, b: 0, c: 0, d: -1, tx: rect.minX, ty: rect.minY + slack + font.ascender))
+        context.textMatrix = .identity
+        context.textPosition = .zero
         CTLineDraw(textLine, context)
+        context.restoreGState()
         if style.struckThrough {
             style.foreground.ns.setFill()
-            CGRect(x: rect.minX, y: rect.midY, width: rect.width, height: 1).fill()
+            CGRect(x: rect.minX, y: rect.midY, width: rect.width, height: Metrics.Terminal.strikethrough).fill()
         }
     }
 
@@ -263,15 +277,37 @@ final class TerminalSurface: NSView {
         )
     }
 
+    /// Hands the event to the program, if it asked for events like this. Returns whether it did.
+    @discardableResult
+    private func report(
+        _ action: TerminalScreen.MouseAction, _ button: TerminalScreen.MouseButton, _ event: NSEvent
+    ) -> Bool {
+        let position = position(event), point = convert(event.locationInWindow, from: nil)
+        // To the program, the mouse moves from cell to cell.
+        if action == .move, position == reportedPosition { return true }
+        let margin = Metrics.Terminal.margin, modifiers = event.modifierFlags
+        guard let bytes = screen.mouseReport(
+            action, button, at: position, point: CGPoint(x: point.x - margin, y: point.y - margin),
+            shift: modifiers.contains(.shift), option: modifiers.contains(.option), control: modifiers.contains(.control)
+        ) else { return false }
+        reportedPosition = position
+        onInput?(bytes)
+        return true
+    }
+
+    /// With Shift the mouse always selects, as in other terminals. Without it, the program that asked for the mouse gets it.
     override func mouseDown(with event: NSEvent) {
         onClick?()
-        anchor = position(event)
         selection = nil
         needsDisplay = true
+        if event.modifierFlags.contains(.shift) || !report(.press, .left, event) { anchor = position(event) }
     }
 
     override func mouseDragged(with event: NSEvent) {
-        guard let anchor else { return }
+        guard let anchor else {
+            report(.move, .left, event)
+            return
+        }
         let moving = position(event)
         let start = min(anchor, moving), end = max(anchor, moving)
         selection = (start, end, screen.text(from: start, to: end))
@@ -279,7 +315,31 @@ final class TerminalSurface: NSView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        if anchor == nil { report(.release, .left, event) }
         anchor = nil
+    }
+
+    override func rightMouseDown(with event: NSEvent) { report(.press, .right, event) }
+    override func rightMouseDragged(with event: NSEvent) { report(.move, .right, event) }
+    override func rightMouseUp(with event: NSEvent) { report(.release, .right, event) }
+
+    override func otherMouseDown(with event: NSEvent) { reportMiddle(.press, event) }
+    override func otherMouseDragged(with event: NSEvent) { reportMiddle(.move, event) }
+    override func otherMouseUp(with event: NSEvent) { reportMiddle(.release, event) }
+
+    /// macOS calls every button after the second "other", and the middle one is number 2.
+    private func reportMiddle(_ action: TerminalScreen.MouseAction, _ event: NSEvent) {
+        if event.buttonNumber == 2 { report(action, .middle, event) }
+    }
+
+    override func mouseMoved(with event: NSEvent) { report(.move, .none, event) }
+
+    override func updateTrackingAreas() {
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseMoved, .activeWhenFirstResponder, .inVisibleRect], owner: self
+        ))
+        super.updateTrackingAreas()
     }
 
     override func resetCursorRects() {

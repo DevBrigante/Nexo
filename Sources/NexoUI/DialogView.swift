@@ -142,6 +142,6 @@ final class DialogCard: NSView {
     override func draw(_ dirtyRect: NSRect) {
         drawCard(bounds, radius: Metrics.Dialog.radius, background: tokens.dialogBackground.ns, border: tokens.dialogBorder.ns)
         tokens.dialogBorder.ns.setFill()
-        CGRect(x: 0, y: Metrics.Dialog.header, width: bounds.width, height: 1).fill()
+        CGRect(x: 0, y: Metrics.Dialog.header, width: bounds.width, height: Metrics.border).fill()
     }
 }

@@ -97,7 +97,6 @@ final class CanvasView: NSView {
         case dragging
     }
 
-    private static let dragThreshold: CGFloat = 4
     private var drag = Drag.idle
 
     /// The window hands events here before anyone else: the toolbar is under the title bar, and Esc would go to the
@@ -109,7 +108,7 @@ final class CanvasView: NSView {
             guard dialog == nil, toolbar.frame.contains(point) else { return false }
             drag = .armed(point)
         case (.leftMouseDragged, .armed(let start)):
-            guard hypot(point.x - start.x, point.y - start.y) >= Self.dragThreshold else { return true }
+            guard hypot(point.x - start.x, point.y - start.y) >= Metrics.Toolbar.dragThreshold else { return true }
             drag = .dragging
             toolbar.inUse = true
             showPreview(point)

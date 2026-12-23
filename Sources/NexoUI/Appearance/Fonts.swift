@@ -10,6 +10,8 @@ enum Fonts {
     static var footer: NSFont { mono(11) }
     static var terminal: NSFont { mono(13.5) }
     static var terminalBold: NSFont { mono(13.5, weight: 700) }
+    static var terminalItalic: NSFont { mono(13.5, italic: true) }
+    static var terminalBoldItalic: NSFont { mono(13.5, weight: 700, italic: true) }
     static var dialogTitle: NSFont { inter(18, weight: 630) }
     static var dialogText: NSFont { inter(15, weight: 550) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
@@ -23,7 +25,11 @@ enum Fonts {
         let file: String
         let size: CGFloat
         let weight: CGFloat
+        var italic = false
     }
+
+    /// The app only carries the upright mono font, so italic is the same letter leaning about 12 degrees.
+    private static let slant: CGFloat = 0.21
 
     private static var cache: [Key: NSFont] = [:]
 
@@ -47,8 +53,8 @@ enum Fonts {
         }
     }
 
-    static func mono(_ size: CGFloat, weight: CGFloat = 400) -> NSFont {
-        font(Key(file: monoFile, size: size, weight: weight)) {
+    static func mono(_ size: CGFloat, weight: CGFloat = 400, italic: Bool = false) -> NSFont {
+        font(Key(file: monoFile, size: size, weight: weight, italic: italic)) {
             .monospacedSystemFont(ofSize: size, weight: systemWeight(weight))
         }
     }
@@ -80,7 +86,8 @@ enum Fonts {
         }
         attributes[kCTFontVariationAttribute] = axes
         let descriptor = CTFontDescriptorCreateCopyWithAttributes(base, attributes as CFDictionary)
-        return CTFontCreateWithFontDescriptor(descriptor, key.size, nil) as NSFont
+        var shape = CGAffineTransform(a: 1, b: 0, c: key.italic ? slant : 0, d: 1, tx: 0, ty: 0)
+        return CTFontCreateWithFontDescriptor(descriptor, key.size, &shape) as NSFont
     }
 
     private static func axis(_ tag: String) -> NSNumber {

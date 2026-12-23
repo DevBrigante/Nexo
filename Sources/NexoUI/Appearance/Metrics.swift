@@ -5,6 +5,14 @@ enum Metrics {
     static let minWindow = CGSize(width: 640, height: 480)
     static let gridStep: CGFloat = 20
     static let gridThickness: CGFloat = 0.8
+    /// Outlines and separators.
+    static let border: CGFloat = 1
+
+    /// How much of a shadow size in the design is blur, and how much is drop.
+    enum Shadow {
+        static let blur: CGFloat = 1 / 2
+        static let drop: CGFloat = 1 / 3
+    }
 
     /// Close, minimize and zoom, in line with the middle of the toolbar.
     enum MacButtons {
@@ -19,6 +27,8 @@ enum Metrics {
         static let y: CGFloat = 12
         static let icon: CGFloat = 20
         static let shadow: CGFloat = 13
+        /// How far the pointer moves before pressing the icon becomes a drag.
+        static let dragThreshold: CGFloat = 4
         static let highlight = CGSize(width: 35, height: 30)
         static let highlightRadius: CGFloat = 8
     }
@@ -54,6 +64,7 @@ enum Metrics {
     enum Terminal {
         static let margin: CGFloat = 15
         static let lineHeight: CGFloat = 19
+        static let strikethrough: CGFloat = 1
         static let cursorWidth: CGFloat = 4
         static let cursorWidthOverText: CGFloat = 2
     }

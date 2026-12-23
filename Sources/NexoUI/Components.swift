@@ -185,8 +185,8 @@ final class ActionButton: Clickable {
     override func draw(_ dirtyRect: NSRect) {
         guard style != .link else { return }
         (style == .destructive ? tokens.destructiveButtonBackground : tokens.buttonBackground).ns.setFill()
-        let radius = Metrics.Dialog.buttonRadius
-        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()
         if style == .normal {
             tokens.buttonBorder.ns.setStroke()
@@ -198,7 +198,8 @@ final class ActionButton: Clickable {
 extension NSView {
     /// Rounded background with a 1 pt border, as in the toolbar, the notice and the dialog.
     func drawCard(_ rect: CGRect, radius: CGFloat, background: NSColor, border: NSColor) {
-        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
+        let inset = Metrics.border / 2
+        let outline = NSBezierPath(roundedRect: rect.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         background.setFill()
         outline.fill()
         border.setStroke()
@@ -209,9 +210,9 @@ extension NSView {
         wantsLayer = true
         layer?.shadowColor = tokens.shadow.color.ns.cgColor
         layer?.shadowOpacity = Float(tokens.shadow.alpha)
-        layer?.shadowRadius = size / 2
+        layer?.shadowRadius = size * Metrics.Shadow.blur
         // The layer of a view with y pointing down also goes down with positive values.
-        layer?.shadowOffset = CGSize(width: 0, height: size / 3)
+        layer?.shadowOffset = CGSize(width: 0, height: size * Metrics.Shadow.drop)
     }
 }
 

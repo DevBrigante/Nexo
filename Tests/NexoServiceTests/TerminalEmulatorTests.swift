@@ -118,6 +118,25 @@ let dark = Palette(
         }
     }
 
+    @Test(arguments: ["\u{1B}[42m", "\u{1B}[7m"], ["\r\n", ""])
+    func `a colored line below a full one is painted only where it was`(style: String, lineBreak: String) {
+        let scrolling = (1...30).map { "line-\($0)\r\n" }.joined()
+        let ruler = String(repeating: "=", count: 62)
+        _ = checkSnapshot(scrolling + ruler + lineBreak + style + " OK \u{1B}[0m test")
+        // On a screen that is not full yet nothing is painted, and in the snapshot the same line may come in by scrolling.
+        _ = checkSnapshot(ruler + lineBreak + style + " OK \u{1B}[0m test\u{1B}[13;1H" + scrolling)
+        _ = checkSnapshot(scrolling + "\u{1B}[H" + ruler + lineBreak + style + " OK \u{1B}[0m test")
+        _ = checkSnapshot(scrolling + "\u{1B}[12;1H" + ruler + lineBreak + style + " OK \u{1B}[0m test")
+    }
+
+    @Test func `the snapshot brings back the keyboard, paste and mouse modes still in effect`() {
+        #expect(checkSnapshot("\u{1B}[?1;2004h% ").hasSuffix("\u{1B}[?1h\u{1B}[?2004h"))
+        #expect(checkSnapshot("\u{1B}[?1002h\u{1B}[?1006h").hasSuffix("\u{1B}[?1002h\u{1B}[?1006h"))
+        #expect(!checkSnapshot("\u{1B}[?1;1002;1006;2004h% \u{1B}[?1;1002;1006;2004l").contains("?"))
+        // After a full reset SwiftTerm still remembers the encoding, which means nothing with the mouse off.
+        #expect(checkSnapshot("\u{1B}[?1;1002;1006;2004h% \u{1B}c").hasSuffix("H\u{1B}[?1006h"))
+    }
+
     @Test func `history stops at 5000 lines and the next output neither loses nor repeats`() {
         let (original, _) = emulator()
         for n in 1...6000 { _ = feed(original, "hist-\(n)\r\n") }

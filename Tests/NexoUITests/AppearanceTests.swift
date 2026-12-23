@@ -115,6 +115,17 @@ struct FontTests {
         #expect(area(Fonts.terminalBold) > area(Fonts.terminal))
     }
 
+    @Test("italic leans the same letters without changing the cell", arguments: [false, true])
+    func italic(bold: Bool) {
+        let upright = bold ? Fonts.terminalBold : Fonts.terminal
+        let italic = bold ? Fonts.terminalBoldItalic : Fonts.terminalItalic
+        #expect(italic.familyName == "JetBrains Mono")
+        #expect(glyphs("abc", italic).glyphs == glyphs("abc", upright).glyphs)
+        #expect(abs(glyphs("abc", italic).width - glyphs("abc", upright).width) < 0.001)
+        func box(_ font: NSFont) -> CGRect { CTFontCreatePathForGlyph(font, isolated("H", font)[0], nil)!.boundingBox }
+        #expect(box(italic).maxX > box(upright).maxX + 1)
+    }
+
     @Test("the mono cell is 8.1 wide", arguments: [400.0, 700.0])
     func cell(weight: Double) {
         let font = Fonts.mono(13.5, weight: weight)

@@ -32,7 +32,7 @@ enum Resources {
             guard let url = url(file), let data = try? Data(contentsOf: url) else { return true }
             return data.isEmpty
         }
-        let rect = CGRect(x: 0, y: 0, width: 20, height: 20)
+        let rect = CGRect(origin: .zero, size: Metrics.Toolbar.size)
         failures += Icon.allCases.filter { $0.path(in: rect).isEmpty }.map { "icon-\($0.rawValue)" }
         return failures
     }

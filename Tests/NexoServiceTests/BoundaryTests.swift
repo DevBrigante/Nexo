@@ -52,6 +52,11 @@ struct BoundaryTests {
         ("Sources/NexoService/Violation.swift", "let option = \"--force\""),
         ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
         ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
+        ("Sources/NexoUI/Violation.swift", "let line = CGRect(x: 0, y: top, width: bounds.width, height: 1)"),
+        ("Sources/NexoUI/Violation.swift", "let inner = bounds.insetBy(dx: 0.5, dy: 0.5)"),
+        ("Sources/NexoUI/Violation.swift", "let threshold: CGFloat = 4"),
+        ("Sources/NexoUI/Violation.swift", "let right = bounds.width - 1"),
+        ("Sources/NexoUI/Violation.swift", "let drop = size / 3"),
     ])
     func violation(file: String, line: String) async throws {
         let folder = try copy()

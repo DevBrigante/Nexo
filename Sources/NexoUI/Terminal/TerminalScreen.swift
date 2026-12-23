@@ -4,8 +4,8 @@ import SwiftTerm
 
 /// The state of a terminal screen, without drawing. The only window file that knows SwiftTerm.
 ///
-/// It only interprets output: the service answers the programs' queries, and whatever the engine tries to answer
-/// here is lost on purpose.
+/// The service answers the programs' queries, and whatever the engine tries to answer here while it reads the output
+/// is lost on purpose. Only the mouse, which the person moves, turns into bytes for the program.
 struct TerminalScreen {
     struct Position: Comparable {
         var row: Int
@@ -24,6 +24,7 @@ struct TerminalScreen {
         /// `nil` when it is the terminal background.
         var background: ColorValue?
         var bold: Bool
+        var italic: Bool
         var underlined: Bool
         var struckThrough: Bool
 
@@ -35,28 +36,26 @@ struct TerminalScreen {
     let grid: Grid
     private(set) var colors: TerminalColors
     private(set) var modes = ScreenModes()
-    private var engine: SwiftTerm.Terminal
+    private let engine: SwiftTerm.Terminal
+    /// The engine does not retain its delegate.
+    private let outbox = Outbox()
     private var splitter = SequenceSplitter()
 
-    private final class SilentDelegate: TerminalDelegate {
-        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {}
-    }
+    /// Takes what the engine sends only while a mouse event is being written.
+    private final class Outbox: TerminalDelegate {
+        var report: Data?
 
-    /// The engine does not retain its delegate, and the delegate has no state.
-    private static nonisolated(unsafe) let silentDelegate = SilentDelegate()
+        func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) { report?.append(contentsOf: data) }
+    }
 
     init(grid: Grid, palette: Palette) {
         self.grid = grid
         colors = TerminalColors(palette: palette)
-        engine = Self.newEngine(grid)
-    }
-
-    private static func newEngine(_ grid: Grid) -> SwiftTerm.Terminal {
         var options = TerminalOptions.default
         options.cols = grid.columns
         options.rows = grid.rows
-        options.scrollback = historyLines
-        return SwiftTerm.Terminal(delegate: silentDelegate, options: options)
+        options.scrollback = Self.historyLines
+        engine = SwiftTerm.Terminal(delegate: outbox, options: options)
     }
 
     /// Starts over with what the service says is on the screen.
@@ -80,6 +79,45 @@ struct TerminalScreen {
                 _ = colors.interpret(osc: content)
             }
         }
+        modes.applicationArrows = engine.applicationCursor
+        modes.bracketedPaste = engine.bracketedPasteMode
+    }
+
+    // MARK: Mouse
+
+    enum MouseAction {
+        case press, release, move
+    }
+
+    enum MouseButton {
+        case left, middle, right, none
+    }
+
+    /// What the program gets for this event, in the encoding it chose. `nil` when it did not ask for events like this.
+    /// `point` counts from the first cell, for the encoding that uses pixels.
+    func mouseReport(
+        _ action: MouseAction, _ button: MouseButton, at position: Position, point: CGPoint,
+        shift: Bool, option: Bool, control: Bool
+    ) -> Data? {
+        let engineAction: TerminalMouseAction = switch action {
+        case .press: .press
+        case .release: .release
+        case .move: .move
+        }
+        let engineButton: TerminalMouseButton = switch button {
+        case .left: .left
+        case .middle: .middle
+        case .right: .right
+        case .none: .none
+        }
+        outbox.report = Data()
+        defer { outbox.report = nil }
+        let wanted = engine.sendHostMouse(
+            action: engineAction, button: engineButton,
+            modifiers: (shift ? 1 : 0) | (option ? 2 : 0) | (control ? 4 : 0),
+            col: position.column, row: position.row, pixelX: max(Int(point.x), 0), pixelY: max(Int(point.y), 0)
+        )
+        return wanted ? outbox.report : nil
     }
 
     mutating func apply(_ palette: Palette) {
@@ -111,6 +149,7 @@ struct TerminalScreen {
             foreground: foreground,
             background: background,
             bold: style.contains(.bold),
+            italic: style.contains(.italic),
             underlined: style.contains(.underline),
             struckThrough: style.contains(.crossedOut)
         )

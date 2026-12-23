@@ -102,8 +102,10 @@ final class TerminalFrameView: NSView {
         NSGraphicsContext.restoreGraphicsState()
 
         tokens.frameBorder.ns.setStroke()
+        // The line is centered on the path, so half of it goes inside.
+        let inset = Metrics.border / 2
         NSBezierPath(
-            roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: M.radius - 0.5, yRadius: M.radius - 0.5
+            roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: M.radius - inset, yRadius: M.radius - inset
         ).stroke()
 
         // Blue, to stand out from the X and the folder.

@@ -84,11 +84,11 @@ final class TerminalEmulator {
 
     // MARK: Snapshot
 
-    /// Bytes that recreate history, screen, colors and cursor in a new terminal with the same grid.
+    /// Bytes that recreate history, screen, colors, cursor and input modes in a new terminal with the same grid.
     /// Palette colors go by index, so the history also changes with the theme.
     func snapshot(limit: Int = Frame.serviceToWindowLimit - Frame.idSize) -> Data {
         let opening = colors?.overrideSequences ?? Data()
-        let closing = cursorPosition() + pen.sequence + cursor.sequence
+        let closing = cursorPosition() + pen.sequence + cursor.sequence + inputModes()
         var available = limit - opening.count - closing.count
 
         // Bottom up: if not everything fits, the oldest history is what stays out.
@@ -96,7 +96,7 @@ final class TerminalEmulator {
         var next: BufferLine?
         for line in allLines().reversed() {
             var bytes = draw(line)
-            if let next { bytes += wrapsInto(next, line) ? [] : [0x0D, 0x0A] }
+            if let next { bytes += lineBreak(from: line, to: next) }
             available -= bytes.count
             if available < 0 { break }
             parts.append(bytes)
@@ -127,10 +127,36 @@ final class TerminalEmulator {
         return found
     }
 
-    /// A full line followed by one with text is treated as an automatic wrap: without a forced break, the result
-    /// on the screen is the same and the text stays whole.
-    private func wrapsInto(_ next: BufferLine, _ line: BufferLine) -> Bool {
-        Self.hasText(line[line.count - 1]) && Self.hasText(next[0])
+    /// Between two lines the terminal wrapped by itself there is no forced break, so the text stays whole.
+    private func lineBreak(from line: BufferLine, to next: BufferLine) -> [UInt8] {
+        guard next.isWrapped, Self.hasText(line[line.count - 1]), Self.hasText(next[0]) else { return [0x0D, 0x0A] }
+        // A line that comes in by scrolling is born painted with the background in use. If the next one starts with a
+        // color, a plain space makes the wrap first, and the line is then written over it.
+        return next[0].attribute.isDefault ? [] : [0x20, 0x0D]
+    }
+
+    /// What the program asked of keyboard, paste and mouse. Without these, a paste after reopening would run line by
+    /// line in a shell that had asked to receive it whole.
+    private func inputModes() -> Data {
+        var modes: [Int] = []
+        if terminal.applicationCursor { modes.append(1) }
+        if terminal.bracketedPasteMode { modes.append(2004) }
+        switch terminal.mouseMode {
+        case .off: break
+        case .x10: modes.append(9)
+        case .vt200: modes.append(1000)
+        case .buttonEventTracking: modes.append(1002)
+        case .anyEvent: modes.append(1003)
+        }
+        // SwiftTerm only tells the encoding of the mouse in bits 3 to 5 of this value.
+        switch terminal.hostPointerModes >> 3 & 7 {
+        case 1: modes.append(1005)
+        case 2: modes.append(1006)
+        case 3: modes.append(1015)
+        case 4: modes.append(1016)
+        default: break
+        }
+        return Data(modes.map { "\u{1B}[?\($0)h" }.joined().utf8)
     }
 
     private static func hasText(_ cell: CharData) -> Bool {

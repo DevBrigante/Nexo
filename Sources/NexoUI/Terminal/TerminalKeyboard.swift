@@ -13,6 +13,7 @@ struct ScreenModes: Equatable {
     var applicationArrows = false
     var bracketedPaste = false
 
+    /// The cursor, which the engine does not report. The other modes come from the engine.
     mutating func observe(_ csi: ArraySlice<UInt8>) {
         let body = String(decoding: csi.dropFirst(2), as: UTF8.self)
         if body.hasSuffix(" q") {
@@ -22,14 +23,7 @@ struct ScreenModes: Equatable {
             default: .bar
             }
         } else if body.hasPrefix("?"), let final = body.last, final == "h" || final == "l" {
-            for mode in body.dropFirst().dropLast().split(separator: ";") {
-                switch mode {
-                case "1": applicationArrows = final == "h"
-                case "25": cursorVisible = final == "h"
-                case "2004": bracketedPaste = final == "h"
-                default: break
-                }
-            }
+            if body.dropFirst().dropLast().split(separator: ";").contains("25") { cursorVisible = final == "h" }
         }
     }
 }
