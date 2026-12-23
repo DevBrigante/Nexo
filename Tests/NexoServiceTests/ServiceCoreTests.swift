@@ -345,6 +345,40 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         slow.close()
     }
 
+    @Test func `every terminal gets its snapshot, even with large histories and one that never stops printing`() async throws {
+        let core = core()
+        let (other, _) = try window(core)
+        // Two colors per cell make each snapshot pass 3 MB: the three do not fit in the queue together.
+        let line = (0..<61).map { "\u{1B}[38;2;200;100;\(100 + $0);48;2;100;100;100mx" }.joined() + "\r\n"
+        let block = String(repeating: line, count: 50)
+        let ids = [TerminalID(), TerminalID(), TerminalID()]
+        for (index, id) in ids.enumerated() {
+            _ = try await other.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+            for _ in 0..<28 { factory.created[index].emit(block) }
+        }
+
+        let descriptor = try connect(core)
+        for id in ids { try await attachWithoutReading(descriptor, id) }
+        let slow = Channel(descriptor: descriptor, inputLimit: Frame.serviceToWindowLimit)
+        var snapshots: [TerminalID: Int] = [:]
+        // Gives up when one repeats too much.
+        while snapshots.count < ids.count, snapshots.values.allSatisfy({ $0 < 4 }) {
+            // Before each read, the service queues all it has to send, and only then the first terminal prints more.
+            try await Task.sleep(for: .milliseconds(20))
+            _ = try await other.request(.list, as: [TerminalState].self)
+            factory.created[0].emit("more\r\n")
+            _ = try await other.request(.list, as: [TerminalState].self)
+            let frame = try #require(try await slow.next())
+            guard frame.kind == .snapshot, let (id, bytes) = frame.terminal else { continue }
+            #expect(bytes.count > 3 << 20)
+            snapshots[id, default: 0] += 1
+        }
+        #expect(snapshots.count == ids.count)
+        // The quiet ones lost nothing, so nothing is sent to them again.
+        for id in ids.dropFirst() { #expect(snapshots[id] == 1) }
+        slow.close()
+    }
+
     // MARK: End of the service
 
     @Test func `shutting down the service closes every terminal before exiting`() async throws {

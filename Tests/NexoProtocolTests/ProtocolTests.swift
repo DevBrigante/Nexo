@@ -103,7 +103,7 @@ import Testing
         let response = try Message.encode(.success(Done()), n: 9)
         channel.send(response)
         #expect(channel.queuedBytes > 8 << 20)
-        channel.discardText()
+        #expect(channel.discardOutput() == [id])
         #expect(channel.queuedBytes < 100 << 10)
 
         let (drained, notify) = AsyncStream.makeStream(of: Void.self)
@@ -112,6 +112,31 @@ import Testing
         while received.last != response { received.append(try #require(try await reader.next())) }
         #expect(received.count < 200)
         for await _ in drained { break }
+        channel.close()
+        reader.close()
+    }
+
+    @Test func `a discard keeps the snapshot, and there is room for another once it goes out`() async throws {
+        let (raw, channel) = try pair()
+        let shown = TerminalID(), printing = TerminalID()
+        let snapshot = Frame(kind: .snapshot, terminal: shown, bytes: Data(count: 4 << 20))
+        #expect(channel.canTakeSnapshot)
+        channel.send(Frame(kind: .output, terminal: printing, bytes: Data(count: 1 << 20)))
+        channel.send(snapshot)
+        channel.send(Frame(kind: .output, terminal: printing, bytes: Data(count: 1 << 20)))
+        #expect(channel.queuedBytes < 3 << 20)
+        #expect(channel.discardOutput() == [printing])
+        #expect(!channel.canTakeSnapshot)
+
+        let (progressed, notify) = AsyncStream.makeStream(of: Void.self)
+        channel.whenDrained { notify.yield() }
+        let reader = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
+        // The first output may have started to go out before the discard.
+        var received = try #require(try await reader.next())
+        if received.kind == .output { received = try #require(try await reader.next()) }
+        #expect(received == snapshot)
+        for await _ in progressed where channel.canTakeSnapshot { break }
+        #expect(channel.queuedBytes == 0)
         channel.close()
         reader.close()
     }

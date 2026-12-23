@@ -32,6 +32,8 @@ public final class Channel: @unchecked Sendable {
     private struct PendingFrame {
         var bytes: Data
         var kind: Frame.Kind
+        /// Only for output: whose text is lost if this frame is dropped.
+        var terminal: TerminalID?
     }
 
     /// Takes ownership of the descriptor. `inputLimit` is the largest body accepted from the other side.
@@ -125,32 +127,42 @@ public final class Channel: @unchecked Sendable {
         lock.withLock {
             guard !closed else { return }
             let bytes = frame.encoded
-            outgoing.append(PendingFrame(bytes: bytes, kind: frame.kind))
-            queued += bytes.count
+            let terminal = frame.kind == .output ? frame.terminal?.id : nil
+            outgoing.append(PendingFrame(bytes: bytes, kind: frame.kind, terminal: terminal))
+            if frame.kind != .snapshot { queued += bytes.count }
         }
         queue.async { self.writePending() }
     }
 
-    /// Bytes the other side has not received yet.
+    /// Bytes the other side has not received yet, apart from snapshots: they have their own limit and are never dropped.
     public var queuedBytes: Int {
         lock.withLock { queued }
     }
 
-    /// Drops the terminal text that has not started to go out. Responses and events stay.
-    public func discardText() {
-        lock.withLock {
-            let inProgress = sentOfFirst > 0 ? 1 : 0
-            let kept = outgoing.prefix(inProgress) + outgoing.dropFirst(inProgress).filter { $0.kind == .control }
-            outgoing = Array(kept)
-            queued = outgoing.reduce(0) { $0 + $1.bytes.count } - sentOfFirst
+    /// The other side has room for a snapshot: the previous one went out whole and, after a discard, it reads again.
+    public var canTakeSnapshot: Bool {
+        lock.withLock { !awaitingRoom && !outgoing.contains { $0.kind == .snapshot } }
+    }
+
+    /// Drops the output that has not started to go out, and returns the terminals that lost some. Everything else stays:
+    /// a snapshot dropped again and again would never arrive.
+    public func discardOutput() -> Set<TerminalID> {
+        let lost: Set<TerminalID> = lock.withLock {
+            let inProgress = outgoing.prefix(sentOfFirst > 0 ? 1 : 0)
+            let waiting = outgoing.dropFirst(inProgress.count)
+            let dropped = waiting.filter { $0.kind == .output }
+            outgoing = inProgress + waiting.filter { $0.kind != .output }
+            queued -= dropped.reduce(0) { $0 + $1.bytes.count }
             awaitingRoom = true
+            return Set(dropped.compactMap(\.terminal))
         }
         // An empty queue is not enough to report: small frames enter the socket whole or not at all, so the discard
         // may leave nothing here while the other side is still stalled. This pass only starts waiting for room.
         queue.async { self.writePending() }
+        return lost
     }
 
-    /// Called every time the queue becomes empty because the other side took what was in it.
+    /// Called every time the other side takes a snapshot or all that was in the queue, or reads again after a discard.
     public func whenDrained(_ action: @escaping @Sendable () -> Void) {
         lock.withLock { onDrain = action }
     }
@@ -160,6 +172,7 @@ public final class Channel: @unchecked Sendable {
         var failed = false
         var blocked = false
         let drained: (@Sendable () -> Void)? = lock.withLock {
+            var progressed = hasRoom && awaitingRoom
             if hasRoom { awaitingRoom = false }
             guard !awaitingRoom else {
                 blocked = true
@@ -176,11 +189,13 @@ public final class Channel: @unchecked Sendable {
                     if errno == EINTR { continue }
                     blocked = errno == EAGAIN
                     failed = !blocked
-                    return nil
+                    return progressed ? onDrain : nil
                 }
+                let isSnapshot = outgoing[completed].kind == .snapshot
                 sentOfFirst += written
-                queued -= written
+                if !isSnapshot { queued -= written }
                 if sentOfFirst == bytes.count {
+                    if isSnapshot { progressed = true }
                     completed += 1
                     sentOfFirst = 0
                 }

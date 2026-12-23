@@ -60,8 +60,9 @@ public actor ServiceCore {
         let channel: Channel
         var attached: Set<TerminalID> = []
         var versionMismatch = false
-        /// The queue filled up and was discarded. Receives again through a snapshot, once it drains.
-        var lagging = false
+        /// Attached, but without output until their snapshot goes out. One at a time and in this order, so that none waits
+        /// forever, no matter how many there are or how much they print.
+        var awaitingSnapshot: [TerminalID] = []
 
         init(channel: Channel) {
             self.channel = channel
@@ -74,7 +75,7 @@ public actor ServiceCore {
         let window = Window(channel: channel)
         windows[key] = window
         channel.whenDrained { [weak self] in
-            Task { await self?.recover(key) }
+            Task { await self?.windowProgressed(key) }
         }
         checkIdle()
         pollProcesses()
@@ -128,12 +129,12 @@ public actor ServiceCore {
         case .open(let id, let folder, let grid):
             send(open(id, folder, grid), call.n, window)
         case .attach(let id):
-            guard let terminal = terminals[id] else {
+            guard terminals[id] != nil else {
                 return send(Result<Done, NexoError>.failure(.unknownTerminal), call.n, window)
             }
             send(.success(Done()), call.n, window)
             window.attached.insert(id)
-            sendSnapshot(terminal, window)
+            sendSnapshots(of: [id], window)
         case .resize(let id, let grid):
             send(resize(id, grid), call.n, window)
         case .close(let id, let evenIfRunning):
@@ -151,15 +152,21 @@ public actor ServiceCore {
         for window in windows.values where window.attached.contains(id) { window.channel.send(frame) }
     }
 
-    private func sendSnapshot(_ terminal: LiveTerminal, _ window: Window) {
-        guard !window.lagging else { return }
-        window.channel.send(Frame(kind: .snapshot, terminal: terminal.state.id, bytes: terminal.emulator.snapshot()))
+    /// Those already waiting keep their place.
+    private func sendSnapshots(of ids: Set<TerminalID>, _ window: Window) {
+        window.awaitingSnapshot += ids.subtracting(window.awaitingSnapshot)
+        sendNextSnapshot(window)
     }
 
-    private func recover(_ key: ObjectIdentifier) {
-        guard let window = windows[key], window.lagging else { return }
-        window.lagging = false
-        for id in window.attached { terminals[id].map { sendSnapshot($0, window) } }
+    private func sendNextSnapshot(_ window: Window) {
+        guard let id = window.awaitingSnapshot.first, let terminal = terminals[id], window.channel.canTakeSnapshot
+        else { return }
+        window.awaitingSnapshot.removeFirst()
+        window.channel.send(Frame(kind: .snapshot, terminal: id, bytes: terminal.emulator.snapshot()))
+    }
+
+    private func windowProgressed(_ key: ObjectIdentifier) {
+        if let window = windows[key] { sendNextSnapshot(window) }
     }
 
     // MARK: Terminals
@@ -232,11 +239,10 @@ public actor ServiceCore {
         guard !forWindows.isEmpty else { return }
 
         let frame = Frame(kind: .output, terminal: id, bytes: forWindows)
-        for window in windows.values where window.attached.contains(id) && !window.lagging {
+        for window in windows.values where window.attached.contains(id) && !window.awaitingSnapshot.contains(id) {
             window.channel.send(frame)
             if window.channel.queuedBytes > Self.outputQueueLimit {
-                window.lagging = true
-                window.channel.discardText()
+                sendSnapshots(of: window.channel.discardOutput(), window)
             }
         }
     }
@@ -276,7 +282,10 @@ public actor ServiceCore {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         if terminating { terminal.process.terminate() }
         notify(.ended(id), about: id)
-        for window in windows.values { window.attached.remove(id) }
+        for window in windows.values {
+            window.attached.remove(id)
+            window.awaitingSnapshot.removeAll { $0 == id }
+        }
         checkIdle()
     }
 
