@@ -47,7 +47,6 @@ final class TerminalEmulator {
                     forWindows.append(contentsOf: fitting)
                 }
             case .other(let sequence):
-                if Self.asksCapabilities(sequence) { return }
                 terminal.feed(buffer: sequence)
                 forWindows.append(contentsOf: sequence)
                 textLimit.cursorMayHaveMoved()
@@ -76,15 +75,6 @@ final class TerminalEmulator {
     /// restores the cursor.
     private static func isExtendedKeyboard(_ csi: ArraySlice<UInt8>) -> Bool {
         csi.last == UInt8(ascii: "u") && csi.dropFirst(2).first.map { (0x3C...0x3F).contains($0) } == true
-    }
-
-    /// XTGETTCAP, `DCS + q`. The engine answers with its own table, which also promises the extended keyboard. What Nexo
-    /// does is already in `TERM` and `COLORTERM`.
-    private static func asksCapabilities(_ sequence: ArraySlice<UInt8>) -> Bool {
-        guard sequence.starts(with: [0x1B, UInt8(ascii: "P")]) else { return false }
-        let body = sequence.dropFirst(2)
-        guard let final = body.firstIndex(where: { (0x40...0x7E).contains($0) }) else { return false }
-        return body[final] == UInt8(ascii: "q") && body[..<final].contains(UInt8(ascii: "+"))
     }
 
     /// `CSI ? 996 n`. Before the first window there is no theme, and the engine would say it is dark.

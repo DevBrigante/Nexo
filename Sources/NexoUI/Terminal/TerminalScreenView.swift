@@ -40,6 +40,8 @@ final class TerminalScreenView: TerminalView {
         // As in the design. The program may change it.
         options.cursorStyle = .steadyBar
         options.enableOsc8Hyperlinks = false
+        // By default, the library mixes the colors 16 to 255 from those of the theme. The service answers the xterm ones.
+        options.ansi256PaletteStrategy = .xterm
         super.init(frame: .zero, font: Fonts.terminal, options: options)
 
         terminalDelegate = self

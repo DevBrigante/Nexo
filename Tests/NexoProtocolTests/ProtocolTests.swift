@@ -205,6 +205,21 @@ import Testing
         #expect(pieces([huge]) == ["t:ok"])
     }
 
+    /// To the engine the others are images, promises Nexo does not keep, or a way to print past `CellTextLimit`.
+    @Test func `of the DCS only a short state query passes`() {
+        for query in ["m", " q", "\"p", "r"] {
+            #expect(pieces([Array("\u{1B}P$q\(query)\u{1B}\\end".utf8)]) == ["x:\u{1B}P$q\(query)\u{1B}\\", "t:end"])
+        }
+        for content in [
+            "", "q", "q!9~", "0;1;q~", "+q544E", "1+q544E", "\u{19}\u{330}", "\u{19}$qm", "$\u{19}qm", "$q\u{19}m", "$q\u{330}",
+            "$q\u{7F}", "$q" + String(repeating: "m", count: 100), "1$r0m", "tmux;",
+        ] {
+            let output = Array("\u{1B}P\(content)\u{1B}\\end".utf8)
+            #expect(pieces([output]) == ["t:end"], "\(content.debugDescription)")
+            #expect(pieces(output.map { [$0] }) == ["t:end"], "\(content.debugDescription)")
+        }
+    }
+
     @Test func `one sequence interrupts another`() {
         #expect(pieces([Array("\u{1B}]0;x\u{1B}[mend".utf8)]) == ["c:\u{1B}[m", "t:end"])
         #expect(pieces([Array("\u{1B}[3\u{18}end".utf8)]) == ["t:end"])

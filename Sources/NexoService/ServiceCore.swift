@@ -152,9 +152,10 @@ public actor ServiceCore {
         for window in windows.values where window.attached.contains(id) { window.channel.send(frame) }
     }
 
-    /// Those already waiting keep their place.
+    /// Those already waiting keep their place. One that ended may still have had output in the queue, but has no snapshot,
+    /// and the others would wait behind it forever.
     private func sendSnapshots(of ids: Set<TerminalID>, _ window: Window) {
-        window.awaitingSnapshot += ids.subtracting(window.awaitingSnapshot)
+        window.awaitingSnapshot += ids.intersection(window.attached).subtracting(window.awaitingSnapshot)
         sendNextSnapshot(window)
     }
 

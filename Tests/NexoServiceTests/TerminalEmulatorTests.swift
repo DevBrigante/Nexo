@@ -225,6 +225,27 @@ let dark = Palette(
         }
     }
 
+    /// The engine leaves a DCS at the byte 0x19 and prints the rest.
+    @Test func `accents inside a DCS do not reach the cell`() {
+        let (emulator, _) = emulator()
+        _ = feed(emulator, "a")
+        let hidden = "\u{1B}P\u{19}" + String(repeating: "\u{330}", count: 100) + "\u{1B}\\"
+        for _ in 0..<50 { #expect(feed(emulator, hidden).isEmpty) }
+        #expect(longestCharacter(emulator) <= 64)
+    }
+
+    @Test func `an image in a DCS is not drawn, neither here nor in the window`() {
+        let (emulator, _) = emulator()
+        // 50 bytes that would paint 67 million pixels.
+        let image = "\u{1B}Pq" + Array(repeating: "!2796202~", count: 4).joined(separator: "$") + "\u{1B}\\"
+        let time = ContinuousClock().measure {
+            for _ in 0..<200 { #expect(feed(emulator, image).isEmpty) }
+            _ = feed(emulator, "\r\nok")
+        }
+        #expect(time < .seconds(1))
+        #expect(String(decoding: emulator.snapshot(), as: UTF8.self).contains("\r\nok"))
+    }
+
     @Test func `a resize that moves the cursor to another cell does not restart its count`() {
         let (emulator, _) = emulator()
         // On the alternate screen the text stays in place, and the cursor is what the narrower grid pulls back.

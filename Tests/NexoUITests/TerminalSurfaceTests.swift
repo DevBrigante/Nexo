@@ -248,6 +248,28 @@ struct TerminalSurfaceTests {
         #expect(screen.layerBackground == palette.background)
     }
 
+    /// By default the library mixes the colors past the first 16 from those of the theme.
+    @Test(arguments: Theme.allCases)
+    func `the 256 colors on the screen are the ones the service answers`(theme: Theme) throws {
+        let codes: [UInt8] = [16, 21, 100, 196, 208, 231, 232, 244, 255]
+        for code in codes { show("\u{1B}[38;5;\(code)m\u{2588}") }
+        surface.apply(theme)
+        func check(_ colors: TerminalColors, _ location: SourceLocation = #_sourceLocation) throws {
+            let image = try image()
+            for (column, code) in codes.enumerated() {
+                let cell = area(row: 0, columns: column..<(column + 1))
+                #expect(image.has(colors.index(code), in: cell), "\(code)", sourceLocation: location)
+            }
+        }
+        var colors = TerminalColors(palette: TerminalPalette.of(theme))
+        try check(colors)
+        for change in ["4;196;#123456", "104;196"] {
+            show("\u{1B}]\(change)\u{07}")
+            _ = colors.interpret(osc: Array(change.utf8)[...])
+            try check(colors)
+        }
+    }
+
     @Test(arguments: Theme.allCases)
     func `selected text is readable, in the color of the design`(theme: Theme) throws {
         surface.apply(theme)
@@ -408,6 +430,19 @@ struct TerminalSurfaceTests {
         show("a")
         for _ in 0..<2000 { show(String(repeating: mark, count: 32) + wayBack) }
         #expect(longestCharacter() <= 64)
+    }
+
+    @Test func `a DCS brings neither accents nor images to the window`() {
+        show("a")
+        for _ in 0..<50 { show("\u{1B}P\u{19}" + String(repeating: "\u{330}", count: 100) + "\u{1B}\\") }
+        #expect(longestCharacter() <= 64)
+        let image = "\u{1B}Pq" + Array(repeating: "!2796202~", count: 4).joined(separator: "$") + "\u{1B}\\"
+        let time = ContinuousClock().measure {
+            for _ in 0..<200 { show(image) }
+            show("\r\nok")
+        }
+        #expect(time < .seconds(1))
+        #expect(screen.visibleRowsText(1..<2) == ["ok"])
     }
 
     @Test func `ordinary text with marks shows whole`() {

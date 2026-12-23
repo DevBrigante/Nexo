@@ -12,7 +12,7 @@ public struct SequenceSplitter: Sendable {
         case csi(ArraySlice<UInt8>)
         /// Only the content, and the terminator used: BEL or ST.
         case osc(ArraySlice<UInt8>, terminator: [UInt8])
-        /// DCS with its terminator, or a short sequence such as `ESC 7`.
+        /// A short sequence such as `ESC 7`, or a `DCS $ q` query with its terminator. No other DCS is delivered.
         case other(ArraySlice<UInt8>)
     }
 
@@ -178,14 +178,23 @@ public struct SequenceSplitter: Sendable {
             switch held[1] {
             case UInt8(ascii: "]"):
                 deliver(.osc(held[2...], terminator: terminator))
-            case UInt8(ascii: "P"):
+            case UInt8(ascii: "P") where Self.isStateQuery(held[2...]):
                 deliver(.other((held + terminator)[...]))
+            case UInt8(ascii: "P"):
+                // Images take the engine a long time, `+ q` promises keys Nexo does not send, and at some bytes the engine
+                // leaves the DCS and prints the rest as text, past `CellTextLimit`.
+                break
             default:
                 // SOS, PM and APC only let the program ask something of the application, such as reading an image file.
                 break
             }
         }
         reset()
+    }
+
+    /// DECRQSS, `DCS $ q` with the name of what is asked, which has one or two characters. The only DCS Nexo answers.
+    private static func isStateQuery(_ content: ArraySlice<UInt8>) -> Bool {
+        content.starts(with: "$q".utf8) && content.count <= 16 && content.allSatisfy { (0x20...0x7E).contains($0) }
     }
 
     private mutating func reset() {

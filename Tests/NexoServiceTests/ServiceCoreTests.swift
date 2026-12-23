@@ -379,6 +379,41 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         slow.close()
     }
 
+    @Test func `a terminal that ended with output still queued does not hold the snapshots of the others`() async throws {
+        let core = core()
+        let (other, otherInbox) = try window(core)
+        let a = try await open(other).id, b = try await open(other).id, c = try await open(other).id
+        let slow = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
+        defer { slow.close() }
+        for id in [a, b] {
+            slow.send(try Message.encode(.attach(id), n: 1))
+            #expect(try await slow.next()?.kind == .control)
+            #expect(try await slow.next()?.kind == .snapshot)
+        }
+
+        // From here on nobody reads. The channel takes about 1 MB ahead, and the rest stays in the service.
+        let block = String(repeating: String(repeating: "x", count: 1022) + "\r\n", count: 64)
+        for _ in 0..<32 { factory.created[0].emit(block) }
+        factory.created[0].exit()
+        #expect(await waitUntil(.seconds(60)) { await otherInbox.events.contains(.ended(a)) })
+        for _ in 0..<128 { factory.created[1].emit(block) }
+        factory.created[1].emit("END-B")
+        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[b]?.hasSuffix("END-B") == true })
+
+        let inbox = Inbox()
+        Task {
+            while let frame = try? await slow.next() {
+                guard let (id, bytes) = frame.terminal else { continue }
+                await inbox.receive(frame.kind == .snapshot ? .snapshot(id, bytes) : .output(id, bytes))
+            }
+        }
+        slow.send(try Message.encode(.attach(c), n: 2))
+        try #require(await waitUntil { await inbox.snapshots == [b: 1, c: 1] })
+        #expect(await inbox.text[b]?.contains("END-B") == true)
+        for index in [1, 2] { factory.created[index].emit("afterwards") }
+        for id in [b, c] { #expect(await waitUntil { await inbox.text[id]?.hasSuffix("afterwards") == true }) }
+    }
+
     // MARK: End of the service
 
     @Test func `shutting down the service closes every terminal before exiting`() async throws {
