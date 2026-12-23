@@ -171,6 +171,15 @@ struct CloseTests {
         #expect(scene.canvas.frameViews.map(\.id) == [other.id])
     }
 
+    /// The focus blue of the light theme, as it looks through the dialog overlay.
+    private static var blueUnderDialog: ColorValue {
+        let blue = Tokens.of(.light).blue, overlay = Tokens.of(.light).dialogOverlay
+        func mix(_ below: UInt8, _ above: UInt8) -> UInt8 {
+            UInt8((CGFloat(below) * (1 - overlay.alpha) + CGFloat(above) * overlay.alpha).rounded())
+        }
+        return ColorValue(r: mix(blue.r, overlay.color.r), g: mix(blue.g, overlay.color.g), b: mix(blue.b, overlay.color.b))
+    }
+
     enum DialogEnd: CaseIterable {
         case cancelled, confirmed, shellExited
     }
@@ -184,9 +193,14 @@ struct CloseTests {
         scene.service.shells[0].inForeground = .program("npm")
         scene.click(busy.closeButton)
         try #require(await waitUntil { scene.canvas.dialog != nil })
+        // The outline stays on the terminal in use, but the keyboard and ⌘W are not its own while the question is open.
         #expect(!inUse.isFocused)
-        scene.window.layoutIfNeeded()
+        #expect(inUse.isOutlined && !busy.isOutlined)
+        scene.window.closeTerminal(nil)
         let dialog = try #require(scene.canvas.dialog)
+        let screenshot = try scene.screenshot()
+        #expect(screenshot.color(428, 600).isClose(Self.blueUnderDialog))
+        #expect(!screenshot.color(28, 250).isClose(Self.blueUnderDialog))
         switch end {
         case .cancelled: scene.click(dialog.cancelButton)
         case .confirmed: scene.click(dialog.confirmButton)
@@ -198,6 +212,11 @@ struct CloseTests {
         #expect(inUse.isFocused)
         scene.key("a")
         #expect(await waitUntil { scene.service.shells[1].typed == "a" })
+        #expect(!scene.service.shells[1].terminated)
+        // The outline follows the keyboard again.
+        scene.mouse(.leftMouseDown, 20, 700)
+        scene.mouse(.leftMouseUp, 20, 700)
+        #expect(!inUse.isOutlined)
     }
 
     @Test func `without a focused terminal the shortcut does nothing`() async throws {

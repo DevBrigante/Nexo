@@ -34,8 +34,13 @@ final class CanvasController {
     private var notices: [CanvasNotice] = []
     private var newerLayout = false
     private var layoutPending = false
-    /// The terminal that had the keyboard when the dialog opened.
-    private weak var inUseBeforeDialog: TerminalFrameView?
+    /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
+    private weak var inUseBeforeDialog: TerminalFrameView? {
+        didSet {
+            oldValue?.keepsOutline = false
+            inUseBeforeDialog?.keepsOutline = true
+        }
+    }
 
     init(canvasView: CanvasView, environment: Environment) {
         self.canvasView = canvasView

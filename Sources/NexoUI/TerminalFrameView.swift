@@ -29,13 +29,17 @@ final class TerminalFrameView: NSView {
         outline.isHidden = true
         for view in [outline, surface, name, folder, closeButton] { addSubview(view) }
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
-        surface.onFocusChange = { [weak self] focus in self?.outline.isHidden = !focus }
+        surface.onFocusChange = { [weak self] focus in self?.isFocused = focus }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var isFocused: Bool { !outline.isHidden }
+    /// Whether the keyboard is here.
+    private(set) var isFocused = false { didSet { updateOutline() } }
+    /// Keeps the outline while the dialog has the keyboard.
+    var keepsOutline = false { didSet { updateOutline() } }
+    var isOutlined: Bool { !outline.isHidden }
     var focusFrame: CGRect { outline.frame }
 
     func update(_ updated: TerminalState) {
@@ -59,6 +63,8 @@ final class TerminalFrameView: NSView {
         if folder == home { return "~" }
         return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }
+
+    private func updateOutline() { outline.isHidden = !(isFocused || keepsOutline) }
 
     private func updateFolderText() {
         let characterWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
