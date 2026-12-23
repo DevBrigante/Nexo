@@ -46,15 +46,10 @@ final class TerminalSurface: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// How many cells fit in a surface of this size, by the width of the letter in the font. SwiftTerm rounds the cell
-    /// to the pixels of the screen, and the grid must be the same on all of them.
+    /// How many cells fit in a new surface of this size. From then on the grid is the one the service has.
     static func grid(for size: CGSize) -> Grid {
-        let margins = Metrics.Terminal.margin * 2
-        let letterWidth = ("0" as NSString).size(withAttributes: [.font: Fonts.terminal]).width
-        return Grid(
-            columns: Int((size.width - margins) / letterWidth),
-            rows: Int((size.height - margins) / Metrics.Terminal.lineHeight)
-        )
+        let margins = Metrics.Terminal.margin * 2, cell = TerminalScreenView.cell
+        return Grid(columns: Int((size.width - margins) / cell.width), rows: Int((size.height - margins) / cell.height))
     }
 
     func show(snapshot: Data) { screen.show(snapshot: snapshot) }

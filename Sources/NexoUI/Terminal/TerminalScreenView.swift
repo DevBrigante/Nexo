@@ -29,6 +29,16 @@ final class TerminalScreenView: TerminalView {
         case bytes(Data)
     }
 
+    /// The cell as the library draws it, which is not as wide as the letter: it is rounded to the pixels of the screen.
+    /// With the font of the app the result is the same on all screens. Only a view of the library tells it.
+    static let cell: CGSize = {
+        let view = TerminalView(frame: .zero, font: Fonts.terminal, options: .default)
+        view.lineSpacing = Fonts.terminalLineSpacing
+        let size = view.caretFrame.size
+        view.updateUiClosed()
+        return size
+    }()
+
     /// A full reset. By itself, the library would keep the cursor hidden.
     private static let reset = Array("\u{1B}c\u{1B}[?25h\u{1B}[0 q".utf8)
 

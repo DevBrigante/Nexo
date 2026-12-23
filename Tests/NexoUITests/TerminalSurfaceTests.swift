@@ -44,7 +44,7 @@ struct TerminalSurfaceTests {
         }
     }
 
-    private static let grid = Grid(columns: 62, rows: 13)
+    private static let grid = Grid(columns: 63, rows: 13)
     private let clipboard = FakeClipboard()
     private let input = Input()
     private let surface: TerminalSurface
@@ -129,17 +129,63 @@ struct TerminalSurfaceTests {
 
     // MARK: Grid
 
-    @Test func `the grid is 62 by 13, with cells 19 points tall, inside the margins of the frame`() {
+    private static let dimensions = TerminalDimensions(cols: 63, rows: 13)
+
+    @Test func `the grid is 63 by 13, with cells of 8 by 19 points, and fills the frame up to the margins`() {
         let margin = Metrics.Terminal.margin, inside = surface.bounds.insetBy(dx: margin, dy: margin)
         #expect(TerminalSurface.grid(for: surface.bounds.size) == Self.grid)
-        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+        #expect(screen.terminalDimensions == Self.dimensions)
         #expect(screen.frame.origin == inside.origin && inside.contains(screen.frame))
         #expect(screen.frame.height == 247)
-        #expect(screen.caretFrame.height == 19)
+        #expect(screen.caretFrame.size == CGSize(width: 8, height: 19))
+        // Not one more column would fit.
+        #expect(inside.maxX - screen.frame.maxX < screen.caretFrame.width)
         // A frame of another size does not touch the grid.
         surface.setFrameSize(CGSize(width: 300, height: 200))
         surface.layoutSubtreeIfNeeded()
-        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+        #expect(screen.terminalDimensions == Self.dimensions)
+    }
+
+    private final class ScreenWindow: NSWindow {
+        var scale: CGFloat = 1
+        override var backingScaleFactor: CGFloat { scale }
+    }
+
+    @Test func `the cell and the grid are the same on every screen`() {
+        show("text")
+        let windows = [1, 2, 3, 1].map { (scale: CGFloat) in
+            let window = ScreenWindow(contentRect: window.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window.scale = scale
+            return window
+        }
+        for window in windows {
+            window.contentView?.addSubview(surface)
+            #expect(screen.caretFrame.size == CGSize(width: 8, height: 19), "\(window.scale)")
+            #expect(screen.terminalDimensions == Self.dimensions, "\(window.scale)")
+            #expect(screen.frame.size == CGSize(width: 504, height: 247), "\(window.scale)")
+        }
+        #expect(screen.visibleRowsText(0..<1) == ["text"])
+    }
+
+    @Test(arguments: [
+        "\u{1B}[?40h\u{1B}[?3h", "\u{1B}[?40h\u{1B}[?3l", "\u{1B}[?40h\u{1B}[?3h\u{1B}c",
+        "\u{1B}[?40h\u{1B}[?3h\u{1B}[!p\u{1B}[?3;4l\u{1B}[4l\u{1B}>", "\u{1B}c", "\u{1B}[40*|", "\u{1B}[132$|",
+    ])
+    func `no program changes the grid of the window, live or after reopening`(output: String) async {
+        let full = String(repeating: "=", count: 63)
+        func check(_ how: Comment) async {
+            await mouseDelivered()
+            #expect(screen.terminalDimensions == Self.dimensions, how)
+            #expect(screen.frame.size == CGSize(width: 504, height: 247), how)
+            #expect(screen.visibleRowsText(0..<2) == [full, "next"], how)
+        }
+        show(output + "\u{1B}[H" + full + "next")
+        await check("whole")
+        for byte in output.utf8 { surface.show(output: Data([byte])) }
+        show("\u{1B}[H" + full + "next")
+        await check("in pieces")
+        reopen(after: output + "\u{1B}[H" + full + "next")
+        await check("reopened")
     }
 
     // MARK: What the library does by default and Nexo does not
@@ -187,7 +233,7 @@ struct TerminalSurfaceTests {
         #expect(NSPasteboard.general.changeCount == general)
         #expect(screen.currentProgressReport == nil)
         #expect(window.title == title && window.frame == frame)
-        #expect(screen.terminalDimensions == TerminalDimensions(cols: 62, rows: 13))
+        #expect(screen.terminalDimensions == Self.dimensions)
         #expect(input.text.isEmpty)
     }
 
@@ -376,15 +422,15 @@ struct TerminalSurfaceTests {
 
     private func copyRows(_ first: Int, _ last: Int) -> String? {
         screen.mouseDown(with: mouse(.leftMouseDown, row: first, column: 0))
-        screen.mouseDragged(with: mouse(.leftMouseDragged, row: last, column: 61))
-        screen.mouseUp(with: mouse(.leftMouseUp, row: last, column: 61))
+        screen.mouseDragged(with: mouse(.leftMouseDragged, row: last, column: 62))
+        screen.mouseUp(with: mouse(.leftMouseUp, row: last, column: 62))
         screen.copy(self)
         return clipboard.text
     }
 
     @Test(arguments: [false, true])
     func `copying breaks the lines where the program broke them`(afterReopening: Bool) {
-        let full = String(repeating: "=", count: 62), spaced = String(repeating: "x", count: 61) + " "
+        let full = String(repeating: "=", count: 63), spaced = String(repeating: "x", count: 62) + " "
         let lines = [full, "abc", full + "wrapped", spaced + "after a space", full, "", "end"]
         let output = lines.joined(separator: "\r\n")
         if afterReopening { reopen(after: output) } else { show(output) }
@@ -393,7 +439,7 @@ struct TerminalSurfaceTests {
 
     @Test(arguments: ["\u{1B}[H\u{1B}[2J", "\u{1B}[H"])
     func `a line written over a wrapped one is a line of its own`(restart: String) {
-        let full = String(repeating: "=", count: 62)
+        let full = String(repeating: "=", count: 63)
         show(full + "old" + restart + full + "\r\nabc")
         #expect(copyRows(0, 1) == full + "\nabc")
     }
@@ -464,7 +510,7 @@ struct TerminalSurfaceTests {
 
     @Test func `the screen after a snapshot is the same, cell by cell`() {
         let lines = (1...30).map { "line-\($0)\r\n" }.joined()
-        let output = lines + String(repeating: "=", count: 62) + "\r\n\u{1B}[42m OK \u{1B}[0m \u{1B}[3mtest"
+        let output = lines + String(repeating: "=", count: 63) + "\r\n\u{1B}[42m OK \u{1B}[0m \u{1B}[3mtest"
         show(output)
         let live = cells()
         reopen(after: output)

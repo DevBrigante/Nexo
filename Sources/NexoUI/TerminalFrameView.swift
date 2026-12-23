@@ -24,7 +24,7 @@ final class TerminalFrameView: NSView {
         name = TextLabel(state.shell, font: Fonts.frameTitle, color: tokens.frameTitle.ns)
         folder = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         closeButton = CloseButton(label: "Fechar terminal", icon: Metrics.TerminalFrame.close, theme: theme)
-        outline = FocusOutline(color: tokens.blue.ns)
+        outline = FocusOutline(color: tokens.blue.ns, radius: Metrics.TerminalFrame.radius)
         super.init(frame: .zero)
         outline.isHidden = true
         for view in [outline, surface, name, folder, closeButton] { addSubview(view) }
@@ -80,7 +80,7 @@ final class TerminalFrameView: NSView {
     override func layout() {
         super.layout()
         typealias M = Metrics.TerminalFrame
-        outline.frame = bounds.insetBy(dx: -M.focus, dy: -M.focus)
+        outline.surround(bounds)
         surface.frame = CGRect(x: 0, y: M.header, width: bounds.width, height: bounds.height - M.header - M.footer)
 
         let closeCenter = CGPoint(x: bounds.width - M.closeInset + M.close / 2, y: M.header / 2)
@@ -129,29 +129,5 @@ final class TerminalFrameView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         surface.onClick?()
-    }
-}
-
-private final class FocusOutline: NSView {
-    var color: NSColor { didSet { needsDisplay = true } }
-
-    init(color: NSColor) {
-        self.color = color
-        super.init(frame: .zero)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        // Only the ring: this view sits above what the frame draws.
-        typealias M = Metrics.TerminalFrame
-        let ring = NSBezierPath(roundedRect: bounds, xRadius: M.focusRadius, yRadius: M.focusRadius)
-        ring.appendRoundedRect(bounds.insetBy(dx: M.focus, dy: M.focus), xRadius: M.radius, yRadius: M.radius)
-        ring.windingRule = .evenOdd
-        color.setFill()
-        ring.fill()
     }
 }

@@ -8,7 +8,7 @@ public struct SequenceSplitter: Sendable {
     public enum Piece {
         /// Text and simple controls, with whole UTF-8 characters.
         case text(ArraySlice<UInt8>)
-        /// The whole sequence, from `ESC [` to the final byte.
+        /// The whole sequence, from `ESC [` to the final byte. The modes that change the number of columns are left out.
         case csi(ArraySlice<UInt8>)
         /// Only the content, and the terminator used: BEL or ST.
         case osc(ArraySlice<UInt8>, terminator: [UInt8])
@@ -127,12 +127,28 @@ public struct SequenceSplitter: Sendable {
             deliver(.other(held[...]))
             reset()
         case .csi where (0x40...0x7E).contains(byte):
-            deliver(.csi(held[...]))
+            if let sequence = Self.withoutColumnModes(held) { deliver(.csi(sequence[...])) }
             reset()
         default:
             if held.count > Self.limit { reset() }
         }
         return true
+    }
+
+    /// DECCOLM, for 132 or 80 columns, and the mode that allows it.
+    private static let columnModes: Set = [3, 40]
+
+    /// The size of a terminal belongs to the person: a program that changed it would leave the service, the window and the
+    /// PTY each with its own. The other modes of the same sequence stay, and `nil` means that none is left.
+    private static func withoutColumnModes(_ csi: [UInt8]) -> [UInt8]? {
+        let start = 3, parameters = csi.dropFirst(start).dropLast()
+        guard csi.last == UInt8(ascii: "h") || csi.last == UInt8(ascii: "l"), csi.count > start, csi[2] == UInt8(ascii: "?")
+        else { return csi }
+        // To the engine, a colon separates modes as much as a semicolon.
+        let modes = parameters.split(omittingEmptySubsequences: false) { $0 == UInt8(ascii: ";") || $0 == UInt8(ascii: ":") }
+        let kept = modes.filter { !columnModes.contains(Int(String(decoding: $0, as: UTF8.self)) ?? 0) }
+        if kept.count == modes.count { return csi }
+        return kept.isEmpty ? nil : csi.prefix(start) + kept.joined(separator: [UInt8(ascii: ";")]) + csi.suffix(1)
     }
 
     private mutating func consumeString(_ byte: UInt8, _ deliver: (Piece) -> Void) -> Bool {

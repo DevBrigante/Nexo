@@ -23,7 +23,7 @@ struct OpenTests {
         #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [frame] })
         #expect(scene.service.shells.count == 1)
         #expect(scene.canvas.frameViews.first?.isFocused == true)
-        #expect(scene.canvas.frameViews.first?.state.grid == Grid(columns: 62, rows: 13))
+        #expect(scene.canvas.frameViews.first?.state.grid == Grid(columns: 63, rows: 13))
         scene.key("a")
         #expect(await waitUntil { scene.service.shells[0].typed == "a" })
     }
@@ -180,6 +180,94 @@ struct CloseTests {
         return ColorValue(r: mix(blue.r, overlay.color.r), g: mix(blue.g, overlay.color.g), b: mix(blue.b, overlay.color.b))
     }
 
+    private func withDialog() async throws -> (Scene, TerminalFrameView, DialogView) {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.service.shells[0].inForeground = .program("npm")
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        return (scene, frameView, try #require(scene.canvas.dialog))
+    }
+
+    @Test func `Tab goes between the two buttons, and Space presses the one in focus`() async throws {
+        let (scene, frameView, dialog) = try await withDialog()
+        func inFocus() -> [Bool] { [dialog.cancelButton, dialog.confirmButton].map { scene.window.firstResponder === $0 } }
+        #expect(inFocus() == [true, false])
+        for (key, modifiers) in [("\t", []), ("\u{19}", .shift)] as [(String, NSEvent.ModifierFlags)] {
+            scene.key(key, modifiers, code: 48)
+            #expect(inFocus() == [false, true])
+            scene.key(key, modifiers, code: 48)
+            #expect(inFocus() == [true, false])
+        }
+        scene.key(" ", code: 49)
+        #expect(scene.canvas.dialog == nil)
+        #expect(frameView.isFocused)
+        #expect(!scene.service.shells[0].terminated)
+
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.key("\t", code: 48)
+        scene.key(" ", code: 49)
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.service.shells[0].terminated)
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `Return confirms nothing, and no key reaches the terminal behind the question`() async throws {
+        let (scene, frameView, dialog) = try await withDialog()
+        for tabs in 0...1 {
+            if tabs == 1 { scene.key("\t", code: 48) }
+            scene.key("\r", code: 36)
+            // Enter, on the numeric keypad.
+            scene.key("\u{03}", .numericPad, code: 76)
+            scene.key("a")
+            scene.key("\u{03}", without: "c", .control, code: 8)
+            #expect(scene.canvas.dialog === dialog)
+        }
+        // So a click outside the buttons does not take the focus away from them.
+        #expect(!dialog.acceptsFirstResponder && !dialog.card.acceptsFirstResponder)
+        scene.esc()
+        #expect(scene.canvas.dialog == nil)
+        #expect(frameView.isFocused)
+        #expect(!scene.service.shells[0].terminated)
+        scene.key("b")
+        #expect(await waitUntil { scene.service.shells[0].typed == "b" })
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the button in focus has a ring around it`(theme: Theme) async throws {
+        let (scene, _, dialog) = try await withDialog()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        func ringed() throws -> [Bool] {
+            let image = try scene.screenshot()
+            return [dialog.cancelButton, dialog.confirmButton].map {
+                let frame = scene.canvas.convert($0.bounds, from: $0)
+                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(Tokens.of(theme).blue)
+            }
+        }
+        #expect(try ringed() == [true, false])
+        scene.key("\t", code: 48)
+        #expect(try ringed() == [false, true])
+    }
+
+    @Test func `VoiceOver finds a modal dialog with its two buttons`() async throws {
+        let (scene, _, dialog) = try await withDialog()
+        #expect(dialog.isAccessibilityElement())
+        #expect(dialog.isAccessibilityModal())
+        #expect(dialog.accessibilitySubrole() == .dialog)
+        #expect(dialog.accessibilityLabel() == "Fechar este terminal?")
+        let children = NSAccessibility.unignoredChildren(from: dialog.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        let buttons = children.filter { $0.accessibilityRole() == .button }
+        #expect(buttons == [dialog.cancelButton, dialog.confirmButton])
+        #expect(buttons.map { $0.accessibilityLabel() } == ["Cancelar", "Fechar terminal"])
+        #expect(buttons.map { $0.isAccessibilityFocused() } == [true, false])
+        scene.key("\t", code: 48)
+        #expect(buttons.map { $0.isAccessibilityFocused() } == [false, true])
+        let texts = children.compactMap { ($0 as? TextLabel)?.text }
+        #expect(texts.contains("npm está em execução em ~."))
+    }
+
     enum DialogEnd: CaseIterable {
         case cancelled, confirmed, shellExited
     }
@@ -281,18 +369,94 @@ struct CanvasTerminalTests {
         #expect(frameView.folder.naturalWidth <= frameView.folder.frame.width)
     }
 
+    /// What macOS tells a tracking area about the pointer, also when something else covers it.
+    private func pointer(_ kind: NSEvent.EventType, _ point: CGPoint, _ scene: Scene) -> NSEvent {
+        let location = scene.canvas.convert(point, to: nil)
+        guard kind == .mouseMoved else {
+            return NSEvent.enterExitEvent(
+                with: kind, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: 0, trackingNumber: 0, userData: nil
+            )!
+        }
+        return NSEvent.mouseEvent(
+            with: kind, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 0, pressure: 0
+        )!
+    }
+
+    private func center(_ view: NSView, _ scene: Scene) -> CGPoint {
+        scene.window.layoutIfNeeded()
+        return scene.canvas.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
+    }
+
     @Test func `the tip shows only with the pointer over the X`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        let frameView = try await scene.open()
-        let event = NSEvent.enterExitEvent(
-            with: .mouseEntered, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
-            eventNumber: 0, trackingNumber: 0, userData: nil
-        )!
-        frameView.closeButton.mouseEntered(with: event)
+        let close = try await scene.open().closeButton
+        close.mouseEntered(with: pointer(.mouseEntered, center(close, scene), scene))
+        #expect(close.isHovered)
         #expect(scene.canvas.tip?.text.text == "Fechar terminal")
-        frameView.closeButton.mouseExited(with: event)
+        close.mouseExited(with: pointer(.mouseExited, .zero, scene))
+        #expect(!close.isHovered)
         #expect(scene.canvas.tip == nil)
+    }
+
+    @Test func `the tip leaves when the question opens, and does not show behind it`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let close = try await scene.open().closeButton
+        let x = center(close, scene)
+        close.mouseEntered(with: pointer(.mouseEntered, x, scene))
+        try #require(scene.canvas.tip != nil)
+        scene.service.shells[0].inForeground = .program("npm")
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.canvas.tip == nil && !close.isHovered)
+        close.mouseMoved(with: pointer(.mouseMoved, x, scene))
+        #expect(scene.canvas.tip == nil && !close.isHovered)
+        close.mouseExited(with: pointer(.mouseExited, .zero, scene))
+        close.mouseEntered(with: pointer(.mouseEntered, x, scene))
+        #expect(scene.canvas.tip == nil && !close.isHovered)
+        // The pointer is still over the X, which can be clicked again.
+        scene.esc()
+        #expect(scene.canvas.tip != nil && close.isHovered)
+    }
+
+    @Test func `the X has no tip where another terminal covers it`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let close = try await scene.open(at: 270, 137).closeButton
+        let x = center(close, scene)
+        close.mouseEntered(with: pointer(.mouseEntered, x, scene))
+        try #require(scene.canvas.tip != nil)
+        // The new one starts at the middle of the X, where the pointer is.
+        let inFront = try await scene.open(at: x.x + 270, x.y)
+        try #require(inFront.frame.minX == x.x)
+        #expect(scene.canvas.tip == nil && !close.isHovered)
+        for (distance, visible) in [(-6, true), (6, false), (-6, true), (6, false)] as [(CGFloat, Bool)] {
+            close.mouseMoved(with: pointer(.mouseMoved, CGPoint(x: x.x + distance, y: x.y), scene))
+            #expect((scene.canvas.tip != nil) == visible && close.isHovered == visible)
+        }
+        // Without the one in front, the X is in view under the pointer.
+        scene.click(inFront.closeButton)
+        #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
+        #expect(scene.canvas.tip != nil && close.isHovered)
+    }
+
+    @Test func `a terminal keeps the grid it already has when the window opens`() async throws {
+        let scene = Scene()
+        let client = NexoClient(channel: try scene.service.connect()) { _ in }
+        defer { client.close() }
+        let grid = Grid(columns: 62, rows: 13), id = TerminalID()
+        _ = try await client.request(.open(id: id, folder: Scene.home, grid: grid), as: TerminalState.self)
+        await scene.controller.start()
+        let frameView = try #require(scene.canvas.frameView(id))
+        scene.window.layoutIfNeeded()
+        #expect(frameView.frame.size == CGSize(width: 540, height: 342))
+        #expect(frameView.state.grid == grid)
+        #expect(frameView.surface.screen.terminalDimensions.cols == 62)
+        let states = try await client.request(.list, as: [TerminalState].self)
+        #expect(states.map(\.grid) == [grid])
     }
 
     @Test func `accents, control keys and pasted text reach the focused program`() async throws {

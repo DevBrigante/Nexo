@@ -61,15 +61,19 @@ final class TextLabel: NSView {
     }
 }
 
-/// An area that responds to a click. Subclasses only draw.
+/// An area that responds to a click.
 class Clickable: NSView {
     var onClick: (() -> Void)?
+    /// Whether a click where the pointer is would come here.
     private(set) var isHovered = false {
         didSet {
+            guard isHovered != oldValue else { return }
             needsDisplay = true
             hoverChanged()
         }
     }
+    /// In window points, while the pointer is over this area, even if something covers it.
+    private var pointer: CGPoint?
 
     init(label: String) {
         super.init(frame: .zero)
@@ -88,12 +92,28 @@ class Clickable: NSView {
 
     override func updateTrackingAreas() {
         trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect], owner: self
+        ))
         super.updateTrackingAreas()
     }
 
-    override func mouseEntered(with event: NSEvent) { isHovered = true }
-    override func mouseExited(with event: NSEvent) { isHovered = false }
+    override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
+    override func mouseMoved(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
+    override func mouseExited(with event: NSEvent) { pointerMoved(to: nil) }
+
+    private func pointerMoved(to point: CGPoint?) {
+        pointer = point
+        updateHover()
+    }
+
+    /// macOS tells about the pointer even when another view is on top, and does not tell when one comes or goes. Whoever
+    /// changes what is on top calls this.
+    func updateHover() {
+        guard let pointer, let content = window?.contentView else { return isHovered = false }
+        isHovered = content.hitTest(content.superview?.convert(pointer, from: nil) ?? pointer) === self
+    }
+
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
@@ -108,7 +128,7 @@ class Clickable: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // A view that leaves the window is not told that the pointer left.
-        if window == nil, isHovered { isHovered = false }
+        if window == nil { pointerMoved(to: nil) }
     }
 }
 
@@ -151,6 +171,7 @@ final class ActionButton: Clickable {
     let label: TextLabel
     private let style: Style
     private var tokens: Tokens
+    private let focusOutline: FocusOutline
 
     init(_ text: String, style: Style, theme: Theme) {
         self.style = style
@@ -159,7 +180,10 @@ final class ActionButton: Clickable {
             text, font: style == .link ? Fonts.noticeAction : Fonts.button,
             color: Self.textColor(style, tokens), centered: true
         )
+        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius)
         super.init(label: text)
+        focusOutline.isHidden = true
+        addSubview(focusOutline)
         addSubview(label)
     }
 
@@ -174,13 +198,39 @@ final class ActionButton: Clickable {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         label.color = Self.textColor(style, tokens)
+        focusOutline.color = tokens.blue.ns
         needsDisplay = true
     }
 
     override func layout() {
         super.layout()
+        focusOutline.surround(bounds)
         label.place(x: 0, midY: bounds.midY, width: bounds.width)
     }
+
+    // MARK: Keyboard
+
+    /// Only in the dialog. The action of a notice must not take the keyboard from the terminal.
+    override var acceptsFirstResponder: Bool { style != .link }
+
+    /// What the ring says, to VoiceOver.
+    override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
+
+    override func becomeFirstResponder() -> Bool {
+        focusOutline.isHidden = false
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusOutline.isHidden = true
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if event.charactersIgnoringModifiers == " " { onClick?() } else { super.keyDown(with: event) }
+    }
+
+    // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
         guard style != .link else { return }
@@ -192,6 +242,36 @@ final class ActionButton: Clickable {
             tokens.buttonBorder.ns.setStroke()
             outline.stroke()
         }
+    }
+}
+
+/// The ring around whoever has the keyboard. It sits outside, and does not change the size of what it surrounds.
+final class FocusOutline: NSView {
+    var color: NSColor { didSet { needsDisplay = true } }
+    /// Of the corners of what is inside.
+    private let radius: CGFloat
+
+    init(color: NSColor, radius: CGFloat) {
+        self.color = color
+        self.radius = radius
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func surround(_ area: CGRect) { frame = area.insetBy(dx: -Metrics.focus, dy: -Metrics.focus) }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        // Only the ring: this view sits above what is inside.
+        let width = Metrics.focus
+        let ring = NSBezierPath(roundedRect: bounds, xRadius: radius + width, yRadius: radius + width)
+        ring.appendRoundedRect(bounds.insetBy(dx: width, dy: width), xRadius: radius, yRadius: radius)
+        ring.windingRule = .evenOdd
+        color.setFill()
+        ring.fill()
     }
 }
 

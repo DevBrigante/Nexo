@@ -37,9 +37,13 @@ final class DialogView: NSView {
         cancelButton.onClick = onCancel
         closeButton.onClick = onCancel
         confirmButton.onClick = onConfirm
+        setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilitySubrole(.dialog)
+        setAccessibilityModal(true)
         setAccessibilityLabel(title.text)
+        // It does the same as "Cancelar", which would be read twice.
+        closeButton.setAccessibilityElement(false)
     }
 
     @available(*, unavailable)
@@ -108,13 +112,21 @@ final class DialogView: NSView {
 
     // MARK: Keyboard and mouse
 
-    override var acceptsFirstResponder: Bool { true }
+    /// The keyboard starts at the button that changes nothing.
+    func takeKeyboard() { window?.makeFirstResponder(cancelButton) }
+
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {}
 
-    /// Only Esc does something. Return does not confirm: someone typing in the terminal could close it by accident.
+    /// What the button in focus did not want, and it only wants Space. Return does not confirm: someone typing in the
+    /// terminal could close it by accident.
     override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == "\u{1B}" { onCancel() }
+        switch event.charactersIgnoringModifiers {
+        case "\u{1B}": onCancel()
+        // With only two buttons, Tab and Shift+Tab, which comes as 0x19, go to the same one.
+        case "\t", "\u{19}": window?.makeFirstResponder(window?.firstResponder === cancelButton ? confirmButton : cancelButton)
+        default: break
+        }
     }
 }
 

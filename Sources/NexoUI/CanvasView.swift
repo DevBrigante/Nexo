@@ -17,6 +17,7 @@ final class CanvasView: NSView {
     private(set) var dialog: DialogView?
     private(set) var preview: DropPreviewView?
     private(set) var tip: TipView?
+    private weak var tipOwner: TerminalFrameView?
     private var draggedIcon: DraggedIconView?
     /// Only frames, so that reordering them does not disturb what sits above.
     private let framesLayer = LayerView()
@@ -48,14 +49,23 @@ final class CanvasView: NSView {
     var frameViews: [TerminalFrameView] {
         get { framesLayer.subviews.compactMap { $0 as? TerminalFrameView } }
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
-        set { framesLayer.subviews = newValue }
+        set {
+            framesLayer.subviews = newValue
+            updateHover()
+        }
     }
 
     func frameView(_ id: TerminalID) -> TerminalFrameView? { frameViews.first { $0.id == id } }
 
+    /// Something came on top of the frames or left, and the pointer may be over an X.
+    private func updateHover() { frameViews.forEach { $0.closeButton.updateHover() } }
+
     func showTip(for frameView: TerminalFrameView, _ visible: Bool) {
+        // The X the pointer left may only say so after the tip already belongs to another.
+        guard visible || tipOwner === frameView else { return }
         tip?.removeFromSuperview()
         tip = nil
+        tipOwner = visible ? frameView : nil
         guard visible else { return }
         let newTip = TipView(theme: theme)
         let closeFrame = convert(frameView.closeButton.bounds, from: frameView.closeButton)
@@ -77,9 +87,11 @@ final class CanvasView: NSView {
             overlayLayer.addSubview(notice, positioned: .below, relativeTo: dialog)
             notice.place(in: bounds)
         }
+        updateHover()
     }
 
     func show(dialog replacement: DialogView?) {
+        defer { updateHover() }
         dialog?.removeFromSuperview()
         dialog = replacement
         guard let replacement else { return }
@@ -87,7 +99,7 @@ final class CanvasView: NSView {
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         overlayLayer.addSubview(replacement)
-        window?.makeFirstResponder(replacement)
+        replacement.takeKeyboard()
     }
 
     // MARK: Dragging the icon

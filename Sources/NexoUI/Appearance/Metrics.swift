@@ -7,6 +7,8 @@ enum Metrics {
     static let gridThickness: CGFloat = 0.8
     /// Outlines and separators.
     static let border: CGFloat = 1
+    /// The ring around whoever has the keyboard.
+    static let focus: CGFloat = 3
 
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
@@ -37,8 +39,6 @@ enum Metrics {
         static let radius: CGFloat = 10
         static let header: CGFloat = 34
         static let footer: CGFloat = 26
-        static let focus: CGFloat = 3
-        static let focusRadius: CGFloat = 13
         static let icon: CGFloat = 18
         static let iconX: CGFloat = 13
         static let nameX: CGFloat = 40

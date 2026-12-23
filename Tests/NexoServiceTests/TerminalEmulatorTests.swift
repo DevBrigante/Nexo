@@ -372,6 +372,46 @@ let dark = Palette(
         #expect(checkSnapshot("\u{1B}[?1;1002;1006;2004h% \u{1B}c").hasSuffix("H\u{1B}[?1006h"))
     }
 
+    // MARK: Grid
+
+    /// In the middle, what the `reset` command sends.
+    private static let columnChanges = [
+        "\u{1B}[?40h\u{1B}[?3h", "\u{1B}[?40;3h", "\u{1B}[?40h\u{1B}[?3l", "\u{1B}[?40h\u{1B}[?3h\u{1B}c",
+        "\u{1B}[?40h\u{1B}[?3h\u{1B}[!p\u{1B}[?3;4l\u{1B}[4l\u{1B}>", "\u{1B}c\u{1B}[!p\u{1B}[?3;4l\u{1B}[4l\u{1B}>", "\u{1B}c",
+        "\u{1B}[8;40;132t", "\u{1B}[40t", "\u{1B}[40*|", "\u{1B}[132$|",
+    ]
+
+    @Test(arguments: columnChanges, [62, 132])
+    func `no program changes the grid, not even with a reset`(output: String, columns: Int) {
+        let grid = Grid(columns: columns, rows: 13), full = String(repeating: "x", count: columns)
+        for chunks in [[Data(output.utf8)], output.utf8.map { Data([$0]) }] {
+            var responses = ""
+            let emulator = TerminalEmulator(grid: grid, palette: light) { responses += String(decoding: $0, as: UTF8.self) }
+            let forWindows = chunks.reduce(into: Data()) { $0 += emulator.feed($1) }
+            // The cursor stops at the last row and at the last column.
+            _ = feed(emulator, "\u{1B}[999;999H\u{1B}[6n")
+            #expect(responses.hasSuffix("\u{1B}[13;\(columns)R"))
+
+            _ = feed(emulator, "\u{1B}[H" + full + "next")
+            let snapshot = emulator.snapshot()
+            #expect(String(decoding: snapshot, as: UTF8.self).contains(full + "next"))
+            // Both who reopens and who was already open see the same.
+            for start in [snapshot, forWindows + Data(("\u{1B}[H" + full + "next").utf8)] {
+                let window = TerminalEmulator(grid: grid, palette: light) { _ in }
+                _ = window.feed(start)
+                #expect(window.snapshot() == snapshot)
+            }
+        }
+    }
+
+    @Test func `a reset still does everything else`() {
+        let (emulator, _) = emulator()
+        _ = feed(emulator, "old\u{1B}[31m\u{1B}[?25l\u{1B}[?1;2004h\u{1B}[?40h\u{1B}[?3h\u{1B}cnew")
+        let snapshot = String(decoding: emulator.snapshot(), as: UTF8.self)
+        #expect(snapshot.hasPrefix("new\r\n"))
+        #expect(!snapshot.contains("old") && !snapshot.contains("?") && !snapshot.contains("m"))
+    }
+
     @Test func `history stops at 5000 lines and the next output neither loses nor repeats`() {
         let (original, _) = emulator()
         for n in 1...6000 { _ = feed(original, "hist-\(n)\r\n") }

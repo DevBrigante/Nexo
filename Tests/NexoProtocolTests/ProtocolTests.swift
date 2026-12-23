@@ -220,6 +220,20 @@ import Testing
         }
     }
 
+    /// The only way a program has to change the grid. The other modes of the same sequence stay.
+    @Test func `the modes that change the number of columns do not pass`() {
+        for (sequence, passed) in [
+            ("?40h", nil), ("?3h", nil), ("?3l", nil), ("?40l", nil), ("?040h", nil), ("?40;3h", nil), ("?40:3h", nil),
+            ("?3;4l", "?4l"), ("?1;40;3;2004h", "?1;2004h"), ("?;40h", "?h"),
+            ("3h", "3h"), ("40h", "40h"), ("?h", "?h"), ("?30;403h", "?30;403h"), ("?40$p", "?40$p"), ("?3$p", "?3$p"),
+        ] as [(String, String?)] {
+            let output = Array("\u{1B}[\(sequence)end".utf8)
+            let expected = (passed.map { ["c:\u{1B}[\($0)"] } ?? []) + ["t:end"]
+            #expect(pieces([output]) == expected, "\(sequence)")
+            #expect(pieces(output.map { [$0] }) == expected, "\(sequence)")
+        }
+    }
+
     @Test func `one sequence interrupts another`() {
         #expect(pieces([Array("\u{1B}]0;x\u{1B}[mend".utf8)]) == ["c:\u{1B}[m", "t:end"])
         #expect(pieces([Array("\u{1B}[3\u{18}end".utf8)]) == ["t:end"])
