@@ -76,6 +76,17 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.framesInView(CGRect(x: 0, y: 0, width: 2100, height: 1300)) == before.nodes.map(\.frame))
     }
 
+    @Test func movedIntoViewStaysPutUntilItsOwnPlaceShows() {
+        let m = model([terminalRect(1400, 900), terminalRect(100, 100)])
+        let ids = m.document.nodes.map(\.terminal)
+        let current = [ids[0]: terminalRect(300, 200), ids[1]: terminalRect(100, 100)]
+        #expect(m.framesInView(screen, showing: current) == [terminalRect(300, 200), terminalRect(100, 100)])
+        let narrow = m.framesInView(CGRect(x: 0, y: 0, width: 700, height: 780), showing: current)
+        #expect(narrow[0].maxX <= 700 && narrow[1] == terminalRect(100, 100))
+        let large = CGRect(x: 0, y: 0, width: 2100, height: 1300)
+        #expect(m.framesInView(large, showing: current) == m.document.nodes.map(\.frame))
+    }
+
     @Test func freeSpotLeavesAGap() {
         let area = CGRect(x: 0, y: 0, width: 1200, height: 800)
         #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))

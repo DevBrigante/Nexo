@@ -71,13 +71,17 @@ public final class CanvasModel {
     }
 
     /// Where to show each node, in document order. One that does not fit the area goes to a free spot in it, because
-    /// nothing moves the canvas yet. The document keeps its place, for when the area is large enough again.
-    public func framesInView(_ area: CGRect) -> [CGRect] {
+    /// nothing moves the canvas yet, and stays there while that spot fits. The document keeps its place, for when the
+    /// area is large enough again. `current` is where each terminal shows now.
+    public func framesInView(_ area: CGRect, showing current: [UUID: CGRect] = [:]) -> [CGRect] {
         var reach = area
         reach.size.height += CanvasMetrics.footer
-        var shown = document.nodes.map(\.frame).filter(reach.contains)
-        return document.nodes.map { node in
-            if reach.contains(node.frame) { return node.frame }
+        let settled = document.nodes.map { node in
+            [node.frame, current[node.terminal]].compactMap(\.self).first(where: reach.contains)
+        }
+        var shown = settled.compactMap(\.self)
+        return zip(document.nodes, settled).map { node, frame in
+            if let frame { return frame }
             let spot = CGRect(origin: Self.freeSpot(among: shown, visibleArea: area).origin, size: node.frame.size)
             shown.append(spot)
             return spot

@@ -163,8 +163,15 @@ struct TerminalScreen {
         }
     }
 
-    /// The text between two positions, both included. A full line continues on the next one without a break, because
-    /// it was almost always the terminal that split it.
+    /// Whether it was the terminal that split the text between this row and the next, and not the program.
+    private func continues(_ index: Int) -> Bool {
+        func hasText(_ cell: CharData) -> Bool { cell.width == 0 || cell.getCharacter() != "\0" }
+        guard let row = engine.getLine(row: index), let next = engine.getLine(row: index + 1), next.isWrapped else { return false }
+        // The engine keeps the mark even when the program erases the text around it.
+        return hasText(row[row.count - 1]) && hasText(next[0])
+    }
+
+    /// The text between two positions, both included. What the terminal split comes back whole.
     func text(from start: Position, to end: Position) -> String {
         var text = ""
         for index in start.row...max(start.row, end.row) {
@@ -173,7 +180,7 @@ struct TerminalScreen {
             let last = index == end.row ? end.column : grid.columns - 1
             guard first <= last, first < cells.count else { continue }
             var fragment = String(cells[first...min(last, cells.count - 1)].filter { $0.width > 0 }.map(\.character))
-            let continues = cells.last?.isBlank == false && index < end.row
+            let continues = index < end.row && continues(index)
             if !continues { while fragment.last == " " { fragment.removeLast() } }
             text += fragment
             if index < end.row, !continues { text += "\n" }

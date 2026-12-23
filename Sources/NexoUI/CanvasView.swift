@@ -8,6 +8,8 @@ import NexoProtocol
 final class CanvasView: NSView {
     var onDropTerminal: ((CGRect) -> Void)?
     var onThemeChange: ((Theme) -> Void)?
+    /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
+    var onResize: (() -> Void)?
 
     let toolbar: ToolbarView
     private(set) var theme: Theme
@@ -174,6 +176,16 @@ final class CanvasView: NSView {
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        if !inLiveResize { onResize?() }
+    }
+
+    override func viewDidEndLiveResize() {
+        super.viewDidEndLiveResize()
+        onResize?()
+    }
 
     override func layout() {
         super.layout()

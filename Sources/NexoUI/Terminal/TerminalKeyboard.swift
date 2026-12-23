@@ -99,12 +99,15 @@ enum TerminalKeyboard {
         }
     }
 
-    /// Pasted text never carries sequences: an ESC inside it could end the paste and turn into a command.
+    /// Pasted text never carries keys: an ESC or a Ctrl+C hidden in it could end the paste, and the rest would turn into
+    /// a command. Of the control characters, only tab and the line break are text.
     static func paste(_ text: String, modes: ScreenModes) -> Data {
-        let sanitized = text
+        let lines = text
             .replacingOccurrences(of: "\r\n", with: "\r")
             .replacingOccurrences(of: "\n", with: "\r")
-            .replacingOccurrences(of: "\u{1B}", with: "")
+        let sanitized = String(lines.unicodeScalars.filter {
+            $0 == "\t" || $0 == "\r" || $0.properties.generalCategory != .control
+        })
         return Data((modes.bracketedPaste ? "\u{1B}[200~\(sanitized)\u{1B}[201~" : sanitized).utf8)
     }
 }

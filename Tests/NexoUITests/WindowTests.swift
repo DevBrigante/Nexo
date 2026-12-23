@@ -171,6 +171,35 @@ struct CloseTests {
         #expect(scene.canvas.frameViews.map(\.id) == [other.id])
     }
 
+    enum DialogEnd: CaseIterable {
+        case cancelled, confirmed, shellExited
+    }
+
+    @Test(arguments: DialogEnd.allCases)
+    func `the keyboard goes back to the terminal in use when the question ends`(end: DialogEnd) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let busy = try await scene.open(at: 300, 100)
+        let inUse = try await scene.open(at: 700, 400)
+        scene.service.shells[0].inForeground = .program("npm")
+        scene.click(busy.closeButton)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(!inUse.isFocused)
+        scene.window.layoutIfNeeded()
+        let dialog = try #require(scene.canvas.dialog)
+        switch end {
+        case .cancelled: scene.click(dialog.cancelButton)
+        case .confirmed: scene.click(dialog.confirmButton)
+        case .shellExited: scene.service.shells[0].exit()
+        }
+        let remaining = end == .cancelled ? 2 : 1
+        #expect(await waitUntil { scene.canvas.dialog == nil && scene.canvas.frameViews.count == remaining })
+        #expect(scene.window.firstResponder === inUse.surface)
+        #expect(inUse.isFocused)
+        scene.key("a")
+        #expect(await waitUntil { scene.service.shells[1].typed == "a" })
+    }
+
     @Test func `without a focused terminal the shortcut does nothing`() async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -644,6 +673,29 @@ struct WindowLayoutTests {
         try #require(shown.map(\.id) == [other.id, frameView.id])
         #expect(shown[0].frame != shown[1].frame)
         #expect(shown.allSatisfy { reopened.canvas.bounds.contains($0.frame) })
+        #expect(reopened.controller.document == document)
+        #expect(reopened.layoutFile.read() == .current(document))
+    }
+
+    @Test func `a larger window gives the terminals their saved place back, and a smaller one keeps them in view`() async throws {
+        let (scene, frameView) = try await withTerminal()
+        let other = try await scene.open()
+        let saved = [CGRect(x: 100, y: 1058, width: 540, height: 342), CGRect(x: 200, y: 150, width: 540, height: 342)]
+        let document = CanvasDocument(id: Scene.project, nodes: [
+            CanvasNode(terminal: other.id.value, frame: saved[0]), CanvasNode(terminal: frameView.id.value, frame: saved[1]),
+        ])
+        try scene.layoutFile.write(document)
+        let reopened = await scene.reopen()
+        // As when leaving and entering full screen.
+        for _ in 1...2 {
+            reopened.window.setContentSize(Metrics.window)
+            try #require(reopened.canvas.bounds.size == Metrics.window)
+            #expect(reopened.canvas.frameViews.allSatisfy { reopened.canvas.bounds.contains($0.frame) })
+            #expect(reopened.canvas.frameViews.last?.frame == saved[1])
+            reopened.window.setContentSize(CGSize(width: 2240, height: 1400))
+            try #require(reopened.canvas.bounds.height == 1400)
+            #expect(reopened.canvas.frameViews.map(\.frame) == saved)
+        }
         #expect(reopened.controller.document == document)
         #expect(reopened.layoutFile.read() == .current(document))
     }

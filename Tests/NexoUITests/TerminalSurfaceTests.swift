@@ -1,8 +1,16 @@
 import AppKit
-import NexoProtocol
+@testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
 import Testing
+
+/// Some sandboxes refuse a PTY. GitHub Actions has them, so there the test is never skipped.
+private let hasPTY: Bool = {
+    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+    let master = posix_openpt(O_RDWR | O_NOCTTY)
+    if master >= 0 { close(master) }
+    return master >= 0
+}()
 
 /// A terminal surface on its own, without canvas or running service.
 @MainActor
@@ -10,6 +18,22 @@ import Testing
 struct TerminalSurfaceTests {
     private final class Input {
         var text = ""
+    }
+
+    /// Shows on the surface what a service sends.
+    @MainActor
+    private final class Window {
+        let surface: TerminalSurface
+
+        init(surface: TerminalSurface) { self.surface = surface }
+
+        func receive(_ notice: ServiceNotice) {
+            switch notice {
+            case .snapshot(_, let bytes): surface.show(snapshot: bytes)
+            case .output(_, let bytes): surface.show(output: bytes)
+            case .event, .disconnected: break
+            }
+        }
     }
 
     private static let grid = Grid(columns: 62, rows: 13)
@@ -59,6 +83,81 @@ struct TerminalSurfaceTests {
         reopen(after: "\u{1B}[?2004h% \u{1B}[?2004l")
         surface.paste(nil)
         #expect(input.text == "echo a\recho b\r")
+    }
+
+    @Test(arguments: [false, true])
+    func `pasted text carries no control besides tab and Return`(bracketed: Bool) {
+        if bracketed { show("\u{1B}[?2004h") }
+        func pasted(_ text: String) -> String {
+            input.text = ""
+            clipboard.text = text
+            surface.paste(nil)
+            return input.text
+        }
+        func expected(_ text: String) -> String { bracketed ? "\u{1B}[200~\(text)\u{1B}[201~" : text }
+
+        for control in Array(UInt8(0)..<0x20) + [0x7F] where ![0x09, 0x0A, 0x0D].contains(control) {
+            let text = "a\(UnicodeScalar(control))echo INTRUDER\tb\r\nc\n"
+            #expect(pasted(text) == expected("aecho INTRUDER\tb\rc\r"), "\(control)")
+        }
+        // The invisible joiner of an emoji is text, not a control.
+        #expect(pasted("ação 👩‍💻\u{9B}201~") == expected("ação 👩‍💻201~"))
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), .timeLimit(.minutes(1)))
+    func `a hidden Ctrl+C in the pasted text does not run a command in a real shell`() async throws {
+        var zsh = UserShell.fromAccount()
+        zsh.path = "/bin/zsh"
+        zsh.options = ["-f"]
+        let core = ServiceCore(shell: { [zsh] in zsh })
+        let (windowSide, serviceSide) = try TestService.pair()
+        Task { await core.serve(serviceSide) }
+        let id = TerminalID(), window = Window(surface: surface)
+        let client = NexoClient(channel: windowSide) { await window.receive($0) }
+        defer { client.close() }
+        func text() -> String {
+            (surface.accessibilityValue() as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        surface.onInput = { client.sendInput(id, $0) }
+        _ = try await client.request(.open(id: id, folder: "/private/tmp", grid: Self.grid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: Done.self)
+        client.sendInput(id, Data("PS1='rea''dy> '\n".utf8))
+        try #require(await waitUntil { text().hasSuffix("ready>") && surface.screen.modes.bracketedPaste })
+
+        // The quotes tell the echo of the paste from the output of the command.
+        clipboard.text = "echo safe\u{03}echo INTRU''DER\n"
+        surface.paste(nil)
+        try #require(await waitUntil { text().contains("DER") })
+        client.sendInput(id, Data([0x03]))
+        try #require(await waitUntil { text().hasSuffix("ready>") })
+        #expect(!text().contains("INTRUDER"))
+        _ = try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
+    }
+
+    // MARK: Copy
+
+    private func copyRows(_ first: Int, _ last: Int) -> String? {
+        surface.mouseDown(with: mouse(.leftMouseDown, row: first, column: 0))
+        surface.mouseDragged(with: mouse(.leftMouseDragged, row: last, column: 61))
+        surface.mouseUp(with: mouse(.leftMouseUp, row: last, column: 61))
+        surface.copy(nil)
+        return clipboard.text
+    }
+
+    @Test(arguments: [false, true])
+    func `copying breaks the lines where the program broke them`(afterReopening: Bool) {
+        let full = String(repeating: "=", count: 62), spaced = String(repeating: "x", count: 61) + " "
+        let lines = [full, "abc", full + "wrapped", spaced + "after a space", full, "", "end"]
+        let output = lines.joined(separator: "\r\n")
+        if afterReopening { reopen(after: output) } else { show(output) }
+        #expect(copyRows(0, 8) == lines.joined(separator: "\n"))
+    }
+
+    @Test(arguments: ["\u{1B}[H\u{1B}[2J", "\u{1B}[H"])
+    func `a line written over a wrapped one is a line of its own`(restart: String) {
+        let full = String(repeating: "=", count: 62)
+        show(full + "old" + restart + full + "\r\nabc")
+        #expect(copyRows(0, 1) == full + "\nabc")
     }
 
     @Test(arguments: [("\u{1B}[?1h", "\u{1B}OA"), ("\u{1B}[?1h\u{1B}[?1l", "\u{1B}[A"), ("\u{1B}[?1h\u{1B}[!p", "\u{1B}[A")])

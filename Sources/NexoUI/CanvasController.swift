@@ -34,6 +34,8 @@ final class CanvasController {
     private var notices: [CanvasNotice] = []
     private var newerLayout = false
     private var layoutPending = false
+    /// The terminal that had the keyboard when the dialog opened.
+    private weak var inUseBeforeDialog: TerminalFrameView?
 
     init(canvasView: CanvasView, environment: Environment) {
         self.canvasView = canvasView
@@ -43,6 +45,7 @@ final class CanvasController {
             Task { await self?.openTerminal(at: frame) }
         }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
+        canvasView.onResize = { [weak self] in self?.placeFrames() }
     }
 
     var document: CanvasDocument { model.document }
@@ -154,16 +157,30 @@ final class CanvasController {
         canvasView.layoutSubtreeIfNeeded()
         let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.bounds)
         // The window opens in its default size, and some terminal may have been placed in a larger one.
-        let nodes = model.document.nodes
-        let extent = nodes.reduce(CGRect.zero) { $0.union($1.frame) }
+        let extent = model.document.nodes.reduce(CGRect.zero) { $0.union($1.frame) }
         (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
-        let frames = Dictionary(uniqueKeysWithValues: zip(nodes.map(\.terminal), model.framesInView(canvasView.bounds)))
+        let frames = framesInView()
         for state in alive {
             if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
         }
         reorder()
         if changed { save() }
         if let front = canvasView.frameViews.last { giveKeyboard(front) }
+    }
+
+    private func framesInView() -> [UUID: CGRect] {
+        let current = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0.frame) })
+        let frames = model.framesInView(canvasView.bounds, showing: current)
+        return Dictionary(uniqueKeysWithValues: zip(model.document.nodes.map(\.terminal), frames))
+    }
+
+    /// In a larger window, as in full screen, each terminal goes back to its saved place. In a smaller one, none is left
+    /// out of reach.
+    private func placeFrames() {
+        let frames = framesInView()
+        for frameView in canvasView.frameViews {
+            if let frame = frames[frameView.id.value] { frameView.frame = frame }
+        }
     }
 
     private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
@@ -289,23 +306,27 @@ final class CanvasController {
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
-        let focused = canvasView.frameViews.first(where: \.isFocused) ?? frameView
+        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
         canvasView.show(dialog: DialogView(
             terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
-            onCancel: { [weak self, weak focused] in
-                self?.canvasView.show(dialog: nil)
-                if let focused { self?.giveKeyboard(focused) }
-            },
+            onCancel: { [weak self] in self?.dismissDialog() },
             onConfirm: { [weak self] in
-                self?.canvasView.show(dialog: nil)
+                self?.dismissDialog()
                 Task { await self?.close(id, evenIfRunning: true) }
             }
         ))
     }
 
+    /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
+    private func dismissDialog() {
+        canvasView.show(dialog: nil)
+        if let frameView = inUseBeforeDialog, frameView.window != nil { giveKeyboard(frameView) }
+        inUseBeforeDialog = nil
+    }
+
     private func removeTerminal(_ id: TerminalID) {
-        if canvasView.dialog?.terminal == id { canvasView.show(dialog: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
+        if canvasView.dialog?.terminal == id { dismissDialog() }
         if model.remove(id.value) { save() }
     }
 
