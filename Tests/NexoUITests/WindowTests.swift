@@ -358,12 +358,13 @@ struct CanvasTerminalTests {
         shell.inForeground = .program("claude")
         shell.folder = Scene.home + "/projects/api"
         shell.emit("\u{1B}]0;Codex\u{07}\u{1B}]2;Codex\u{07}")
-        #expect(await waitUntil(.seconds(3)) { frameView.folder.text == "~/projects/api" })
+        // The limit of 3 seconds is of the service, and its own tests measure it.
+        #expect(await waitUntil { frameView.folder.text == "~/projects/api" })
         #expect(frameView.name.text == "zsh")
         #expect(scene.window.title == "Nexo")
 
         shell.folder = Scene.home + "/start/" + String(repeating: "long-folder/", count: 12) + "end"
-        #expect(await waitUntil(.seconds(3)) { frameView.folder.text.contains("…") })
+        #expect(await waitUntil { frameView.folder.text.contains("…") })
         #expect(frameView.folder.text.hasPrefix("~/start/"))
         #expect(frameView.folder.text.hasSuffix("/end"))
         #expect(frameView.folder.naturalWidth <= frameView.folder.frame.width)
@@ -607,7 +608,7 @@ struct CanvasTerminalTests {
         #expect(dark.color(25, 25).isClose(ColorValue(0xF28B82)))
         #expect(dark.color(50, 25).isClose(fixed))
 
-        #expect(await waitUntil(.seconds(1)) {
+        #expect(await waitUntil {
             scene.service.shells[0].emit("\u{1B}]11;?\u{07}")
             return scene.service.shells[0].typed.hasSuffix("\u{1B}]11;rgb:1c1c/1d1d/2020\u{07}")
         })

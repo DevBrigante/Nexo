@@ -111,8 +111,8 @@ private struct Session {
         await inbox.text[id] ?? ""
     }
 
-    func saw(_ id: TerminalID, _ fragment: String, _ timeout: Duration = .seconds(10)) async -> Bool {
-        await waitUntil(timeout) { await text(id).contains(fragment) }
+    func saw(_ id: TerminalID, _ fragment: String) async -> Bool {
+        await waitUntil { await text(id).contains(fragment) }
     }
 
     /// Runs and returns the output between two markers, which do not appear whole in the command echo.
@@ -165,7 +165,7 @@ struct RealServiceTests {
         let (service, first, second) = try service()
         let a = try await open(first), b = try await open(first)
         first.sendInput(a.id, "MARK=blue42; cd /private/tmp; for i in {1..6000}; do echo hist-$i; done\n")
-        try #require(await first.saw(a.id, "hist-6000\r\n", .seconds(60)))
+        try #require(await first.saw(a.id, "hist-6000\r\n"))
         first.sendInput(b.id, "i=0; while true; do i=$((i+1)); echo count-$i; sleep 0.1; done\n")
         try #require(await first.saw(b.id, "count-5\r\n"))
         let counted = numbers(await first.text(b.id))

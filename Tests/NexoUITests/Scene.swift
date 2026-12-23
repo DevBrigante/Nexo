@@ -166,8 +166,10 @@ final class Scene {
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
+    /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
+    /// about a silent service need a short limit.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(5),
+        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
@@ -304,9 +306,10 @@ extension TerminalScreenView {
     }
 }
 
-/// Waits for a condition, with a timeout. Returns whether it happened.
+/// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
+/// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
 @MainActor
-func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () async -> Bool) async -> Bool {
+func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool) async -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if await condition() { return true }

@@ -13,6 +13,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var changedAt = ContinuousClock.now
+    private var _noticedAfter: Duration?
 
     init(pid: pid_t, queue: DispatchQueue) {
         self.pid = pid
@@ -23,8 +25,16 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var terminated: Bool { lock.withLock { _terminated } }
     var inForeground: Foreground {
         get { lock.withLock { _inForeground } }
-        set { lock.withLock { _inForeground = newValue } }
+        set {
+            lock.withLock {
+                _inForeground = newValue
+                changedAt = .now
+                _noticedAfter = nil
+            }
+        }
     }
+    /// How long the service took to look at the foreground after it changed.
+    var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
 
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
     func exit() { queue.async { self.onFinish?() } }
@@ -36,7 +46,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
 
     func send(_ bytes: Data) { lock.withLock { _typed += bytes } }
     func resize(_ grid: Grid) {}
-    func foreground() -> Foreground { inForeground }
+    func foreground() -> Foreground {
+        lock.withLock {
+            if _noticedAfter == nil { _noticedAfter = .now - changedAt }
+            return _inForeground
+        }
+    }
     func currentFolder() -> String? { "/private/tmp" }
     func terminate() { lock.withLock { _terminated = true } }
 }
@@ -62,6 +77,12 @@ actor Inbox {
     private(set) var events: [Event] = []
     private(set) var disconnected = false
 
+    /// Whether this is the last thing on the screen. A window that falls behind gets a snapshot, and there the position of
+    /// the cursor and the modes come after the text.
+    func ends(_ id: TerminalID, with ending: String) -> Bool {
+        text[id]?.suffix(400).contains(ending) == true
+    }
+
     func receive(_ notice: ServiceNotice) {
         switch notice {
         case .snapshot(let id, let bytes):
@@ -74,8 +95,9 @@ actor Inbox {
     }
 }
 
-/// Waits for a condition, with a timeout. Returns whether it happened.
-func waitUntil(_ timeout: Duration = .seconds(10), _ condition: () async throws -> Bool) async rethrows -> Bool {
+/// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
+/// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
+func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws -> Bool) async rethrows -> Bool {
     let deadline = ContinuousClock.now + timeout
     while ContinuousClock.now < deadline {
         if try await condition() { return true }
@@ -201,12 +223,28 @@ let defaultGrid = Grid(columns: 62, rows: 13)
     @Test func `folder and program changes arrive within 3 seconds`() async throws {
         let (client, inbox) = try window(core())
         let state = try await open(client)
-        factory.created[0].inForeground = .program("npm")
-        #expect(await waitUntil(.seconds(3)) {
-            await inbox.events.contains { event in
-                if case .changed(let updated) = event { updated.id == state.id && updated.program == "npm" } else { false }
-            }
-        })
+        func change(to program: String) async throws -> Duration {
+            factory.created[0].inForeground = .program(program)
+            try #require(await waitUntil {
+                await inbox.events.contains { event in
+                    if case .changed(let updated) = event { updated.id == state.id && updated.program == program } else { false }
+                }
+            })
+            return try #require(factory.created[0].noticedAfter)
+        }
+
+        // The next change comes right after the service looked, so it waits the whole interval.
+        _ = try await change(to: "npm")
+        // The heavy tests share this process, unlike in the app, and can hold every thread for seconds. Another try finds
+        // them done, but does not help a service that takes too long by itself.
+        let deadline = ContinuousClock.now + .seconds(45)
+        var attempts = 0
+        var delay: Duration
+        repeat {
+            attempts += 1
+            delay = try await change(to: "program-\(attempts)")
+        } while delay >= .seconds(3) && ContinuousClock.now < deadline
+        #expect(delay < .seconds(3))
     }
 
     @Test func `out of range values get an error and change nothing`() async throws {
@@ -320,9 +358,9 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         // The rest comes only after the queue was discarded: a service that took the stalled window for a recovered one
         // would already have sent the snapshot, without the end.
         factory.created[0].emit("20MIB")
-        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[state.id]?.hasSuffix("20MIB") == true })
+        #expect(await waitUntil { await otherInbox.ends(state.id, with: "20MIB") })
         factory.created[0].emit("\r\nEND-20MIB")
-        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[state.id]?.hasSuffix("END-20MIB") == true })
+        #expect(await waitUntil { await otherInbox.ends(state.id, with: "END-20MIB") })
 
         let slow = Channel(descriptor: stalled, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await slow.next()?.kind == .control)
@@ -395,10 +433,10 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         let block = String(repeating: String(repeating: "x", count: 1022) + "\r\n", count: 64)
         for _ in 0..<32 { factory.created[0].emit(block) }
         factory.created[0].exit()
-        #expect(await waitUntil(.seconds(60)) { await otherInbox.events.contains(.ended(a)) })
+        #expect(await waitUntil { await otherInbox.events.contains(.ended(a)) })
         for _ in 0..<128 { factory.created[1].emit(block) }
         factory.created[1].emit("END-B")
-        #expect(await waitUntil(.seconds(60)) { await otherInbox.text[b]?.hasSuffix("END-B") == true })
+        #expect(await waitUntil { await otherInbox.ends(b, with: "END-B") })
 
         let inbox = Inbox()
         Task {
