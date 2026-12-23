@@ -416,11 +416,19 @@ struct DrawingTests {
     @Test func `the macOS buttons line up with the toolbar, also after resizing`() async throws {
         let scene = Scene()
         let closeButton = try #require(scene.window.standardWindowButton(.closeButton))
-        let place = closeButton.convert(CGPoint.zero, to: nil)
-        // macOS redoes the title bar here, and the buttons come back once it is done.
+        func isInPlace() -> Bool {
+            let center = scene.canvas.convert(CGPoint(x: closeButton.bounds.midX, y: closeButton.bounds.midY), from: closeButton)
+            return isClose(center.x, 26) && isClose(center.y, 31)
+        }
+        // macOS redoes the title bar in each of these, and the buttons come back once it is done.
+        for name in [NSAppearance.Name.darkAqua, .aqua] {
+            scene.window.appearance = NSAppearance(named: name)
+            scene.window.layoutIfNeeded()
+            #expect(await waitUntil { isInPlace() }, "\(name.rawValue)")
+        }
         scene.window.title = "Other"
         scene.window.layoutIfNeeded()
-        #expect(await waitUntil { closeButton.convert(CGPoint.zero, to: nil) == place })
+        #expect(await waitUntil { isInPlace() })
         for size in [Metrics.window, Metrics.minWindow, CGSize(width: 1400, height: 900)] {
             scene.window.setContentSize(size)
             scene.window.layoutIfNeeded()

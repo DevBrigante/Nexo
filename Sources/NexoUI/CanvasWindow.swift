@@ -49,11 +49,13 @@ final class CanvasWindow: NSWindow {
     }
 
     /// macOS puts the buttons back in its own place whenever it redoes the title bar, as when the size changes.
+    /// A change of appearance resizes only the views around them, which carries the buttons along without a notice of their own.
     private func keepMacButtonsInPlace() {
         let center = NotificationCenter.default
-        for button in macButtons {
-            button.postsFrameChangedNotifications = true
-            center.addObserver(self, selector: #selector(macButtonMoved), name: NSView.frameDidChangeNotification, object: button)
+        let titleBar = macButtons.first?.superview
+        for view in macButtons + [titleBar, titleBar?.superview].compactMap({ $0 }) {
+            view.postsFrameChangedNotifications = true
+            center.addObserver(self, selector: #selector(titleBarChanged), name: NSView.frameDidChangeNotification, object: view)
         }
         for name in [NSWindow.didResizeNotification, NSWindow.didExitFullScreenNotification] {
             center.addObserver(self, selector: #selector(placeMacButtons), name: name, object: self)
@@ -62,7 +64,7 @@ final class CanvasWindow: NSWindow {
     }
 
     /// macOS is still in the middle of its layout, and a change made now would fight with it. It waits for the end.
-    @objc private func macButtonMoved() {
+    @objc private func titleBarChanged() {
         guard !placingMacButtons, !macButtonsPending else { return }
         macButtonsPending = true
         DispatchQueue.main.async { [weak self] in
