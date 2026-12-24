@@ -18,12 +18,13 @@ let package = Package(
             // clang fails to write the index.
             cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
         ),
+        .target(name: "NexoStorage"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(
             name: "NexoService",
-            dependencies: ["CNexoPosix", "NexoProtocol", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: ["CNexoPosix", "NexoStorage", "NexoProtocol", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
-        .target(name: "NexoCanvas"),
+        .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
             dependencies: ["NexoProtocol", "NexoCanvas", .product(name: "SwiftTerm", package: "SwiftTerm")],
@@ -31,6 +32,7 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage"]),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
         .testTarget(
             name: "NexoServiceTests",

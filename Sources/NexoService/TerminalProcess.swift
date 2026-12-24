@@ -18,6 +18,10 @@ protocol TerminalProcess: AnyObject {
     func resize(_ grid: Grid)
     func foreground() -> Foreground
     func currentFolder() -> String?
+    /// Whether anything the shell started is alive, also in the background or suspended. True when the system does not tell.
+    func hasPrograms() -> Bool
+    /// The shell and everything it started have exited.
+    var isGone: Bool { get }
     /// Asks the shell and the program to exit and, after the delay, kills whatever is left.
     func terminate()
 }
@@ -41,6 +45,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     private var onFinish: (() -> Void)?
     private var terminating = false
     private var released = false
+    private var exited = false
 
     init(shell: UserShell, folder: String, grid: Grid, queue: DispatchQueue) throws(NexoError) {
         var arguments = shell.arguments.map { strdup($0) } + [nil]
@@ -99,6 +104,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
 
     private func shellExited() {
         waitpid(pid, nil, 0)
+        exited = true
         exitSource?.cancel()
         exitSource = nil
         // The last thing the shell wrote may not have been read yet. The limit avoids getting stuck with a
@@ -156,6 +162,10 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
         return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
+
+    func hasPrograms() -> Bool { nexo_shell_has_programs(pid) != 0 }
+
+    var isGone: Bool { exited && !hasPrograms() }
 
     func terminate() {
         guard !terminating else { return }

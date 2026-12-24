@@ -1,7 +1,7 @@
 import Foundation
 
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
-public let protocolVersion = 1
+public let protocolVersion = 2
 
 public struct TerminalID: Hashable, Codable, Sendable {
     public let value: UUID
@@ -78,8 +78,14 @@ public struct Palette: Codable, Equatable, Sendable {
     }
 }
 
+/// Without a shell, a terminal that came back from the disk only shows the text it had.
+public enum Situation: String, Codable, Sendable {
+    case live, folderMissing, shellFailed
+}
+
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
+    /// Zero without a shell.
     public var pid: Int32
     public var folder: String
     /// "zsh". The only name shown in the frame header.
@@ -87,15 +93,60 @@ public struct TerminalState: Codable, Equatable, Sendable {
     /// `nil` when only the shell is in use; empty when there is a program without a readable name.
     public var program: String?
     public var grid: Grid
+    public var situation: Situation
 
-    public init(id: TerminalID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid) {
+    public init(
+        id: TerminalID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid,
+        situation: Situation = .live
+    ) {
         self.id = id
         self.pid = pid
         self.folder = folder
         self.shell = shell
         self.program = program
         self.grid = grid
+        self.situation = situation
     }
+}
+
+/// Response to `list`: the open terminals, and how those of the last session came back from the disk.
+public struct Session: Codable, Equatable, Sendable {
+    public enum Previous: String, Codable, Sendable {
+        case ok
+        case unreadable
+        /// Written by a newer Nexo. The service saves nothing over it, and the window must not save the layout either.
+        case newerVersion
+    }
+
+    public var terminals: [TerminalState]
+    public var previous: Previous
+    /// How many did not come back because their record was damaged.
+    public var lost: Int
+
+    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0) {
+        self.terminals = terminals
+        self.previous = previous
+        self.lost = lost
+    }
+}
+
+public struct RunningProgram: Codable, Equatable, Sendable {
+    public var id: TerminalID
+    /// `nil` when the system does not report the name.
+    public var program: String?
+    public var folder: String
+
+    public init(id: TerminalID, program: String?, folder: String) {
+        self.id = id
+        self.program = program
+        self.folder = folder
+    }
+}
+
+public enum QuitResult: Codable, Equatable, Sendable {
+    case ended
+    /// Every program in the foreground. Nothing was ended.
+    case busy([RunningProgram])
 }
 
 /// The service closes a busy terminal only when the window confirms.
@@ -107,6 +158,8 @@ public enum CloseResult: Codable, Equatable, Sendable {
 public enum Event: Codable, Equatable, Sendable {
     case changed(TerminalState)
     case ended(TerminalID)
+    /// The list or some text could not be saved, or everything is saved again. Goes to every window.
+    case storage(saved: Bool)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.
@@ -122,4 +175,5 @@ public enum NexoError: String, Error, Codable, Sendable {
     case invalidResponse
     case channelClosed
     case serviceUnavailable
+    case storageFailed
 }

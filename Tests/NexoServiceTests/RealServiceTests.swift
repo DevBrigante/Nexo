@@ -39,6 +39,7 @@ final class RealService {
     let base: URL
     private(set) var pid: pid_t = 0
     private var reaped = false
+    private let ownsBase: Bool
 
     static let executable: URL? = {
         var folder = Bundle(for: Marker.self).bundleURL
@@ -50,14 +51,17 @@ final class RealService {
         return nil
     }()
 
-    /// `channels` are the service ends, which reach it as descriptors 3, 4...
-    init(channels: [Int32] = [], environment: [String: String] = [:]) throws {
+    /// `channels` are the service ends, which reach it as descriptors 3, 4... With a `store`, the terminals are kept there,
+    /// and it outlives this service.
+    init(channels: [Int32] = [], store: URL? = nil, environment: [String: String] = [:]) throws {
+        ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
-        base = URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        base = store ?? URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         let executable = try #require(Self.executable).path
         var arguments = [executable]
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
+            if store != nil { arguments.append("--store") }
             arguments += ["--shell", "/bin/zsh", "-f"]
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
@@ -82,12 +86,12 @@ final class RealService {
             kill(pid, SIGKILL)
             waitpid(pid, nil, 0)
         }
-        try? FileManager.default.removeItem(at: base)
+        if ownsBase { try? FileManager.default.removeItem(at: base) }
     }
 }
 
 /// The window side of one channel, with everything that arrived through it.
-private struct Session {
+private struct Connection {
     let client: NexoClient
     let inbox: Inbox
 
@@ -131,15 +135,15 @@ private func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
 @Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY, "the system refused to open a PTY"))
 struct RealServiceTests {
-    private func service() throws -> (RealService, Session, Session) {
+    private func service() throws -> (RealService, Connection, Connection) {
         let (window1, service1) = try socketPair()
         let (window2, service2) = try socketPair()
         let service = try RealService(channels: [service1, service2], environment: ["SERVICE_ONLY": "do-not-inherit"])
-        return (service, Session(window1), Session(window2))
+        return (service, Connection(window1), Connection(window2))
     }
 
     /// Opens and waits for a prompt the test recognizes. Not in the home folder, which would show in the states compared.
-    private func open(_ session: Session, folder: String = "/") async throws -> TerminalState {
+    private func open(_ session: Connection, folder: String = "/") async throws -> TerminalState {
         let id = TerminalID()
         let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
@@ -148,16 +152,16 @@ struct RealServiceTests {
         return state
     }
 
-    private func close(_ session: Session, _ id: TerminalID, evenIfRunning: Bool) async throws -> CloseResult {
+    private func close(_ session: Connection, _ id: TerminalID, evenIfRunning: Bool) async throws -> CloseResult {
         try await session.client.request(.close(id, evenIfRunning: evenIfRunning), as: CloseResult.self)
     }
 
     /// Runs the command and waits until `program` is in the foreground. It only looks: asking to close would end
     /// the terminal whenever the shell had not launched the program yet.
-    private func makeBusy(_ session: Session, _ id: TerminalID, _ command: String, with program: String) async throws {
+    private func makeBusy(_ session: Connection, _ id: TerminalID, _ command: String, with program: String) async throws {
         session.sendInput(id, command + "\n")
         try #require(await waitUntil {
-            try await session.client.request(.list, as: [TerminalState].self).contains { $0.id == id && $0.program == program }
+            try await session.client.request(.list, as: Session.self).terminals.contains { $0.id == id && $0.program == program }
         })
     }
 
@@ -175,7 +179,7 @@ struct RealServiceTests {
         // Longer than the time the service waits while idle.
         try await Task.sleep(for: .seconds(6))
 
-        let alive = try await second.client.request(.list, as: [TerminalState].self)
+        let alive = try await second.client.request(.list, as: Session.self).terminals
         #expect(alive.map(\.pid) == [a.pid, b.pid])
         #expect(alive.map(\.grid) == [defaultGrid, defaultGrid])
         #expect(alive.first?.folder == "/private/tmp")
@@ -218,7 +222,7 @@ struct RealServiceTests {
         try await makeBusy(window, a.id, "sleep 30", with: "sleep")
         window.sendInput(a.id, "\u{03}")
         #expect(try await waitUntil(.seconds(2)) {
-            try await window.client.request(.list, as: [TerminalState].self).map(\.program) == [nil, nil]
+            try await window.client.request(.list, as: Session.self).terminals.map(\.program) == [nil, nil]
         })
         check(await !window.text(b.id).contains("só-em-A-ação"), "isolated")
         withExtendedLifetime(service) {}
@@ -248,7 +252,7 @@ struct RealServiceTests {
         #expect(await waitUntil(.seconds(4)) { !isAlive(pid) })
 
         #expect(await waitUntil { [idle, background, busy, stubborn].allSatisfy { !isAlive($0.pid) } })
-        #expect(try await window.client.request(.list, as: [TerminalState].self).map(\.pid) == [other.pid])
+        #expect(try await window.client.request(.list, as: Session.self).terminals.map(\.pid) == [other.pid])
 
         window.sendInput(other.id, "exit\n")
         #expect(await waitUntil { await window.inbox.events.contains(.ended(other.id)) })
@@ -275,7 +279,7 @@ struct RealServiceTests {
         let (window1, service1) = try socketPair()
         let (window2, service2) = try socketPair()
         let service = try RealService(channels: [service1, service2])
-        let active = Session(window1)
+        let active = Connection(window1)
         let state = try await open(active)
         try await attachWithoutReading(window2, state.id)
 
@@ -295,7 +299,7 @@ struct RealServiceTests {
         }
         #expect(snapshots == 1)
         #expect(lastKind == .snapshot)
-        #expect(try await active.client.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+        #expect(try await active.client.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
         stalled.close()
         withExtendedLifetime(service) {}
     }
@@ -306,12 +310,151 @@ struct RealServiceTests {
         let (windowSide, serviceSide) = try socketPair()
         let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
         Task { await core.serve(channel) }
-        let window = Session(windowSide)
+        let window = Connection(windowSide)
         await #expect(throws: NexoError.shellFailedToOpen) {
             try await window.client.request(.open(id: TerminalID(), folder: "/", grid: defaultGrid), as: TerminalState.self)
         }
-        #expect(try await window.client.request(.list, as: [TerminalState].self).isEmpty)
+        #expect(try await window.client.request(.list, as: Session.self).terminals.isEmpty)
         window.client.close()
+    }
+}
+
+/// The real binary that ends, and another one that finds its terminals.
+@Suite(.serialized, .timeLimit(.minutes(5))) final class RealSessionTests {
+    private let base = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    private var folder: URL { base.appending(path: "service", directoryHint: .isDirectory) }
+    private var work: URL { base.appending(path: "work", directoryHint: .isDirectory) }
+
+    init() throws {
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: base)
+    }
+
+    private func start() throws -> (RealService, Connection) {
+        let (windowSide, serviceSide) = try socketPair()
+        return (try RealService(channels: [serviceSide], store: base), Connection(windowSide))
+    }
+
+    private func open(_ window: Connection) async throws -> TerminalState {
+        let request = Request.open(id: TerminalID(), folder: work.path, grid: defaultGrid)
+        let state = try await window.client.request(request, as: TerminalState.self)
+        try await window.attach(state.id)
+        window.sendInput(state.id, "PS1='rea''dy> '\n")
+        try #require(await window.saw(state.id, "ready> "))
+        return state
+    }
+
+    private func savedText(_ id: TerminalID) -> String {
+        let file = folder.appending(path: "text/\(id.value.uuidString.lowercased()).txt")
+        return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), arguments: [SIGKILL, SIGTERM])
+    func `when the service dies, the next one shows the text and a new shell in the same folder`(signal: Int32) async throws {
+        let (first, window) = try start()
+        let state = try await open(window), closed = try await open(window)
+        _ = try await window.run(state.id, "mkdir api; cd api; echo line >> made.txt; echo befo''re-the-end")
+        #expect(try await window.client.request(.close(closed.id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        let folder = try #require(try await window.client.request(.list, as: Session.self).terminals.first?.folder)
+        // The first save takes 10 s. SIGTERM waits for nothing.
+        if signal == SIGKILL {
+            let isSaved = await waitUntil { self.savedText(state.id).contains("before-the-end\n") }
+            try #require(isSaved, "first-save")
+        }
+        kill(first.pid, signal)
+        #expect(await waitUntil(.seconds(3)) { first.hasExited() })
+        check(savedText(state.id).contains("before-the-end\n"), "saved-text")
+
+        let (second, again) = try start()
+        let session = try await again.client.request(.list, as: Session.self)
+        #expect(session.terminals.map(\.id) == [state.id])
+        let restored = try #require(session.terminals.first)
+        #expect(restored.pid != state.pid && restored.situation == .live && restored.grid == defaultGrid)
+        check(restored.folder == folder, "same-folder")
+        try await again.attach(state.id)
+        try #require(await again.saw(state.id, "Sessão restaurada  ·  "))
+        let text = await again.text(state.id)
+        let end = text.range(of: "90mbefore-the-end")?.upperBound, mark = text.range(of: "── Sessão restaurada")?.lowerBound
+        let isInOrder = end.flatMap { end in mark.map { end < $0 } } == true
+        check(isInOrder, "gray-text-before-mark")
+        check(try await again.run(state.id, "wc -l < made.txt; echo $PWD").hasSuffix(folder), "shell-folder")
+        // The command that made the file did not run again.
+        #expect(try String(contentsOf: work.appending(path: "api/made.txt"), encoding: .utf8) == "line\n")
+        withExtendedLifetime(second) {}
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `quitting leaves no process behind within 3 seconds, not even the stubborn ones`() async throws {
+        let (service, window) = try start()
+        let idle = try await open(window), background = try await open(window)
+        // Ignores SIGHUP, and is no longer a job of the shell.
+        window.sendInput(background.id, "/bin/sh -c 'trap \"\" HUP; echo pid-$$-; while :; do sleep 0.2; done' &!\n")
+        try #require(await waitUntil { await window.text(background.id).contains(/pid-\d+-/) })
+        let printed = await window.text(background.id).firstMatch(of: /pid-(\d+)-/).flatMap { Int32($0.1) }
+        let stubborn = try #require(printed)
+        #expect(nexo_shell_has_programs(background.pid) == 1)
+        #expect(nexo_shell_has_programs(idle.pid) == 0)
+
+        let start = ContinuousClock.now
+        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        #expect(await waitUntil { service.hasExited() && [idle.pid, background.pid, stubborn].allSatisfy { !isAlive($0) } })
+        #expect(ContinuousClock.now - start < .seconds(3))
+
+        let (second, again) = try self.start()
+        #expect(try await again.client.request(.list, as: Session.self).terminals.map(\.id) == [idle.id, background.id])
+        withExtendedLifetime(second) {}
+    }
+
+    /// Needs no PTY: the folder of the only terminal is missing, so no shell opens.
+    @Test func `the binary reads the session, keeps it on SIGTERM, and is the only one in its folder`() async throws {
+        let id = TerminalID()
+        try FileManager.default.createDirectory(at: folder.appending(path: "text"), withIntermediateDirectories: true)
+        let list = #"{"version":1,"terminals":[{"id":"\#(id.value)","folder":"/does/not/exist","grid":{"columns":62,"rows":13}}]}"#
+        try Data(list.utf8).write(to: folder.appending(path: "terminals.json"))
+        try Data("from before\n".utf8).write(to: folder.appending(path: "text/\(id.value.uuidString.lowercased()).txt"))
+
+        let (service, window) = try start()
+        let state = try #require(try await window.client.request(.list, as: Session.self).terminals.first)
+        #expect(state.id == id && state.situation == .folderMissing && state.pid == 0)
+        try await window.attach(id)
+        #expect(await window.saw(id, "from before"))
+
+        let (other, refused) = try start()
+        await #expect(throws: NexoError.channelClosed) { try await refused.client.request(.list, as: Session.self) }
+        #expect(await waitUntil { other.hasExited() })
+        #expect(!service.hasExited())
+
+        kill(service.pid, SIGTERM)
+        #expect(await waitUntil(.seconds(3)) { service.hasExited() })
+        let (next, again) = try start()
+        #expect(try await again.client.request(.list, as: Session.self) == Session(terminals: [state]))
+        #expect(savedText(id).hasPrefix("from before"))
+        #expect(try await again.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        #expect(await waitUntil(.seconds(3)) { next.hasExited() })
+    }
+
+    @Test func `anything a shell started counts as a program, and the shell alone does not`() async throws {
+        func spawn(_ command: [String]) throws -> pid_t {
+            var arguments = command.map { strdup($0) } + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil]
+            defer { arguments.forEach { free($0) } }
+            var pid: pid_t = 0
+            try #require(nexo_spawn_detached(command[0], &arguments, &environment, nil, 0, &pid) == 0)
+            return pid
+        }
+        let alone = try spawn(["/bin/sleep", "60"]), parent = try spawn(["/bin/sh", "-c", "/bin/sleep 60; true"])
+        // The one in between exits, and what it started stays in the session.
+        let orphaned = try spawn(["/bin/sh", "-c", "(/bin/sleep 60 &); exec /bin/sleep 60"])
+        defer {
+            for pid in [alone, parent, orphaned] {
+                nexo_signal_session(pid, SIGKILL)
+                waitpid(pid, nil, 0)
+            }
+        }
+        #expect(await waitUntil { nexo_shell_has_programs(parent) == 1 && nexo_shell_has_programs(orphaned) == 1 })
+        #expect(nexo_shell_has_programs(alone) == 0)
     }
 }
 
@@ -383,11 +526,11 @@ struct RealServiceTests {
         let (window1, service1) = try socketPair()
         let (window2, service2) = try socketPair()
         let service = try RealService(channels: [service1, service2])
-        let first = Session(window1), second = Session(window2)
+        let first = Connection(window1), second = Connection(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 1, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 2, terminals: []))
         first.client.close()
-        #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
+        #expect(try await second.client.request(.list, as: Session.self).terminals.isEmpty)
         second.client.close()
         #expect(await waitUntil(.seconds(9)) { service.hasExited() })
         // With inherited channels it does not use the service folder.

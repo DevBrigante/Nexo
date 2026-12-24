@@ -55,8 +55,9 @@ final class CanvasController {
 
     var document: CanvasDocument { model.document }
 
-    /// Reads the layout and looks for the terminals that stayed alive.
+    /// Reads the layout and looks for the terminals that were left open.
     func start() async {
+        environment.layoutFile.removeLeftovers()
         switch environment.layoutFile.read() {
         case .current(let document), .recovered(previous: let document?):
             for node in document.nodes { model.add(node.terminal, at: node.frame) }
@@ -100,12 +101,12 @@ final class CanvasController {
             while true {
                 let client = NexoClient(channel: try await connect(), receive: receive)
                 do {
-                    let alive = try await withTaskCancellationHandler {
+                    let session = try await withTaskCancellationHandler {
                         try await Self.handshake(client, theme)
                     } onCancel: {
                         client.close()
                     }
-                    return (client, alive)
+                    return (client, session)
                 } catch NexoError.channelClosed {
                     // The service was exiting for lack of use. The next one will answer.
                     try await Task.sleep(for: .milliseconds(50))
@@ -117,12 +118,12 @@ final class CanvasController {
             found?.0.close()
             return nil
         }
-        guard let (client, alive) = found else {
+        guard let (client, session) = found else {
             connection = .noService
             notify(.noService)
             return nil
         }
-        guard let alive else {
+        guard let session else {
             client.close()
             connection = .otherVersion
             notify(.otherVersion)
@@ -131,15 +132,17 @@ final class CanvasController {
         connection = .connected(client)
         dismiss(.noService)
         if theme != canvasView.theme { sendTheme() }
-        resume(alive, client)
+        // That session stays on the disk as it is, and so do the places of its terminals.
+        if session.previous == .newerVersion { newerLayout = true }
+        resume(session.terminals, client)
         return client
     }
 
-    /// The live terminals, or `nil` when the service is of another version. In that case nothing else is asked of it.
-    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> [TerminalState]? {
+    /// The open terminals, or `nil` when the service is of another version. In that case nothing else is asked of it.
+    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Session? {
         guard try await client.hello().version == protocolVersion else { return nil }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
-        return try await client.request(.list, as: [TerminalState].self)
+        return try await client.request(.list, as: Session.self)
     }
 
     private static func withTimeout<R: Sendable>(
@@ -195,6 +198,7 @@ final class CanvasController {
         case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
         case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
         case .event(.ended(let id)): removeTerminal(id)
+        case .event(.storage): break
         case .disconnected: serviceDisconnected()
         }
     }
@@ -203,7 +207,7 @@ final class CanvasController {
         guard case .connected = connection else { return }
         connection = .disconnected
         canvasView.show(dialog: nil)
-        model.removeAll()
+        // The next service brings the terminals back, and the document has their places.
         canvasView.frameViews = []
         notify(.serviceStopped)
     }

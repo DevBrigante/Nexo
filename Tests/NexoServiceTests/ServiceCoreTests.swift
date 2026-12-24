@@ -13,11 +13,14 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var _inBackground = false
+    private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
 
-    init(pid: pid_t, queue: DispatchQueue) {
+    init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
+        _folder = folder
         self.queue = queue
     }
 
@@ -32,6 +35,15 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
                 _noticedAfter = nil
             }
         }
+    }
+    /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
+    var inBackground: Bool {
+        get { lock.withLock { _inBackground } }
+        set { lock.withLock { _inBackground = newValue } }
+    }
+    var folder: String {
+        get { lock.withLock { _folder } }
+        set { lock.withLock { _folder = newValue } }
     }
     /// How long the service took to look at the foreground after it changed.
     var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
@@ -52,7 +64,9 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _inForeground
         }
     }
-    func currentFolder() -> String? { "/private/tmp" }
+    func currentFolder() -> String? { folder }
+    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
+    var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -61,9 +75,9 @@ final class Factory: @unchecked Sendable {
     private var _created: [FakeProcess] = []
     var created: [FakeProcess] { lock.withLock { _created } }
 
-    func create(_ queue: DispatchQueue) -> FakeProcess {
+    func create(_ queue: DispatchQueue, folder: String = "/private/tmp") -> FakeProcess {
         lock.withLock {
-            let process = FakeProcess(pid: pid_t(1000 + _created.count), queue: queue)
+            let process = FakeProcess(pid: pid_t(1000 + _created.count), folder: folder, queue: queue)
             _created.append(process)
             return process
         }
@@ -162,7 +176,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         #expect(first == second)
         #expect(first.shell == "zsh")
         #expect(factory.created.count == 1)
-        #expect(try await client.request(.list, as: [TerminalState].self).count == 1)
+        #expect(try await client.request(.list, as: Session.self).terminals.count == 1)
     }
 
     @Test func `what is typed or printed in one terminal does not reach the other`() async throws {
@@ -207,7 +221,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         #expect(try await client.request(.close(state.id, evenIfRunning: true), as: CloseResult.self) == .closed)
         #expect(factory.created[0].terminated)
         #expect(await waitUntil { await inbox.events.contains(.ended(state.id)) })
-        #expect(try await client.request(.list, as: [TerminalState].self).isEmpty)
+        #expect(try await client.request(.list, as: Session.self).terminals.isEmpty)
     }
 
     @Test func `when the shell exits on its own the window is told`() async throws {
@@ -269,7 +283,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
             }
         }
 
-        #expect(try await client.request(.list, as: [TerminalState].self).map(\.grid) == [defaultGrid])
+        #expect(try await client.request(.list, as: Session.self).terminals.map(\.grid) == [defaultGrid])
         factory.created[0].emit("\u{1B}]11;?\u{07}")
         #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}" })
     }
@@ -318,16 +332,16 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         #expect(write(bad, bytes, bytes.count) == bytes.count)
         var byte: UInt8 = 0
         #expect(read(bad, &byte, 1) == 0)
-        #expect(try await good.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+        #expect(try await good.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
     }
 
     @Test func `an unknown request gets an error and the connection goes on`() async throws {
         let raw = try connect(core())
         let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
-        channel.send(try Message.encode(.hello(version: 1), n: 2))
+        channel.send(try Message.encode(.hello(version: 2), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":1}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":2}},"n":2}"#.utf8))
         channel.close()
     }
 
@@ -336,7 +350,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         let (good, _) = try window(core)
         let state = try await open(good)
         let (other, _) = try window(core)
-        #expect(try await other.request(.hello(version: 2), as: HelloResponse.self).terminals.count == 1)
+        #expect(try await other.request(.hello(version: 3), as: HelloResponse.self).terminals.count == 1)
         await #expect(throws: NexoError.versionMismatch) {
             try await other.request(.close(state.id, evenIfRunning: true), as: CloseResult.self)
         }
@@ -403,9 +417,9 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         while snapshots.count < ids.count, snapshots.values.allSatisfy({ $0 < 4 }) {
             // Before each read, the service queues all it has to send, and only then the first terminal prints more.
             try await Task.sleep(for: .milliseconds(20))
-            _ = try await other.request(.list, as: [TerminalState].self)
+            _ = try await other.request(.list, as: Session.self).terminals
             factory.created[0].emit("more\r\n")
-            _ = try await other.request(.list, as: [TerminalState].self)
+            _ = try await other.request(.list, as: Session.self).terminals
             let frame = try #require(try await slow.next())
             guard frame.kind == .snapshot, let (id, bytes) = frame.terminal else { continue }
             #expect(bytes.count > 3 << 20)

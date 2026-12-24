@@ -57,6 +57,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) {}
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
+    func hasPrograms() -> Bool { inForeground != .shell }
+    var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -71,8 +73,9 @@ final class TestService: @unchecked Sendable {
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    init() {
-        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }) {
+    /// With a folder, the terminals come back in the next service that uses it.
+    init(folder: URL? = nil) {
+        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init)) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
             if refusesToOpen { throw .shellFailedToOpen }

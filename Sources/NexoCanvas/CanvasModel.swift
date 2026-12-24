@@ -50,10 +50,6 @@ public final class CanvasModel {
         return true
     }
 
-    public func removeAll() {
-        document.nodes.removeAll()
-    }
-
     /// The service says what exists; the layout says where it goes. Returns `true` if something changed.
     @discardableResult
     public func reconcile(alive: [UUID], visibleArea: CGRect) -> Bool {

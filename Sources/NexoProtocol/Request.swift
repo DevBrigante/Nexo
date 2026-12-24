@@ -11,6 +11,11 @@ public enum Request: Equatable, Sendable {
     case attach(TerminalID)
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
+    /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
+    /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had.
+    case quit(confirmed: [TerminalID], saving: Bool = true)
+    /// A new shell for a terminal that only shows its text.
+    case reopen(TerminalID, folder: String)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -91,6 +96,15 @@ extension Request: Codable {
                 try id(payload),
                 evenIfRunning: try payload.decode(Bool.self, forKey: Key("evenIfRunning"))
             )
+        case "quit":
+            let payload = try payload()
+            self = .quit(
+                confirmed: try payload.decode([TerminalID].self, forKey: Key("confirmed")),
+                saving: try payload.decode(Bool.self, forKey: Key("saving"))
+            )
+        case "reopen":
+            let payload = try payload()
+            self = .reopen(try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")))
         default:
             throw NexoError.unknownRequest
         }
@@ -129,6 +143,14 @@ extension Request: Codable {
             var payload = payload("close")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(evenIfRunning, forKey: Key("evenIfRunning"))
+        case .quit(let confirmed, let saving):
+            var payload = payload("quit")
+            try payload.encode(confirmed, forKey: Key("confirmed"))
+            try payload.encode(saving, forKey: Key("saving"))
+        case .reopen(let id, let folder):
+            var payload = payload("reopen")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(folder, forKey: Key("folder"))
         }
     }
 }

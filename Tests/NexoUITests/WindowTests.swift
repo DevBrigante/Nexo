@@ -531,7 +531,7 @@ struct CanvasTerminalTests {
         #expect(frameView.frame.size == CGSize(width: 540, height: 342))
         #expect(frameView.state.grid == grid)
         #expect(frameView.surface.screen.terminalDimensions.cols == 62)
-        let states = try await client.request(.list, as: [TerminalState].self)
+        let states = try await client.request(.list, as: Session.self).terminals
         #expect(states.map(\.grid) == [grid])
     }
 
@@ -891,6 +891,50 @@ struct ConnectionTests {
         #expect(await waitUntil { scene.canvas.notice == nil })
     }
 
+    @Test func `the terminals of a service that ended come back in their places, with their text`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = TestService(folder: folder)
+        let scene = Scene(service: first)
+        await scene.controller.start()
+        try await scene.open(at: 30, 83)
+        try await scene.open(at: 430, 383)
+        first.shells[0].emit("\r\nfrom before")
+        #expect(await waitUntil { scene.canvas.frameViews.first?.text.contains("from before") == true })
+        let client = NexoClient(channel: try first.connect()) { _ in }
+        #expect(try await client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        let places = scene.controller.document.nodes
+        first.crash()
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.layoutFile.read() == .current(CanvasDocument(id: Scene.project, nodes: places)))
+
+        let second = TestService(folder: folder)
+        let reopened = Scene(service: second, base: scene.base)
+        await reopened.controller.start()
+        #expect(reopened.controller.document.nodes == places)
+        #expect(reopened.canvas.frameViews.map(\.frame) == places.map(\.frame))
+        #expect(second.shells.count == 2)
+        #expect(await waitUntil {
+            reopened.canvas.frameViews.first?.text.contains(/from before\s+── Sessão restaurada  ·  \d\d:\d\d ─/) == true
+        })
+    }
+
+    @Test func `a session of a newer version keeps the layout as it is`() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(#"{"version":99}"#.utf8).write(to: folder.appending(path: "terminals.json"))
+        let scene = Scene(service: TestService(folder: folder))
+        try scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: [
+            CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342)),
+        ]))
+        let before = try Data(contentsOf: scene.json)
+        await scene.controller.start()
+        try await scene.open()
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: scene.json) == before)
+    }
+
     @Test func `a service of another version is not touched`() async throws {
         let other = OtherVersion()
         let scene = Scene { try await other.connect() }
@@ -901,7 +945,7 @@ struct ConnectionTests {
         #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
         scene.drawArea()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: 1)])
+        #expect(await other.requests == [.hello(version: protocolVersion)])
         #expect(try Data(contentsOf: scene.json) == before)
     }
 
@@ -931,7 +975,7 @@ struct ConnectionTests {
             Task {
                 while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
                     if let request = call.request { requests.append(request) }
-                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: 2, terminals: [.init(program: nil, folder: "/")]))
+                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion + 1, terminals: [.init(program: nil, folder: "/")]))
                     if let frame = try? Message.encode(response, n: call.n) { serviceSide.send(frame) }
                 }
             }
