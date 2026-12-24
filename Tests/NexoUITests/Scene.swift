@@ -111,7 +111,7 @@ final class TestService: @unchecked Sendable {
             var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
             shell.options = ["-f"]
             return shell
-        })
+        }, power: BatteryPower())
     }
 
     var shells: [FakeProcess] { lock.withLock { _shells } }

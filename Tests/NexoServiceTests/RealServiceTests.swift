@@ -385,7 +385,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Session(window1), second = Session(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 2, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 3, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
         second.client.close()
