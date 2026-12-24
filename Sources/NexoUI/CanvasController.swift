@@ -15,6 +15,14 @@ final class CanvasController {
         var home: String
         var clipboard: any Clipboard
         var timeout: Duration = .seconds(5)
+        /// Of what goes away on its own.
+        var noticeDuration: Duration = .seconds(5)
+        /// To VoiceOver.
+        var announce: @MainActor (String) -> Void = { text in
+            NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
+                .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
     }
 
     private enum Connection {
@@ -31,7 +39,12 @@ final class CanvasController {
     private var attempt: Task<NexoClient?, Never>?
     /// Each connection has a number: whatever still arrives from an old one is ignored.
     private var generation = 0
+    /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
+    private var layoutMessage: LayoutMessage?
+    /// The terminals `layoutMessage` offers to undo or redo.
+    private var layoutMessageTerminals: Set<UUID> = []
+    private var layoutMessageEnd: Task<Void, Never>?
     private var newerLayout = false
     private var layoutPending = false
     /// The camera in the layout file.
@@ -58,6 +71,10 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
+        canvasView.onGesture = { [weak self] in self?.dropLayoutMessage() }
+        canvasView.onCancelResize = { [weak self] in self?.tell(.resizeCancelled) }
+        canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
+        (canvasView.window as? CanvasWindow)?.controller = self
     }
 
     var document: CanvasDocument { model.document }
@@ -252,7 +269,7 @@ final class CanvasController {
         showFrameView(state, client, at: frame)
         reorder()
         save()
-        if canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(state.id) {
+        if canvasView.dialog == nil, canvasView.enlarged == nil, !canvasView.isArranging, let frameView = canvasView.frameView(state.id) {
             giveKeyboard(frameView)
         }
     }
@@ -308,6 +325,7 @@ final class CanvasController {
     private func toggleEnlarged(_ id: TerminalID) {
         if canvasView.enlarged != nil { return leaveEnlarged() }
         focus(id)
+        dropLayoutMessage()
         canvasView.show(enlarged: id)
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
@@ -352,6 +370,7 @@ final class CanvasController {
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
+        dropLayoutMessage()
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
         canvasView.show(dialog: DialogView(
             terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
@@ -374,7 +393,54 @@ final class CanvasController {
         if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
         if canvasView.dialog?.terminal == id { dismissDialog() }
+        // Its undo would be of something else now.
+        if layoutMessageTerminals.contains(id.value) { dropLayoutMessage() }
         if model.remove(id.value) { save() }
+    }
+
+    // MARK: Arrange
+
+    var canUndoLayout: Bool { canvasView.takesCommands && model.canUndo }
+    var canRedoLayout: Bool { canvasView.takesCommands && model.canRedo }
+
+    func undoLayout() {
+        if canUndoLayout, let change = model.undo() { showStep(change, .undone(change.kind)) }
+    }
+
+    func redoLayout() {
+        if canRedoLayout, let change = model.redo() { showStep(change, .redone(change.kind)) }
+    }
+
+    /// The gesture ended here. The views are already in place, but the document has the last word.
+    private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [TerminalID: CGRect]) {
+        let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
+        let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
+        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.terminal), $0.frame) }))
+        guard let change else { return }
+        fitGrids(change)
+        save()
+        tell(.done(kind), about: change)
+    }
+
+    /// What was undone or redone may be out of view.
+    private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
+        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
+        fitGrids(change)
+        let bounds = canvasView.bounds, frames = Array(change.after.values)
+        if !frames.contains(where: { model.camera.shows($0, in: bounds.size) }) {
+            let area = CGRect(
+                x: 0, y: CanvasMetrics.topInset, width: bounds.width, height: bounds.height - CanvasMetrics.topInset
+            )
+            setCamera(model.camera.revealing(frames.reduce(CGRect.null) { $0.union($1) }, in: area))
+        }
+        save()
+        tell(message, about: change)
+    }
+
+    private func fitGrids(_ change: LayoutChange) {
+        for (terminal, frame) in change.after where frame.size != change.before[terminal]?.size {
+            if let frameView = canvasView.frameView(TerminalID(terminal)) { fitGrid(of: frameView) }
+        }
     }
 
     // MARK: Camera
@@ -429,6 +495,7 @@ final class CanvasController {
 
     /// The most recent notice shows. The others come back when it leaves.
     private func notify(_ notice: CanvasNotice) {
+        dropLayoutMessage()
         notices.removeAll { $0 == notice }
         notices.append(notice)
         showNotice()
@@ -439,8 +506,31 @@ final class CanvasController {
         showNotice()
     }
 
+    /// With another notice on the canvas, only VoiceOver tells.
+    private func tell(_ message: LayoutMessage, about change: LayoutChange? = nil) {
+        dropLayoutMessage()
+        environment.announce(message.text)
+        guard notices.isEmpty else { return }
+        layoutMessage = message
+        layoutMessageTerminals = Set(change.map { Array($0.after.keys) } ?? [])
+        showNotice()
+        layoutMessageEnd = Task { [weak self, duration = environment.noticeDuration] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.dropLayoutMessage() }
+        }
+    }
+
+    private func dropLayoutMessage() {
+        layoutMessageEnd?.cancel()
+        layoutMessageEnd = nil
+        layoutMessageTerminals = []
+        guard layoutMessage != nil else { return }
+        layoutMessage = nil
+        showNotice()
+    }
+
     private func showNotice() {
-        let current = notices.last
+        let current = notices.last ?? layoutMessage.map(CanvasNotice.layout)
         canvasView.show(notice: current) { [weak self] in
             guard let self, let current else { return }
             switch current {
@@ -452,6 +542,12 @@ final class CanvasController {
                 save()
             case .shellFailedToOpen, .serviceStopped, .newerLayout, .otherVersion:
                 dismiss(current)
+            case .layout(.done), .layout(.redone):
+                undoLayout()
+            case .layout(.undone):
+                redoLayout()
+            case .layout(.resizeCancelled):
+                break
             }
         }
     }

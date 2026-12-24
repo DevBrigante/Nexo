@@ -36,6 +36,7 @@ enum Fonts {
     static var zoom: NSFont { inter(13, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 450) }
+    static var sizeTag: NSFont { mono(12, weight: 500) }
 
     private struct Key: Hashable {
         let file: String

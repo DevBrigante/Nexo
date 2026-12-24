@@ -13,6 +13,20 @@ public enum CanvasMetrics {
     public static let footer: CGFloat = 26
     /// Up to this, in view points, a press that moves is still a click.
     public static let clickSlack: CGFloat = 4
+    /// Up to this, in view points, the edges and the middles of the terminals attract each other.
+    public static let snapDistance: CGFloat = 6
+    /// The farthest a frame may start from zero, and the longest side it may have.
+    static let positionLimit: CGFloat = 1_000_000
+    static let sizeLimit: CGFloat = 100_000
+
+    /// Whether the layout file takes this frame.
+    static func accepts(_ frame: CGRect) -> Bool {
+        let origin = frame.origin, size = frame.size
+        // Comparisons with NaN and infinity are false here.
+        return abs(origin.x) <= positionLimit && abs(origin.y) <= positionLimit
+            && size.width > 0 && size.width <= sizeLimit
+            && size.height > 0 && size.height <= sizeLimit
+    }
 
     public static func isDrag(from start: CGPoint, to pointer: CGPoint) -> Bool {
         hypot(pointer.x - start.x, pointer.y - start.y) > clickSlack
@@ -25,6 +39,7 @@ private let cascadeStep: CGFloat = 20
 @MainActor
 public final class CanvasModel {
     public private(set) var document: CanvasDocument
+    private var history = LayoutHistory()
 
     public init(document: CanvasDocument) {
         self.document = document
@@ -33,6 +48,7 @@ public final class CanvasModel {
     /// Replaces everything with what was saved.
     public func load(_ saved: CanvasDocument) {
         document = saved
+        history = LayoutHistory()
     }
 
     // MARK: Camera
@@ -88,11 +104,50 @@ public final class CanvasModel {
     public func remove(_ terminal: UUID) -> Bool {
         guard let i = document.nodes.firstIndex(where: { $0.terminal == terminal }) else { return false }
         document.nodes.remove(at: i)
+        history.forget(terminal)
         return true
     }
 
     public func removeAll() {
         document.nodes.removeAll()
+        history = LayoutHistory()
+    }
+
+    // MARK: Arrange
+
+    public var canUndo: Bool { !history.done.isEmpty }
+    public var canRedo: Bool { !history.undone.isEmpty }
+
+    /// Puts these terminals in these places, as one step to undo. Returns `nil` when nothing changes. An unknown terminal
+    /// or a frame the layout file would refuse stops all of it.
+    public func apply(_ frames: [UUID: CGRect], as kind: LayoutChange.Kind) -> LayoutChange? {
+        let current = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.terminal, $0.frame) })
+        guard frames.allSatisfy({ current[$0.key] != nil && CanvasMetrics.accepts($0.value) }) else { return nil }
+        let after = frames.filter { current[$0.key] != $0.value }
+        guard !after.isEmpty else { return nil }
+        let change = LayoutChange(kind: kind, before: current.filter { after[$0.key] != nil }, after: after)
+        history.add(change)
+        place(after)
+        return change
+    }
+
+    /// What changed now: `after` is what to show. `nil` when there is nothing to undo.
+    public func undo() -> LayoutChange? {
+        let change = history.undo()
+        if let change { place(change.after) }
+        return change
+    }
+
+    public func redo() -> LayoutChange? {
+        let change = history.redo()
+        if let change { place(change.after) }
+        return change
+    }
+
+    private func place(_ frames: [UUID: CGRect]) {
+        for i in document.nodes.indices {
+            if let frame = frames[document.nodes[i].terminal] { document.nodes[i].frame = frame }
+        }
     }
 
     /// The service says what exists; the layout says where it goes. A terminal without a place gets one in the visible

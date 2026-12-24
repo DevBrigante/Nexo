@@ -149,6 +149,36 @@ enum Metrics {
         static let shadow: CGFloat = 14
     }
 
+    /// Moving and resizing. All of it is in points of the screen, at any scale.
+    enum Arrange {
+        /// How far the edge of a frame takes a press to resize, to each side of it.
+        static let edgeOutside: CGFloat = 5
+        static let edgeInside: CGFloat = 4
+        /// Of the header, at most. Far away, the rest of it still has to move the frame.
+        static let edgeShareOfHeader: CGFloat = 1 / 3
+        /// Of a corner, along each of its sides.
+        static let corner: CGFloat = 12
+        static let handle: CGFloat = 10
+        static let handleRadius: CGFloat = 2
+        static let handleThickness: CGFloat = 2
+        static let guideThickness: CGFloat = 1
+        /// Past the frames it aligns.
+        static let guideOverhang: CGFloat = 24
+        static let previousPlaceDash: [CGFloat] = [5, 4]
+        static let previousPlaceThickness: CGFloat = 1
+    }
+
+    /// The size of what is being resized.
+    enum SizeTag {
+        static let height: CGFloat = 25
+        static let radius: CGFloat = 6
+        static let sideMargin: CGFloat = 20
+        /// Below the frame.
+        static let distance: CGFloat = 14
+        /// What stays free up to the edge of the window.
+        static let windowMargin: CGFloat = 8
+    }
+
     enum TerminalPreview {
         static let radius: CGFloat = 10
         static let dash: [CGFloat] = [6, 4]

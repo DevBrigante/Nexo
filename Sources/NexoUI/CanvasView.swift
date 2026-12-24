@@ -14,6 +14,10 @@ final class CanvasView: NSView {
     var onResize: (() -> Void)?
     /// The person wants out of the enlarged terminal.
     var onLeaveEnlarged: (() -> Void)?
+    /// A press started to draw, move or resize.
+    var onGesture: (() -> Void)?
+    /// Esc gave a terminal back the size it had.
+    var onCancelResize: (() -> Void)?
 
     let toolbar: ToolbarView
     private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
@@ -36,13 +40,14 @@ final class CanvasView: NSView {
     private let framesLayer = WorldView()
     private let previewLayer = WorldView()
     private let overlayLayer = LayerView()
+    private(set) lazy var arrange = ArrangeInteraction(canvas: self)
 
     init(theme: Theme) {
         self.theme = theme
         toolbar = ToolbarView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
-        for layerView in [framesLayer, previewLayer, overlayLayer] {
+        for layerView in [framesLayer, previewLayer, arrange.overlay, overlayLayer] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
             addSubview(layerView)
@@ -50,6 +55,7 @@ final class CanvasView: NSView {
         overlayLayer.addSubview(toolbar)
         overlayLayer.addSubview(zoomControls)
         overlayLayer.addSubview(exitButton)
+        overlayLayer.addSubview(arrange.sizeTag)
         exitButton.frame = Metrics.Enlarged.exit
         exitButton.isHidden = true
         exitButton.onClick = { [weak self] in self?.onLeaveEnlarged?() }
@@ -62,7 +68,7 @@ final class CanvasView: NSView {
         ))
         // The gesture depends on the app being in front: without it, the release may never arrive.
         NotificationCenter.default.addObserver(
-            self, selector: #selector(deactivateTool), name: NSApplication.didResignActiveNotification, object: nil
+            self, selector: #selector(appLeftFront), name: NSApplication.didResignActiveNotification, object: nil
         )
     }
 
@@ -77,6 +83,7 @@ final class CanvasView: NSView {
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
         set {
             framesLayer.subviews = newValue
+            if !arrange.hasItsTerminals { cancelArranging() }
             hideOtherFrames()
             contentChanged()
             updateShowItems()
@@ -84,6 +91,23 @@ final class CanvasView: NSView {
     }
 
     func frameView(_ id: TerminalID) -> TerminalFrameView? { frameViews.first { $0.id == id } }
+
+    /// Puts these frames in these places of the document.
+    func place(_ frames: [TerminalID: CGRect]) {
+        for frameView in frameViews {
+            if let frame = frames[frameView.id] { frameView.frame = frame }
+        }
+        contentChanged()
+        // The X may still be under the pointer, in another place.
+        if let tipOwner { showTip(for: tipOwner, true) }
+        updateShowItems()
+    }
+
+    /// Where a frame is on the canvas, in view points.
+    func shownFrame(of frameView: TerminalFrameView) -> CGRect { convert(frameView.bounds, from: frameView) }
+
+    /// The same, of an area of the document.
+    func shown(_ area: CGRect) -> CGRect { shownCamera.toView(area) }
 
     /// Something came or left under the pointer, which may not move for a while.
     private func contentChanged() {
@@ -117,6 +141,7 @@ final class CanvasView: NSView {
         let replacement = id.flatMap(frameView)
         guard replacement !== enlarged else { return }
         cancelGestures()
+        cancelArranging()
         deactivateTool()
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
@@ -171,16 +196,17 @@ final class CanvasView: NSView {
         enlarged == nil ? camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) : Camera()
     }
 
-    /// Neither while drawing an area, which would slip from under the pointer, nor behind the question.
+    /// Neither while drawing, moving or resizing, which would slip from under the pointer, nor behind the question.
     private var takesGestures: Bool {
         if case .drawing = press { return false }
-        return dialog == nil
+        return !isArranging && dialog == nil
     }
 
-    var canMoveCamera: Bool { takesGestures && enlarged == nil }
+    /// Whether the commands of the canvas work: the tool, the camera, undo and redo.
+    var takesCommands: Bool { takesGestures && enlarged == nil }
 
     func request(_ change: CameraChange) {
-        if canMoveCamera { onCamera?(change) }
+        if takesCommands { onCamera?(change) }
     }
 
     private var scrolling = ScrollGesture()
@@ -281,6 +307,7 @@ final class CanvasView: NSView {
         dialog?.removeFromSuperview()
         dialog = replacement
         guard let replacement else { return }
+        cancelArranging()
         deactivateTool()
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
@@ -296,8 +323,12 @@ final class CanvasView: NSView {
         /// It belongs to this view. `nil` when there is nothing to click there.
         case forwarded(NSView?)
         case drawing(AreaDrawing)
-        /// What is left of a drawing that ended before the release.
+        /// `arrange` has the rest.
+        case arranging
+        /// What is left of a press that ended before the release.
         case cancelled
+        /// The same, when it was moving or resizing. It still counts as the gesture until the release.
+        case arrangingCancelled
     }
 
     private var press = Press.none
@@ -310,10 +341,17 @@ final class CanvasView: NSView {
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if dialog == nil, enlarged == nil { isToolActive = true }
+        if isToolActive { deactivateTool() } else if takesCommands { isToolActive = true }
     }
 
-    @objc func deactivateTool() {
+    /// The release may never arrive, and what waits for it would be stuck.
+    @objc private func appLeftFront() {
+        deactivateTool()
+        cancelArranging()
+        if isArranging { press = .cancelled }
+    }
+
+    func deactivateTool() {
         if case .drawing = press { press = .cancelled }
         preview?.removeFromSuperview()
         preview = nil
@@ -326,6 +364,7 @@ final class CanvasView: NSView {
         let point = convert(event.locationInWindow, from: nil)
         switch (event.type, press) {
         case (.leftMouseDown, _):
+            cancelArranging()
             press = .none
             guard dialog == nil else { return false }
             if event.clickCount < 2 { changedMode = false }
@@ -338,6 +377,13 @@ final class CanvasView: NSView {
                     from: camera.toDocument(point), minimum: CanvasMetrics.minTerminal,
                     slack: CanvasMetrics.clickSlack / camera.scale
                 ))
+                onGesture?()
+            } else if let target = arrange.target(at: point) {
+                // Before the click: the second one of a double click enlarges the terminal, and that cancels the gesture.
+                press = .arranging
+                arrange.press(target, at: point)
+                onGesture?()
+                if target.kind == .move { target.frameView.mouseDown(with: event) } else { target.frameView.surface.onClick?() }
             } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
                 forward(event, to: target)
             } else {
@@ -353,19 +399,32 @@ final class CanvasView: NSView {
             guard let area = drawing.area else { break }
             deactivateTool()
             onDrawArea?(area)
+        case (.leftMouseDragged, .arranging):
+            pointer = bounds.contains(point) ? point : nil
+            arrange.drag(to: point, snapping: !event.modifierFlags.contains(.command))
+        case (.leftMouseUp, .arranging):
+            press = .none
+            arrange.release()
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
         case (.leftMouseUp, .forwarded(let target)):
             press = .none
             target?.mouseUp(with: event)
-        case (.leftMouseUp, .cancelled):
+        case (.leftMouseUp, .cancelled), (.leftMouseUp, .arrangingCancelled):
             press = .none
-        case (.leftMouseDragged, .cancelled):
+        case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
-            // Holding the key down does not reach the program after the first one did its job here.
-            if !event.isARepeat || !tookEsc { tookEsc = takesEsc(event) }
-            return tookEsc
+            let isForTerminal = window?.firstResponder is TerminalScreenView
+            // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
+            // terminal got the keyboard meanwhile.
+            if event.isARepeat, tookKey { return isForTerminal }
+            let ends = takes(event)
+            tookKey = ends || !isForTerminal
+            return ends
+        case (.flagsChanged, _):
+            // A program may ask to hear of ⌘ too.
+            return isArranging
         default:
             return false
         }
@@ -375,10 +434,16 @@ final class CanvasView: NSView {
     /// The first click of a double one enlarged a terminal or brought the canvas back. The second would land on whatever
     /// came under the pointer.
     private var changedMode = false
-    private var tookEsc = false
+    /// Whether the last key was not for a terminal.
+    private var tookKey = false
 
-    private func takesEsc(_ event: NSEvent) -> Bool {
-        guard event.charactersIgnoringModifiers == "\u{1B}" else { return false }
+    private func takes(_ event: NSEvent) -> Bool {
+        let isEsc = event.charactersIgnoringModifiers == "\u{1B}"
+        if isArranging, dialog == nil {
+            if isEsc, case .resize? = cancelArranging() { onCancelResize?() }
+            return true
+        }
+        guard isEsc else { return false }
         if isToolActive {
             deactivateTool()
             return true
@@ -393,14 +458,38 @@ final class CanvasView: NSView {
         return true
     }
 
+    /// From the press to the release, also after it was cancelled.
+    var isArranging: Bool {
+        switch press {
+        case .arranging, .arrangingCancelled: true
+        case .none, .forwarded, .drawing, .cancelled: false
+        }
+    }
+
+    /// Returns what was being done, or `nil` if it was nothing or still a click.
+    @discardableResult
+    private func cancelArranging() -> ArrangeGesture.Kind? {
+        guard case .arranging = press else { return nil }
+        press = .arrangingCancelled
+        return arrange.cancel()
+    }
+
+    /// Whether a press here may be for the frame of a terminal.
+    func canArrange(at point: CGPoint) -> Bool {
+        guard dialog == nil, enlarged == nil, !isToolActive, !isControl(point) else { return false }
+        if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
+        guard let found = view(at: point), !(found is Clickable) else { return false }
+        return found === self || found.isDescendant(of: framesLayer)
+    }
+
     private func forward(_ event: NSEvent, to target: NSView?) {
         press = .forwarded(target)
         target?.mouseDown(with: event)
     }
 
-    /// The bars and the button of the canvas work the same with the tool on.
+    /// The bars, the notice and the button of the canvas work the same with the tool on.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, zoomControls, exitButton, showItems].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
+        [toolbar, zoomControls, exitButton, showItems, notice].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
     }
 
     private func showPreview(_ area: CGRect) {
@@ -416,7 +505,10 @@ final class CanvasView: NSView {
     private var pointer: CGPoint?
 
     override func mouseEntered(with event: NSEvent) { pointerMoved(event) }
-    override func mouseExited(with event: NSEvent) { pointer = nil }
+    override func mouseExited(with event: NSEvent) {
+        pointer = nil
+        updateCursor()
+    }
     override func cursorUpdate(with event: NSEvent) { pointerMoved(event) }
 
     func pointerMoved(_ event: NSEvent) {
@@ -427,7 +519,8 @@ final class CanvasView: NSView {
 
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
     private func updateCursor() {
-        guard let pointer, let cursor = cursor(at: pointer), NSCursor.current != cursor else { return }
+        arrange.pointerMoved(to: pointer)
+        guard let cursor = arrange.cursorInUse ?? pointer.flatMap(cursor), NSCursor.current != cursor else { return }
         cursor.set()
     }
 
@@ -439,6 +532,7 @@ final class CanvasView: NSView {
         case .canvas, nil: break
         }
         if isToolActive, !isControl(point) { return .crosshair }
+        if let cursor = arrange.cursor(at: point) { return cursor }
         switch view(at: point) {
         case is Clickable: return .pointingHand
         case let screen as TerminalScreenView: return screen.textCursor
@@ -448,7 +542,10 @@ final class CanvasView: NSView {
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
-        guard let pointer, isToolActive || view(at: pointer) !== screen else { return nil }
+        if let cursor = arrange.cursorInUse { return cursor }
+        guard let pointer else { return nil }
+        // The edge that resizes takes a little of the text.
+        if !isToolActive, view(at: pointer) === screen { return arrange.cursor(at: pointer) }
         return cursor(at: pointer)
     }
 
@@ -478,6 +575,7 @@ final class CanvasView: NSView {
         exitButton.apply(newTheme)
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
+        arrange.apply(newTheme)
         tip?.apply(newTheme)
         notice?.apply(newTheme)
         dialog?.apply(newTheme)
@@ -536,6 +634,16 @@ final class CanvasView: NSView {
             lines.line(to: CGPoint(x: bounds.width, y: y))
         }
         lines.stroke()
+
+        tokens.previousPlace.ns.setStroke()
+        for place in arrange.previousPlaces {
+            typealias A = Metrics.Arrange
+            let radius = Metrics.TerminalFrame.radius * shownCamera.scale
+            let outline = NSBezierPath(roundedRect: shown(place), xRadius: radius, yRadius: radius)
+            outline.lineWidth = A.previousPlaceThickness
+            outline.setLineDash(A.previousPlaceDash, count: A.previousPlaceDash.count, phase: 0)
+            outline.stroke()
+        }
     }
 
     /// Where the lines cross one side of the canvas, with the document at `origin` in its start.

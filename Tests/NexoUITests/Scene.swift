@@ -198,6 +198,8 @@ final class Scene {
     let window: TestWindow
     let controller: CanvasController
     private var pressed: NSView?
+    /// What VoiceOver was told.
+    private(set) var announcements: [String] = []
     static let home = "/private/tmp"
     static let project = UUID()
 
@@ -223,6 +225,7 @@ final class Scene {
             project: Self.project, home: Self.home, clipboard: clipboard, timeout: timeout
         ))
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+        controller.environment.announce = { [weak self] in self?.announcements.append($0) }
         window.layoutIfNeeded()
     }
 
@@ -245,9 +248,11 @@ final class Scene {
 
     /// AppKit does not dispatch clicks in a window that never appeared. What the window does not keep goes straight to the
     /// view under the pointer, and stays with it until released, as in a visible window.
-    func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1) {
+    func mouse(
+        _ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, _ modifiers: NSEvent.ModifierFlags = []
+    ) {
         let event = NSEvent.mouseEvent(
-            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
         )!
         window.layoutIfNeeded()

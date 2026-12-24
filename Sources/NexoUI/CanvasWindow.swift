@@ -6,6 +6,8 @@ class CanvasWindow: NSWindow {
     let canvasView: CanvasView
     /// ⌘W closes the focused terminal, not the window.
     var onCloseTerminal: (() -> Void)?
+    /// Has the history of the layout.
+    weak var controller: CanvasController?
     private var placingMacButtons = false
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
@@ -137,28 +139,34 @@ class CanvasWindow: NSWindow {
             return true
         }
         guard event.type == .keyDown else { return false }
-        return isZoomShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
+        return isCanvasShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
     }
 
-    // MARK: Zoom
+    // MARK: Commands
 
     @objc func zoomCanvasIn(_ sender: Any?) { canvasView.request(.zoomIn) }
     @objc func zoomCanvasOut(_ sender: Any?) { canvasView.request(.zoomOut) }
     @objc func showActualSize(_ sender: Any?) { canvasView.request(.actualSize) }
     @objc func fitAll(_ sender: Any?) { canvasView.request(.fitAll) }
 
+    // Not `undo` and `redo`, which AppKit gives to whatever text is being edited.
+    @objc func undoLayout(_ sender: Any?) { controller?.undoLayout() }
+    @objc func redoLayout(_ sender: Any?) { controller?.redoLayout() }
+
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
-            canvasView.canMoveCamera
+            canvasView.takesCommands
+        case #selector(undoLayout): controller?.canUndoLayout == true
+        case #selector(redoLayout): controller?.canRedoLayout == true
         default: super.validateMenuItem(menuItem)
         }
     }
 
     /// The menu takes these first. One that gets here was refused by it, and is still not for the program.
-    private func isZoomShortcut(_ event: NSEvent) -> Bool {
+    private func isCanvasShortcut(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .option, .control]) == .command
-            && ["+", "=", "-", "0", "9"].contains(event.charactersIgnoringModifiers)
+            && ["+", "=", "-", "0", "9", "z", "Z"].contains(event.charactersIgnoringModifiers)
     }
 
     // MARK: Title bar

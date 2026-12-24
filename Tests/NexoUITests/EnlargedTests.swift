@@ -9,7 +9,7 @@ private let enlargedFrame = CGRect(x: 42, y: 76, width: 1036, height: 658)
 private let documentFrame = CGRect(x: 100, y: 200, width: 540, height: 342)
 
 /// Stands between the window and the service, and decides what happens to the requests for another size.
-private actor ResizeRelay {
+actor ResizeRelay {
     enum Answer { case pass, hold, refuse }
     private var answer = Answer.pass
     private var held: [Frame] = []

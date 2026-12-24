@@ -1,4 +1,34 @@
 import AppKit
+import NexoCanvas
+
+/// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
+enum LayoutMessage: Equatable, Sendable {
+    case done(LayoutChange.Kind)
+    case undone(LayoutChange.Kind)
+    case redone(LayoutChange.Kind)
+    /// By Esc, before the release.
+    case resizeCancelled
+
+    var text: String {
+        switch self {
+        case .done(.move): "Terminal reposicionado pelo topo."
+        case .done(.resize): "Terminal redimensionado."
+        case .undone(.move): "Movimento desfeito."
+        case .undone(.resize): "Tamanho desfeito."
+        case .redone(.move): "Movimento refeito."
+        case .redone(.resize): "Tamanho refeito."
+        case .resizeCancelled: "Tamanho anterior restaurado."
+        }
+    }
+
+    var action: String? {
+        switch self {
+        case .done, .redone: "Desfazer"
+        case .undone: "Refazer"
+        case .resizeCancelled: nil
+        }
+    }
+}
 
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
@@ -8,6 +38,7 @@ enum CanvasNotice: Equatable, Sendable {
     case otherVersion
     case layoutNotSaved
     case newerLayout
+    case layout(LayoutMessage)
 
     var text: String {
         switch self {
@@ -17,6 +48,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
+        case .layout(let message): message.text
         }
     }
 
@@ -26,7 +58,12 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .layoutNotSaved: "Tentar de novo"
         case .shellFailedToOpen, .serviceStopped, .newerLayout: "Voltar"
         case .otherVersion: nil
+        case .layout(let message): message.action
         }
+    }
+
+    fileprivate func color(_ tokens: Tokens) -> NSColor {
+        if case .layout = self { tokens.text.ns } else { tokens.error.ns }
     }
 }
 
@@ -39,7 +76,7 @@ final class NoticeView: NSView {
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
         tokens = .of(theme)
-        text = TextLabel(notice.text, font: Fonts.notice, color: tokens.error.ns)
+        text = TextLabel(notice.text, font: Fonts.notice, color: notice.color(tokens))
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)
@@ -55,7 +92,7 @@ final class NoticeView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        text.color = tokens.error.ns
+        text.color = notice.color(tokens)
         button?.apply(theme)
         applyShadow(tokens, Metrics.Notice.shadow)
         needsDisplay = true
