@@ -32,6 +32,16 @@ private func output(in text: String, from start: String, to end: String) -> Stri
         .replacingOccurrences(of: "\r\n", with: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
+/// What the shells of these tests show when they are ready for a command. The echo of the line that sets it is broken by
+/// quotes.
+private let prompt = "ready> "
+
+/// Whether the prompt came back after the marker. Until then the shell is still changing the modes of the terminal.
+private func isReady(_ text: String, after end: String) -> Bool {
+    guard let last = text.range(of: end, options: .backwards) else { return false }
+    return text[last.upperBound...].contains(prompt)
+}
+
 private final class Marker {}
 
 /// The real `nexo-service` binary, detached, with a temporary base.
@@ -115,11 +125,12 @@ struct Session {
         await waitUntil { await text(id).contains(fragment) }
     }
 
-    /// Runs and returns the output between two markers, which do not appear whole in the command echo.
+    /// Runs and returns the output between two markers, which do not appear whole in the command echo. Waits for the
+    /// prompt, so that the next command is not typed while this one is still ending.
     func run(_ id: TerminalID, _ command: String) async throws -> String {
         let n = Int.random(in: 1000...9999)
         sendInput(id, "echo sta''rt-\(n); \(command); echo e''nd-\(n)\n")
-        try #require(await saw(id, "end-\(n)"))
+        try #require(await waitUntil { isReady(await text(id), after: "end-\(n)") })
         let found = output(in: await text(id), from: "start-\(n)\r\n", to: "end-\(n)")
         let hasMarkers = found != nil
         try #require(hasMarkers, "output-without-markers")
@@ -144,7 +155,7 @@ struct RealServiceTests {
         let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
         session.sendInput(id, "PS1='rea''dy> '\n")
-        try #require(await session.saw(id, "ready> "))
+        try #require(await session.saw(id, prompt))
         return state
     }
 
@@ -189,7 +200,7 @@ struct RealServiceTests {
         try #require(await second.saw(a.id, "hist-6000"))
         let history = await second.text(a.id).components(separatedBy: "\r\n")
         check(history.contains("hist-1500") && !history.contains("hist-1"), "history-range")
-        check(history.count <= TerminalEmulator.historyLines + defaultGrid.rows, "history-length")
+        check(history.count <= historyLines + defaultGrid.rows, "history-length")
         check(try await second.run(a.id, "echo $MARK $$ $PWD") == "blue42 \(a.pid) /private/tmp", "same-shell")
         withExtendedLifetime(service) {}
     }
@@ -206,7 +217,9 @@ struct RealServiceTests {
         check(try await window.run(a.id, "echo só-em-A-ação") == "só-em-A-ação", "accents")
         check(try await window.run(a.id, "pwd -P") == URL(filePath: home).resolvingSymlinksInPath().path, "home-folder")
         check(try await window.run(a.id, "stty size") == "13 62", "grid")
-        check(try await window.run(a.id, "[[ -o login ]] && echo login") == "login", "login-shell")
+        // The code tells a shell that is not a login one from an answer that did not arrive as printed.
+        let login = try await window.run(a.id, "[[ -o login ]] && echo login || echo plain")
+        check(login == "login", login == "plain" ? "not-a-login-shell" : login.isEmpty ? "login-no-answer" : "login-other-text")
         for (name, value) in ["TERM": "xterm-256color", "COLORTERM": "truecolor", "TERM_PROGRAM": "Nexo", "SERVICE_ONLY": ""] {
             check(try await window.run(a.id, "echo $\(name)") == value, "variable-\(name)")
         }
@@ -324,6 +337,13 @@ struct RealServiceTests {
         }
     }
 
+    @Test func `a command is over only when the prompt comes back after its marker`() {
+        #expect(isReady("ready> echo e''nd-1\r\none\r\nend-1\r\n\u{1B}[Jready> ", after: "end-1"))
+        for text in ["ready> echo e''nd-1\r\none\r\nend-1\r\n", "ready> echo e''nd-1\r\n", "end-2\r\nready> ", ""] {
+            #expect(!isReady(text, after: "end-1"))
+        }
+    }
+
     @Test func `a failed check writes its code and none of the values`() {
         let actual = "printed-value", expected = "wanted-value"
         let safe = diagnostic { check(actual == expected, "some-code") }
@@ -385,7 +405,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Session(window1), second = Session(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 2, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 3, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
         second.client.close()

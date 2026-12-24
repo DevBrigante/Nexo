@@ -6,13 +6,16 @@ public enum CanvasMetrics {
     /// Of a terminal that has no saved place.
     public static let newTerminal = CGSize(width: 540, height: 342)
     public static let minTerminal = CGSize(width: 339, height: 199)
-    /// No new terminal starts above this.
+    /// Of the strip at the top of the canvas, in view points. No new terminal starts in it.
     public static let topInset: CGFloat = 62
+    /// What stays free at each side when everything is shown, in view points. At the top and bottom it is `topInset`.
+    public static let fitMargin: CGFloat = 20
     public static let footer: CGFloat = 26
+    /// Up to this, in view points, a press that moves is still a click.
+    public static let clickSlack: CGFloat = 4
 
-    /// Up to 4 pt, a press that moves is still a click.
     public static func isDrag(from start: CGPoint, to pointer: CGPoint) -> Bool {
-        hypot(pointer.x - start.x, pointer.y - start.y) > 4
+        hypot(pointer.x - start.x, pointer.y - start.y) > clickSlack
     }
 }
 
@@ -26,6 +29,44 @@ public final class CanvasModel {
     public init(document: CanvasDocument) {
         self.document = document
     }
+
+    /// Replaces everything with what was saved.
+    public func load(_ saved: CanvasDocument) {
+        document = saved
+    }
+
+    // MARK: Camera
+
+    public var camera: Camera { document.camera?.camera ?? Camera() }
+
+    /// `viewport` is the size of the canvas.
+    public func setCamera(_ camera: Camera, viewport: CGSize) {
+        document.camera = SavedCamera(camera: camera, viewport: viewport)
+    }
+
+    /// The area all terminals take. `nil` without any.
+    public func contentBounds() -> CGRect? {
+        document.nodes.map(\.frame).reduce(nil) { $0?.union($1) ?? $1 }
+    }
+
+    /// The saved camera, unless this canvas is too small for it: with a terminal that was in view now completely out,
+    /// shows them all. Without a saved camera, that goes for every terminal.
+    public func reopeningCamera(in viewport: CGSize) -> Camera {
+        let expected = document.nodes.map(\.frame).filter { frame in
+            document.camera.map { $0.camera.shows(frame, in: $0.viewport) } ?? true
+        }
+        if expected.allSatisfy({ camera.shows($0, in: viewport) }) { return camera }
+        return cameraShowingAll(in: viewport) ?? camera
+    }
+
+    /// `nil` when there is nothing to show.
+    public func cameraShowingAll(in viewport: CGSize) -> Camera? {
+        let area = CGRect(origin: .zero, size: viewport)
+            .insetBy(dx: CanvasMetrics.fitMargin, dy: CanvasMetrics.topInset)
+        return contentBounds().map { Camera.fitting($0, in: area) }
+    }
+
+    // MARK: Terminals
 
     /// Goes in front; a repeated id is not duplicated.
     public func add(_ terminal: UUID, at frame: CGRect) {
@@ -54,35 +95,23 @@ public final class CanvasModel {
         document.nodes.removeAll()
     }
 
-    /// The service says what exists; the layout says where it goes. Returns `true` if something changed.
+    /// The service says what exists; the layout says where it goes. A terminal without a place gets one in the visible
+    /// area. Returns `true` if something changed.
     @discardableResult
     public func reconcile(alive: [UUID], visibleArea: CGRect) -> Bool {
         let existing = Set(alive)
         let before = document.nodes
+        // In whole points, so that the frame is sharp at its real size.
+        let left = visibleArea.minX.rounded(.up), top = visibleArea.minY.rounded(.up)
+        let area = CGRect(
+            x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
+        )
         document.nodes.removeAll { !existing.contains($0.terminal) }
         for terminal in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
-            let frame = Self.freeSpot(among: document.nodes.map(\.frame), visibleArea: visibleArea)
+            let frame = Self.freeSpot(among: document.nodes.map(\.frame), visibleArea: area)
             add(terminal, at: frame)
         }
         return document.nodes != before
-    }
-
-    /// Where to show each node, in document order. One that does not fit the area goes to a free spot in it, because
-    /// nothing moves the canvas yet, and stays there while that spot fits. The document keeps its place, for when the
-    /// area is large enough again. `current` is where each terminal shows now.
-    public func framesInView(_ area: CGRect, showing current: [UUID: CGRect] = [:]) -> [CGRect] {
-        var reach = area
-        reach.size.height += CanvasMetrics.footer
-        let settled = document.nodes.map { node in
-            [node.frame, current[node.terminal]].compactMap(\.self).first(where: reach.contains)
-        }
-        var shown = settled.compactMap(\.self)
-        return zip(document.nodes, settled).map { node, frame in
-            if let frame { return frame }
-            let spot = Self.freeSpot(of: node.frame.size, among: shown, visibleArea: area)
-            shown.append(spot)
-            return spot
-        }
     }
 
     static func freeSpot(
@@ -103,7 +132,7 @@ public final class CanvasModel {
     ) -> CGRect? {
         let lowestX = area.minX
         let highestX = area.maxX - size.width
-        let lowestY = max(area.minY, CanvasMetrics.topInset)
+        let lowestY = area.minY
         let highestY = area.maxY + overflow - size.height
         guard lowestX <= highestX, lowestY <= highestY else { return nil }
 
@@ -136,7 +165,7 @@ public final class CanvasModel {
 
     private static func cascade(_ size: CGSize, _ occupied: [CGRect], area: CGRect) -> CGRect {
         let start = CGRect(
-            origin: CGPoint(x: area.minX + cascadeStep, y: max(area.minY, CanvasMetrics.topInset)),
+            origin: CGPoint(x: area.minX + cascadeStep, y: area.minY),
             size: size
         )
         var frame = start

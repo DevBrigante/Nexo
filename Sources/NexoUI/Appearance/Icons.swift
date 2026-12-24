@@ -2,7 +2,7 @@ import AppKit
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, folder, close
+    case terminal, folder, close, minus, plus, expand
 
     private static let box: CGFloat = 20
     private static let stroke: CGFloat = 1.5
@@ -33,6 +33,16 @@ enum Icon: String, CaseIterable {
         case .close:
             move(5, 5); line(15, 15)
             move(15, 5); line(5, 15)
+        case .minus:
+            move(4, 10); line(16, 10)
+        case .plus:
+            move(4, 10); line(16, 10)
+            move(10, 4); line(10, 16)
+        case .expand:
+            move(3, 8); line(3, 3); line(8, 3)
+            move(12, 3); line(17, 3); line(17, 8)
+            move(3, 12); line(3, 17); line(8, 17)
+            move(12, 17); line(17, 17); line(17, 12)
         }
         return drawing
     }

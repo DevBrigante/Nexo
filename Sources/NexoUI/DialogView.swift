@@ -10,7 +10,7 @@ final class DialogView: NSView {
     let secondary: TextLabel
     let cancelButton: ActionButton
     let confirmButton: ActionButton
-    let closeButton: CloseButton
+    let closeButton: IconButton
     private var tokens: Tokens
     private let onCancel: () -> Void
 
@@ -30,7 +30,7 @@ final class DialogView: NSView {
         secondary = TextLabel("Fechar interrompe a tarefa.", font: Fonts.secondaryText, color: tokens.secondary.ns)
         cancelButton = ActionButton("Cancelar", style: .normal, theme: theme)
         confirmButton = ActionButton("Fechar terminal", style: .destructive, theme: theme)
-        closeButton = CloseButton(label: "Cancelar", icon: Metrics.Dialog.close, theme: theme)
+        closeButton = IconButton(.close, size: Metrics.Dialog.close, label: "Cancelar", theme: theme)
         super.init(frame: .zero)
         for view in [title, text, secondary, cancelButton, confirmButton, closeButton] { card.addSubview(view) }
         addSubview(card)

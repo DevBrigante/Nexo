@@ -119,6 +119,8 @@ public struct LayoutFile: Sendable {
 
         struct Header: Decodable { var version: Int }
         let decoder = JSONDecoder()
+        // So that a NaN is a bad value like any other, and not the end of the file.
+        decoder.allowsJSON5 = true
         guard let header = try? decoder.decode(Header.self, from: data) else { return .corrupted }
         if header.version > CanvasDocument.currentVersion { return .newer }
         guard let document = try? decoder.decode(CanvasDocument.self, from: data), isValid(document) else {

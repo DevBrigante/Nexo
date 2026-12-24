@@ -6,6 +6,14 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
+/// GitHub Actions has PTYs, so there the tests are never skipped. Some local sandboxes refuse one.
+let hasPTY: Bool = {
+    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+    let master = posix_openpt(O_RDWR | O_NOCTTY)
+    if master >= 0 { close(master) }
+    return master >= 0
+}()
+
 /// A fake shell: the test decides what it prints and what is in the foreground.
 final class FakeProcess: TerminalProcess, @unchecked Sendable {
     let pid: pid_t
@@ -18,6 +26,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _inForeground = Foreground.shell
     private var _folder: String
     private var _answerToTyping: String?
+    private var _resizes = 0
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -55,7 +64,9 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         // The responses to queries also come through here, and they are not typing.
         if let answerToTyping, bytes.first != 0x1B { emit(answerToTyping) }
     }
-    func resize(_ grid: Grid) {}
+    /// How many times the window asked for another size.
+    var resizes: Int { lock.withLock { _resizes } }
+    func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
     func terminate() { lock.withLock { _terminated = true } }
@@ -92,6 +103,15 @@ final class TestService: @unchecked Sendable {
                 return shell
             }
         }
+    }
+
+    /// With `/bin/zsh -f` in real PTYs, and nothing in `shells`.
+    init(realShell: Void) {
+        core = ServiceCore(shell: {
+            var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
+            shell.options = ["-f"]
+            return shell
+        }, power: BatteryPower())
     }
 
     var shells: [FakeProcess] { lock.withLock { _shells } }
@@ -175,7 +195,7 @@ final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
     let service: TestService
-    let window = TestWindow()
+    let window: TestWindow
     let controller: CanvasController
     private var pressed: NSView?
     static let home = "/private/tmp"
@@ -187,14 +207,15 @@ final class Scene {
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
     /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
-    /// about a silent service need a short limit.
+    /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
+        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60), screen: CGRect = .infinite,
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
@@ -206,11 +227,18 @@ final class Scene {
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
-    func reopen(connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
+    func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base, connect: connect)
+        let reopened = Scene(service: service, base: base, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
+    }
+
+    /// The same, with this layout in the file.
+    func reopen(with document: CanvasDocument, screen: CGRect = .infinite) async throws -> Scene {
+        controller.shutDown()
+        try layoutFile.write(document)
+        return await reopen(screen: screen)
     }
 
     // MARK: Gestures, in canvas points
@@ -250,21 +278,64 @@ final class Scene {
         )!
     }
 
+    /// Each step of `scroll` and each `pinch` is a gesture of its own.
+    private var time: TimeInterval = 0
+
+    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = CGPoint(x: 50, y: 700)) {
+        time += 1
+        canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point, time: time))
+    }
+
+    func pinch(to scale: CGFloat, at point: CGPoint) {
+        time += 1
+        canvas.navigate(PointerGesture(kind: .magnify(scale / canvas.camera.scale), point: point, time: time))
+    }
+
+    /// One event of two fingers on the trackpad.
+    func fingers(_ x: CGFloat, _ y: CGFloat, at point: CGPoint, _ phase: NSEvent.Phase = .changed, inertia: NSEvent.Phase = []) {
+        time += 1
+        canvas.navigate(PointerGesture(
+            kind: .scroll(CGSize(width: x, height: y)), point: point, phase: phase, momentum: inertia, time: time
+        ))
+    }
+
+    /// Where this terminal is on the screen, in canvas points.
+    func shownFrame(_ frameView: TerminalFrameView) -> CGRect { canvas.convert(frameView.bounds, from: frameView) }
+
     func center(_ view: NSView) -> CGPoint {
         window.layoutIfNeeded()
         return canvas.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
     }
 
-    func click(_ view: NSView) {
-        let point = center(view)
-        mouse(.leftMouseDown, point.x, point.y)
-        mouse(.leftMouseUp, point.x, point.y)
+    func click(_ view: NSView) { click(at: center(view)) }
+
+    func click(at point: CGPoint, clicks: Int = 1) {
+        mouse(.leftMouseDown, point.x, point.y, clicks: clicks)
+        mouse(.leftMouseUp, point.x, point.y, clicks: clicks)
     }
 
-    func key(_ text: String, without: String? = nil, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+    func doubleClick(_ point: CGPoint) {
+        for clicks in 1...2 { click(at: point, clicks: clicks) }
+    }
+
+    /// A whole line, with Return.
+    func type(_ line: String) {
+        key(line)
+        key("\r", code: 36)
+    }
+
+    /// Numbers, one per line, with the cursor after the last one.
+    func print(_ numbers: ClosedRange<Int>, in shell: FakeProcess, _ frameView: TerminalFrameView) async throws {
+        shell.emit("\u{1B}[2K\r" + numbers.map(String.init).joined(separator: "\r\n"))
+        try #require(await waitUntil { frameView.lastLine == numbers.upperBound })
+    }
+
+    func key(
+        _ text: String, without: String? = nil, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0, isRepeat: Bool = false
+    ) {
         window.sendEvent(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: text, charactersIgnoringModifiers: without ?? text, isARepeat: false, keyCode: code
+            context: nil, characters: text, charactersIgnoringModifiers: without ?? text, isARepeat: isRepeat, keyCode: code
         )!)
     }
 
@@ -299,16 +370,18 @@ final class Scene {
         return frameView
     }
 
-    /// What is on the screen, at 1 pixel per point.
-    func screenshot(_ view: NSView? = nil) throws -> NSBitmapImageRep {
+    /// What is on the screen.
+    func screenshot(_ view: NSView? = nil, pixelsPerPoint: Int = 1) throws -> NSBitmapImageRep {
         let view = view ?? canvas
         window.layoutIfNeeded()
         canvas.frameViews.forEach { $0.surface.screen.publishFrame() }
         let screenshot = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * pixelsPerPoint,
+            pixelsHigh: Int(view.bounds.height) * pixelsPerPoint,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
             bytesPerRow: 0, bitsPerPixel: 0
         )?.retagging(with: .sRGB))
+        screenshot.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: screenshot)
         return screenshot
     }
@@ -319,6 +392,15 @@ extension NSBitmapImageRep {
         var values = [Int](repeating: 0, count: 4)
         getPixel(&values, atX: x, y: y)
         return ColorValue(r: UInt8(values[0]), g: UInt8(values[1]), b: UInt8(values[2]))
+    }
+
+    /// The red of a pixel with this color behind it. A screenshot leaves the empty cells of a terminal
+    /// transparent, or with what is under the frame, and that depends on how AppKit draws the shadow.
+    func red(_ x: Int, _ y: Int, over background: ColorValue) -> Int {
+        var values = [Int](repeating: 0, count: 4)
+        getPixel(&values, atX: x, y: y)
+        // The colors are already multiplied by the alpha.
+        return values[0] + Int(background.r) * (255 - values[3]) / 255
     }
 
     func has(_ color: ColorValue, in area: CGRect) -> Bool {
@@ -338,6 +420,12 @@ extension ColorValue {
 
 extension TerminalFrameView {
     var text: String { surface.screen.accessibilityValue() as? String ?? "" }
+    var columns: Int { surface.screen.terminalDimensions.cols }
+    var rows: Int { surface.screen.terminalDimensions.rows }
+    /// The lines in view that are only a number.
+    private var numbers: [Int] { text.split(separator: "\n").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) } }
+    var firstLine: Int? { numbers.first }
+    var lastLine: Int? { numbers.last }
 }
 
 extension TerminalScreenView {
