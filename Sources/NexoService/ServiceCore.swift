@@ -26,22 +26,13 @@ public actor ServiceCore {
     private var idleCountdown: Task<Void, Never>?
 
     /// `onFinish` is called when the service spends `idleTimeout` with no terminal and no window.
-    public init(
+    /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
+    init(
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
         idleTimeout: Duration = .seconds(5),
-        onFinish: @escaping @Sendable () -> Void = {}
-    ) {
-        self.init(
-            shell: shell, idleTimeout: idleTimeout, onFinish: onFinish, power: MacPower(), opener: PTYProcess.init
-        )
-    }
-
-    init(
-        shell: @escaping @Sendable () -> UserShell,
-        idleTimeout: Duration = .seconds(5),
         onFinish: @escaping @Sendable () -> Void = {},
-        power: any PowerSystem = MacPower(),
-        opener: sending @escaping ProcessOpener
+        power: any PowerSystem,
+        opener: sending @escaping ProcessOpener = PTYProcess.init
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell

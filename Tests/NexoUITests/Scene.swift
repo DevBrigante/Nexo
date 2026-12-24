@@ -1,4 +1,5 @@
 import AppKit
+import IOKit.pwr_mgt
 import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
@@ -60,6 +61,15 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func terminate() { lock.withLock { _terminated = true } }
 }
 
+/// A Mac always on battery, wherever the real one is plugged.
+struct BatteryPower: PowerSystem {
+    func monitorSource(on queue: DispatchQueue, onChange: @escaping @Sendable (_ isPluggedIn: Bool) -> Void) {
+        queue.async { onChange(false) }
+    }
+    func preventIdleSleep() -> IOPMAssertionID? { nil }
+    func allowIdleSleep(_ assertion: IOPMAssertionID) {}
+}
+
 /// The real service, in the same process, with fake shells.
 final class TestService: @unchecked Sendable {
     private let lock = NSLock()
@@ -72,7 +82,7 @@ final class TestService: @unchecked Sendable {
     private var core: ServiceCore!
 
     init() {
-        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }) {
+        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower()) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
             if refusesToOpen { throw .shellFailedToOpen }

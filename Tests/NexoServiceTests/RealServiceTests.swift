@@ -302,7 +302,7 @@ struct RealServiceTests {
 
     @Test(arguments: ["/does/not/exist/zsh", "/etc/hosts"])
     func `a shell that fails to open is an error, not a terminal`(path: String) async throws {
-        let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) })
+        let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) }, power: FakePower())
         let (windowSide, serviceSide) = try socketPair()
         let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
         Task { await core.serve(channel) }

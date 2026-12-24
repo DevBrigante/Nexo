@@ -270,7 +270,7 @@ struct PowerWithRealShellTests {
         var shell = UserShell.fromAccount()
         shell.path = "/bin/zsh"
         shell.options = ["-f"]
-        core = ServiceCore(shell: { [shell] in shell }, power: power, opener: PTYProcess.init)
+        core = ServiceCore(shell: { [shell] in shell }, power: power)
     }
 
     private func end(_ id: TerminalID, _ session: Session) async throws {
