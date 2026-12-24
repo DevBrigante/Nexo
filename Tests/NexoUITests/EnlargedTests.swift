@@ -244,6 +244,57 @@ struct EnlargedTests {
 
     // MARK: Clicks
 
+    /// The library hands each movement to every terminal of the window, and each one only looks at its own area.
+    @Test(arguments: [true, false], ["", "\u{1B}[?1006h", "\u{1B}[?1015h"])
+    func `a program hears of the pointer only where its text is in view`(isEnlarged: Bool, form: String) async throws {
+        let (scene, a, b) = try await scene()
+        let shell = scene.service.shells[1]
+        shell.emit("\u{1B}[?1003h\(form)ready")
+        try #require(await waitUntil { b.text.contains("ready") })
+        func move(to point: CGPoint) async {
+            let event = scene.pointer(.mouseMoved, point)
+            scene.canvas.frameViews.forEach { $0.surface.screen.mouseMoved(with: event) }
+            scene.window.sendEvent(event)
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        }
+        if isEnlarged {
+            try await enlarge(scene, a)
+        } else {
+            // A is in front, and covers half of B.
+            a.frame = b.frame.offsetBy(dx: -b.frame.width / 2, dy: 0)
+        }
+        let shared = scene.shownFrame(a).intersection(scene.shownFrame(b))
+        try #require(!shared.isEmpty)
+        for x in [0.3, 0.5, 0.7] { await move(to: CGPoint(x: shared.minX + shared.width * x, y: shared.midY)) }
+        if isEnlarged {
+            scene.esc()
+        } else {
+            a.frame = documentFrame
+        }
+        await move(to: scene.center(b.surface))
+        try #require(await waitUntil { !shell.typed.isEmpty })
+        #expect(shell.typed.components(separatedBy: "\u{1B}[").count == 2)
+    }
+
+    @Test func `a program that stops in the middle of a long line loses none of it`() async throws {
+        let (scene, a, _) = try await scene()
+        let line = (0..<30).map { String($0 + 100) }.joined()
+        func shows(_ frameView: TerminalFrameView, columns: Int) async -> Bool {
+            await waitUntil { frameView.columns == columns && frameView.text.replacing("\n", with: "").contains(line) }
+        }
+        try await enlarge(scene, a)
+        scene.service.shells[0].emit("\r\n" + line)
+        #expect(await shows(a, columns: 125))
+        scene.esc()
+        #expect(await shows(a, columns: 63))
+        // What the service has.
+        let reopened = await scene.reopen(), copy = try #require(reopened.canvas.frameView(a.id))
+        #expect(await shows(copy, columns: 63))
+        reopened.click(copy.enlargeButton)
+        #expect(await shows(copy, columns: 125))
+        #expect(copy.text.contains(line))
+    }
+
     @Test func `a double click on the text selects the word, on the canvas and enlarged`() async throws {
         let (scene, a, _) = try await scene()
         scene.service.shells[0].emit("\u{1B}[H\u{1B}[2Jum exemplo aqui")

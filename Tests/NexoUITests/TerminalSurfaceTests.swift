@@ -268,7 +268,10 @@ struct TerminalSurfaceTests {
     /// Text with lines longer than both grids, colors, and a prompt.
     private static let long = (1...80).map { "\u{1B}[3\($0 % 8)mline-\($0) " + String(repeating: "word ", count: $0) + "\u{1B}[m\r\n" }.joined() + "% "
 
-    @Test(arguments: ["", "\u{1B}[?1049hfull screen", "\u{1B}[?1h\u{1B}[?2004h\u{1B}[?1002h"])
+    /// In the last one, a program stops without ending its line.
+    @Test(arguments: [
+        "", "\u{1B}[?1049hfull screen", "\u{1B}[?1h\u{1B}[?2004h\u{1B}[?1002h", "\r" + String(repeating: "0123456789", count: 12),
+    ])
     func `with another grid the text wraps as in the service, and the modes stay`(modes: String) {
         let emulator = TerminalEmulator(grid: Self.grid, palette: TerminalPalette.of(.light)) { _ in }
         func both(_ output: String) { surface.show(output: emulator.feed(Data(output.utf8))) }

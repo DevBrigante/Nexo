@@ -1,5 +1,6 @@
 import Foundation
 import NexoProtocol
+import NexoTerminal
 import SwiftTerm
 
 /// The screenless terminal the service keeps for each shell. The only service file that knows SwiftTerm.
@@ -87,7 +88,7 @@ final class TerminalEmulator {
         guard let line = terminal.getLine(row: row) else { return 0 }
         return CellTextLimit.cellSize(
             cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
-            size: { terminal.getText(for: line[$0]).unicodeScalars.count }, pendingWrap: { pendingWrap }
+            size: { terminal.getText(for: line[$0]).unicodeScalars.count }, pendingWrap: { terminal.pendingWrap }
         )
     }
 
@@ -102,6 +103,7 @@ final class TerminalEmulator {
 
     func resize(_ grid: Grid) {
         rows = grid.rows
+        terminal.wrapCursorLine(columns: grid.columns)
         terminal.resize(cols: grid.columns, rows: grid.rows)
         textLimit.cursorMayHaveMoved()
     }
@@ -241,15 +243,10 @@ final class TerminalEmulator {
         }
     }
 
-    /// SwiftTerm keeps this state in an internal field, and the cursor position is the same with or without it. Without
-    /// this information, the first letter after reopening would erase the last one of the line.
-    private var pendingWrap: Bool {
-        Mirror(reflecting: terminal.buffer).descendant("pendingWrap") as? Bool ?? false
-    }
-
     private func cursorPosition() -> Data {
         let (column, line) = terminal.getCursorLocation()
-        guard pendingWrap, let last = terminal.getLine(row: line) else {
+        // Without the pending wrap, the first letter after reopening would erase the last one of the line.
+        guard terminal.pendingWrap, let last = terminal.getLine(row: line) else {
             return Data("\u{1B}[\(line + 1);\(column + 1)H".utf8)
         }
         // The line is full and wraps only with the next character. Only writing the last character again recreates this state.

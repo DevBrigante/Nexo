@@ -1,5 +1,6 @@
 import AppKit
 import NexoProtocol
+import NexoTerminal
 import SwiftTerm
 import Synchronization
 
@@ -180,6 +181,7 @@ final class TerminalScreenView: TerminalView {
         let isAtEnd = history == nil
         // Only the service tells the program its size.
         whileReading {
+            withEngine { $0.wrapCursorLine(columns: grid.columns) }
             setFrameSize(CGSize(width: Self.cell.width * CGFloat(grid.columns), height: Self.cell.height * CGFloat(grid.rows)))
             // While the person drags the edge of the window, the library leaves it for later, and the next output already
             // counts on this grid.
@@ -279,19 +281,14 @@ final class TerminalScreenView: TerminalView {
             return CellTextLimit.cellSize(
                 cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
                 size: { terminal.getText(for: line[$0]).unicodeScalars.count },
-                // SwiftTerm keeps this state in an internal field.
-                pendingWrap: { Mirror(reflecting: terminal.buffer).descendant("pendingWrap") as? Bool ?? false }
+                pendingWrap: { terminal.pendingWrap }
             )
         } ?? 0
     }
 
     /// `getLine` counts from the first line in view. While someone reads the history, the program writes further down.
     private func cursorLine(_ terminal: SwiftTerm.Terminal, _ row: Int) -> BufferLine? {
-        // Another internal field.
-        guard history != nil, let top = Mirror(reflecting: terminal.buffer).descendant("_yBase") as? Int else {
-            return terminal.getLine(row: row)
-        }
-        return terminal.getScrollInvariantLine(row: terminal.buffer.totalLinesTrimmed + top + row)
+        history == nil ? terminal.getLine(row: row) : terminal.getScrollInvariantLine(row: terminal.screenTop + row)
     }
 
     /// Comes with every reset, and the first one is in `init`.
@@ -308,10 +305,29 @@ final class TerminalScreenView: TerminalView {
         // The engine is locked until this returns. The library would deliver it along with what is typed.
         DispatchQueue.main.async { [weak self] in
             MainActor.assumeIsolated {
-                self?.confirmMarkedText()
-                self?.sendInput(bytes)
+                guard let self, !Self.isHover(bytes) || self.isUnderPointer else { return }
+                self.confirmMarkedText()
+                self.sendInput(bytes)
             }
         }
+    }
+
+    /// The library hands each movement to all the terminals of the window, also to one that is hidden or behind another.
+    private var isUnderPointer: Bool { !isHiddenOrHasHiddenAncestor && cursorAbove?(self) == nil }
+
+    /// Whether this tells a program that the mouse moved with no button down. A drag may go on outside the text.
+    private static func isHover(_ bytes: Data) -> Bool {
+        guard bytes.starts(with: "\u{1B}[".utf8) else { return false }
+        let report = bytes.dropFirst(2)
+        func number(_ digits: Data) -> Int? { Int(String(decoding: digits.prefix { $0 != UInt8(ascii: ";") }, as: UTF8.self)) }
+        // Only the forms that start with "<" do not add 32 to the button.
+        let button = switch report.first {
+        case UInt8(ascii: "M"): report.dropFirst().first.map { Int($0) - 32 }
+        case UInt8(ascii: "<"): number(report.dropFirst())
+        default: number(report).map { $0 - 32 }
+        }
+        // 32 is a movement, 3 is no button, and 64 is the wheel. The other bits are Shift, Option and Control.
+        return button.map { $0 & 0b110_0011 == 32 + 3 } ?? false
     }
 
     override func accessibilityValue() -> Any? {
