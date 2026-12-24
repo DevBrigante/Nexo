@@ -393,3 +393,12 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool
     }
     return await condition()
 }
+
+/// How long the work takes on this thread, without the time it waits for the other tests to leave the processor. The work
+/// must be synchronous: what it hands to another thread does not count.
+@MainActor
+func processorTime(_ work: () -> Void) -> Duration {
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    work()
+    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+}

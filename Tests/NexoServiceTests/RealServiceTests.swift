@@ -53,11 +53,14 @@ final class RealService {
 
     /// `channels` are the service ends, which reach it as descriptors 3, 4... With a `store`, the terminals are kept there,
     /// and it outlives this service.
-    init(channels: [Int32] = [], store: URL? = nil, options: [String] = [], environment: [String: String] = [:]) throws {
+    init(
+        executable: URL? = RealService.executable, channels: [Int32] = [], store: URL? = nil, options: [String] = [],
+        environment: [String: String] = [:]
+    ) throws {
         ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
         base = store ?? URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
-        let executable = try #require(Self.executable).path
+        let executable = try #require(executable).path
         var arguments = [executable]
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]

@@ -77,10 +77,7 @@ private final class Service {
         let service = Service()
         service.feed((1...5000).map { "line-\($0)\r\n" }.joined())
         let output = String(repeating: "\(esc)[?1049h\(esc)[Hx\(esc)[?1049l", count: 4000)
-        // What the work takes, without the time this thread waits for the other tests to leave the processor.
-        let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-        service.feed(output)
-        let time = Duration.nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+        let time = processorTime { service.feed(output) }
         #expect(time < .seconds(1))
         #expect(service.savedText.hasSuffix("line-5000"))
     }

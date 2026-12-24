@@ -54,7 +54,7 @@ let dark = Palette(
         let palette = (0...255).map { "\u{1B}]4;\($0);#123456\u{07}" }.joined()
         #expect(feed(emulator, palette) == palette)
         let output = String(repeating: "\u{1B}]\(content)\u{07}", count: 6000)
-        let time = ContinuousClock().measure { #expect(feed(emulator, output).isEmpty) }
+        let time = processorTime { #expect(feed(emulator, output).isEmpty) }
         #expect(time < .seconds(1))
         let expected = content.hasSuffix("?") ? String(repeating: "\u{1B}]4;1;rgb:1212/3434/5656\u{07}", count: 6000) : ""
         #expect(responses.text == expected)
@@ -232,7 +232,7 @@ let dark = Palette(
     @Test func `thousands of accents on one letter do not hold the service`() {
         let (emulator, _) = emulator()
         let output = Array(("a" + String(repeating: "\u{301}", count: 65_000)).utf8)
-        let time = ContinuousClock().measure {
+        let time = processorTime {
             for start in stride(from: 0, to: output.count, by: 64 << 10) {
                 _ = emulator.feed(Data(output[start..<min(start + 64 << 10, output.count)]))
             }
@@ -269,7 +269,7 @@ let dark = Palette(
         let (emulator, _) = emulator()
         // 50 bytes that would paint 67 million pixels.
         let image = "\u{1B}Pq" + Array(repeating: "!2796202~", count: 4).joined(separator: "$") + "\u{1B}\\"
-        let time = ContinuousClock().measure {
+        let time = processorTime {
             for _ in 0..<200 { #expect(feed(emulator, image).isEmpty) }
             _ = feed(emulator, "\r\nok")
         }
@@ -532,15 +532,16 @@ let dark = Palette(
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let executable = folder.appending(path: "2.1.356"), link = folder.appending(path: "claude")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: executable.path)
+        // A binary of ours: macOS kills a copy of one of its own, such as `sleep`, as soon as it starts.
+        try FileManager.default.copyItem(at: #require(RealService.executable), to: executable)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: executable)
 
-        let process = Process()
-        process.executableURL = link
-        process.arguments = ["30"]
-        try process.run()
-        defer { process.terminate() }
-        #expect(ProgramName.read(process.processIdentifier) == "claude")
+        // It lives for as long as the other end of its channel is open.
+        let (windowSide, serviceSide) = try socketPair()
+        defer { close(windowSide) }
+        let service = try RealService(executable: link, channels: [serviceSide])
+        #expect(ProgramName.read(service.pid) == "claude")
+        #expect(!service.hasExited())
     }
 
     /// On macOS, `python3` replaces itself with an executable called `Python`.
