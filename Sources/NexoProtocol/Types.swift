@@ -1,6 +1,9 @@
 import Foundation
 
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
+/// The cost: a new window cannot reach the terminals of that old service, and only says so.
+///
+/// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
 public let protocolVersion = 3
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
