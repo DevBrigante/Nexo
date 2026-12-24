@@ -15,7 +15,7 @@ private func camera(_ scale: CGFloat, showing point: CGPoint = place.origin) -> 
 
 /// Terminals already open in these places, in this drawing order, with the keyboard in the last one.
 @MainActor
-private func openScene(
+func openScene(
     _ frames: [CGRect] = [place], _ camera: Camera = camera(1), service: TestService = TestService(),
     connect: (@Sendable () async throws -> Channel)? = nil
 ) async throws -> (Scene, [TerminalFrameView]) {
@@ -43,7 +43,7 @@ private func openScene(
 }
 
 @MainActor
-private extension Scene {
+extension Scene {
     /// Whether the point that resizes shows here, up to the rounding of the scale.
     func showsHandle(at point: CGPoint) -> Bool {
         canvas.arrange.overlay.handle.map { hypot($0.x - point.x, $0.y - point.y) < 0.001 } ?? false
@@ -535,7 +535,7 @@ struct CancelTests {
         #expect(a.frame != place)
         switch end {
         case .escMoving, .escResizing: scene.esc()
-        case .otherApp: NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        case .otherApp: scene.leaveFront()
         case .dialog:
             shell.inForeground = .program("npm")
             scene.window.closeTerminal(nil)
@@ -758,8 +758,9 @@ struct LayoutMessageTests {
         let scene = Scene(), tokens = Tokens.of(theme)
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         scene.window.setContentSize(Metrics.minWindow)
-        let kinds: [LayoutChange.Kind] = [.move, .resize]
-        for message in kinds.flatMap({ [LayoutMessage.done($0), .undone($0), .redone($0)] }) + [.resizeCancelled] {
+        let kinds: [LayoutChange.Kind] = [.move, .resize, .align, .distribute]
+        let messages = kinds.flatMap { [LayoutMessage.done($0), .done($0, count: 20), .undone($0), .redone($0)] }
+        for message in messages + [.resizeCancelled] {
             scene.canvas.show(notice: .layout(message))
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)

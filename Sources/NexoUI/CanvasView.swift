@@ -14,8 +14,10 @@ final class CanvasView: NSView {
     var onResize: (() -> Void)?
     /// The person wants out of the enlarged terminal.
     var onLeaveEnlarged: (() -> Void)?
-    /// A press started to draw, move or resize.
+    /// A press started to draw, move, resize or select.
     var onGesture: (() -> Void)?
+    /// A key while the canvas has the keyboard.
+    var onKey: ((CanvasKey) -> Void)?
     /// Esc gave a terminal back the size it had.
     var onCancelResize: (() -> Void)?
 
@@ -42,7 +44,8 @@ final class CanvasView: NSView {
     private let overlayLayer = LayerView()
     private(set) lazy var arrange = ArrangeInteraction(canvas: self)
 
-    init(theme: Theme) {
+    /// `notifications` is where macOS tells about the app.
+    init(theme: Theme, notifications: NotificationCenter = .default) {
         self.theme = theme
         toolbar = ToolbarView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
@@ -55,7 +58,7 @@ final class CanvasView: NSView {
         overlayLayer.addSubview(toolbar)
         overlayLayer.addSubview(zoomControls)
         overlayLayer.addSubview(exitButton)
-        overlayLayer.addSubview(arrange.sizeTag)
+        for view in [arrange.bar, arrange.countTag, arrange.sizeTag] { overlayLayer.addSubview(view) }
         exitButton.frame = Metrics.Enlarged.exit
         exitButton.isHidden = true
         exitButton.onClick = { [weak self] in self?.onLeaveEnlarged?() }
@@ -67,7 +70,7 @@ final class CanvasView: NSView {
             rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self
         ))
         // The gesture depends on the app being in front: without it, the release may never arrive.
-        NotificationCenter.default.addObserver(
+        notifications.addObserver(
             self, selector: #selector(appLeftFront), name: NSApplication.didResignActiveNotification, object: nil
         )
     }
@@ -112,6 +115,7 @@ final class CanvasView: NSView {
     /// Something came or left under the pointer, which may not move for a while.
     private func contentChanged() {
         layoutSubtreeIfNeeded()
+        arrange.refresh()
         frameViews.forEach { $0.closeButton.updateHover() }
         updateCursor()
     }
@@ -131,6 +135,11 @@ final class CanvasView: NSView {
         if newTip.frame.minY < 0 { newTip.frame.origin.y = closeFrame.midY + distance }
         overlayLayer.addSubview(newTip)
         tip = newTip
+    }
+
+    func show(selection: Set<TerminalID>, canUndo: Bool) {
+        arrange.show(selection: selection, canUndo: canUndo)
+        contentChanged()
     }
 
     // MARK: Enlarged terminal
@@ -323,11 +332,11 @@ final class CanvasView: NSView {
         /// It belongs to this view. `nil` when there is nothing to click there.
         case forwarded(NSView?)
         case drawing(AreaDrawing)
-        /// `arrange` has the rest.
+        /// To move, to resize or to select. `arrange` has the rest.
         case arranging
         /// What is left of a press that ended before the release.
         case cancelled
-        /// The same, when it was moving or resizing. It still counts as the gesture until the release.
+        /// The same, when `arrange` had it. It still counts as the gesture until the release.
         case arrangingCancelled
     }
 
@@ -378,12 +387,25 @@ final class CanvasView: NSView {
                     slack: CanvasMetrics.clickSlack / camera.scale
                 ))
                 onGesture?()
+            } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
+                press = .arranging
+                arrange.pressToSelect(frameView, at: point)
+                onGesture?()
             } else if let target = arrange.target(at: point) {
                 // Before the click: the second one of a double click enlarges the terminal, and that cancels the gesture.
                 press = .arranging
                 arrange.press(target, at: point)
                 onGesture?()
-                if target.kind == .move { target.frameView.mouseDown(with: event) } else { target.frameView.surface.onClick?() }
+                // In a group, giving one of them the keyboard would end the selection. That waits for the release.
+                guard !target.isGroup, let frameView = target.frameView else { break }
+                if target.kind == .move { frameView.mouseDown(with: event) } else { frameView.surface.onClick?() }
+            } else if canArrange(at: point), point.y >= CanvasMetrics.topInset, view(at: point) === self {
+                let isAdding = event.modifierFlags.contains(.shift)
+                press = .arranging
+                arrange.pressGrid(at: point, adding: isAdding)
+                onGesture?()
+                // As any click on the empty canvas.
+                if !isAdding { window?.makeFirstResponder(self) }
             } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
                 forward(event, to: target)
             } else {
@@ -437,6 +459,9 @@ final class CanvasView: NSView {
     /// Whether the last key was not for a terminal.
     private var tookKey = false
 
+    /// A shortcut did its job. The key may still be down when ⌘ is not, and what it repeats is not for a program.
+    func shortcutUsed() { tookKey = true }
+
     private func takes(_ event: NSEvent) -> Bool {
         let isEsc = event.charactersIgnoringModifiers == "\u{1B}"
         if isArranging, dialog == nil {
@@ -466,7 +491,7 @@ final class CanvasView: NSView {
         }
     }
 
-    /// Returns what was being done, or `nil` if it was nothing or still a click.
+    /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.
     @discardableResult
     private func cancelArranging() -> ArrangeGesture.Kind? {
         guard case .arranging = press else { return nil }
@@ -482,6 +507,9 @@ final class CanvasView: NSView {
         return found === self || found.isDescendant(of: framesLayer)
     }
 
+    /// The terminal whose header or footer is here.
+    func frameView(barAt point: CGPoint) -> TerminalFrameView? { view(at: point) as? TerminalFrameView }
+
     private func forward(_ event: NSEvent, to target: NSView?) {
         press = .forwarded(target)
         target?.mouseDown(with: event)
@@ -489,7 +517,9 @@ final class CanvasView: NSView {
 
     /// The bars, the notice and the button of the canvas work the same with the tool on.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, zoomControls, exitButton, showItems, notice].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
+        [toolbar, zoomControls, exitButton, showItems, notice, arrange.bar].contains {
+            $0?.isHidden == false && $0?.frame.contains(point) == true
+        }
     }
 
     private func showPreview(_ area: CGRect) {
@@ -615,6 +645,7 @@ final class CanvasView: NSView {
         zoomControls.place(in: bounds)
         placeShowItems()
         notice?.place(in: bounds)
+        arrange.bar.place(in: bounds)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -663,8 +694,53 @@ final class CanvasView: NSView {
         window?.makeFirstResponder(self)
     }
 
-    /// Without a focused terminal, a key has nowhere to go, and the Mac does not need to beep.
-    override func keyDown(with event: NSEvent) {}
+    /// Without a focused terminal, most keys have nowhere to go, and the Mac does not need to beep.
+    override func keyDown(with event: NSEvent) {
+        if takesCommands, let key = CanvasKey(event) { onKey?(key) }
+    }
+}
+
+/// What a key does while the canvas has the keyboard.
+enum CanvasKey: Equatable {
+    /// To the nearest terminal that way.
+    case choose(Direction)
+    case chooseNext(forward: Bool)
+    case enlarge
+    case clearSelection
+
+    init?(_ event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
+        guard let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first else { return nil }
+        switch (Int(scalar.value), modifiers) {
+        case (NSTabCharacter, []): self = .chooseNext(forward: true)
+        case (NSTabCharacter, .shift), (NSBackTabCharacter, .shift): self = .chooseNext(forward: false)
+        case (NSCarriageReturnCharacter, []), (NSEnterCharacter, []): self = .enlarge
+        case (0x1B, []): self = .clearSelection
+        case (_, []):
+            guard let direction = Direction(event) else { return nil }
+            self = .choose(direction)
+        default: return nil
+        }
+    }
+}
+
+extension Direction {
+    /// As the arrow keys write it.
+    var key: String {
+        let code = switch self {
+        case .left: NSLeftArrowFunctionKey
+        case .right: NSRightArrowFunctionKey
+        case .up: NSUpArrowFunctionKey
+        case .down: NSDownArrowFunctionKey
+        }
+        return String(utf16CodeUnits: [unichar(code)], count: 1)
+    }
+
+    /// `nil` when it is not an arrow. The modifiers do not matter.
+    init?(_ event: NSEvent) {
+        guard let found = Self.allCases.first(where: { $0.key == event.charactersIgnoringModifiers }) else { return nil }
+        self = found
+    }
 }
 
 extension Theme {

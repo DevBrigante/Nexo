@@ -65,7 +65,7 @@ struct OpenTests {
         case .iconAgain: scene.pickTool()
         case .esc, .escWhileDrawing: scene.esc()
         case .otherApp, .otherAppWhileDrawing:
-            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+            scene.leaveFront()
         }
         #expect(!scene.canvas.isToolActive && !button.isActive)
         #expect(scene.canvas.preview == nil)

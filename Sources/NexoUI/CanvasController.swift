@@ -73,7 +73,12 @@ final class CanvasController {
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
         canvasView.onGesture = { [weak self] in self?.dropLayoutMessage() }
         canvasView.onCancelResize = { [weak self] in self?.tell(.resizeCancelled) }
+        canvasView.onKey = { [weak self] in self?.handle($0) }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
+        canvasView.arrange.onSelect = { [weak self] in self?.select(Set($0.map(\.value))) }
+        canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
+        canvasView.arrange.bar.distribute.onClick = { [weak self] in self?.arrangeSelection(.distribute) }
+        canvasView.arrange.bar.undo.onClick = { [weak self] in self?.undoLayout() }
         (canvasView.window as? CanvasWindow)?.controller = self
     }
 
@@ -232,6 +237,7 @@ final class CanvasController {
         canvasView.show(enlarged: nil)
         model.removeAll()
         canvasView.frameViews = []
+        showSelection()
         notify(.serviceStopped)
     }
 
@@ -311,8 +317,68 @@ final class CanvasController {
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
+    /// What is typed goes to this terminal alone, so nothing stays selected.
     private func giveKeyboard(_ frameView: TerminalFrameView) {
+        select([])
         frameView.surface.takeKeyboard()
+    }
+
+    /// With something selected the keyboard is of the canvas, so that nothing typed goes to a terminal by mistake.
+    private func select(_ terminals: Set<UUID>) {
+        model.select(terminals)
+        if !model.selection.isEmpty {
+            canvasView.window?.makeFirstResponder(canvasView)
+            if model.bringToFront(model.selection) {
+                reorder()
+                save()
+            }
+        }
+        showSelection()
+    }
+
+    private func showSelection() {
+        canvasView.show(selection: Set(model.selection.map(TerminalID.init)), canUndo: model.canUndo)
+    }
+
+    /// Where the keys of the canvas start from: the terminal in use, or the selected one in front.
+    private var current: UUID? {
+        canvasView.frameViews.last { $0.isFocused || model.selection.contains($0.id.value) }?.id.value
+    }
+
+    /// `nil` also with more than one.
+    private var onlySelected: TerminalFrameView? {
+        model.selection.count == 1 ? model.selection.first.flatMap { canvasView.frameView(TerminalID($0)) } : nil
+    }
+
+    private func handle(_ key: CanvasKey) {
+        let viewport = canvasView.bounds.size
+        switch key {
+        case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
+        case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
+        case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.id) }
+        case .clearSelection: select([])
+        }
+    }
+
+    private func choose(_ terminal: UUID?) {
+        guard let terminal else { return }
+        select([terminal])
+        present(terminal)
+    }
+
+    /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
+    func focusNeighbor(_ direction: Direction) {
+        guard canvasView.takesCommands,
+              let terminal = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
+        focus(TerminalID(terminal))
+        present(terminal)
+    }
+
+    /// The person got to this terminal without the mouse.
+    private func present(_ terminal: UUID) {
+        guard let frameView = canvasView.frameView(TerminalID(terminal)) else { return }
+        reveal(frameView.frame)
+        environment.announce(frameView.spokenName)
     }
 
     private func reorder() {
@@ -347,9 +413,10 @@ final class CanvasController {
 
     // MARK: Close
 
-    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
+    /// ⌘W. Without an enlarged, a focused or a single selected terminal, does nothing.
     func closeFocused() {
-        if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
+        let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
+        if let frameView { requestClose(frameView.id) }
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -372,6 +439,7 @@ final class CanvasController {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
         dropLayoutMessage()
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
+        select([])
         canvasView.show(dialog: DialogView(
             terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
             onCancel: { [weak self] in self?.dismissDialog() },
@@ -396,6 +464,7 @@ final class CanvasController {
         // Its undo would be of something else now.
         if layoutMessageTerminals.contains(id.value) { dropLayoutMessage() }
         if model.remove(id.value) { save() }
+        showSelection()
     }
 
     // MARK: Arrange
@@ -416,25 +485,41 @@ final class CanvasController {
         let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
         let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
         canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.terminal), $0.frame) }))
-        guard let change else { return }
+        if let change { finish(change, .done(kind, count: change.after.count)) }
+    }
+
+    private func arrangeSelection(_ arrangement: Arrangement) {
+        guard canvasView.takesCommands, let change = model.arrange(arrangement) else { return }
+        show(change)
+        finish(change, .done(change.kind, count: change.after.count))
+    }
+
+    private func show(_ change: LayoutChange) {
+        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
+    }
+
+    /// The views are in place.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
         fitGrids(change)
         save()
-        tell(.done(kind), about: change)
+        showSelection()
+        tell(message, about: change)
     }
 
     /// What was undone or redone may be out of view.
     private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
-        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
-        fitGrids(change)
-        let bounds = canvasView.bounds, frames = Array(change.after.values)
-        if !frames.contains(where: { model.camera.shows($0, in: bounds.size) }) {
-            let area = CGRect(
-                x: 0, y: CanvasMetrics.topInset, width: bounds.width, height: bounds.height - CanvasMetrics.topInset
-            )
-            setCamera(model.camera.revealing(frames.reduce(CGRect.null) { $0.union($1) }, in: area))
+        show(change)
+        let frames = Array(change.after.values)
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
+            reveal(frames.reduce(CGRect.null) { $0.union($1) })
         }
-        save()
-        tell(message, about: change)
+        finish(change, message)
+    }
+
+    /// Moves the camera only as far as it takes, under the strip at the top.
+    private func reveal(_ area: CGRect) {
+        let bounds = canvasView.bounds, top = CanvasMetrics.topInset
+        setCamera(model.camera.revealing(area, in: CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)))
     }
 
     private func fitGrids(_ change: LayoutChange) {

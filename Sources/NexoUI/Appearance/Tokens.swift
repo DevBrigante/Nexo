@@ -35,6 +35,8 @@ struct Tokens: Sendable {
     let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
     let previousPlace: AlphaColor
+    /// Inside the box around the group, and inside the lasso.
+    let groupFill, lassoFill: AlphaColor
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
@@ -74,7 +76,9 @@ struct Tokens: Sendable {
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
             previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
             shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
-            previousPlace: AlphaColor(color: blue, alpha: 0.4)
+            previousPlace: AlphaColor(color: blue, alpha: 0.4),
+            groupFill: AlphaColor(color: blue, alpha: 0.024),
+            lassoFill: AlphaColor(color: blue, alpha: 0.086)
         )
     }
 }

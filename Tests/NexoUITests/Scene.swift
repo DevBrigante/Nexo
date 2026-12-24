@@ -198,6 +198,7 @@ final class Scene {
     let window: TestWindow
     let controller: CanvasController
     private var pressed: NSView?
+    private let notifications = NotificationCenter()
     /// What VoiceOver was told.
     private(set) var announcements: [String] = []
     static let home = "/private/tmp"
@@ -217,7 +218,7 @@ final class Scene {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
-        window = TestWindow(screenArea: screen)
+        window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
@@ -243,6 +244,9 @@ final class Scene {
         try layoutFile.write(document)
         return await reopen(screen: screen)
     }
+
+    /// Another app comes to the front. Only this window hears of it: the other tests may be in the middle of a gesture.
+    func leaveFront() { notifications.post(name: NSApplication.didResignActiveNotification, object: nil) }
 
     // MARK: Gestures, in canvas points
 

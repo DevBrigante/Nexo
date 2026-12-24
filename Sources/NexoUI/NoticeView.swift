@@ -3,7 +3,8 @@ import NexoCanvas
 
 /// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
 enum LayoutMessage: Equatable, Sendable {
-    case done(LayoutChange.Kind)
+    /// `count` is of the terminals that changed.
+    case done(LayoutChange.Kind, count: Int = 1)
     case undone(LayoutChange.Kind)
     case redone(LayoutChange.Kind)
     /// By Esc, before the release.
@@ -11,12 +12,20 @@ enum LayoutMessage: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .done(.move): "Terminal reposicionado pelo topo."
-        case .done(.resize): "Terminal redimensionado."
+        case .done(.move, count: 1): "Terminal reposicionado pelo topo."
+        case .done(.move, let count): "\(count) terminais movidos juntos."
+        case .done(.resize, count: 1): "Terminal redimensionado."
+        case .done(.resize, let count): "\(count) terminais redimensionados."
+        case .done(.align, _): "Terminais alinhados."
+        case .done(.distribute, _): "Terminais distribuídos."
         case .undone(.move): "Movimento desfeito."
         case .undone(.resize): "Tamanho desfeito."
+        case .undone(.align): "Alinhamento desfeito."
+        case .undone(.distribute): "Distribuição desfeita."
         case .redone(.move): "Movimento refeito."
         case .redone(.resize): "Tamanho refeito."
+        case .redone(.align): "Alinhamento refeito."
+        case .redone(.distribute): "Distribuição refeita."
         case .resizeCancelled: "Tamanho anterior restaurado."
         }
     }

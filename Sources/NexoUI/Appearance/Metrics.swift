@@ -168,15 +168,43 @@ enum Metrics {
         static let previousPlaceThickness: CGFloat = 1
     }
 
-    /// The size of what is being resized.
-    enum SizeTag {
-        static let height: CGFloat = 25
-        static let radius: CGFloat = 6
-        static let sideMargin: CGFloat = 20
-        /// Below the frame.
-        static let distance: CGFloat = 14
+    /// A label right under what it is about.
+    struct Tag {
+        let height, radius, sideMargin: CGFloat
+        /// Below the area.
+        let distance: CGFloat
         /// What stays free up to the edge of the window.
         static let windowMargin: CGFloat = 8
+
+        /// Of what is being resized.
+        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14)
+        /// Of what the lasso takes.
+        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9)
+    }
+
+    /// The box around the group, and the lasso. All of it is in points of the screen, at any scale.
+    enum Selection {
+        /// From the frames to the box.
+        static let boxDistance: CGFloat = 9
+        static let boxRadius: CGFloat = 7
+        static let boxDash: [CGFloat] = [6, 4]
+        static let handle: CGFloat = 9
+        /// The side of the square that takes a press, around the middle of the point.
+        static let handleTarget: CGFloat = 16
+        static let lassoRadius: CGFloat = 3
+    }
+
+    /// What can be done to the selected terminals.
+    enum SelectionBar {
+        static let y: CGFloat = 59
+        static let height: CGFloat = 41
+        static let radius: CGFloat = 11
+        static let margin: CGFloat = 14
+        static let shadow: CGFloat = 12
+        /// From the count to the first button.
+        static let countSpacing: CGFloat = 8
+        /// To each side of the text of a button.
+        static let buttonMargin: CGFloat = 14
     }
 
     enum TerminalPreview {

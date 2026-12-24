@@ -42,6 +42,8 @@ final class TerminalFrameView: NSView {
 
     /// Whether the keyboard is here.
     private(set) var isFocused = false { didSet { updateOutline() } }
+    /// Whether the next action of the canvas is about it.
+    var isSelected = false { didSet { if isSelected != oldValue { updateOutline() } } }
     /// Keeps the outline while the dialog has the keyboard.
     var keepsOutline = false { didSet { updateOutline() } }
     /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
@@ -85,7 +87,12 @@ final class TerminalFrameView: NSView {
         return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }
 
-    private func updateOutline() { outline.isHidden = isEnlarged || !(isFocused || keepsOutline) }
+    /// For VoiceOver. What comes from the service may have anything in it.
+    var spokenName: String {
+        CleanName.clean(state.shell) + ", " + CleanName.withoutControls(Self.abbreviate(state.folder, home: home))
+    }
+
+    private func updateOutline() { outline.isHidden = isEnlarged || !(isFocused || isSelected || keepsOutline) }
 
     private func updateFolderText() {
         let characterWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width

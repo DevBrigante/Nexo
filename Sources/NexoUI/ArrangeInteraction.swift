@@ -2,51 +2,107 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// Has the gesture that moves or resizes a terminal, and what the canvas shows meanwhile. `CanvasView` hands it the events.
+/// Has the gesture that moves, resizes or selects terminals, and what the canvas shows of it and of the selection.
+/// `CanvasView` hands it the events.
 ///
-/// Only the views change during the gesture. The document changes at the release, through `onArrange`.
+/// Only the views change during the gesture. The document changes at the release, through `onArrange` and `onSelect`.
 @MainActor
 final class ArrangeInteraction {
     var onArrange: ((ArrangeGesture.Kind, [TerminalID: CGRect]) -> Void)?
+    var onSelect: ((Set<TerminalID>) -> Void)?
 
     /// Under the bars of the canvas.
     let overlay: ArrangeOverlayView
-    /// Over them, so that it can always be read.
-    let sizeTag: SizeTagView
+    /// Over them, so that they can always be read.
+    let sizeTag, countTag: TagView
+    let bar: SelectionBar
     private unowned let canvas: CanvasView
-    private var gesture: ArrangeGesture?
+    private var gesture: Gesture?
+    /// The one of the model. A lasso shows another until the release.
+    private var selection: Set<TerminalID> = []
+
+    private enum Gesture {
+        /// `clicked` gets the keyboard if this ends as a click. `nil` when the press already did all a click does.
+        case arranging(ArrangeGesture, clicked: TerminalFrameView?)
+        /// `base` stays selected besides what it touches.
+        case lasso(Lasso, base: Set<TerminalID>, adding: Bool)
+        /// A click that puts a terminal in the selection or takes it out. A drag does nothing.
+        case toggling(TerminalID, from: CGPoint, isClick: Bool)
+    }
 
     init(canvas: CanvasView) {
         self.canvas = canvas
         overlay = ArrangeOverlayView(theme: canvas.theme)
-        sizeTag = SizeTagView(theme: canvas.theme)
-        sizeTag.isHidden = true
+        sizeTag = TagView(font: Fonts.sizeTag, metrics: .size, theme: canvas.theme)
+        countTag = TagView(font: Fonts.button, metrics: .count, theme: canvas.theme)
+        bar = SelectionBar(theme: canvas.theme)
     }
 
     func apply(_ theme: Theme) {
         overlay.apply(theme)
         sizeTag.apply(theme)
+        countTag.apply(theme)
+        bar.apply(theme)
+    }
+
+    /// `refresh` comes next.
+    func show(selection: Set<TerminalID>, canUndo: Bool) {
+        self.selection = selection
+        bar.show(count: selection.count, canUndo: canUndo)
+        bar.place(in: canvas.bounds)
     }
 
     // MARK: Target
 
     /// What a press takes, and how.
     struct Target {
-        let frameView: TerminalFrameView
+        /// `nil` for a point of the box around the group.
+        let frameView: TerminalFrameView?
         let kind: ArrangeGesture.Kind
+        /// Whether it takes all the selected ones.
+        let isGroup: Bool
     }
 
-    /// `nil` where a press is not to move or resize. The terminal in front has it, also in the strip around its frame.
+    /// `nil` where a press is not to move or resize. The points of the group come first, and then the terminal in front,
+    /// also in the strip around its frame.
     func target(at point: CGPoint) -> Target? {
         guard canvas.canArrange(at: point) else { return nil }
+        if let handle = groupHandle(at: point) { return Target(frameView: nil, kind: .resize(handle), isGroup: true) }
         for frameView in canvas.frameViews.reversed() {
             let area = canvas.shownFrame(of: frameView)
-            if let handle = handle(of: area, at: point) { return Target(frameView: frameView, kind: .resize(handle)) }
+            if let handle = handle(of: area, at: point) {
+                return Target(frameView: frameView, kind: .resize(handle), isGroup: false)
+            }
             guard area.contains(point) else { continue }
-            let isHeader = point.y < area.minY + headerHeight
-            return isHeader ? Target(frameView: frameView, kind: .move) : nil
+            guard point.y < area.minY + headerHeight else { return nil }
+            return Target(frameView: frameView, kind: .move, isGroup: selection.count > 1 && selection.contains(frameView.id))
         }
         return nil
+    }
+
+    /// The terminal that a click with ⇧ here is about: by its header or its footer.
+    func selectable(at point: CGPoint) -> TerminalFrameView? {
+        guard canvas.canArrange(at: point) else { return nil }
+        if case .resize = target(at: point)?.kind { return nil }
+        return canvas.frameView(barAt: point)
+    }
+
+    private func groupHandle(at point: CGPoint) -> ResizeHandle? {
+        guard let box = groupBox else { return nil }
+        func distance(_ handle: ResizeHandle) -> CGFloat {
+            let middle = ArrangeOverlayView.center(of: handle, in: box)
+            return max(abs(point.x - middle.x), abs(point.y - middle.y))
+        }
+        guard let nearest = ResizeHandle.allCases.min(by: { distance($0) < distance($1) }) else { return nil }
+        return distance(nearest) <= Metrics.Selection.handleTarget / 2 ? nearest : nil
+    }
+
+    /// Around the selected ones, on the canvas. `nil` with less than two.
+    private var groupBox: CGRect? {
+        guard selection.count > 1 else { return nil }
+        let frames = canvas.frameViews.filter { selection.contains($0.id) }.map(\.frame)
+        let distance = Metrics.Selection.boxDistance
+        return canvas.shown(frames.reduce(CGRect.null) { $0.union($1) }).insetBy(dx: -distance, dy: -distance)
     }
 
     private var headerHeight: CGFloat { Metrics.TerminalFrame.header * canvas.camera.scale }
@@ -72,55 +128,112 @@ final class ArrangeInteraction {
     // MARK: Gesture
 
     func press(_ target: Target, at point: CGPoint) {
+        let taken = canvas.frameViews.filter { target.isGroup ? selection.contains($0.id) : $0 === target.frameView }
         let scale = canvas.camera.scale
-        gesture = ArrangeGesture(
-            target.kind, frames: [target.frameView.id.value: target.frameView.frame], from: canvas.camera.toDocument(point),
-            minimum: CanvasMetrics.minTerminal, slack: CanvasMetrics.clickSlack / scale,
-            snapDistance: CanvasMetrics.snapDistance / scale
+        let arranging = ArrangeGesture(
+            target.kind, frames: Dictionary(uniqueKeysWithValues: taken.map { ($0.id.value, $0.frame) }),
+            from: canvas.camera.toDocument(point), minimum: CanvasMetrics.minTerminal,
+            slack: CanvasMetrics.clickSlack / scale, snapDistance: CanvasMetrics.snapDistance / scale
         )
+        gesture = .arranging(arranging, clicked: target.isGroup ? target.frameView : nil)
+    }
+
+    /// With ⇧, on the header or on the footer.
+    func pressToSelect(_ frameView: TerminalFrameView, at point: CGPoint) {
+        gesture = .toggling(frameView.id, from: point, isClick: true)
+    }
+
+    /// On the grid. `adding` keeps what is selected.
+    func pressGrid(at point: CGPoint, adding: Bool) {
+        let lasso = Lasso(from: canvas.camera.toDocument(point), slack: CanvasMetrics.clickSlack / canvas.camera.scale)
+        gesture = .lasso(lasso, base: adding ? selectionOrFocused : [], adding: adding)
+    }
+
+    /// With nothing selected, ⇧ starts from the terminal in use.
+    private var selectionOrFocused: Set<TerminalID> {
+        selection.isEmpty ? Set(canvas.frameViews.filter(\.isFocused).map(\.id)) : selection
     }
 
     func drag(to point: CGPoint, snapping: Bool) {
-        guard let gesture else { return }
-        let others = canvas.frameViews.filter { gesture.original[$0.id.value] == nil }.map(\.frame)
-        self.gesture?.move(
-            to: canvas.camera.toDocument(point), others: others.filter { canvas.camera.shows($0, in: canvas.bounds.size) },
-            snapping: snapping
-        )
-        guard let result = self.gesture?.result else { return }
-        canvas.place(byID(result.frames))
-        showResult()
+        switch gesture {
+        case .arranging(var arranging, let clicked):
+            let others = canvas.frameViews.filter { arranging.original[$0.id.value] == nil }.map(\.frame)
+            arranging.move(
+                to: canvas.camera.toDocument(point),
+                others: others.filter { canvas.camera.shows($0, in: canvas.bounds.size) }, snapping: snapping
+            )
+            gesture = .arranging(arranging, clicked: clicked)
+            if let result = arranging.result { canvas.place(byID(result.frames)) }
+        case .lasso(var lasso, let base, let adding):
+            lasso.move(to: canvas.camera.toDocument(point))
+            gesture = .lasso(lasso, base: base, adding: adding)
+            refresh()
+        case .toggling(let id, let start, let isClick):
+            gesture = .toggling(id, from: start, isClick: isClick && !CanvasMetrics.isDrag(from: start, to: point))
+        case nil:
+            break
+        }
     }
 
     /// Whoever listens to `onArrange` puts the views where the document says.
     func release() {
-        guard let ended = end(), let result = ended.result else { return }
-        onArrange?(ended.kind, byID(result.frames))
+        let ended = gesture, lassoed = lassoed
+        gesture = nil
+        refresh()
+        switch ended {
+        case .arranging(let arranging, let clicked):
+            if let result = arranging.result {
+                onArrange?(arranging.kind, byID(result.frames))
+            } else {
+                clicked?.surface.onClick?()
+            }
+        case .lasso(_, _, let adding):
+            // With ⇧, a click changes nothing, and neither does a lasso around nothing.
+            if let selected = lassoed ?? (adding ? nil : []), !adding || !selected.isEmpty { onSelect?(selected) }
+        case .toggling(let id, _, isClick: true):
+            let isOnlyInUse = selection.isEmpty && selectionOrFocused == [id]
+            onSelect?(isOnlyInUse ? [id] : selectionOrFocused.symmetricDifference([id]))
+        case .toggling, nil:
+            break
+        }
     }
 
-    /// Puts everything back as it was. Returns what was being done, or `nil` if it was still a click.
+    /// Puts everything back as it was. Returns what was being done to the frames, or `nil` if there was nothing yet.
     @discardableResult
     func cancel() -> ArrangeGesture.Kind? {
-        guard let ended = end(), ended.result != nil else { return nil }
-        canvas.place(byID(ended.original))
-        return ended.kind
+        let arranging = arranging
+        gesture = nil
+        refresh()
+        guard let arranging else { return nil }
+        canvas.place(byID(arranging.original))
+        return arranging.kind
     }
 
     /// Whether every terminal of the gesture is still there. Without a gesture there is none to miss.
     var hasItsTerminals: Bool {
-        gesture?.original.keys.allSatisfy { canvas.frameView(TerminalID($0)) != nil } ?? true
-    }
-
-    private func end() -> ArrangeGesture? {
-        defer {
-            gesture = nil
-            showResult()
+        switch gesture {
+        case .arranging(let arranging, _): arranging.original.keys.allSatisfy { canvas.frameView(TerminalID($0)) != nil }
+        case .toggling(let id, _, _): canvas.frameView(id) != nil
+        case .lasso, nil: true
         }
-        return gesture
     }
 
     private func byID(_ frames: [UUID: CGRect]) -> [TerminalID: CGRect] {
         Dictionary(uniqueKeysWithValues: frames.map { (TerminalID($0.key), $0.value) })
+    }
+
+    /// `nil` when nothing is moving or being resized. A press that is still a click does not count.
+    private var arranging: ArrangeGesture? {
+        guard case .arranging(let arranging, _) = gesture, arranging.result != nil else { return nil }
+        return arranging
+    }
+
+    /// What the lasso would leave selected if released now. `nil` when there is none, or it is still a click.
+    private var lassoed: Set<TerminalID>? {
+        guard case .lasso(let lasso, let base, _) = gesture, lasso.area != nil else { return nil }
+        // The terminal in use comes along with another one, and not by itself.
+        guard canvas.frameViews.contains(where: { lasso.touches($0.frame) }) else { return base.intersection(selection) }
+        return Set(canvas.frameViews.filter { lasso.touches($0.frame) || base.contains($0.id) }.map(\.id))
     }
 
     // MARK: What shows
@@ -130,37 +243,53 @@ final class ArrangeInteraction {
         didSet { if previousPlaces != oldValue { canvas.needsDisplay = true } }
     }
 
-    private func showResult() {
-        let box = gesture?.result?.frames.values.reduce(CGRect.null) { $0.union($1) }
-        overlay.guides = gesture?.result?.guides.map(shown) ?? []
-        if case .move = gesture?.kind, box != nil {
-            previousPlaces = gesture.map { Array($0.original.values) } ?? []
-        } else {
+    /// After any change to the gesture, to the selection or to where the frames are on the canvas.
+    func refresh() {
+        let lassoed = lassoed
+        for frameView in canvas.frameViews { frameView.isSelected = (lassoed ?? selection).contains(frameView.id) }
+        overlay.groupBox = lassoed == nil ? groupBox : nil
+        bar.isHidden = lassoed != nil || selection.count < 2
+        showLasso(taking: lassoed?.count ?? 0)
+        showArranging()
+    }
+
+    private func showLasso(taking count: Int) {
+        overlay.lasso = nil
+        countTag.isHidden = true
+        guard case .lasso(let lasso, _, _) = gesture, let area = lasso.area.map(canvas.shown) else { return }
+        overlay.lasso = area
+        if count > 0 { countTag.show(count == 1 ? "1 terminal" : "\(count) terminais", below: area, in: canvas.bounds) }
+    }
+
+    private func showArranging() {
+        overlay.handle = nil
+        sizeTag.isHidden = true
+        guard let arranging, let result = arranging.result else {
+            overlay.guides = []
             previousPlaces = []
-        }
-        guard let box, let gesture, case .resize(let handle) = gesture.kind else {
-            overlay.handle = nil
-            sizeTag.isHidden = true
             return
         }
-        let area = canvas.shown(box)
-        overlay.handle = center(of: handle, in: area)
-        sizeTag.show(box.size, isMinimum: gesture.result?.isAtMinimum == true, below: area, in: canvas.bounds)
+        overlay.guides = result.guides.map(shown)
+        switch arranging.kind {
+        case .move:
+            previousPlaces = Array(arranging.original.values)
+        case .resize(let handle):
+            previousPlaces = []
+            let box = result.frames.values.reduce(CGRect.null) { $0.union($1) }, area = canvas.shown(box)
+            // The points of the group are always there.
+            if arranging.original.count == 1 { overlay.handle = ArrangeOverlayView.center(of: handle, in: area) }
+            let measure = "\(Int(box.width.rounded())) × \(Int(box.height.rounded()))"
+            sizeTag.show(result.isAtMinimum ? "Mínimo · \(measure)" : measure, below: area, in: canvas.bounds)
+        }
     }
 
     /// The point a press here would take. `nil` when the pointer is nowhere.
     func pointerMoved(to point: CGPoint?) {
-        guard gesture?.result == nil else { return }
+        guard arranging == nil, lassoed == nil else { return }
         overlay.handle = point.flatMap(target).flatMap { target in
-            guard case .resize(let handle) = target.kind else { return nil }
-            return center(of: handle, in: canvas.shownFrame(of: target.frameView))
+            guard case .resize(let handle) = target.kind, let frameView = target.frameView else { return nil }
+            return ArrangeOverlayView.center(of: handle, in: canvas.shownFrame(of: frameView))
         }
-    }
-
-    private func center(of handle: ResizeHandle, in area: CGRect) -> CGPoint {
-        CGPoint(
-            x: area.midX + area.width / 2 * CGFloat(handle.edges.x), y: area.midY + area.height / 2 * CGFloat(handle.edges.y)
-        )
     }
 
     /// The two ends of the line, on the canvas.
@@ -180,10 +309,11 @@ final class ArrangeInteraction {
 
     /// Of the gesture, wherever the pointer goes. `nil` while there is none, or it is still a click.
     var cursorInUse: NSCursor? {
-        guard let gesture, gesture.result != nil else { return nil }
-        switch gesture.kind {
+        if lassoed != nil { return .arrow }
+        switch arranging?.kind {
         case .move: return .closedHand
         case .resize(let handle): return Self.cursors[handle]
+        case nil: return nil
         }
     }
 

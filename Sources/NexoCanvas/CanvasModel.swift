@@ -39,6 +39,8 @@ private let cascadeStep: CGFloat = 20
 @MainActor
 public final class CanvasModel {
     public private(set) var document: CanvasDocument
+    /// The terminals the next action is about. Like the history, it is only in memory.
+    public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
 
     public init(document: CanvasDocument) {
@@ -48,6 +50,7 @@ public final class CanvasModel {
     /// Replaces everything with what was saved.
     public func load(_ saved: CanvasDocument) {
         document = saved
+        selection = []
         history = LayoutHistory()
     }
 
@@ -92,24 +95,33 @@ public final class CanvasModel {
 
     /// `true` if the order changed.
     @discardableResult
-    public func bringToFront(_ terminal: UUID) -> Bool {
-        guard let i = document.nodes.firstIndex(where: { $0.terminal == terminal }),
-              i != document.nodes.count - 1
-        else { return false }
-        document.nodes.append(document.nodes.remove(at: i))
-        return true
+    public func bringToFront(_ terminal: UUID) -> Bool { bringToFront([terminal]) }
+
+    /// The order among them stays.
+    @discardableResult
+    public func bringToFront(_ terminals: Set<UUID>) -> Bool {
+        let before = document.nodes
+        document.nodes = before.filter { !terminals.contains($0.terminal) } + before.filter { terminals.contains($0.terminal) }
+        return document.nodes != before
+    }
+
+    /// In place of the previous selection. Unknown terminals are left out.
+    public func select(_ terminals: Set<UUID>) {
+        selection = terminals.intersection(document.nodes.map(\.terminal))
     }
 
     @discardableResult
     public func remove(_ terminal: UUID) -> Bool {
         guard let i = document.nodes.firstIndex(where: { $0.terminal == terminal }) else { return false }
         document.nodes.remove(at: i)
+        selection.remove(terminal)
         history.forget(terminal)
         return true
     }
 
     public func removeAll() {
         document.nodes.removeAll()
+        selection = []
         history = LayoutHistory()
     }
 
@@ -129,6 +141,16 @@ public final class CanvasModel {
         history.add(change)
         place(after)
         return change
+    }
+
+    /// The same, to the selected ones.
+    public func arrange(_ arrangement: Arrangement) -> LayoutChange? {
+        let selected = document.nodes.filter { selection.contains($0.terminal) }.map { ($0.terminal, $0.frame) }
+        let kind: LayoutChange.Kind = switch arrangement {
+        case .alignTop: .align
+        case .distribute: .distribute
+        }
+        return apply(arrangement.placing(Dictionary(uniqueKeysWithValues: selected)), as: kind)
     }
 
     /// What changed now: `after` is what to show. `nil` when there is nothing to undo.
@@ -162,6 +184,7 @@ public final class CanvasModel {
             x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
         )
         document.nodes.removeAll { !existing.contains($0.terminal) }
+        selection.formIntersection(existing)
         for terminal in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
             let frame = Self.freeSpot(among: document.nodes.map(\.frame), visibleArea: area)
             add(terminal, at: frame)

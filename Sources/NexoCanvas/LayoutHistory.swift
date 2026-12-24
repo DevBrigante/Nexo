@@ -3,7 +3,7 @@ import Foundation
 
 /// One step of the history: only places and sizes, so that no step can open or close a terminal.
 public struct LayoutChange: Equatable, Sendable {
-    public enum Kind: Sendable { case move, resize }
+    public enum Kind: Sendable { case move, resize, align, distribute }
 
     public let kind: Kind
     /// Of the terminals that changed, and no other.
