@@ -21,6 +21,10 @@ struct PointerGesture: Equatable {
     var kind: Kind
     /// In view points.
     var point: CGPoint
+    /// Of the fingers, and of the inertia after them. A common wheel has neither.
+    var phase: NSEvent.Phase = []
+    var momentum: NSEvent.Phase = []
+    var time: TimeInterval
 }
 
 extension PointerGesture {
@@ -28,14 +32,19 @@ extension PointerGesture {
     init?(_ event: NSEvent, at point: CGPoint) {
         switch event.type {
         case .scrollWheel:
-            // A common wheel counts lines, and the trackpad, points.
-            let unit = event.hasPreciseScrollingDeltas ? 1 : Metrics.Terminal.lineHeight
-            kind = .scroll(CGSize(width: event.scrollingDeltaX * unit, height: event.scrollingDeltaY * unit))
+            // The trackpad counts points, and a common wheel, lines. A slow step may come as a fraction of one.
+            func points(_ delta: CGFloat) -> CGFloat {
+                event.hasPreciseScrollingDeltas ? delta : delta.rounded(.awayFromZero) * Metrics.Terminal.lineHeight
+            }
+            kind = .scroll(CGSize(width: points(event.scrollingDeltaX), height: points(event.scrollingDeltaY)))
+            momentum = event.momentumPhase
         case .magnify:
             kind = .magnify(1 + event.magnification)
         default:
             return nil
         }
+        phase = event.phase
+        time = event.timestamp
         self.point = point
     }
 }

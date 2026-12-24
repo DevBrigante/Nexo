@@ -3,6 +3,9 @@ import Foundation
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
 public let protocolVersion = 1
 
+/// Lines kept above the screen of each terminal, in the service and in the window.
+public let historyLines = 5000
+
 public struct TerminalID: Hashable, Codable, Sendable {
     public let value: UUID
 

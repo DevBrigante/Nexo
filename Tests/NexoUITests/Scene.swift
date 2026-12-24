@@ -5,6 +5,14 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
+/// GitHub Actions has PTYs, so there the tests are never skipped. Some local sandboxes refuse one.
+let hasPTY: Bool = {
+    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+    let master = posix_openpt(O_RDWR | O_NOCTTY)
+    if master >= 0 { close(master) }
+    return master >= 0
+}()
+
 /// A fake shell: the test decides what it prints and what is in the foreground.
 final class FakeProcess: TerminalProcess, @unchecked Sendable {
     let pid: pid_t
@@ -260,12 +268,25 @@ final class Scene {
         )!
     }
 
+    /// Each step of `scroll` and each `pinch` is a gesture of its own.
+    private var time: TimeInterval = 0
+
     func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = CGPoint(x: 50, y: 700)) {
-        canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point))
+        time += 1
+        canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point, time: time))
     }
 
     func pinch(to scale: CGFloat, at point: CGPoint) {
-        canvas.navigate(PointerGesture(kind: .magnify(scale / canvas.camera.scale), point: point))
+        time += 1
+        canvas.navigate(PointerGesture(kind: .magnify(scale / canvas.camera.scale), point: point, time: time))
+    }
+
+    /// One event of two fingers on the trackpad.
+    func fingers(_ x: CGFloat, _ y: CGFloat, at point: CGPoint, _ phase: NSEvent.Phase = .changed, inertia: NSEvent.Phase = []) {
+        time += 1
+        canvas.navigate(PointerGesture(
+            kind: .scroll(CGSize(width: x, height: y)), point: point, phase: phase, momentum: inertia, time: time
+        ))
     }
 
     /// Where this terminal is on the screen, in canvas points.
@@ -276,16 +297,35 @@ final class Scene {
         return canvas.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
     }
 
-    func click(_ view: NSView) {
-        let point = center(view)
-        mouse(.leftMouseDown, point.x, point.y)
-        mouse(.leftMouseUp, point.x, point.y)
+    func click(_ view: NSView) { click(at: center(view)) }
+
+    func click(at point: CGPoint, clicks: Int = 1) {
+        mouse(.leftMouseDown, point.x, point.y, clicks: clicks)
+        mouse(.leftMouseUp, point.x, point.y, clicks: clicks)
     }
 
-    func key(_ text: String, without: String? = nil, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0) {
+    func doubleClick(_ point: CGPoint) {
+        for clicks in 1...2 { click(at: point, clicks: clicks) }
+    }
+
+    /// A whole line, with Return.
+    func type(_ line: String) {
+        key(line)
+        key("\r", code: 36)
+    }
+
+    /// Numbers, one per line, with the cursor after the last one.
+    func print(_ numbers: ClosedRange<Int>, in shell: FakeProcess, _ frameView: TerminalFrameView) async throws {
+        shell.emit("\u{1B}[2K\r" + numbers.map(String.init).joined(separator: "\r\n"))
+        try #require(await waitUntil { frameView.lastLine == numbers.upperBound })
+    }
+
+    func key(
+        _ text: String, without: String? = nil, _ modifiers: NSEvent.ModifierFlags = [], code: UInt16 = 0, isRepeat: Bool = false
+    ) {
         window.sendEvent(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
-            context: nil, characters: text, charactersIgnoringModifiers: without ?? text, isARepeat: false, keyCode: code
+            context: nil, characters: text, charactersIgnoringModifiers: without ?? text, isARepeat: isRepeat, keyCode: code
         )!)
     }
 
@@ -370,6 +410,12 @@ extension ColorValue {
 
 extension TerminalFrameView {
     var text: String { surface.screen.accessibilityValue() as? String ?? "" }
+    var columns: Int { surface.screen.terminalDimensions.cols }
+    var rows: Int { surface.screen.terminalDimensions.rows }
+    /// The lines in view that are only a number.
+    private var numbers: [Int] { text.split(separator: "\n").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) } }
+    var firstLine: Int? { numbers.first }
+    var lastLine: Int? { numbers.last }
 }
 
 extension TerminalScreenView {

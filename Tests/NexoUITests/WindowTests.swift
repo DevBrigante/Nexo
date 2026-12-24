@@ -619,7 +619,7 @@ struct CanvasTerminalTests {
         #expect(scene.clipboard.text == "copy this")
     }
 
-    @Test func `two fingers on the window never reach the terminal, and Page Up goes to the program`() async throws {
+    @Test func `only the focused terminal gets the wheel, and Page Up goes to the program`() async throws {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
@@ -627,12 +627,20 @@ struct CanvasTerminalTests {
         let wheel = try #require(CGEvent(
             scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0
         ).flatMap(NSEvent.init(cgEvent:)))
-        // With the mouse on, the library would tell the program.
         shell.emit("\u{1B}[?1000h\u{1B}[?1006hready")
         try #require(await waitUntil { frameView.text.contains("ready") })
-        screen.scrollWheel(with: wheel)
-        try #require(await waitUntil { shell.typed.hasPrefix("\u{1B}[<64;") })
-        // AppKit delivers nothing to a window that never appeared, so what counts is that this one keeps the event.
+        // The event comes with a place out of the terminal, and here only the one of the gesture counts.
+        let point = scene.center(screen), gesture = try #require(PointerGesture(wheel, at: point))
+        #expect(gesture.kind == .scroll(CGSize(width: 0, height: wheel.scrollingDeltaY * 19)))
+        scene.click(at: CGPoint(x: 20, y: 700))
+        #expect(!frameView.isFocused)
+        scene.canvas.navigate(gesture)
+        #expect(scene.canvas.camera.origin.y < 0)
+        scene.scroll(0, -wheel.scrollingDeltaY * 19)
+        scene.click(frameView.folder)
+        #expect(shell.typed.isEmpty)
+        scene.scroll(0, 19, at: point)
+        #expect(await waitUntil { shell.typed.hasPrefix("\u{1B}[<64;") })
         #expect(scene.window.keeps(wheel))
 
         shell.emit("\u{1B}[?1000l\u{1B}[H\u{1B}[2Joff")

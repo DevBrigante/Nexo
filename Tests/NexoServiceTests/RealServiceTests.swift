@@ -189,7 +189,7 @@ struct RealServiceTests {
         try #require(await second.saw(a.id, "hist-6000"))
         let history = await second.text(a.id).components(separatedBy: "\r\n")
         check(history.contains("hist-1500") && !history.contains("hist-1"), "history-range")
-        check(history.count <= TerminalEmulator.historyLines + defaultGrid.rows, "history-length")
+        check(history.count <= historyLines + defaultGrid.rows, "history-length")
         check(try await second.run(a.id, "echo $MARK $$ $PWD") == "blue42 \(a.pid) /private/tmp", "same-shell")
         withExtendedLifetime(service) {}
     }

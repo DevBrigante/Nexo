@@ -7,8 +7,6 @@ import SwiftTerm
 /// Only it answers the programs' queries. So an agent does not hang with the window closed, and with two windows
 /// open the response does not arrive twice.
 final class TerminalEmulator {
-    static let historyLines = 5000
-
     private let terminal: SwiftTerm.Terminal
     private let responses: Responses
     private let onResponse: (Data) -> Void
@@ -29,7 +27,7 @@ final class TerminalEmulator {
         var options = TerminalOptions.default
         options.cols = grid.columns
         options.rows = grid.rows
-        options.scrollback = Self.historyLines
+        options.scrollback = historyLines
         terminal = SwiftTerm.Terminal(delegate: responses, options: options)
         responses.onSend = onResponse
         if let palette { terminal.updateColorScheme(palette.scheme, notify: false) }

@@ -5,14 +5,6 @@ import AppKit
 import SwiftTerm
 import Testing
 
-/// Some sandboxes refuse a PTY. GitHub Actions has them, so there the test is never skipped.
-private let hasPTY: Bool = {
-    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
-    let master = posix_openpt(O_RDWR | O_NOCTTY)
-    if master >= 0 { close(master) }
-    return master >= 0
-}()
-
 private extension NSWindow {
     /// As `CanvasWindow` does with a key.
     func sendEventToTerminal(_ event: NSEvent) {
@@ -256,7 +248,7 @@ struct TerminalSurfaceTests {
         #expect(clipboard.text == "my text")
     }
 
-    @Test func `nothing scrolls the text on the canvas, and Page Up belongs to the program`() async throws {
+    @Test func `Page Up belongs to the program, and the scroll bar of the library never shows`() {
         show((1...100).map { "line-\($0)\r\n" }.joined() + "end")
         let before = screen.visibleRowsText(0..<13)
         #expect(before.last == "end")
@@ -264,15 +256,58 @@ struct TerminalSurfaceTests {
         window.sendEventToTerminal(key(String(UnicodeScalar(NSPageUpFunctionKey)!), .function, code: 116))
         window.sendEventToTerminal(key(String(UnicodeScalar(NSPageDownFunctionKey)!), .function, code: 121))
         #expect(input.text == "\u{1B}[5~\u{1B}[6~")
-
-        // Dragging a selection past the top would scroll, by a timer.
-        screen.mouseDown(with: mouse(.leftMouseDown, row: 5, column: 0))
-        screen.mouseDragged(with: mouse(.leftMouseDragged, row: -3, column: 0))
-        try await Task.sleep(for: .milliseconds(200))
-        screen.mouseUp(with: mouse(.leftMouseUp, row: -3, column: 0))
         #expect(screen.visibleRowsText(0..<13) == before)
-        #expect(!screen.canScroll)
-        #expect(screen.subviews.allSatisfy { !($0 is NSScroller) || $0.isHidden })
+        screen.scrollUp(lines: 10)
+        #expect(screen.visibleRowsText(0..<13) != before)
+        #expect(!screen.subviews.contains { $0 is NSScroller })
+        #expect(screen.frame.width == 504)
+    }
+
+    // MARK: Another grid
+
+    /// Text with lines longer than both grids, colors, and a prompt.
+    private static let long = (1...80).map { "\u{1B}[3\($0 % 8)mline-\($0) " + String(repeating: "word ", count: $0) + "\u{1B}[m\r\n" }.joined() + "% "
+
+    @Test(arguments: ["", "\u{1B}[?1049hfull screen", "\u{1B}[?1h\u{1B}[?2004h\u{1B}[?1002h"])
+    func `with another grid the text wraps as in the service, and the modes stay`(modes: String) {
+        let emulator = TerminalEmulator(grid: Self.grid, palette: TerminalPalette.of(.light)) { _ in }
+        func both(_ output: String) { surface.show(output: emulator.feed(Data(output.utf8))) }
+        both(Self.long + modes)
+        let state = screen.terminalInputStateSnapshot()
+        for grid in [Grid(columns: 125, rows: 29), Self.grid] {
+            emulator.resize(grid)
+            surface.resize(to: grid)
+            both("typed")
+            #expect(screen.terminalDimensions == TerminalDimensions(cols: grid.columns, rows: grid.rows))
+            #expect(screen.frame.size == CGSize(width: 8 * grid.columns, height: 19 * grid.rows))
+            let reopened = TerminalSurface(grid: grid, theme: .light, clipboard: clipboard)
+            reopened.show(snapshot: emulator.snapshot())
+            let rows = 0..<grid.rows
+            #expect(screen.visibleRowsText(rows) == reopened.screen.visibleRowsText(rows))
+            #expect(surface.historyBar.isHidden)
+        }
+        let after = screen.terminalInputStateSnapshot()
+        #expect(after?.applicationCursor == state?.applicationCursor && after?.bracketedPasteMode == state?.bracketedPasteMode)
+        #expect(after?.mouseMode == state?.mouseMode && after?.isAlternateBuffer == state?.isAlternateBuffer)
+    }
+
+    @Test func `the window does not tell a program its size, and refuses an absurd grid`() async {
+        // With this mode the engine reports each new size.
+        show("\u{1B}[?2048h")
+        surface.resize(to: Grid(columns: 125, rows: 29))
+        for grid in [Grid(columns: 0, rows: 13), Grid(columns: 63, rows: 1_000_000)] { surface.resize(to: grid) }
+        await mouseDelivered()
+        #expect(input.text.isEmpty)
+        #expect(screen.terminalDimensions == TerminalDimensions(cols: 125, rows: 29))
+    }
+
+    @Test func `who reads the history goes on there with another grid`() {
+        show((1...200).map { "\r\nline-\($0)" }.joined())
+        screen.scrollUp(lines: 100)
+        let before = screen.visibleRowsText(0..<1)
+        surface.resize(to: Grid(columns: 125, rows: 13))
+        #expect(screen.visibleRowsText(0..<1) == before)
+        #expect(!surface.historyBar.isHidden)
     }
 
     // MARK: Colors
@@ -480,6 +515,16 @@ struct TerminalSurfaceTests {
         show("a")
         for _ in 0..<2000 { show(String(repeating: mark, count: 32) + wayBack) }
         #expect(longestCharacter() <= 64)
+    }
+
+    /// The line it is written to is out of view then, and another one is in its place.
+    @Test func `the limit of a cell also counts while someone reads the history`() {
+        show((1...100).map { "line-\($0)\r\n" }.joined() + "a")
+        screen.scrollUp(lines: 50)
+        for _ in 0..<100 { show(String(repeating: "\u{301}", count: 32) + "\u{1B}[m") }
+        screen.scrollToEnd()
+        #expect(longestCharacter() <= 64)
+        #expect(longestCharacter() > 1)
     }
 
     @Test func `a DCS brings neither accents nor images to the window`() {

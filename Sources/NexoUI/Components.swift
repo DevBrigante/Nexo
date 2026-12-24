@@ -132,14 +132,16 @@ class Clickable: NSView {
     }
 }
 
-/// The X, with a highlight under the pointer.
-final class CloseButton: Clickable {
+/// The X and the icon next to it, with a highlight under the pointer.
+final class IconButton: Clickable {
     var onHover: ((Bool) -> Void)?
-    private let icon: CGFloat
+    private let icon: Icon
+    private let size: CGFloat
     private var tokens: Tokens
 
-    init(label: String, icon: CGFloat, theme: Theme) {
+    init(_ icon: Icon, size: CGFloat, label: String, theme: Theme) {
         self.icon = icon
+        self.size = size
         tokens = .of(theme)
         super.init(label: label)
     }
@@ -156,14 +158,16 @@ final class CloseButton: Clickable {
             tokens.closeHighlight.ns.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Metrics.TerminalFrame.highlightRadius, yRadius: Metrics.TerminalFrame.highlightRadius).fill()
         }
-        let margin = (bounds.width - icon) / 2
-        Icon.close.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.frameIcons.ns)
+        let margin = (bounds.width - size) / 2
+        icon.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.frameIcons.ns)
     }
 }
 
 final class ActionButton: Clickable {
     enum Style {
         case normal, destructive
+        /// Looks like `normal`, but on the canvas.
+        case canvas
         /// Alone on the canvas.
         case primary
         /// Only the blue text, as in the notices.
@@ -191,7 +195,7 @@ final class ActionButton: Clickable {
 
     private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
         switch style {
-        case .normal: tokens.buttonText.ns
+        case .normal, .canvas: tokens.buttonText.ns
         case .destructive: tokens.destructiveButtonText.ns
         case .primary: tokens.primaryButtonText.ns
         case .link: tokens.blue.ns
@@ -238,7 +242,7 @@ final class ActionButton: Clickable {
 
     private func drawFace() {
         switch style {
-        case .normal: tokens.buttonBackground.ns.setFill()
+        case .normal, .canvas: tokens.buttonBackground.ns.setFill()
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
         case .primary: tokens.primaryButtonBackground.ns.setFill()
         case .link: return
@@ -246,7 +250,7 @@ final class ActionButton: Clickable {
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()
-        if style == .normal {
+        if style == .normal || style == .canvas {
             tokens.buttonBorder.ns.setStroke()
             outline.stroke()
         }

@@ -8,7 +8,10 @@ final class TerminalFrameView: NSView {
     let surface: TerminalSurface
     let name: TextLabel
     let folder: TextLabel
-    let closeButton: CloseButton
+    let enlargeButton: IconButton
+    let closeButton: IconButton
+    /// On the header or on the footer.
+    var onDoubleClick: (() -> Void)?
     private let home: String
     private var tokens: Tokens
     private let outline: FocusOutline
@@ -24,11 +27,12 @@ final class TerminalFrameView: NSView {
         surface = TerminalSurface(grid: state.grid, theme: theme, clipboard: clipboard)
         name = TextLabel(state.shell, font: Fonts.frameTitle, color: tokens.frameTitle.ns)
         folder = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
-        closeButton = CloseButton(label: "Fechar terminal", icon: Metrics.TerminalFrame.close, theme: theme)
+        enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.close, label: "Ampliar terminal", theme: theme)
+        closeButton = IconButton(.close, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
         outline = FocusOutline(color: tokens.blue.ns, radius: Metrics.TerminalFrame.radius)
         super.init(frame: .zero)
         outline.isHidden = true
-        for view in [outline, face, surface, name, folder, closeButton] { addSubview(view) }
+        for view in [outline, face, surface, name, folder, enlargeButton, closeButton] { addSubview(view) }
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
         surface.onFocusChange = { [weak self] focus in self?.isFocused = focus }
     }
@@ -40,11 +44,26 @@ final class TerminalFrameView: NSView {
     private(set) var isFocused = false { didSet { updateOutline() } }
     /// Keeps the outline while the dialog has the keyboard.
     var keepsOutline = false { didSet { updateOutline() } }
+    /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
+    var isEnlarged = false {
+        didSet {
+            updateOutline()
+            enlargeButton.setAccessibilityLabel(isEnlarged ? "Voltar ao canvas" : "Ampliar terminal")
+        }
+    }
     var isOutlined: Bool { !outline.isHidden }
     var focusFrame: CGRect { outline.frame }
 
+    /// The one that fills a frame of this size.
+    static func grid(for size: CGSize) -> Grid {
+        typealias M = Metrics.TerminalFrame
+        return TerminalSurface.grid(for: CGSize(width: size.width, height: size.height - M.header - M.footer))
+    }
+
     func update(_ updated: TerminalState) {
         state = updated
+        // Only here: the program already has this grid, and what it writes next is for it.
+        surface.resize(to: updated.grid)
         updateFolderText()
     }
 
@@ -53,6 +72,7 @@ final class TerminalFrameView: NSView {
         surface.apply(theme)
         name.color = tokens.frameTitle.ns
         folder.color = tokens.frameFooterText.ns
+        enlargeButton.apply(theme)
         closeButton.apply(theme)
         outline.color = tokens.blue.ns
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
@@ -65,7 +85,7 @@ final class TerminalFrameView: NSView {
         return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }
 
-    private func updateOutline() { outline.isHidden = !(isFocused || keepsOutline) }
+    private func updateOutline() { outline.isHidden = isEnlarged || !(isFocused || keepsOutline) }
 
     private func updateFolderText() {
         let characterWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
@@ -85,12 +105,14 @@ final class TerminalFrameView: NSView {
         face.frame = bounds
         surface.frame = CGRect(x: 0, y: M.header, width: bounds.width, height: bounds.height - M.header - M.footer)
 
-        let closeCenter = CGPoint(x: bounds.width - M.closeInset + M.close / 2, y: M.header / 2)
-        closeButton.frame = CGRect(
-            x: closeCenter.x - M.highlight.width / 2, y: closeCenter.y - M.highlight.height / 2,
-            width: M.highlight.width, height: M.highlight.height
-        )
-        name.place(x: M.nameX, midY: M.header / 2, width: closeButton.frame.minX - M.nameX)
+        for (button, inset) in [(enlargeButton, M.enlargeInset), (closeButton, M.closeInset)] {
+            let center = CGPoint(x: bounds.width - inset + M.close / 2, y: M.header / 2)
+            button.frame = CGRect(
+                x: center.x - M.highlight.width / 2, y: center.y - M.highlight.height / 2,
+                width: M.highlight.width, height: M.highlight.height
+            )
+        }
+        name.place(x: M.nameX, midY: M.header / 2, width: enlargeButton.frame.minX - M.nameX)
         folder.place(
             x: Metrics.Footer.textX, midY: bounds.height - M.footer / 2,
             width: bounds.width - Metrics.Footer.textX - Metrics.Footer.rightMargin
@@ -131,5 +153,6 @@ final class TerminalFrameView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         surface.onClick?()
+        if event.clickCount == 2 { onDoubleClick?() }
     }
 }

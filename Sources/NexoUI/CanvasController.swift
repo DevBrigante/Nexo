@@ -57,6 +57,7 @@ final class CanvasController {
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
+        canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
     }
 
     var document: CanvasDocument { model.document }
@@ -81,6 +82,10 @@ final class CanvasController {
 
     /// The window is about to close. The terminals stay in the service, and nothing here holds back the exit.
     func shutDown() {
+        if let frameView = canvasView.enlarged {
+            canvasView.show(enlarged: nil)
+            fitGrid(of: frameView)
+        }
         cameraSave?.cancel()
         if layoutPending || model.document.camera != savedCamera { save() }
         generation += 1
@@ -171,10 +176,14 @@ final class CanvasController {
     /// Shows again what was left open, where it was.
     private func resume(_ alive: [TerminalState], _ client: NexoClient) {
         canvasView.layoutSubtreeIfNeeded()
+        let placed = Set(model.document.nodes.map(\.terminal))
         let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         for state in alive {
-            if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
+            guard let frame = frames[state.id.value] else { continue }
+            // The last window may have gone with this terminal enlarged. One without a saved place keeps the grid it has.
+            let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
+            showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         reorder()
         if !cameraSettled {
@@ -203,6 +212,7 @@ final class CanvasController {
         layoutPending = false
         dismiss(.layoutNotSaved)
         canvasView.show(dialog: nil)
+        canvasView.show(enlarged: nil)
         model.removeAll()
         canvasView.frameViews = []
         notify(.serviceStopped)
@@ -226,8 +236,7 @@ final class CanvasController {
         guard let client = await connect() else { return }
         let sourceGeneration = generation
 
-        let surface = CGSize(width: frame.width, height: frame.height - Metrics.TerminalFrame.header - Metrics.TerminalFrame.footer)
-        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalSurface.grid(for: surface))
+        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalFrameView.grid(for: frame.size))
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
@@ -243,16 +252,22 @@ final class CanvasController {
         showFrameView(state, client, at: frame)
         reorder()
         save()
-        if canvasView.dialog == nil, let frameView = canvasView.frameView(state.id) { giveKeyboard(frameView) }
+        if canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(state.id) {
+            giveKeyboard(frameView)
+        }
     }
 
-    private func showFrameView(_ state: TerminalState, _ client: NexoClient, at frame: CGRect) {
+    private func showFrameView(
+        _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
+    ) {
         let id = state.id
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
+        frameView.onDoubleClick = { [weak self] in self?.toggleEnlarged(id) }
+        frameView.enlargeButton.onClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
         frameView.closeButton.onHover = { [weak self, weak frameView] hovering in
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
@@ -262,6 +277,7 @@ final class CanvasController {
             // The shell may have exited between the response and this request.
             do {
                 _ = try await client.request(.attach(id), as: Done.self)
+                if fittingGrid, let frameView = canvasView.frameView(id) { fitGrid(of: frameView) }
             } catch NexoError.unknownTerminal {
                 removeTerminal(id)
             } catch {}
@@ -287,11 +303,35 @@ final class CanvasController {
         canvasView.frameViews = model.document.nodes.compactMap { byID[$0.terminal] }
     }
 
+    // MARK: Enlarge
+
+    private func toggleEnlarged(_ id: TerminalID) {
+        if canvasView.enlarged != nil { return leaveEnlarged() }
+        focus(id)
+        canvasView.show(enlarged: id)
+        if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
+    }
+
+    private func leaveEnlarged() {
+        guard let frameView = canvasView.enlarged else { return }
+        canvasView.show(enlarged: nil)
+        fitGrid(of: frameView)
+        frameView.surface.scrollToEnd()
+        giveKeyboard(frameView)
+    }
+
+    /// Asks for the grid that fills the frame. The text changes when the service says the program has it. If it refuses,
+    /// the terminal goes on with the one it has.
+    private func fitGrid(of frameView: TerminalFrameView) {
+        guard case .connected(let client) = connection else { return }
+        client.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
+    }
+
     // MARK: Close
 
-    /// ⌘W. Without a focused terminal, does nothing.
+    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
     func closeFocused() {
-        if let frameView = canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
+        if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -331,6 +371,7 @@ final class CanvasController {
     }
 
     private func removeTerminal(_ id: TerminalID) {
+        if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
         if canvasView.dialog?.terminal == id { dismissDialog() }
         if model.remove(id.value) { save() }
@@ -364,6 +405,7 @@ final class CanvasController {
     /// The size goes to the file with the next change, or on the way out.
     private func windowResized() {
         model.setCamera(model.camera, viewport: canvasView.bounds.size)
+        if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
 
     // MARK: Layout and notices

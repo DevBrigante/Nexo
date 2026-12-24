@@ -3,6 +3,20 @@ import NexoProtocol
 import SwiftTerm
 import Synchronization
 
+/// What two fingers or the wheel do in a terminal.
+enum TerminalScroll {
+    case history
+    /// The program asked for the mouse, and gets the wheel.
+    case program
+    /// The program has the whole screen, which keeps no history. As in every terminal, it gets arrows.
+    case arrows
+}
+
+/// As fractions: how far the text is from the oldest line, and how much of it shows.
+struct HistoryPosition: Equatable {
+    var offset, visible: CGFloat
+}
+
 /// The SwiftTerm view, which draws the terminal, selects, and turns keys and mouse into bytes. The only window file that
 /// knows SwiftTerm.
 ///
@@ -11,6 +25,13 @@ final class TerminalScreenView: TerminalView {
     var onInput: ((Data) -> Void)?
     var onClick: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    var onHistoryChange: (() -> Void)?
+    /// Whether the person typed, pasted or clicked here since `CanvasView` last cleared it.
+    var wasUsed = false
+    /// `nil` at the end of the text.
+    private(set) var history: HistoryPosition? {
+        didSet { if history != oldValue { onHistoryChange?() } }
+    }
     /// The cursor to show while something else is on top of the text under the pointer. `nil` when nothing is.
     var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
 
@@ -55,9 +76,7 @@ final class TerminalScreenView: TerminalView {
         var options = TerminalOptions.default
         options.cols = grid.columns
         options.rows = grid.rows
-        // On the canvas the history never scrolls. Without it here, a selection dragged past the edge and the scroll bar
-        // have nowhere to go. The service keeps the history and sends it in each snapshot.
-        options.scrollback = 0
+        options.scrollback = historyLines
         // As in the design. The program may change it.
         options.cursorStyle = .steadyBar
         options.enableOsc8Hyperlinks = false
@@ -65,6 +84,8 @@ final class TerminalScreenView: TerminalView {
         options.ansi256PaletteStrategy = .xterm
         super.init(frame: .zero, font: Fonts.terminal, options: options)
 
+        // `HistoryBar` takes its place.
+        subviews.first { $0 is NSScroller }?.removeFromSuperview()
         terminalDelegate = self
         lineSpacing = Fonts.terminalLineSpacing
         // Option belongs to the accents. In the keys without text, such as Return and the arrows, it stays Meta.
@@ -96,6 +117,7 @@ final class TerminalScreenView: TerminalView {
         splitter = SequenceSplitter()
         textLimit = CellTextLimit()
         colors = TerminalColors(palette: colors.palette)
+        scrollToEnd()
         deliver(Self.reset[...])
         read(snapshot)
         // The snapshot may bring no color, and those of before must not stay.
@@ -146,13 +168,91 @@ final class TerminalScreenView: TerminalView {
             }
         }
         deliverPending()
+        updateHistory()
         return colorsChanged
+    }
+
+    /// The text wraps again as it does in the service.
+    func resize(to grid: Grid) {
+        let current = terminalDimensions
+        guard grid.isValid, (current.cols, current.rows) != (grid.columns, grid.rows) else { return }
+        selectNone()
+        let isAtEnd = history == nil
+        // Only the service tells the program its size.
+        whileReading {
+            setFrameSize(CGSize(width: Self.cell.width * CGFloat(grid.columns), height: Self.cell.height * CGFloat(grid.rows)))
+            // While the person drags the edge of the window, the library leaves it for later, and the next output already
+            // counts on this grid.
+            withEngine { terminal in
+                if (terminal.cols, terminal.rows) != (grid.columns, grid.rows) { terminal.resize(cols: grid.columns, rows: grid.rows) }
+            }
+        }
+        textLimit.cursorMayHaveMoved()
+        scrollTo(row: isAtEnd ? .max : withEngine { $0.getTopVisibleRow() } ?? .max)
+        updateHistory()
+    }
+
+    // MARK: History and scroll
+
+    func scrollToEnd() {
+        scrollTo(row: .max)
+        updateHistory()
+    }
+
+    private func updateHistory() {
+        let wasAway = history != nil
+        history = canScroll && scrollPosition < 1 ? HistoryPosition(offset: scrollPosition, visible: scrollThumbsize) : nil
+        // The program may erase the history someone is reading. Without this, the library would not follow the new text.
+        if wasAway, history == nil { scrollTo(row: .max) }
+    }
+
+    /// For a gesture that starts now.
+    var scrollKind: TerminalScroll {
+        guard let state = terminalInputStateSnapshot() else { return .history }
+        if state.mouseMode != .off { return .program }
+        return state.isAlternateBuffer ? .arrows : .history
+    }
+
+    /// Positive `lines` go towards the older text. `point` is where the pointer is.
+    func scroll(_ kind: TerminalScroll, lines: Int, at point: CGPoint) {
+        switch kind {
+        case .history:
+            if lines > 0 { scrollUp(lines: lines) } else { scrollDown(lines: -lines) }
+        case .program:
+            // The y of this view points up.
+            let place = CGPoint(x: point.x, y: bounds.height - point.y), pixels = window?.backingScaleFactor ?? 1
+            func clamp(_ value: CGFloat, to count: Int) -> Int { min(max(Int(value), 0), count - 1) }
+            withEngine { terminal in
+                let wheel = terminal.encodeButton(button: lines > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
+                for _ in 0..<abs(lines) {
+                    terminal.sendEvent(
+                        buttonFlags: wheel,
+                        x: clamp(place.x / Self.cell.width, to: terminal.cols), y: clamp(place.y / Self.cell.height, to: terminal.rows),
+                        pixelX: clamp(place.x * pixels, to: Int(bounds.width * pixels)),
+                        pixelY: clamp(place.y * pixels, to: Int(bounds.height * pixels))
+                    )
+                }
+            }
+        case .arrows:
+            let form = terminalInputStateSnapshot()?.applicationCursor == true ? "O" : "["
+            sendInput(Data(String(repeating: "\u{1B}\(form)\(lines > 0 ? "A" : "B")", count: abs(lines)).utf8))
+        }
+    }
+
+    @discardableResult
+    private func withEngine<R>(_ body: (SwiftTerm.Terminal) -> R) -> R? {
+        guard let terminal = engine.withLock({ $0 })?.terminal else { return nil }
+        return terminal.terminalLock.withLock { body(terminal) }
     }
 
     /// The service answers the programs' queries, and whatever the engine tries to answer here meanwhile is lost on purpose.
     private func deliver(_ bytes: ArraySlice<UInt8>) {
+        whileReading { feed(byteArray: bytes) }
+    }
+
+    private func whileReading(_ work: () -> Void) {
         isReading.withLock { $0 = true }
-        feed(byteArray: bytes)
+        work()
         isReading.withLock { $0 = false }
     }
 
@@ -173,17 +273,25 @@ final class TerminalScreenView: TerminalView {
 
     /// How much text the cell that takes the next accent already has.
     private var cellSize: Int {
-        guard let terminal = engine.withLock({ $0 })?.terminal else { return 0 }
-        return terminal.terminalLock.withLock {
+        withEngine { terminal in
             let (column, row) = terminal.getCursorLocation()
-            guard let line = terminal.getLine(row: row) else { return 0 }
+            guard let line = cursorLine(terminal, row) else { return 0 }
             return CellTextLimit.cellSize(
                 cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
                 size: { terminal.getText(for: line[$0]).unicodeScalars.count },
                 // SwiftTerm keeps this state in an internal field.
                 pendingWrap: { Mirror(reflecting: terminal.buffer).descendant("pendingWrap") as? Bool ?? false }
             )
+        } ?? 0
+    }
+
+    /// `getLine` counts from the first line in view. While someone reads the history, the program writes further down.
+    private func cursorLine(_ terminal: SwiftTerm.Terminal, _ row: Int) -> BufferLine? {
+        // Another internal field.
+        guard history != nil, let top = Mirror(reflecting: terminal.buffer).descendant("_yBase") as? Int else {
+            return terminal.getLine(row: row)
         }
+        return terminal.getScrollInvariantLine(row: terminal.buffer.totalLinesTrimmed + top + row)
     }
 
     /// Comes with every reset, and the first one is in `init`.
@@ -195,7 +303,15 @@ final class TerminalScreenView: TerminalView {
 
     /// What comes from the engine: the mouse and the focus, which belong to the person, and the answers, which do not.
     override nonisolated func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-        if !isReading.withLock({ $0 }) { super.send(source: source, data: data) }
+        if isReading.withLock({ $0 }) { return }
+        let bytes = Data(data)
+        // The engine is locked until this returns. The library would deliver it along with what is typed.
+        DispatchQueue.main.async { [weak self] in
+            MainActor.assumeIsolated {
+                self?.confirmMarkedText()
+                self?.sendInput(bytes)
+            }
+        }
     }
 
     override func accessibilityValue() -> Any? {
@@ -217,6 +333,7 @@ final class TerminalScreenView: TerminalView {
 
     override func mouseDown(with event: NSEvent) {
         onClick?()
+        wasUsed = true
         super.mouseDown(with: event)
     }
 
@@ -244,6 +361,13 @@ final class TerminalScreenView: TerminalView {
         }
     }
 
+    /// What the person typed or pasted, and wants to see arrive.
+    private func sendTyped(_ bytes: Data) {
+        wasUsed = true
+        scrollToEnd()
+        sendInput(bytes)
+    }
+
     private func sendInput(_ bytes: Data) {
         if held != nil { held?.append(.bytes(bytes)) } else { onInput?(bytes) }
     }
@@ -253,12 +377,14 @@ final class TerminalScreenView: TerminalView {
     func takes(_ event: NSEvent) -> Bool {
         if held != nil {
             held?.append(.key(event))
+            // With Command it may be a shortcut of the app, which sends nothing.
+            if !event.modifierFlags.contains(.command) { wasUsed = true }
             return true
         }
         let modifiers = event.modifierFlags.intersection([.shift, .control, .option, .command])
         // The library would turn Option into Meta, and the accents would be gone.
         if modifiers == [.option, .command], event.charactersIgnoringModifiers == "o" { return true }
-        // The library would scroll the history. On the canvas it does not scroll, so the key belongs to the program.
+        // The library would scroll the history, and these keys belong to the program.
         guard modifiers.isEmpty, !hasMarkedText(), let scalar = event.charactersIgnoringModifiers?.unicodeScalars.first else {
             return false
         }
@@ -287,7 +413,7 @@ final class TerminalScreenView: TerminalView {
     private func confirmMarkedText() {
         guard let text = markedText else { return }
         unmarkText()
-        sendInput(Data(text.utf8))
+        sendTyped(Data(text.utf8))
     }
 
     /// A frame that leaves the canvas does not come back, and the library asks to be told.
@@ -306,7 +432,9 @@ final class TerminalScreenView: TerminalView {
     /// The library lets some control characters through, and any of them may be a shortcut of the program.
     override func paste(_ sender: Any) {
         guard let text = clipboard.text, !text.isEmpty else { return }
-        if held != nil { held?.append(.paste(text)) } else { sendPasted(text) }
+        guard held != nil else { return sendPasted(text) }
+        held?.append(.paste(text))
+        wasUsed = true
     }
 
     private func sendPasted(_ text: String) {
@@ -331,7 +459,7 @@ extension TerminalScreenView: TerminalViewDelegate {
     func send(source: TerminalView, data: ArraySlice<UInt8>) {
         // A key that is not text confirms the accent still pending, and the library would lose it.
         confirmMarkedText()
-        sendInput(Data(data))
+        sendTyped(Data(data))
     }
 
     func requestOpenLink(source: TerminalView, request: TerminalLinkRequest) {}
@@ -340,6 +468,7 @@ extension TerminalScreenView: TerminalViewDelegate {
     func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
-    func scrolled(source: TerminalView, position: Double) {}
+    /// By a gesture, or by a selection dragged past the edge.
+    func scrolled(source: TerminalView, position: Double) { updateHistory() }
     func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
 }

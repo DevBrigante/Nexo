@@ -5,14 +5,6 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
-/// GitHub Actions has PTYs, so there the tests are never skipped. Some local sandboxes refuse one.
-private let hasPTY: Bool = {
-    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
-    let master = posix_openpt(O_RDWR | O_NOCTTY)
-    if master >= 0 { close(master) }
-    return master >= 0
-}()
-
 private let scales: [CGFloat] = [0.1, 0.42, 1, 1.55, 3]
 
 private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.01) -> Bool { abs(a - b) <= slack }

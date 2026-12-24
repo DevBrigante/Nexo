@@ -12,11 +12,19 @@ final class CanvasView: NSView {
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
     var onResize: (() -> Void)?
+    /// The person wants out of the enlarged terminal.
+    var onLeaveEnlarged: (() -> Void)?
 
     let toolbar: ToolbarView
     private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
     /// Shows while there are terminals and none is in view.
     private(set) var showItems: ActionButton?
+    /// Shows while a terminal is enlarged.
+    private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .canvas, theme: theme)
+    /// The terminal that takes the whole canvas. The camera waits as it was.
+    private(set) var enlarged: TerminalFrameView?
+    /// Of the enlarged terminal, in the document.
+    private var savedFrame = CGRect.zero
     private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var notice: NoticeView?
@@ -41,6 +49,10 @@ final class CanvasView: NSView {
         }
         overlayLayer.addSubview(toolbar)
         overlayLayer.addSubview(zoomControls)
+        overlayLayer.addSubview(exitButton)
+        exitButton.frame = Metrics.Enlarged.exit
+        exitButton.isHidden = true
+        exitButton.onClick = { [weak self] in self?.onLeaveEnlarged?() }
         zoomControls.show(scale: camera.scale)
         toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
@@ -65,6 +77,7 @@ final class CanvasView: NSView {
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
         set {
             framesLayer.subviews = newValue
+            hideOtherFrames()
             contentChanged()
             updateShowItems()
         }
@@ -96,6 +109,46 @@ final class CanvasView: NSView {
         tip = newTip
     }
 
+    // MARK: Enlarged terminal
+
+    /// Fills the canvas with this terminal, or brings the canvas back as it was. The frame stays in its layer: a terminal
+    /// view that leaves the window ends.
+    func show(enlarged id: TerminalID?) {
+        let replacement = id.flatMap(frameView)
+        guard replacement !== enlarged else { return }
+        cancelGestures()
+        deactivateTool()
+        enlarged?.frame = savedFrame
+        enlarged?.isEnlarged = false
+        enlarged = replacement
+        if let replacement {
+            savedFrame = replacement.frame
+            replacement.isEnlarged = true
+            replacement.surface.screen.wasUsed = false
+        }
+        changedMode = true
+        toolbar.isHidden = replacement != nil
+        zoomControls.isHidden = replacement != nil
+        exitButton.isHidden = replacement == nil
+        hideOtherFrames()
+        applyCamera()
+        placeEnlarged()
+        contentChanged()
+        if let tipOwner { showTip(for: tipOwner, true) }
+        updateShowItems()
+    }
+
+    private func hideOtherFrames() {
+        frameViews.forEach { $0.isHidden = enlarged != nil && $0 !== enlarged }
+    }
+
+    private func placeEnlarged() {
+        typealias E = Metrics.Enlarged
+        enlarged?.frame = CGRect(
+            x: E.side, y: E.top, width: bounds.width - E.side * 2, height: bounds.height - E.top - E.bottom
+        )
+    }
+
     // MARK: Camera
 
     func show(_ camera: Camera) {
@@ -109,27 +162,58 @@ final class CanvasView: NSView {
     }
 
     private func applyCamera() {
-        [framesLayer, previewLayer].forEach { $0.show(alignedCamera) }
+        [framesLayer, previewLayer].forEach { $0.show(shownCamera) }
         needsDisplay = true
     }
 
-    private var alignedCamera: Camera { camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) }
+    /// An enlarged terminal shows at its real size.
+    private var shownCamera: Camera {
+        enlarged == nil ? camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) : Camera()
+    }
 
     /// Neither while drawing an area, which would slip from under the pointer, nor behind the question.
-    var canMoveCamera: Bool {
+    private var takesGestures: Bool {
         if case .drawing = press { return false }
         return dialog == nil
     }
+
+    var canMoveCamera: Bool { takesGestures && enlarged == nil }
 
     func request(_ change: CameraChange) {
         if canMoveCamera { onCamera?(change) }
     }
 
+    private var scrolling = ScrollGesture()
+    private var pinching = ScrollGesture()
+
     func navigate(_ gesture: PointerGesture) {
         switch gesture.kind {
-        case .scroll(let delta): request(.pan(delta))
-        case .magnify(let factor): request(.zoom(factor, at: gesture.point))
+        case .scroll(let delta):
+            switch scrolling.target(for: gesture, pick: { startScroll(at: gesture.point) }) {
+            case .canvas: request(.pan(delta))
+            case .terminal(let id):
+                guard takesGestures, let surface = frameView(id)?.surface else { break }
+                surface.scroll(by: delta.height / shownCamera.scale, at: surface.convert(gesture.point, from: self))
+            case nil: break
+            }
+        case .magnify(let factor):
+            if pinching.target(for: gesture, pick: { .canvas }) != nil { request(.zoom(factor, at: gesture.point)) }
         }
+        // What is left of a gesture that found the camera held does not move it later.
+        if !takesGestures { cancelGestures() }
+    }
+
+    private func startScroll(at point: CGPoint) -> ScrollTarget? {
+        let found = view(at: point), under = frameViews.first { found?.isDescendant(of: $0) == true }
+        let takesScroll = enlarged == nil ? under?.isFocused == true : under === enlarged
+        guard let under, takesScroll else { return enlarged == nil ? .canvas : nil }
+        under.surface.beginScroll()
+        return .terminal(under.id)
+    }
+
+    private func cancelGestures() {
+        scrolling.cancel()
+        pinching.cancel()
     }
 
     /// The part of the document in view, without the strip at the top.
@@ -145,7 +229,7 @@ final class CanvasView: NSView {
         pendingShowItems?.cancel()
         pendingShowItems = nil
         let count = frameViews.count
-        let isAway = count > 0 && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
+        let isAway = enlarged == nil && count > 0 && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
         let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
         if isAway, showItems?.label.text == text { return }
         let hadButton = showItems != nil
@@ -226,7 +310,7 @@ final class CanvasView: NSView {
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if dialog == nil { isToolActive = true }
+        if isToolActive { deactivateTool() } else if dialog == nil, enlarged == nil { isToolActive = true }
     }
 
     @objc func deactivateTool() {
@@ -244,7 +328,10 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             press = .none
             guard dialog == nil else { return false }
-            if isControl(point) {
+            if event.clickCount < 2 { changedMode = false }
+            if changedMode {
+                press = .cancelled
+            } else if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
                 press = .drawing(AreaDrawing(
@@ -275,11 +362,34 @@ final class CanvasView: NSView {
             press = .none
         case (.leftMouseDragged, .cancelled):
             break
-        case (.keyDown, _) where isToolActive && event.charactersIgnoringModifiers == "\u{1B}":
-            deactivateTool()
+        case (.keyDown, _):
+            // Holding the key down does not reach the program after the first one did its job here.
+            if !event.isARepeat || !tookEsc { tookEsc = takesEsc(event) }
+            return tookEsc
         default:
             return false
         }
+        return true
+    }
+
+    /// The first click of a double one enlarged a terminal or brought the canvas back. The second would land on whatever
+    /// came under the pointer.
+    private var changedMode = false
+    private var tookEsc = false
+
+    private func takesEsc(_ event: NSEvent) -> Bool {
+        guard event.charactersIgnoringModifiers == "\u{1B}" else { return false }
+        if isToolActive {
+            deactivateTool()
+            return true
+        }
+        guard let enlarged, dialog == nil, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
+            return false
+        }
+        // Once the person uses the terminal, the key is of the program, as in every terminal.
+        let screen = enlarged.surface.screen
+        if enlarged.isFocused, screen.wasUsed || screen.hasMarkedText() { return false }
+        onLeaveEnlarged?()
         return true
     }
 
@@ -290,7 +400,7 @@ final class CanvasView: NSView {
 
     /// The bars and the button of the canvas work the same with the tool on.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, zoomControls, showItems].contains { $0?.frame.contains(point) == true }
+        [toolbar, zoomControls, exitButton, showItems].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
     }
 
     private func showPreview(_ area: CGRect) {
@@ -365,6 +475,7 @@ final class CanvasView: NSView {
         toolbar.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
+        exitButton.apply(newTheme)
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         tip?.apply(newTheme)
@@ -383,6 +494,7 @@ final class CanvasView: NSView {
         let changed = newSize != frame.size
         super.setFrameSize(newSize)
         guard changed else { return }
+        placeEnlarged()
         updateShowItems()
         if !inLiveResize { onResize?() }
     }
@@ -415,11 +527,11 @@ final class CanvasView: NSView {
         tokens.gridLines.ns.setStroke()
         let lines = NSBezierPath()
         lines.lineWidth = Metrics.gridThickness
-        for x in Self.gridLines(from: alignedCamera.origin.x, scale: camera.scale, length: bounds.width) {
+        for x in Self.gridLines(from: shownCamera.origin.x, scale: shownCamera.scale, length: bounds.width) {
             lines.move(to: CGPoint(x: x, y: 0))
             lines.line(to: CGPoint(x: x, y: bounds.height))
         }
-        for y in Self.gridLines(from: alignedCamera.origin.y, scale: camera.scale, length: bounds.height) {
+        for y in Self.gridLines(from: shownCamera.origin.y, scale: shownCamera.scale, length: bounds.height) {
             lines.move(to: CGPoint(x: 0, y: y))
             lines.line(to: CGPoint(x: bounds.width, y: y))
         }

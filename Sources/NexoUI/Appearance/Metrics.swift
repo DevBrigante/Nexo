@@ -13,6 +13,8 @@ enum Metrics {
     static let focus: CGFloat = 2
     /// How far inside the window macOS still takes a press to resize it.
     static let resizeEdge: CGFloat = 4
+    /// Seconds without a step of a common wheel after which the next one is another gesture.
+    static let wheelPause = 0.3
 
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
@@ -68,6 +70,8 @@ enum Metrics {
         static let close: CGFloat = 14
         /// From the left edge of the X to the right edge of the frame.
         static let closeInset: CGFloat = 28
+        /// The same, for the icon that enlarges.
+        static let enlargeInset: CGFloat = 54
         static let highlight = CGSize(width: 24, height: 24)
         static let highlightRadius: CGFloat = 6
         static let tip = CGSize(width: 128, height: 29)
@@ -87,6 +91,23 @@ enum Metrics {
     enum Terminal {
         static let margin: CGFloat = 15
         static let lineHeight: CGFloat = 19
+        /// Of a line. A scroll this close to a whole one is only off by rounding.
+        static let lineSlack: CGFloat = 0.001
+    }
+
+    enum HistoryBar {
+        static let width: CGFloat = 4
+        /// To the right edge of the frame.
+        static let inset: CGFloat = 6
+        static let minHeight: CGFloat = 24
+    }
+
+    /// A terminal that takes the whole canvas, and the button that leaves it.
+    enum Enlarged {
+        static let side: CGFloat = 42
+        static let top: CGFloat = 76
+        static let bottom: CGFloat = 46
+        static let exit = CGRect(x: 114, y: 16, width: 150, height: 32)
     }
 
     enum Dialog {
