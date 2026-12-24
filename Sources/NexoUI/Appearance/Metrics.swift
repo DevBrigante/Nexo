@@ -3,7 +3,9 @@ import CoreGraphics
 enum Metrics {
     static let window = CGSize(width: 1120, height: 780)
     static let minWindow = CGSize(width: 640, height: 480)
+    /// In document points. It doubles while it would show smaller than `minGridStep` on the screen.
     static let gridStep: CGFloat = 20
+    static let minGridStep: CGFloat = 14
     static let gridThickness: CGFloat = 0.8
     /// Outlines and separators.
     static let border: CGFloat = 1
@@ -11,6 +13,8 @@ enum Metrics {
     static let focus: CGFloat = 2
     /// How far inside the window macOS still takes a press to resize it.
     static let resizeEdge: CGFloat = 4
+    /// Seconds without a step of a common wheel after which the next one is another gesture.
+    static let wheelPause = 0.3
 
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
@@ -35,6 +39,27 @@ enum Metrics {
         static let highlightRadius: CGFloat = 8
     }
 
+    enum ZoomControls {
+        static let size = CGSize(width: 162, height: 38)
+        /// To the right and to the bottom of the canvas.
+        static let margin: CGFloat = 16
+        static let icon: CGFloat = 18
+        /// The columns of the bar that take each click.
+        static let zoomOut: ClosedRange<CGFloat> = 6...40
+        static let percentage: ClosedRange<CGFloat> = 40...84
+        static let zoomIn: ClosedRange<CGFloat> = 84...122
+        static let fitAll: ClosedRange<CGFloat> = 122...156
+        static let step: CGFloat = 1.25
+    }
+
+    /// The button that brings the terminals back into view.
+    enum ShowItems {
+        static let height: CGFloat = 32
+        static let sideMargin: CGFloat = 34
+        /// From its middle to the middle of the canvas.
+        static let aboveMiddle: CGFloat = 13
+    }
+
     enum TerminalFrame {
         static let radius: CGFloat = 10
         static let header: CGFloat = 34
@@ -45,6 +70,10 @@ enum Metrics {
         static let close: CGFloat = 14
         /// From the left edge of the X to the right edge of the frame.
         static let closeInset: CGFloat = 28
+        /// The same, for the icon that enlarges.
+        static let enlargeInset: CGFloat = 54
+        /// What the name has in the smallest frame. With less than this beside it, the icon that enlarges does not show.
+        static let minName: CGFloat = 47
         static let highlight = CGSize(width: 24, height: 24)
         static let highlightRadius: CGFloat = 6
         static let tip = CGSize(width: 128, height: 29)
@@ -66,6 +95,23 @@ enum Metrics {
     enum Terminal {
         static let margin: CGFloat = 15
         static let lineHeight: CGFloat = 19
+        /// Of a line. A scroll this close to a whole one is only off by rounding.
+        static let lineSlack: CGFloat = 0.001
+    }
+
+    enum HistoryBar {
+        static let width: CGFloat = 4
+        /// To the right edge of the frame.
+        static let inset: CGFloat = 6
+        static let minHeight: CGFloat = 24
+    }
+
+    /// A terminal that takes the whole canvas, and the button that leaves it.
+    enum Enlarged {
+        static let side: CGFloat = 42
+        static let top: CGFloat = 76
+        static let bottom: CGFloat = 46
+        static let exit = CGRect(x: 114, y: 16, width: 150, height: 32)
     }
 
     enum Dialog {

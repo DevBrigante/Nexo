@@ -8,8 +8,11 @@ class CanvasWindow: NSWindow {
     var onCloseTerminal: (() -> Void)?
     private var placingMacButtons = false
     private var macButtonsPending = false
+    /// What the window may take, for tests. `nil` follows the screen it is on.
+    private let fixedScreenArea: CGRect?
 
-    init() {
+    init(screenArea: CGRect? = nil) {
+        fixedScreenArea = screenArea
         canvasView = CanvasView(theme: Theme(NSApplication.shared.effectiveAppearance))
         super.init(
             contentRect: CGRect(origin: .zero, size: Metrics.window),
@@ -26,14 +29,19 @@ class CanvasWindow: NSWindow {
         acceptsMouseMovedEvents = true
         contentMinSize = Metrics.minWindow
         contentView = canvasView
-        setContentSize(Metrics.window)
+        let available = self.screenArea.size
+        setContentSize(CGSize(
+            width: min(Metrics.window.width, available.width), height: min(Metrics.window.height, available.height)
+        ))
         center()
         keepMacButtonsInPlace()
     }
 
-    /// Grows until this much of the canvas shows, as far as the screen allows. Never shrinks.
+    private var screenArea: CGRect { fixedScreenArea ?? (screen ?? .main)?.visibleFrame ?? .infinite }
+
+    /// Grows until the canvas has this size, as far as the screen allows. Never shrinks.
     func grow(toShow size: CGSize) {
-        let available = (screen ?? .main)?.visibleFrame ?? .infinite
+        let available = screenArea
         // The canvas takes the whole window, so both have the same size.
         var grown = frame
         grown.size.width = max(frame.width, min(size.width, available.width))
@@ -124,12 +132,33 @@ class CanvasWindow: NSWindow {
             return false
         }
         if canvasView.handleTool(event) || handleTitleBar(event) { return true }
-        switch event.type {
-        // On the canvas, two fingers and pinch never belong to the terminal, which would scroll or tell the program.
-        case .scrollWheel, .magnify: return true
-        case .keyDown: return (firstResponder as? TerminalScreenView)?.takes(event) == true
-        default: return false
+        if let gesture = PointerGesture(event, at: canvasView.convert(event.locationInWindow, from: nil)) {
+            canvasView.navigate(gesture)
+            return true
         }
+        guard event.type == .keyDown else { return false }
+        return isZoomShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
+    }
+
+    // MARK: Zoom
+
+    @objc func zoomCanvasIn(_ sender: Any?) { canvasView.request(.zoomIn) }
+    @objc func zoomCanvasOut(_ sender: Any?) { canvasView.request(.zoomOut) }
+    @objc func showActualSize(_ sender: Any?) { canvasView.request(.actualSize) }
+    @objc func fitAll(_ sender: Any?) { canvasView.request(.fitAll) }
+
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        switch menuItem.action {
+        case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
+            canvasView.canMoveCamera
+        default: super.validateMenuItem(menuItem)
+        }
+    }
+
+    /// The menu takes these first. One that gets here was refused by it, and is still not for the program.
+    private func isZoomShortcut(_ event: NSEvent) -> Bool {
+        event.modifierFlags.intersection([.command, .option, .control]) == .command
+            && ["+", "=", "-", "0", "9"].contains(event.charactersIgnoringModifiers)
     }
 
     // MARK: Title bar

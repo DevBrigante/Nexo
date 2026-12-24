@@ -19,14 +19,15 @@ let package = Package(
             cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
         ),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
+        .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
-            dependencies: ["CNexoPosix", "NexoProtocol", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: ["CNexoPosix", "NexoProtocol", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
         .target(name: "NexoCanvas"),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoProtocol", "NexoCanvas", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoProtocol", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),

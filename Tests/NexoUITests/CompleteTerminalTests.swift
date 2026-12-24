@@ -515,6 +515,13 @@ struct FrameContentTests {
 
                 // No overlaps among header name, close button, footer folder and footer branch.
                 #expect(frameView.name.frame.maxX <= frameView.closeButton.frame.minX)
+                // The icon that enlarges gives its place to the name before the name says nothing.
+                #expect(frameView.enlargeButton.isHidden == (width < 146))
+                #expect(frameView.name.frame.width >= 47)
+                if !frameView.enlargeButton.isHidden {
+                    #expect(frameView.name.frame.maxX <= frameView.enlargeButton.frame.minX)
+                    #expect(frameView.enlargeButton.frame.maxX <= frameView.closeButton.frame.minX)
+                }
                 #expect(!frameView.folder.isHidden && !frameView.branch.isHidden)
                 #expect(frameView.folder.frame.maxX < frameView.branch.frame.minX)
                 #expect(frameView.branch.frame.maxX <= frameView.bounds.width)

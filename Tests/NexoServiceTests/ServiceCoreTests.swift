@@ -561,7 +561,8 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
         channel.send(try Message.encode(.hello(version: protocolVersion), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body
+            == Data(#"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":2}"#.utf8))
         channel.close()
     }
 
