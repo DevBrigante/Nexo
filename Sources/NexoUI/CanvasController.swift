@@ -34,7 +34,7 @@ final class CanvasController {
     }
 
     let canvasView: CanvasView
-    private let environment: Environment
+    var environment: Environment
     private let model: CanvasModel
     private var connection = Connection.disconnected
     private var attempt: Task<NexoClient?, Never>?

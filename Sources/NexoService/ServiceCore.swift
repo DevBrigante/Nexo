@@ -18,31 +18,23 @@ public actor ServiceCore {
     private let git: LocalGit
     private let idleTimeout: Duration
     private let onFinish: @Sendable () -> Void
+    private let power: PowerControl
 
     private var terminals: [TerminalID: LiveTerminal] = [:]
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
-    private var polling: Task<Void, Never>?
+    private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
 
     /// `onFinish` is called when the service spends `idleTimeout` with no terminal and no window.
-    public init(
-        shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
-        idleTimeout: Duration = .seconds(5),
-        onFinish: @escaping @Sendable () -> Void = {}
-    ) {
-        self.init(shell: shell, idleTimeout: idleTimeout, onFinish: onFinish) {
-            shell, folder, grid, queue throws(NexoError) in
-            try PTYProcess(shell: shell, folder: folder, grid: grid, queue: queue)
-        }
-    }
-
+    /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
     init(
-        shell: @escaping @Sendable () -> UserShell,
+        shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
         idleTimeout: Duration = .seconds(5),
         onFinish: @escaping @Sendable () -> Void = {},
         git: LocalGit = LocalGit(),
-        opener: sending @escaping ProcessOpener
+        power: any PowerSystem,
+        opener: sending @escaping ProcessOpener = PTYProcess.init
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -50,6 +42,10 @@ public actor ServiceCore {
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
+        self.power = PowerControl(system: power)
+        power.monitorSource(on: queue) { [weak self] isPluggedIn in
+            self?.assumeIsolated { $0.powerSourceChanged(isPluggedIn) }
+        }
     }
 
     /// Starts counting idle time. Without this, a service no window ever reaches would stay forever.
@@ -125,7 +121,7 @@ public actor ServiceCore {
                 onFinish()
             }
         case .list:
-            for terminal in inOrder { check(terminal) }
+            check(terminals.keys)
             send(.success(inOrder.map(\.state)), call.n, window)
         case .appearance(let updated):
             send(apply(updated), call.n, window)
@@ -310,7 +306,7 @@ public actor ServiceCore {
     private func close(_ id: TerminalID, _ evenIfRunning: Bool) -> Result<CloseResult, NexoError> {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
-            check(terminal)
+            check([id])
             if let program = terminal.state.program {
                 return .success(.busy(program: program.isEmpty ? nil : program, folder: terminal.state.folder))
             }
@@ -322,6 +318,7 @@ public actor ServiceCore {
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         if terminating { terminal.process.terminate() }
+        updatePower()
         notify(.ended(id), about: id)
         for window in windows.values {
             window.attached.remove(id)
@@ -339,18 +336,18 @@ public actor ServiceCore {
         let id = terminal.state.id
         Task {
             try? await Task.sleep(for: .milliseconds(300))
-            guard let terminal = terminals[id] else { return }
-            terminal.checkScheduled = false
-            check(terminal)
+            terminals[id]?.checkScheduled = false
+            check([id])
         }
     }
 
-    /// A `cd` with no output at all must also show in the footer. Without a window, nobody is looking.
+    /// A `cd` with no output at all must also show in the footer. Without a window, nobody is looking, but a silent
+    /// program still decides whether the Mac stays awake. On battery it does not, and nothing wakes the processor.
     private func pollProcesses() {
         guard polling == nil else { return }
         polling = Task {
-            while !windows.isEmpty {
-                for terminal in terminals.values { check(terminal) }
+            while !windows.isEmpty || (power.isPluggedIn && !terminals.isEmpty) {
+                check(terminals.keys)
                 try? await Task.sleep(for: .seconds(2))
             }
             polling = nil
@@ -358,9 +355,14 @@ public actor ServiceCore {
     }
 
     /// The windows are told of every change, no matter who asked to look.
-    private func check(_ terminal: LiveTerminal) {
-        if terminal.refresh() { notify(.changed(terminal.state), about: terminal.state.id) }
-        readBranch(terminal)
+    private func check(_ ids: some Sequence<TerminalID>) {
+        for id in ids {
+            guard let terminal = terminals[id] else { continue }
+            if terminal.refresh() { notify(.changed(terminal.state), about: id) }
+            // Without a window, only the program matters, and it is no reason to keep going to the disk.
+            if !windows.isEmpty { readBranch(terminal) }
+        }
+        updatePower()
     }
 
     /// One reading at a time for each folder. A new folder does not wait for the one before, whose answer is dropped.
@@ -376,6 +378,19 @@ public actor ServiceCore {
             terminal.state.branch = branch
             notify(.changed(terminal.state), about: id)
         }
+    }
+
+    // MARK: Power
+
+    private func updatePower() {
+        power.update(isBusy: terminals.values.contains { $0.state.program != nil })
+    }
+
+    private func powerSourceChanged(_ isPluggedIn: Bool) {
+        power.isPluggedIn = isPluggedIn
+        // Without a window, nobody looked at the programs while on battery.
+        check(terminals.keys)
+        pollProcesses()
     }
 
     // MARK: End of the service

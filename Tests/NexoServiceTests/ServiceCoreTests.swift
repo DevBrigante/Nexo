@@ -17,6 +17,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _folder = "/private/tmp"
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
+    private var _checks = 0
+    private var _failsNextCheck = false
 
     init(pid: pid_t, queue: DispatchQueue) {
         self.pid = pid
@@ -42,6 +44,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     /// How long the service took to look at the foreground after it changed.
     var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
 
+    /// How many times the service looked at the foreground.
+    var checks: Int { lock.withLock { _checks } }
+    /// The next reading finds the shell, as between two programs of the same line.
+    func failNextCheck() { lock.withLock { _failsNextCheck = true } }
+
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
     func exit() { queue.async { self.onFinish?() } }
 
@@ -54,6 +61,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) {}
     func foreground() -> Foreground {
         lock.withLock {
+            _checks += 1
+            if _failsNextCheck {
+                _failsNextCheck = false
+                return .shell
+            }
             if _noticedAfter == nil { _noticedAfter = .now - changedAt }
             return _inForeground
         }
@@ -137,35 +149,39 @@ func socketPair() throws -> (Int32, Int32) {
 
 let defaultGrid = Grid(columns: 62, rows: 13)
 
+func connect(_ core: ServiceCore) throws -> Int32 {
+    let (windowSide, serviceSide) = try socketPair()
+    let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
+    Task { await core.serve(channel) }
+    return windowSide
+}
+
+func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
+    let channel = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
+    let inbox = Inbox()
+    return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
+}
+
+func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
+    let state = try await client.request(
+        .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+    )
+    _ = try await client.request(.attach(id), as: Done.self)
+    return state
+}
+
 @Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
     private let factory = Factory()
 
     private func core(
-        idleTimeout: Duration = .seconds(60), git: LocalGit = LocalGit(), onFinish: @escaping @Sendable () -> Void = {}
+        idleTimeout: Duration = .seconds(60), git: LocalGit = LocalGit(), power: FakePower = FakePower(),
+        onFinish: @escaping @Sendable () -> Void = {}
     ) -> ServiceCore {
         let factory = factory
         return ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, git: git
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, git: git,
+            power: power
         ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
-    }
-
-    private func connect(_ core: ServiceCore) throws -> Int32 {
-        let (windowSide, serviceSide) = try socketPair()
-        let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
-        Task { await core.serve(channel) }
-        return windowSide
-    }
-
-    private func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
-        let channel = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
-        let inbox = Inbox()
-        return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
-    }
-
-    private func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
-        let state = try await client.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
-        _ = try await client.request(.attach(id), as: Done.self)
-        return state
     }
 
     @Test func `opening again with the same id returns the same terminal`() async throws {
@@ -272,6 +288,8 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         private let branches: Mutex<[String: String]>
         private let stuck: Set<String>
         private let gate = DispatchSemaphore(value: 0)
+        private let _readings = Mutex(0)
+        var readings: Int { _readings.withLock { $0 } }
 
         init(_ branches: [String: String], stuck: Set<String> = []) {
             self.branches = Mutex(branches)
@@ -285,6 +303,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
 
         func git(timeout: Duration = .seconds(30)) -> LocalGit {
             LocalGit(timeout: timeout) { [self] folder in
+                _readings.withLock { $0 += 1 }
                 if stuck.contains(folder) { gate.wait() }
                 return branches.withLock { $0[folder] }
             }
@@ -320,6 +339,32 @@ let defaultGrid = Grid(columns: 62, rows: 13)
 
         branches.set("/private/tmp", "feature/login")
         #expect(await waitUntil { await inbox.states(id).last?.branch == "feature/login" })
+    }
+
+    @Test func `without a window, checking for the power does not read the branch, and the next window gets the new one`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"]), power = FakePower(pluggedIn: true)
+        let core = core(git: branches.git(), power: power)
+        let (windowSide, serviceSide) = try socketPair()
+        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+        let first = NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let id = try await open(first).id
+        try #require(await waitUntil { try await first.request(.list, as: [TerminalState].self).first?.branch == "main" })
+        first.close()
+        await serving.value
+
+        let process = factory.created[0]
+        process.inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        #expect(await waitUntil { power.active == 1 })
+        // One reading may still have been on its way when the window closed.
+        let readings = branches.readings, checks = process.checks
+        #expect(await waitUntil { process.checks >= checks + 2 })
+        #expect(branches.readings == readings)
+
+        branches.set("/private/tmp", "feature/login")
+        let (second, inbox) = try window(core)
+        #expect(try await second.request(.attach(id), as: TerminalState.self).agent == .claudeCode)
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "feature/login" })
+        second.close()
     }
 
     @Test func `the branch of a folder is never told next to another folder`() async throws {
@@ -493,7 +538,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
         channel.send(try Message.encode(.hello(version: protocolVersion), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":2}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
         channel.close()
     }
 
