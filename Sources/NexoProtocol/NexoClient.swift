@@ -1,0 +1,109 @@
+import Foundation
+
+/// What the service sends without being asked, in the order it was sent.
+public enum ServiceNotice: Sendable {
+    case event(Event)
+    /// Replaces everything the window had for that terminal.
+    case snapshot(TerminalID, Data)
+    case output(TerminalID, Data)
+    /// The service stopped or closed the connection. Always the last one.
+    case disconnected
+}
+
+/// The window side of a connection: matches requests with responses and delivers the notices in order.
+public actor NexoClient {
+    private let channel: Channel
+    private let receive: @Sendable (ServiceNotice) async -> Void
+    private var lastNumber = 0
+    private var waiters: [Int: CheckedContinuation<Data, any Error>] = [:]
+    private var disconnected = false
+
+    /// The channel reads the next frame only after `receive` returns. That is what holds back a service faster than the screen.
+    /// So `receive` must not wait for a `request`: the response would never arrive.
+    public init(channel: Channel, receive: @escaping @Sendable (ServiceNotice) async -> Void) {
+        self.channel = channel
+        self.receive = receive
+        Task { await self.readLoop() }
+    }
+
+    public func request<R: Decodable & Sendable>(_ request: Request, as type: R.Type) async throws -> R {
+        guard !disconnected else { throw NexoError.channelClosed }
+        lastNumber += 1
+        let n = lastNumber
+        let frame = try Message.encode(request, n: n)
+        let body = try await withCheckedThrowingContinuation { continuation in
+            waiters[n] = continuation
+            channel.send(frame)
+        }
+        return try Message.readResponse(body, as: type)
+    }
+
+    /// Program names and folders may come from a service of another version: they arrive clean and short.
+    public func hello() async throws -> HelloResponse {
+        var response = try await request(.hello(version: protocolVersion), as: HelloResponse.self)
+        for i in response.terminals.indices {
+            response.terminals[i].program = response.terminals[i].program.map(CleanName.clean)
+        }
+        return response
+    }
+
+    /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.
+    public nonisolated func post(_ request: Request) {
+        // Requests that wait start at 1.
+        if let frame = try? Message.encode(request, n: 0) { channel.send(frame) }
+    }
+
+    public nonisolated func sendInput(_ id: TerminalID, _ bytes: Data) {
+        // Pasted text may exceed the limit of one frame.
+        let maximum = Frame.windowToServiceLimit - Frame.idSize
+        var rest = bytes[...]
+        while !rest.isEmpty {
+            channel.send(Frame(kind: .input, terminal: id, bytes: rest.prefix(maximum)))
+            rest = rest.dropFirst(maximum)
+        }
+    }
+
+    public nonisolated func close() {
+        channel.close()
+    }
+
+    private func readLoop() async {
+        while let frame = try? await channel.next() {
+            if frame.kind == .control {
+                await handleControl(frame.body)
+            } else if let (id, bytes) = frame.terminal {
+                await receive(frame.kind == .snapshot ? .snapshot(id, bytes) : .output(id, bytes))
+            }
+        }
+        channel.close()
+        disconnected = true
+        for waiter in waiters.values { waiter.resume(throwing: NexoError.channelClosed) }
+        waiters = [:]
+        await receive(.disconnected)
+    }
+
+    private func handleControl(_ body: Data) async {
+        guard let n = try? Message.readNumber(body) else { return }
+        if let waiter = waiters.removeValue(forKey: n) {
+            waiter.resume(returning: body)
+        } else if let event = try? Message.readEvent(body) {
+            await receive(.event(event))
+        }
+    }
+}
+
+/// Process names come from outside: no control characters and at most 80 characters.
+public enum CleanName {
+    public static func clean(_ name: String) -> String {
+        String(withoutControls(name).prefix(80))
+    }
+
+    public static func withoutControls(_ text: String) -> String {
+        String(text.unicodeScalars.filter { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator: false
+            default: true
+            }
+        })
+    }
+}

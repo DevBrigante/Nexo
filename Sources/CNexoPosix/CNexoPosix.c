@@ -1,0 +1,171 @@
+#include "CNexoPosix.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <libproc.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/sysctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+#include <util.h>
+
+// Only system calls run between fork and exec: the parent process has several threads.
+static void run_in_child(const char *path, char *const argv[], char *const envp[],
+                         const char *folder, int report, int limit) {
+    for (int descriptor = 3; descriptor < limit; descriptor++) {
+        if (descriptor != report) close(descriptor);
+    }
+    for (int number = 1; number < NSIG; number++) signal(number, SIG_DFL);
+    sigset_t none;
+    sigemptyset(&none);
+    sigprocmask(SIG_SETMASK, &none, NULL);
+
+    // Without IUTF8, erasing an accented letter on the command line would erase only half of it.
+    struct termios mode;
+    if (tcgetattr(0, &mode) == 0) {
+        mode.c_iflag |= IUTF8;
+        tcsetattr(0, TCSANOW, &mode);
+    }
+
+    if (chdir(folder) == 0) execve(path, argv, envp);
+    int reason = errno;
+    (void)write(report, &reason, sizeof reason);
+    _exit(127);
+}
+
+int nexo_open_pty(const char *path, char *const argv[], char *const envp[], const char *folder,
+                  uint16_t columns, uint16_t rows, pid_t *pid) {
+    int report[2];
+    if (pipe(report) != 0) return -1;
+    fcntl(report[0], F_SETFD, FD_CLOEXEC);
+    fcntl(report[1], F_SETFD, FD_CLOEXEC);
+
+    struct winsize size = {.ws_row = rows, .ws_col = columns};
+    int limit = getdtablesize();
+    int master = -1;
+    pid_t child = forkpty(&master, NULL, NULL, &size);
+    if (child == 0) run_in_child(path, argv, envp, folder, report[1], limit);
+
+    int reason = child < 0 ? errno : 0;
+    close(report[1]);
+    if (child > 0) {
+        // A successful exec closes the pipe without writing anything.
+        ssize_t received;
+        do received = read(report[0], &reason, sizeof reason);
+        while (received < 0 && errno == EINTR);
+        if (received != sizeof reason) reason = 0;
+        if (reason != 0) {
+            close(master);
+            while (waitpid(child, NULL, 0) < 0 && errno == EINTR) {}
+        }
+    }
+    close(report[0]);
+    if (reason != 0) {
+        errno = reason;
+        return -1;
+    }
+
+    fcntl(master, F_SETFD, FD_CLOEXEC);
+    fcntl(master, F_SETFL, fcntl(master, F_GETFL) | O_NONBLOCK);
+    *pid = child;
+    return master;
+}
+
+int nexo_resize_pty(int master, uint16_t columns, uint16_t rows) {
+    struct winsize size = {.ws_row = rows, .ws_col = columns};
+    return ioctl(master, TIOCSWINSZ, &size);
+}
+
+int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
+                        const int *inherited, int count, pid_t *pid) {
+    // To high numbers first: an inherited descriptor may sit exactly where another one has to go.
+    enum { MAX_INHERITED = 8 };
+    int high[MAX_INHERITED];
+    if (count > MAX_INHERITED) {
+        errno = EINVAL;
+        return -1;
+    }
+    for (int i = 0; i < count; i++) high[i] = fcntl(inherited[i], F_DUPFD_CLOEXEC, 100);
+
+    posix_spawn_file_actions_t actions;
+    posix_spawnattr_t attributes;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawnattr_init(&attributes);
+    posix_spawn_file_actions_addopen(&actions, 0, "/dev/null", O_RDONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+    posix_spawn_file_actions_addopen(&actions, 2, "/dev/null", O_WRONLY, 0);
+    for (int i = 0; i < count; i++) posix_spawn_file_actions_adddup2(&actions, high[i], 3 + i);
+
+    sigset_t all, none;
+    sigfillset(&all);
+    sigemptyset(&none);
+    posix_spawnattr_setsigdefault(&attributes, &all);
+    posix_spawnattr_setsigmask(&attributes, &none);
+    posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT |
+                                             POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+
+    int reason = posix_spawn(pid, path, &actions, &attributes, argv, envp);
+    posix_spawnattr_destroy(&attributes);
+    posix_spawn_file_actions_destroy(&actions);
+    for (int i = 0; i < count; i++) close(high[i]);
+    errno = reason;
+    return reason == 0 ? 0 : -1;
+}
+
+int nexo_peer_uid(int descriptor, uid_t *uid) {
+    gid_t group;
+    return getpeereid(descriptor, uid, &group);
+}
+
+pid_t nexo_foreground_group(int master) {
+    return tcgetpgrp(master);
+}
+
+pid_t nexo_process_in_group(pid_t group) {
+    if (getpgid(group) == group) return group;
+    pid_t members[64];
+    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, sizeof members);
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+        if (members[i] > 0) return members[i];
+    }
+    return -1;
+}
+
+int nexo_process_folder(pid_t pid, char *folder, size_t size) {
+    struct proc_vnodepathinfo info;
+    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    if (info.pvi_cdir.vip_path[0] == 0) return -1;
+    return strlcpy(folder, info.pvi_cdir.vip_path, size) < size ? 0 : -1;
+}
+
+int nexo_system_name(pid_t pid, char *name, size_t size) {
+    struct proc_bsdinfo info;
+    if (proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    strlcpy(name, info.pbi_name[0] ? info.pbi_name : info.pbi_comm, size);
+    return 0;
+}
+
+ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size) {
+    int query[] = {CTL_KERN, KERN_PROCARGS2, pid};
+    if (sysctl(query, 3, block, &size, NULL, 0) != 0) return -1;
+    return (ssize_t)size;
+}
+
+void nexo_signal_session(pid_t session, int number) {
+    int count = proc_listallpids(NULL, 0);
+    if (count <= 0) return;
+    // Slack for processes born between the two calls.
+    size_t bytes = (size_t)(count + 256) * sizeof(pid_t);
+    pid_t *all = malloc(bytes);
+    if (!all) return;
+    count = proc_listallpids(all, (int)bytes);
+    for (int i = 0; i < count; i++) {
+        if (all[i] > 1 && getsid(all[i]) == session) kill(all[i], number);
+    }
+    free(all);
+}

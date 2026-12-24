@@ -1,0 +1,52 @@
+import CoreGraphics
+import Foundation
+
+public struct CanvasNode: Codable, Equatable, Sendable {
+    public var terminal: UUID
+    public var frame: CGRect
+
+    public init(terminal: UUID, frame: CGRect) {
+        self.terminal = terminal
+        self.frame = frame
+    }
+
+    private enum Key: String, CodingKey {
+        case terminal, x, y, width, height
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        terminal = try container.decode(UUID.self, forKey: .terminal)
+        frame = CGRect(
+            x: try container.decode(Double.self, forKey: .x),
+            y: try container.decode(Double.self, forKey: .y),
+            width: try container.decode(Double.self, forKey: .width),
+            height: try container.decode(Double.self, forKey: .height)
+        )
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        try container.encode(terminal, forKey: .terminal)
+        try container.encode(Double(frame.origin.x), forKey: .x)
+        try container.encode(Double(frame.origin.y), forKey: .y)
+        // `size` and not `width`: `width` hides the sign of a negative width.
+        try container.encode(Double(frame.size.width), forKey: .width)
+        try container.encode(Double(frame.size.height), forKey: .height)
+    }
+}
+
+public struct CanvasDocument: Codable, Equatable, Sendable {
+    public static let currentVersion = 1
+
+    public var version: Int
+    public var id: UUID
+    /// This is the drawing order: the last one is in front.
+    public var nodes: [CanvasNode]
+
+    public init(id: UUID, nodes: [CanvasNode] = []) {
+        version = Self.currentVersion
+        self.id = id
+        self.nodes = nodes
+    }
+}

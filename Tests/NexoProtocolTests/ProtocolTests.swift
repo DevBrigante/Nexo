@@ -1,0 +1,381 @@
+import Foundation
+@testable import NexoProtocol
+import Testing
+
+@Suite struct ProtocolTests {
+    static let black = ColorValue(0x000000)
+    static let palette = Palette(text: ColorValue(0x202124), background: ColorValue(0xFFFFFF), cursor: ColorValue(0x202124), ansi: Array(repeating: black, count: 16))
+
+    // MARK: Frozen format
+
+    private func bytes(_ json: String) -> Data {
+        withUnsafeBytes(of: UInt32(json.utf8.count).bigEndian) { Data($0) } + [1] + Data(json.utf8)
+    }
+
+    @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
+        #expect(protocolVersion == 1)
+        #expect(try Message.encode(.hello(version: 1), n: 1).encoded
+            == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
+        #expect(try Message.encode(.shutdownService, n: 2).encoded
+            == bytes(#"{"body":{"shutdownService":{}},"n":2}"#))
+        let response = HelloResponse(version: 1, terminals: [
+            .init(program: "claude", folder: "/tmp/api"), .init(program: nil, folder: "/tmp"),
+        ])
+        #expect(try Message.encode(.success(response), n: 1).encoded == bytes(
+            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":1}},"n":1}"#
+        ))
+    }
+
+    @Test func `every request comes back equal after encoding`() throws {
+        let id = TerminalID()
+        let requests: [Request] = [
+            .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
+            .open(id: id, folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
+            .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+        ]
+        for request in requests {
+            let call = try Message.readCall(Message.encode(request, n: 7).body)
+            #expect(call.n == 7)
+            #expect(call.request == request)
+        }
+    }
+
+    @Test func `an unknown request is read without a request, and broken JSON is refused`() throws {
+        let unknown = try Message.readCall(Data(#"{"n":3,"body":{"nonexistent":{}}}"#.utf8))
+        #expect(unknown.n == 3)
+        #expect(unknown.request == nil)
+        #expect(throws: NexoError.invalidFrame) { try Message.readCall(Data("{".utf8)) }
+    }
+
+    // MARK: Frames
+
+    private func pair(limit: Int = Frame.windowToServiceLimit) throws -> (Int32, Channel) {
+        var ends: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        return (ends[0], Channel(descriptor: ends[1], inputLimit: limit))
+    }
+
+    @Test func `a frame split byte by byte arrives whole, and so does the next one`() async throws {
+        let (raw, channel) = try pair()
+        defer { close(raw) }
+        let frames = [
+            try Message.encode(.hello(version: 1), n: 1),
+            Frame(kind: .input, terminal: TerminalID(), bytes: Data("ação".utf8)),
+        ]
+        for byte in frames.map(\.encoded).joined() {
+            #expect(withUnsafeBytes(of: byte) { write(raw, $0.baseAddress, 1) } == 1)
+        }
+        for frame in frames { #expect(try await channel.next() == frame) }
+        channel.close()
+    }
+
+    @Test(arguments: [
+        [0x00, 0x10, 0x00, 0x01, 0x01], // 1 MiB + 1 byte
+        [0xFF, 0xFF, 0xFF, 0xFF, 0x01],
+        [0x00, 0x00, 0x00, 0x20, 0x09], // a kind that does not exist
+        [0x00, 0x00, 0x00, 0x04, 0x02], // input without room for the id
+    ] as [[UInt8]])
+    func `a bad header closes the connection without waiting for the body`(header: [UInt8]) async throws {
+        let (raw, channel) = try pair()
+        defer { close(raw) }
+        #expect(write(raw, header, header.count) == header.count)
+        await #expect(throws: NexoError.invalidFrame) { try await channel.next() }
+        var byte: UInt8 = 0
+        #expect(read(raw, &byte, 1) == 0)
+    }
+
+    @Test func `the largest allowed body passes`() async throws {
+        let (raw, channel) = try pair()
+        let other = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
+        let frame = Frame(kind: .input, body: Data(repeating: 7, count: Frame.windowToServiceLimit))
+        other.send(frame)
+        #expect(try await channel.next() == frame)
+        other.close()
+        #expect(try await channel.next() == nil)
+        channel.close()
+    }
+
+    @Test func `discarding the text keeps the responses and reports when drained`() async throws {
+        let (raw, channel) = try pair()
+        let reader = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
+        let id = TerminalID()
+        for _ in 0..<200 { channel.send(Frame(kind: .output, terminal: id, bytes: Data(count: 64 << 10))) }
+        let response = try Message.encode(.success(Done()), n: 9)
+        channel.send(response)
+        #expect(channel.queuedBytes > 8 << 20)
+        #expect(channel.discardOutput() == [id])
+        #expect(channel.queuedBytes < 100 << 10)
+
+        let (drained, notify) = AsyncStream.makeStream(of: Void.self)
+        channel.whenDrained { notify.yield() }
+        var received: [Frame] = []
+        while received.last != response { received.append(try #require(try await reader.next())) }
+        #expect(received.count < 200)
+        for await _ in drained { break }
+        channel.close()
+        reader.close()
+    }
+
+    @Test func `a discard keeps the snapshot, and there is room for another once it goes out`() async throws {
+        let (raw, channel) = try pair()
+        let shown = TerminalID(), printing = TerminalID()
+        let snapshot = Frame(kind: .snapshot, terminal: shown, bytes: Data(count: 4 << 20))
+        #expect(channel.canTakeSnapshot)
+        channel.send(Frame(kind: .output, terminal: printing, bytes: Data(count: 1 << 20)))
+        channel.send(snapshot)
+        channel.send(Frame(kind: .output, terminal: printing, bytes: Data(count: 1 << 20)))
+        #expect(channel.queuedBytes < 3 << 20)
+        #expect(channel.discardOutput() == [printing])
+        #expect(!channel.canTakeSnapshot)
+
+        let (progressed, notify) = AsyncStream.makeStream(of: Void.self)
+        channel.whenDrained { notify.yield() }
+        let reader = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
+        // The first output may have started to go out before the discard.
+        var received = try #require(try await reader.next())
+        if received.kind == .output { received = try #require(try await reader.next()) }
+        #expect(received == snapshot)
+        for await _ in progressed where channel.canTakeSnapshot { break }
+        #expect(channel.queuedBytes == 0)
+        channel.close()
+        reader.close()
+    }
+
+    @Test func `the palette needs 16 colors, and the grid has limits`() {
+        var short = Self.palette
+        short.ansi.removeLast()
+        #expect(Self.palette.isValid && !short.isValid)
+        #expect(Grid(columns: 20, rows: 5).isValid && Grid(columns: 500, rows: 300).isValid)
+        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+            #expect(!Grid(columns: columns, rows: rows).isValid)
+        }
+    }
+
+    @Test func `an outside name loses controls and is cut at 80`() {
+        #expect(CleanName.clean("\u{07}\u{1B}\u{202E}" + String(repeating: "a", count: 100)) == String(repeating: "a", count: 80))
+        #expect(CleanName.clean("ação") == "ação")
+    }
+}
+
+@Suite struct SequenceTests {
+    private func pieces(_ chunks: [[UInt8]]) -> [String] {
+        var splitter = SequenceSplitter()
+        var output: [String] = []
+        for chunk in chunks {
+            splitter.split(chunk) { piece in
+                func text(_ bytes: some Sequence<UInt8>) -> String { String(decoding: Array(bytes), as: UTF8.self) }
+                switch piece {
+                case .text(let bytes):
+                    // Joins neighboring texts: where the text is split does not matter.
+                    if let last = output.last, last.hasPrefix("t:") {
+                        output[output.count - 1] = last + text(bytes)
+                    } else {
+                        output.append("t:" + text(bytes))
+                    }
+                case .csi(let bytes): output.append("c:" + text(bytes))
+                case .osc(let bytes, let terminator): output.append("o:" + text(bytes) + "|\(terminator.count)")
+                case .other(let bytes): output.append("x:" + text(bytes))
+                }
+            }
+        }
+        return output
+    }
+
+    @Test func `splitting the output at any byte gives the same pieces`() {
+        let output = Array("ação 🐈\u{1B}[1;31mx\u{1B}]11;?\u{07}y\u{1B}]52;c;AAAA\u{1B}\\\u{1B}7\u{1B}(B\u{1B}P$q\u{1B}\\\u{1B}_Gx\u{1B}\\end".utf8)
+        let expected = [
+            "t:ação 🐈", "c:\u{1B}[1;31m", "t:x", "o:11;?|1", "t:y", "o:52;c;AAAA|2",
+            "x:\u{1B}7", "x:\u{1B}(B", "x:\u{1B}P$q\u{1B}\\", "t:end",
+        ]
+        #expect(pieces([output]) == expected)
+        #expect(pieces(output.map { [$0] }) == expected)
+        for cut in output.indices {
+            #expect(pieces([Array(output[..<cut]), Array(output[cut...])]) == expected)
+        }
+    }
+
+    @Test func `what is incomplete is held`() {
+        #expect(pieces([Array("a\u{1B}[3".utf8)]) == ["t:a"])
+        #expect(pieces([[0x61, 0xC3]]) == ["t:a"])
+        #expect(pieces([Array("\u{1B}]0;title".utf8)]) == [])
+    }
+
+    @Test func `a huge string is discarded without swallowing what comes next`() {
+        let huge = Array("\u{1B}]52;c;".utf8) + Array(repeating: 0x41, count: 1 << 20) + [0x07] + Array("ok".utf8)
+        #expect(pieces([huge]) == ["t:ok"])
+    }
+
+    /// To the engine the others are images, promises Nexo does not keep, or a way to print past `CellTextLimit`.
+    @Test func `of the DCS only a short state query passes`() {
+        for query in ["m", " q", "\"p", "r"] {
+            #expect(pieces([Array("\u{1B}P$q\(query)\u{1B}\\end".utf8)]) == ["x:\u{1B}P$q\(query)\u{1B}\\", "t:end"])
+        }
+        for content in [
+            "", "q", "q!9~", "0;1;q~", "+q544E", "1+q544E", "\u{19}\u{330}", "\u{19}$qm", "$\u{19}qm", "$q\u{19}m", "$q\u{330}",
+            "$q\u{7F}", "$q" + String(repeating: "m", count: 100), "1$r0m", "tmux;",
+        ] {
+            let output = Array("\u{1B}P\(content)\u{1B}\\end".utf8)
+            #expect(pieces([output]) == ["t:end"], "\(content.debugDescription)")
+            #expect(pieces(output.map { [$0] }) == ["t:end"], "\(content.debugDescription)")
+        }
+    }
+
+    /// The only way a program has to change the grid. The other modes of the same sequence stay.
+    @Test func `the modes that change the number of columns do not pass`() {
+        for (sequence, passed) in [
+            ("?40h", nil), ("?3h", nil), ("?3l", nil), ("?40l", nil), ("?040h", nil), ("?40;3h", nil), ("?40:3h", nil),
+            ("?3;4l", "?4l"), ("?1;40;3;2004h", "?1;2004h"), ("?;40h", "?h"),
+            ("3h", "3h"), ("40h", "40h"), ("?h", "?h"), ("?30;403h", "?30;403h"), ("?40$p", "?40$p"), ("?3$p", "?3$p"),
+        ] as [(String, String?)] {
+            let output = Array("\u{1B}[\(sequence)end".utf8)
+            let expected = (passed.map { ["c:\u{1B}[\($0)"] } ?? []) + ["t:end"]
+            #expect(pieces([output]) == expected, "\(sequence)")
+            #expect(pieces(output.map { [$0] }) == expected, "\(sequence)")
+        }
+    }
+
+    @Test func `one sequence interrupts another`() {
+        #expect(pieces([Array("\u{1B}]0;x\u{1B}[mend".utf8)]) == ["c:\u{1B}[m", "t:end"])
+        #expect(pieces([Array("\u{1B}[3\u{18}end".utf8)]) == ["t:end"])
+    }
+
+    @Test func `a byte outside ASCII cancels the sequence, and the text goes on whole`() {
+        // The UTF-8 of "ß" and of "”" ends in the bytes that open an 8-bit APC and OSC.
+        for text in ["ßend", "”end", "🐈end"] {
+            for opening in ["\u{1B}", "\u{1B}(", "\u{1B}[3"] {
+                let output = Array((opening + text).utf8)
+                #expect(pieces([output]) == ["t:" + text])
+                #expect(pieces(output.map { [$0] }) == ["t:" + text])
+            }
+        }
+        #expect(pieces([Array("\u{1B}]0;ß”\u{07}\u{1B}]11;ß\u{07}end".utf8)]) == ["o:0;ß”|1", "o:11;ß|1", "t:end"])
+    }
+}
+
+@Suite struct CellTextLimitTests {
+    private static let accent = "\u{301}"
+
+    /// What passes when the cell has the sizes given, in the order they are asked for, and what had passed at each one.
+    private func pass(_ chunks: [String], sizes: [Int]) -> (text: String, measuredAfter: [String]) {
+        var limit = CellTextLimit(), text = "", measuredAfter: [String] = [], sizes = sizes[...]
+        for chunk in chunks {
+            limit.pass(Array(chunk.utf8)[...], cellSize: {
+                measuredAfter.append(text)
+                return sizes.popFirst() ?? 0
+            }, deliver: { text += String(decoding: $0, as: UTF8.self) })
+        }
+        return (text, measuredAfter)
+    }
+
+    @Test func `ASCII passes without measuring, and so do the marks that fit`() {
+        let accents = String(repeating: Self.accent, count: 31)
+        let (text, measuredAfter) = pass(["ls\r\n\u{7F}a", accents, "b" + accents], sizes: [])
+        #expect(text.utf8.elementsEqual(("ls\r\n\u{7F}a" + accents + "b" + accents).utf8))
+        #expect(measuredAfter.isEmpty)
+    }
+
+    @Test func `what does not fit is dropped without measuring again, up to the next ASCII`() {
+        let accents = String(repeating: Self.accent, count: 31), many = String(repeating: Self.accent, count: 1000)
+        let (text, measuredAfter) = pass(["a" + accents + many, many, "b" + Self.accent], sizes: [32])
+        #expect(text.utf8.elementsEqual(("a" + accents + "b" + Self.accent).utf8))
+        #expect(measuredAfter.count == 1)
+        #expect(measuredAfter.first?.utf8.elementsEqual(("a" + accents).utf8) == true)
+    }
+
+    @Test func `after a control the cell is measured again`() {
+        let (text, measuredAfter) = pass(["b\u{08}" + Self.accent, "b\u{08}" + Self.accent], sizes: [31, 32])
+        #expect(text.utf8.elementsEqual(("b\u{08}" + Self.accent + "b\u{08}").utf8))
+        #expect(measuredAfter.count == 2)
+    }
+
+    @Test func `after a sequence the cell is measured again`() {
+        var limit = CellTextLimit(), measures = 0
+        for _ in 0..<2 {
+            limit.pass(Array("a\u{301}".utf8)[...], cellSize: { measures += 1; return 1 }, deliver: { _ in })
+        }
+        #expect(measures == 0)
+        limit.cursorMayHaveMoved()
+        limit.pass(Array(Self.accent.utf8)[...], cellSize: { measures += 1; return 1 }, deliver: { _ in })
+        #expect(measures == 1)
+    }
+
+    @Test func `wide text measures once in a while and passes whole`() {
+        let wide = String(repeating: "日本", count: 320)
+        let (text, measuredAfter) = pass([wide], sizes: Array(repeating: 1, count: 100))
+        #expect(text == wide)
+        #expect((20...22).contains(measuredAfter.count))
+    }
+
+    @Test func `broken UTF-8 passes as it came`() {
+        let bytes: [UInt8] = [0xCC, 0x61, 0xF0, 0x81, 0x9F, 0xCC, 0x81, 0xFF, 0xE2]
+        var limit = CellTextLimit(), output: [UInt8] = []
+        limit.pass(bytes[...], cellSize: { 1 }, deliver: { output += $0 })
+        #expect(output == bytes)
+    }
+
+    @Test func `the cell measured is the one the next mark joins`() {
+        let sizes = [40, 1, 50, 2], secondHalves: Set = [1]
+        func size(_ cursor: Int, pendingWrap: Bool) -> Int {
+            CellTextLimit.cellSize(
+                cursor: cursor, columns: sizes.count, isSecondHalf: secondHalves.contains, size: { sizes[$0] },
+                pendingWrap: { pendingWrap }
+            )
+        }
+        #expect(size(2, pendingWrap: false) == 40)
+        #expect(size(3, pendingWrap: false) == 50)
+        #expect(size(3, pendingWrap: true) == 2)
+        #expect(size(0, pendingWrap: false) == 0)
+        #expect(CellTextLimit.cellSize(
+            cursor: 1, columns: 2, isSecondHalf: { _ in false }, size: { [3, 5][$0] },
+            pendingWrap: { Issue.record("asked without need"); return false }
+        ) == 5)
+    }
+}
+
+@Suite struct ColorTests {
+    private func interpret(_ colors: inout TerminalColors, _ osc: String) -> [String] {
+        colors.interpret(osc: Array(osc.utf8)[...])
+    }
+
+    @Test func `one response per query`() {
+        var colors = TerminalColors(palette: ProtocolTests.palette)
+        #expect(interpret(&colors, "10;?") == ["10;rgb:2020/2121/2424"])
+        #expect(interpret(&colors, "11;?") == ["11;rgb:ffff/ffff/ffff"])
+        #expect(interpret(&colors, "10;?;?") == ["10;rgb:2020/2121/2424", "11;rgb:ffff/ffff/ffff"])
+        #expect(interpret(&colors, "4;1;?;16;?;231;?;232;?") == [
+            "4;1;rgb:0000/0000/0000", "4;16;rgb:0000/0000/0000", "4;231;rgb:ffff/ffff/ffff", "4;232;rgb:0808/0808/0808",
+        ])
+    }
+
+    @Test func `a redefined color lasts until the theme changes or it is reset`() {
+        var colors = TerminalColors(palette: ProtocolTests.palette)
+        #expect(interpret(&colors, "11;#123456").isEmpty)
+        #expect(interpret(&colors, "4;1;rgb:f/80/0000").isEmpty)
+        #expect(colors.background == ColorValue(0x123456))
+        #expect(colors.index(1) == ColorValue(0xFF8000))
+
+        var copy = TerminalColors(palette: ProtocolTests.palette)
+        var splitter = SequenceSplitter()
+        splitter.split(colors.overrideSequences) { piece in
+            if case .osc(let content, _) = piece { _ = copy.interpret(osc: content) }
+        }
+        #expect(copy.background == colors.background && copy.index(1) == colors.index(1))
+
+        _ = interpret(&colors, "111")
+        #expect(colors.background == ProtocolTests.palette.background)
+        // A window that connects reports the theme again, and that is not a change.
+        colors.apply(ProtocolTests.palette)
+        #expect(colors.index(1) == ColorValue(0xFF8000))
+        var other = ProtocolTests.palette
+        other.background = ColorValue(0x1C1D20)
+        colors.apply(other)
+        #expect(colors.index(1) == ProtocolTests.black)
+    }
+
+    @Test(arguments: ["0;Codex", "52;c;Y2hhbmdlZA==", "8;;https://example.invalid", "11;red", "4;300;?", "4;1", "", ";", "11;#12345", "11;#çççççç"])
+    func `what is not a color is ignored`(osc: String) {
+        var colors = TerminalColors(palette: ProtocolTests.palette)
+        #expect(interpret(&colors, osc).isEmpty)
+        #expect(colors.overrideSequences.isEmpty)
+    }
+}

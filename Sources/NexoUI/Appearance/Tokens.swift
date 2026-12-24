@@ -1,0 +1,74 @@
+import AppKit
+import NexoProtocol
+
+public enum Theme: Sendable, CaseIterable {
+    case light, dark
+}
+
+extension ColorValue {
+    var ns: NSColor { ns(1) }
+
+    func ns(_ alpha: CGFloat) -> NSColor {
+        NSColor(srgbRed: CGFloat(r) / 255, green: CGFloat(g) / 255, blue: CGFloat(b) / 255, alpha: alpha)
+    }
+}
+
+struct AlphaColor: Sendable, Equatable {
+    let color: ColorValue
+    let alpha: CGFloat
+
+    var ns: NSColor { color.ns(alpha) }
+}
+
+struct Tokens: Sendable {
+    let canvas, gridLines, text, secondary, blue, error: ColorValue
+    /// `toolbarBorder` also outlines the notice.
+    let toolbarBackground, toolbarBorder: ColorValue
+    let dialogBackground, dialogBorder: ColorValue
+    let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
+    let terminalSelection: ColorValue
+    let buttonBackground, buttonBorder, buttonText, destructiveButtonBackground, destructiveButtonText: ColorValue
+    /// Background of the toolbar icon while its tool is active, with the blue icon on top.
+    let activeIconBackground: ColorValue
+    let tipBackground, tipText: ColorValue
+    let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
+
+    static func of(_ theme: Theme) -> Tokens {
+        // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
+        @inline(never) func color(_ light: UInt32, _ dark: UInt32) -> ColorValue {
+            ColorValue(theme == .light ? light : dark)
+        }
+        let text = color(0x202124, 0xF1F2F4)
+        return Tokens(
+            canvas: color(0xFCFCFB, 0x141518),
+            gridLines: color(0xEDEEEF, 0x1F2024),
+            text: text,
+            secondary: color(0x65696F, 0xACAFB6),
+            blue: color(0x076DD7, 0x7DB5FB),
+            error: color(0xB43225, 0xFFA3A0),
+            toolbarBackground: color(0xFFFFFF, 0x27282B),
+            toolbarBorder: color(0xE6E7E9, 0x3A3B40),
+            dialogBackground: color(0xFCFCFD, 0x242528),
+            dialogBorder: color(0xE1E2E5, 0x3E3F44),
+            frameHeader: color(0xF0F1F3, 0x28292C),
+            frameFooter: color(0xF0F1F3, 0x27282B),
+            frameBorder: color(0xDADCE0, 0x3A3B40),
+            frameTitle: color(0x202124, 0xFFFFFF),
+            frameIcons: color(0x65696F, 0xADADB2),
+            frameFooterText: color(0x65696F, 0xC1C2C7),
+            terminalSelection: color(0xCFE3FB, 0x2C4A73),
+            buttonBackground: color(0xFFFFFF, 0x27282B),
+            buttonBorder: color(0xDADCE0, 0x3A3B40),
+            buttonText: text,
+            destructiveButtonBackground: color(0xB43225, 0xB43225),
+            destructiveButtonText: color(0xFFFFFF, 0xFFFFFF),
+            activeIconBackground: color(0xE6F1FF, 0x2A3B52),
+            tipBackground: color(0x303135, 0x3A3B40),
+            tipText: color(0xFFFFFF, 0xFFFFFF),
+            dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
+            closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
+            previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
+            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16)
+        )
+    }
+}

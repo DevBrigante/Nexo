@@ -1,0 +1,161 @@
+import Foundation
+
+public enum Request: Equatable, Sendable {
+    /// `hello` and `shutdownService` never change format: they are what different versions still understand of each other.
+    case hello(version: Int)
+    case shutdownService
+    case list
+    case appearance(Palette)
+    /// Repeating the same id returns the terminal that already exists.
+    case open(id: TerminalID, folder: String, grid: Grid)
+    case attach(TerminalID)
+    case resize(TerminalID, Grid)
+    case close(TerminalID, evenIfRunning: Bool)
+}
+
+/// Response to `hello`, with a frozen format.
+public struct HelloResponse: Equatable, Sendable {
+    public struct Summary: Equatable, Sendable {
+        public var program: String?
+        public var folder: String
+
+        public init(program: String?, folder: String) {
+            self.program = program
+            self.folder = folder
+        }
+    }
+
+    public var version: Int
+    public var terminals: [Summary]
+
+    public init(version: Int, terminals: [Summary]) {
+        self.version = version
+        self.terminals = terminals
+    }
+}
+
+// Hand-written coding: the format must not depend on what the compiler generates.
+
+private struct Key: CodingKey {
+    let stringValue: String
+    var intValue: Int? { nil }
+
+    init(_ name: String) {
+        stringValue = name
+    }
+
+    init?(stringValue: String) {
+        self.stringValue = stringValue
+    }
+
+    init?(intValue: Int) {
+        nil
+    }
+}
+
+extension Request: Codable {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        guard container.allKeys.count == 1, let name = container.allKeys.first else { throw NexoError.unknownRequest }
+        func payload() throws -> KeyedDecodingContainer<Key> {
+            try container.nestedContainer(keyedBy: Key.self, forKey: name)
+        }
+        func id(_ payload: KeyedDecodingContainer<Key>) throws -> TerminalID {
+            try payload.decode(TerminalID.self, forKey: Key("id"))
+        }
+
+        switch name.stringValue {
+        case "hello":
+            self = .hello(version: try payload().decode(Int.self, forKey: Key("version")))
+        case "shutdownService":
+            self = .shutdownService
+        case "list":
+            self = .list
+        case "appearance":
+            self = .appearance(try payload().decode(Palette.self, forKey: Key("palette")))
+        case "open":
+            let payload = try payload()
+            self = .open(
+                id: try id(payload),
+                folder: try payload.decode(String.self, forKey: Key("folder")),
+                grid: try payload.decode(Grid.self, forKey: Key("grid"))
+            )
+        case "attach":
+            self = .attach(try id(payload()))
+        case "resize":
+            let payload = try payload()
+            self = .resize(try id(payload), try payload.decode(Grid.self, forKey: Key("grid")))
+        case "close":
+            let payload = try payload()
+            self = .close(
+                try id(payload),
+                evenIfRunning: try payload.decode(Bool.self, forKey: Key("evenIfRunning"))
+            )
+        default:
+            throw NexoError.unknownRequest
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        func payload(_ name: String) -> KeyedEncodingContainer<Key> {
+            container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
+        }
+
+        switch self {
+        case .hello(let version):
+            var payload = payload("hello")
+            try payload.encode(version, forKey: Key("version"))
+        case .shutdownService:
+            _ = payload("shutdownService")
+        case .list:
+            _ = payload("list")
+        case .appearance(let palette):
+            var payload = payload("appearance")
+            try payload.encode(palette, forKey: Key("palette"))
+        case .open(let id, let folder, let grid):
+            var payload = payload("open")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(grid, forKey: Key("grid"))
+        case .attach(let id):
+            var payload = payload("attach")
+            try payload.encode(id, forKey: Key("id"))
+        case .resize(let id, let grid):
+            var payload = payload("resize")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(grid, forKey: Key("grid"))
+        case .close(let id, let evenIfRunning):
+            var payload = payload("close")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(evenIfRunning, forKey: Key("evenIfRunning"))
+        }
+    }
+}
+
+extension HelloResponse: Codable {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        version = try container.decode(Int.self, forKey: Key("version"))
+        var list = try container.nestedUnkeyedContainer(forKey: Key("terminals"))
+        terminals = []
+        while !list.isAtEnd {
+            let item = try list.nestedContainer(keyedBy: Key.self)
+            terminals.append(Summary(
+                program: try item.decodeIfPresent(String.self, forKey: Key("program")),
+                folder: try item.decode(String.self, forKey: Key("folder"))
+            ))
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        try container.encode(version, forKey: Key("version"))
+        var list = container.nestedUnkeyedContainer(forKey: Key("terminals"))
+        for terminal in terminals {
+            var item = list.nestedContainer(keyedBy: Key.self)
+            try item.encodeIfPresent(terminal.program, forKey: Key("program"))
+            try item.encode(terminal.folder, forKey: Key("folder"))
+        }
+    }
+}

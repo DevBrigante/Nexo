@@ -1,4 +1,4 @@
-# Documentação, referências e estudos de design são locais.
+# Documentation, references and design studies stay local.
 *.[mM][dD]
 *.[mM][dD][xX]
 *.[mM][aA][rR][kK][dD][oO][wW][nN]
@@ -46,3 +46,4 @@ id_ed25519*
 DerivedData/
 xcuserdata/
 node_modules/
+/dist/

@@ -1,0 +1,36 @@
+#ifndef CNEXOPOSIX_H
+#define CNEXOPOSIX_H
+
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+// On error, the functions return -1 and leave the reason in errno.
+
+/// Opens a PTY and runs `path` in it, inside `folder`. Succeeds only after the exec has worked.
+/// Returns the master side, non-blocking. The child inherits only descriptors 0, 1 and 2.
+int nexo_open_pty(const char *path, char *const argv[], char *const envp[], const char *folder,
+                  uint16_t columns, uint16_t rows, pid_t *pid);
+
+int nexo_resize_pty(int master, uint16_t columns, uint16_t rows);
+
+/// Starts a process in its own session, with 0, 1 and 2 on /dev/null.
+/// The `inherited` descriptors become 3, 4, 5... in the child, and no other gets through.
+int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
+                        const int *inherited, int count, pid_t *pid);
+
+int nexo_peer_uid(int descriptor, uid_t *uid);
+
+pid_t nexo_foreground_group(int master);
+/// The group leader, if it still exists. Otherwise, another process of the group.
+pid_t nexo_process_in_group(pid_t group);
+int nexo_process_folder(pid_t pid, char *folder, size_t size);
+int nexo_system_name(pid_t pid, char *name, size_t size);
+/// Copies argc (int) followed by the executable path and the arguments, the way the system stores them.
+/// May contain secrets: the caller must erase `block` right after extracting the name.
+ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size);
+
+/// Sends the signal to every process of the session. Also works after the leader has exited.
+void nexo_signal_session(pid_t session, int number);
+
+#endif
