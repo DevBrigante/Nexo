@@ -524,7 +524,7 @@ struct CanvasTerminalTests {
         let client = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { client.close() }
         let grid = Grid(columns: 62, rows: 13), id = TerminalID()
-        _ = try await client.request(.open(id: id, folder: Scene.home, grid: grid), as: TerminalState.self)
+        _ = try await client.request(.open(id: id, project: Scene.project, folder: Scene.home, grid: grid), as: TerminalState.self)
         await scene.controller.start()
         let frameView = try #require(scene.canvas.frameView(id))
         scene.window.layoutIfNeeded()
@@ -800,7 +800,10 @@ struct DrawingTests {
 
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
-        for kind in [CanvasNotice.shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout] {
+        for kind in [
+            CanvasNotice.shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout,
+            .otherLayoutNotSaved(Workspace(id: UUID(), folder: "/tmp/app-pedidos")), .listNotSaved, .newerList,
+        ] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)
@@ -880,7 +883,7 @@ struct ConnectionTests {
         #expect(silentService.attempts == 1)
 
         // The short limit was only for the silence.
-        scene.controller.environment.timeout = .seconds(60)
+        scene.controller.connection.timeout = .seconds(60)
         silentService.isSilent = false
         scene.window.layoutIfNeeded()
         scene.click(try #require(scene.canvas.notice?.button))

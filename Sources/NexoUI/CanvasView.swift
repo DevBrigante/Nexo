@@ -3,6 +3,7 @@ import NexoCanvas
 import NexoProtocol
 
 /// The canvas: the grid, the frames and whatever sits above them. It only shows and reports. `CanvasController` decides.
+/// There is a single one, which shows one project at a time.
 ///
 /// The frames and the preview are in document points, and the camera moves them. Everything else stays where it is.
 final class CanvasView: NSView {
@@ -107,6 +108,17 @@ final class CanvasView: NSView {
         if newTip.frame.minY < 0 { newTip.frame.origin.y = closeFrame.midY + distance }
         overlayLayer.addSubview(newTip)
         tip = newTip
+    }
+
+    /// Takes away everything that belongs to a project, and what the person was in the middle of doing in it. Not even
+    /// the rest of a scroll, or a key, gets to the next one.
+    func clear() {
+        window?.makeFirstResponder(self)
+        show(dialog: nil)
+        show(enlarged: nil)
+        cancelGestures()
+        deactivateTool()
+        frameViews = []
     }
 
     // MARK: Enlarged terminal

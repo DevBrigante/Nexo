@@ -152,7 +152,7 @@ struct RealServiceTests {
     /// Opens and waits for a prompt the test recognizes. Not in the home folder, which would show in the states compared.
     private func open(_ session: Session, folder: String = "/") async throws -> TerminalState {
         let id = TerminalID()
-        let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
+        let state = try await session.client.request(.open(id: id, project: UUID(), folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
         session.sendInput(id, "PS1='rea''dy> '\n")
         try #require(await session.saw(id, prompt))
@@ -321,7 +321,7 @@ struct RealServiceTests {
         Task { await core.serve(channel) }
         let window = Session(windowSide)
         await #expect(throws: NexoError.shellFailedToOpen) {
-            try await window.client.request(.open(id: TerminalID(), folder: "/", grid: defaultGrid), as: TerminalState.self)
+            try await window.client.request(.open(id: TerminalID(), project: UUID(), folder: "/", grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await window.client.request(.list, as: [TerminalState].self).isEmpty)
         window.client.close()
@@ -405,7 +405,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Session(window1), second = Session(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 3, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 4, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
         second.client.close()

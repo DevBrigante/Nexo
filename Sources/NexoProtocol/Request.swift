@@ -7,8 +7,11 @@ public enum Request: Equatable, Sendable {
     case list
     case appearance(Palette)
     /// Repeating the same id returns the terminal that already exists.
-    case open(id: TerminalID, folder: String, grid: Grid)
+    case open(id: TerminalID, project: UUID, folder: String, grid: Grid)
+    /// From here on the window gets the text of this terminal, starting with a snapshot.
     case attach(TerminalID)
+    /// Ends `attach`. The terminal goes on. Does nothing to one that is not attached.
+    case detach(TerminalID)
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
 }
@@ -77,11 +80,14 @@ extension Request: Codable {
             let payload = try payload()
             self = .open(
                 id: try id(payload),
+                project: try payload.decode(UUID.self, forKey: Key("project")),
                 folder: try payload.decode(String.self, forKey: Key("folder")),
                 grid: try payload.decode(Grid.self, forKey: Key("grid"))
             )
         case "attach":
             self = .attach(try id(payload()))
+        case "detach":
+            self = .detach(try id(payload()))
         case "resize":
             let payload = try payload()
             self = .resize(try id(payload), try payload.decode(Grid.self, forKey: Key("grid")))
@@ -113,13 +119,17 @@ extension Request: Codable {
         case .appearance(let palette):
             var payload = payload("appearance")
             try payload.encode(palette, forKey: Key("palette"))
-        case .open(let id, let folder, let grid):
+        case .open(let id, let project, let folder, let grid):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
+            try payload.encode(project, forKey: Key("project"))
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(grid, forKey: Key("grid"))
         case .attach(let id):
             var payload = payload("attach")
+            try payload.encode(id, forKey: Key("id"))
+        case .detach(let id):
+            var payload = payload("detach")
             try payload.encode(id, forKey: Key("id"))
         case .resize(let id, let grid):
             var payload = payload("resize")

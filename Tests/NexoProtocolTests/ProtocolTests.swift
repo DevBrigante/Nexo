@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 3)
+        #expect(protocolVersion == 4)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -30,8 +30,8 @@ import Testing
         let id = TerminalID()
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
-            .open(id: id, folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
-            .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+            .open(id: id, project: UUID(), folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
+            .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)

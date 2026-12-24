@@ -1,4 +1,6 @@
 import AppKit
+import NexoCanvas
+import NexoProtocol
 
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
@@ -7,7 +9,11 @@ enum CanvasNotice: Equatable, Sendable {
     case serviceStopped
     case otherVersion
     case layoutNotSaved
+    /// Of a project that is not the one on the screen.
+    case otherLayoutNotSaved(Workspace)
     case newerLayout
+    case listNotSaved
+    case newerList
 
     var text: String {
         switch self {
@@ -16,16 +22,52 @@ enum CanvasNotice: Equatable, Sendable {
         case .serviceStopped: "O serviço parou e os terminais foram encerrados."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
+        case .otherLayoutNotSaved(let project):
+            "Não foi possível salvar o layout de \(CleanName.clean(project.name)) neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
+        case .listNotSaved: "Não foi possível salvar a lista de projetos neste Mac."
+        case .newerList: "Esta lista de projetos é de uma versão mais nova do Nexo."
         }
     }
 
     /// `nil` when there is nothing to do here: another version can only be solved outside this window.
     var action: String? {
         switch self {
-        case .noService, .layoutNotSaved: "Tentar de novo"
-        case .shellFailedToOpen, .serviceStopped, .newerLayout: "Voltar"
+        case .noService, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved: "Tentar de novo"
+        case .shellFailedToOpen, .serviceStopped, .newerLayout, .newerList: "Voltar"
         case .otherVersion: nil
+        }
+    }
+}
+
+/// The notices of all the projects, one at a time on the canvas.
+@MainActor
+final class NoticeBoard {
+    /// The person clicked the action of this one.
+    var onAction: ((CanvasNotice) -> Void)?
+    private let canvasView: CanvasView
+    private var notices: [CanvasNotice] = []
+
+    init(canvasView: CanvasView) {
+        self.canvasView = canvasView
+    }
+
+    /// The most recent notice shows. The others come back when it leaves.
+    func notify(_ notice: CanvasNotice) {
+        notices.removeAll { $0 == notice }
+        notices.append(notice)
+        show()
+    }
+
+    func dismiss(_ notice: CanvasNotice) {
+        notices.removeAll { $0 == notice }
+        show()
+    }
+
+    private func show() {
+        let current = notices.last
+        canvasView.show(notice: current) { [weak self] in
+            if let current { self?.onAction?(current) }
         }
     }
 }

@@ -118,12 +118,12 @@ public actor ServiceCore {
                 onFinish()
             }
         case .list:
-            for terminal in inOrder { _ = terminal.refresh() }
+            checkProcesses(terminals.keys)
             send(.success(inOrder.map(\.state)), call.n, window)
         case .appearance(let updated):
             send(apply(updated), call.n, window)
-        case .open(let id, let folder, let grid):
-            send(open(id, folder, grid), call.n, window)
+        case .open(let id, let project, let folder, let grid):
+            send(open(id, project, folder, grid), call.n, window)
         case .attach(let id):
             guard terminals[id] != nil else {
                 return send(Result<Done, NexoError>.failure(.unknownTerminal), call.n, window)
@@ -131,6 +131,10 @@ public actor ServiceCore {
             send(.success(Done()), call.n, window)
             window.attached.insert(id)
             sendSnapshots(of: [id], window)
+        case .detach(let id):
+            window.attached.remove(id)
+            window.awaitingSnapshot.removeAll { $0 == id }
+            send(.success(Done()), call.n, window)
         case .resize(let id, let grid):
             send(resize(id, grid), call.n, window)
         case .close(let id, let evenIfRunning):
@@ -143,9 +147,10 @@ public actor ServiceCore {
         window.channel.send(frame)
     }
 
-    private func notify(_ event: Event, about id: TerminalID) {
+    /// Also to the windows that do not show the terminal: they say which projects have something running.
+    private func notify(_ event: Event) {
         guard let frame = try? Message.encode(event) else { return }
-        for window in windows.values where window.attached.contains(id) { window.channel.send(frame) }
+        for window in windows.values where !window.versionMismatch { window.channel.send(frame) }
     }
 
     /// Those already waiting keep their place. One that ended may still have had output in the queue, but has no snapshot,
@@ -197,7 +202,9 @@ public actor ServiceCore {
     private var nextOrder = 0
     private var inOrder: [LiveTerminal] { terminals.values.sorted { $0.order < $1.order } }
 
-    private func open(_ id: TerminalID, _ folder: String, _ grid: Grid) -> Result<TerminalState, NexoError> {
+    private func open(
+        _ id: TerminalID, _ project: UUID, _ folder: String, _ grid: Grid
+    ) -> Result<TerminalState, NexoError> {
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
         var isFolder: ObjCBool = false
@@ -218,7 +225,8 @@ public actor ServiceCore {
             process: process,
             emulator: TerminalEmulator(grid: grid, palette: palette) { [weak process] in process?.send($0) },
             state: TerminalState(
-                id: id, pid: process.pid, folder: folder, shell: CleanName.clean(shell.name), program: nil, grid: grid
+                id: id, project: project, pid: process.pid, folder: folder, shell: CleanName.clean(shell.name), program: nil,
+                grid: grid
             )
         )
         terminals[id] = terminal
@@ -251,7 +259,7 @@ public actor ServiceCore {
             terminal.process.resize(grid)
             terminal.emulator.resize(grid)
             terminal.state.grid = grid
-            notify(.changed(terminal.state), about: id)
+            notify(.changed(terminal.state))
         }
         return .success(terminal.state)
     }
@@ -266,7 +274,7 @@ public actor ServiceCore {
     private func close(_ id: TerminalID, _ evenIfRunning: Bool) -> Result<CloseResult, NexoError> {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
-            _ = terminal.refresh()
+            checkProcesses([id])
             if let program = terminal.state.program {
                 return .success(.busy(program: program.isEmpty ? nil : program, folder: terminal.state.folder))
             }
@@ -279,7 +287,7 @@ public actor ServiceCore {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         if terminating { terminal.process.terminate() }
         updatePower()
-        notify(.ended(id), about: id)
+        notify(.ended(id))
         for window in windows.values {
             window.attached.remove(id)
             window.awaitingSnapshot.removeAll { $0 == id }
@@ -314,10 +322,11 @@ public actor ServiceCore {
         }
     }
 
+    /// The only place that looks at the processes, so that no window misses a change another one asked about.
     private func checkProcesses(_ ids: some Sequence<TerminalID>) {
         for id in ids {
             guard let terminal = terminals[id], terminal.refresh() else { continue }
-            notify(.changed(terminal.state), about: id)
+            notify(.changed(terminal.state))
         }
         updatePower()
     }

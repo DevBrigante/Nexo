@@ -376,7 +376,9 @@ struct MacPowerTests {
             let folder = base.appending(path: name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             ids.append(TerminalID())
-            _ = try await session.client.request(.open(id: ids.last!, folder: folder.path, grid: defaultGrid), as: TerminalState.self)
+            _ = try await session.client.request(
+                .open(id: ids.last!, project: UUID(), folder: folder.path, grid: defaultGrid), as: TerminalState.self
+            )
         }
         func run() async throws {
             for id in ids { session.sendInput(id, "sleep 600\n") }

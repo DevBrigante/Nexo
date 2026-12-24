@@ -151,8 +151,10 @@ func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
     return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
 }
 
-func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
-    let state = try await client.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID = UUID()) async throws -> TerminalState {
+    let state = try await client.request(
+        .open(id: id, project: project, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self
+    )
     _ = try await client.request(.attach(id), as: Done.self)
     return state
 }
@@ -203,6 +205,57 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             return await inbox.text[state.id]?.contains("while it was closed") == true
         })
         #expect(!factory.created[0].terminated)
+    }
+
+    @Test func `a terminal keeps the project it was opened in`() async throws {
+        let core = core(), project = UUID()
+        let (first, _) = try window(core)
+        let state = try await open(first, project: project)
+        #expect(state.project == project)
+        #expect(try await open(first, state.id, project: UUID()).project == project)
+        let (second, _) = try window(core)
+        #expect(try await second.request(.list, as: [TerminalState].self).map(\.project) == [project])
+    }
+
+    @Test func `after detach the text stops for that window only, and attaching again brings the last screen`() async throws {
+        let core = core()
+        let (client, inbox) = try window(core), (other, otherInbox) = try window(core)
+        let id = try await open(client).id
+        _ = try await other.request(.attach(id), as: Done.self)
+        try #require(await waitUntil { await (inbox.snapshots[id], otherInbox.snapshots[id]) == (1, 1) })
+
+        _ = try await client.request(.detach(id), as: Done.self)
+        factory.created[0].emit("while away")
+        try #require(await waitUntil { await otherInbox.text[id]?.hasSuffix("while away") == true })
+        // What the service sent before this answer has already arrived.
+        _ = try await client.request(.list, as: [TerminalState].self)
+        #expect(await inbox.text[id]?.contains("while away") == false)
+        #expect(!factory.created[0].terminated)
+
+        _ = try await client.request(.attach(id), as: Done.self)
+        try #require(await waitUntil { await inbox.snapshots[id] == 2 })
+        #expect(await inbox.text[id]?.contains("while away") == true)
+        #expect(await otherInbox.snapshots[id] == 1)
+        // One that is not attached, or does not exist, is not an error.
+        for id in [id, id, TerminalID()] { _ = try await client.request(.detach(id), as: Done.self) }
+    }
+
+    @Test func `a window is told about the terminals it does not show`() async throws {
+        let core = core()
+        let (client, inbox) = try window(core), (other, otherInbox) = try window(core)
+        let state = try await open(client)
+        _ = try await client.request(.detach(state.id), as: Done.self)
+        factory.created[0].inForeground = .program("sleep")
+        var busy = state
+        busy.program = "sleep"
+        // Whoever asks first gets the change in the answer, and the others still have to hear about it.
+        #expect(try await other.request(.list, as: [TerminalState].self) == [busy])
+        #expect(await waitUntil { await (inbox.events, otherInbox.events) == ([.changed(busy)], [.changed(busy)]) })
+        factory.created[0].exit()
+        #expect(await waitUntil {
+            await (inbox.events.last, otherInbox.events.last) == (.ended(state.id), .ended(state.id))
+        })
+        #expect(await otherInbox.text.isEmpty)
     }
 
     @Test func `closing is refused with a program in the foreground`() async throws {
@@ -269,7 +322,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
                 try await client.request(.resize(state.id, grid), as: TerminalState.self)
             }
             await #expect(throws: NexoError.invalidGrid) {
-                try await client.request(.open(id: TerminalID(), folder: "/", grid: grid), as: TerminalState.self)
+                try await client.request(.open(id: TerminalID(), project: UUID(), folder: "/", grid: grid), as: TerminalState.self)
             }
         }
         var short = dark
@@ -277,7 +330,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         await #expect(throws: NexoError.invalidPalette) { try await client.request(.appearance(short), as: Done.self) }
         for folder in ["/does/not/exist", "relative", "/etc/hosts"] {
             await #expect(throws: NexoError.invalidFolder) {
-                try await client.request(.open(id: TerminalID(), folder: folder, grid: defaultGrid), as: TerminalState.self)
+                try await client.request(
+                    .open(id: TerminalID(), project: UUID(), folder: folder, grid: defaultGrid), as: TerminalState.self
+                )
             }
         }
 
@@ -337,9 +392,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let raw = try connect(core())
         let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
-        channel.send(try Message.encode(.hello(version: 3), n: 2))
+        channel.send(try Message.encode(.hello(version: 4), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":4}},"n":2}"#.utf8))
         channel.close()
     }
 
@@ -403,7 +458,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let block = String(repeating: line, count: 50)
         let ids = [TerminalID(), TerminalID(), TerminalID()]
         for (index, id) in ids.enumerated() {
-            _ = try await other.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+            _ = try await other.request(
+                .open(id: id, project: UUID(), folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self
+            )
             for _ in 0..<28 { factory.created[index].emit(block) }
         }
 

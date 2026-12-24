@@ -2,43 +2,34 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// Connects the canvas to the service and to the layout file.
+/// The canvas of one project: connects its layout file, its terminals in the service and, while it is on the screen,
+/// `CanvasView`.
 ///
 /// The service says which terminals exist. The layout says where they go. A frame appears only after the service confirms.
 @MainActor
 final class CanvasController {
-    struct Environment {
-        /// Returns a channel to the service, starting it if needed. Cancelled when the timeout expires.
-        var connect: @Sendable () async throws -> Channel
-        var layoutFile: LayoutFile
-        var project: UUID
-        var home: String
-        var clipboard: any Clipboard
-        var timeout: Duration = .seconds(5)
-    }
-
-    private enum Connection {
-        case disconnected
-        case connected(NexoClient)
-        case noService
-        case otherVersion
-    }
-
-    let canvasView: CanvasView
-    var environment: Environment
+    let workspace: Workspace
+    private let canvasView: CanvasView
+    private let connection: ServiceConnection
+    private let notices: NoticeBoard
+    private let layoutFile: LayoutFile
+    private let home: String
+    private let clipboard: any Clipboard
     private let model: CanvasModel
-    private var connection = Connection.disconnected
-    private var attempt: Task<NexoClient?, Never>?
-    /// Each connection has a number: whatever still arrives from an old one is ignored.
-    private var generation = 0
-    private var notices: [CanvasNotice] = []
+    /// Whether this project is the one on the screen.
+    private var isActive = false
+    private var layoutRead = false
     private var newerLayout = false
     private var layoutPending = false
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
-    /// The terminals of the first connection may ask for another camera. Later ones find the canvas as it is.
+    /// The first terminals of each visit may ask for another camera. Later ones find the canvas as it is.
     private var cameraSettled = false
+    /// The grids are checked against the frames only once, because of what the last window may have left.
+    private var gridsChecked = false
+    /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
+    private var opening: Set<TerminalID> = []
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -47,144 +38,99 @@ final class CanvasController {
         }
     }
 
-    init(canvasView: CanvasView, environment: Environment) {
+    init(
+        workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
+        layoutFile: LayoutFile, home: String, clipboard: any Clipboard
+    ) {
+        self.workspace = workspace
         self.canvasView = canvasView
-        self.environment = environment
-        model = CanvasModel(document: CanvasDocument(id: environment.project))
+        self.connection = connection
+        self.notices = notices
+        self.layoutFile = layoutFile
+        self.home = home
+        self.clipboard = clipboard
+        model = CanvasModel(document: CanvasDocument(id: workspace.id))
+    }
+
+    var document: CanvasDocument { model.document }
+
+    // MARK: On the screen
+
+    /// Shows this project, with the camera it had. The terminals come with `showTerminals`.
+    func activate(growingWindow: Bool = false) {
+        if !layoutRead { readLayout(growingWindow: growingWindow) }
+        takeCanvas()
+        cameraSettled = false
+        // Even if it did not change here: the canvas shows the camera of another project.
+        canvasView.show(model.camera)
+        if newerLayout { notices.notify(.newerLayout) }
+        if layoutPending { showLayoutPending() }
+    }
+
+    /// From here on, what the person does on the canvas is about this project.
+    func takeCanvas() {
+        isActive = true
         canvasView.onDrawArea = { [weak self] frame in
             Task { await self?.openTerminal(at: frame) }
         }
-        canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
     }
 
-    var document: CanvasDocument { model.document }
-
-    /// Reads the layout and looks for the terminals that stayed alive.
-    func start() async {
-        switch environment.layoutFile.read() {
+    private func readLayout(growingWindow: Bool) {
+        layoutRead = true
+        switch layoutFile.read() {
         case .current(let document), .recovered(previous: let document?):
-            if let saved = document.camera { (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport) }
-            // After the window: its new size must not take the place of the saved one.
+            if growingWindow, let saved = document.camera {
+                (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport)
+            }
             model.load(document)
             savedCamera = document.camera
-            canvasView.show(model.camera)
         case .newerVersion:
             newerLayout = true
-            notify(.newerLayout)
         case .missing, .recovered(previous: nil):
             break
         }
-        _ = await connect()
     }
 
-    /// The window is about to close. The terminals stay in the service, and nothing here holds back the exit.
-    func shutDown() {
-        if let frameView = canvasView.enlarged {
-            canvasView.show(enlarged: nil)
-            fitGrid(of: frameView)
+    /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
+    func deactivate() {
+        restoreGrid()
+        savePending()
+        if let client = connection.client {
+            canvasView.frameViews.forEach { client.post(.detach($0.id)) }
         }
-        cameraSave?.cancel()
-        if layoutPending || model.document.camera != savedCamera { save() }
-        generation += 1
-        if case .connected(let client) = connection { client.close() }
-        connection = .disconnected
+        inUseBeforeDialog = nil
+        canvasView.clear()
+        isActive = false
+        notices.dismiss(.newerLayout)
+        if layoutPending { showLayoutPending() }
     }
 
-    // MARK: Connection
-
-    /// The client in use, or a new one. `nil` when it failed, and the reason is already on the canvas.
-    private func connect() async -> NexoClient? {
-        if case .connected(let client) = connection { return client }
-        if let attempt { return await attempt.value }
-        let newAttempt = Task { await tryConnecting() }
-        attempt = newAttempt
-        defer { attempt = nil }
-        return await newAttempt.value
-    }
-
-    private func tryConnecting() async -> NexoClient? {
-        generation += 1
-        let generation = generation
-        let connect = environment.connect
-        let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
-        let theme = canvasView.theme
-
-        let found = await Self.withTimeout(environment.timeout) {
-            while true {
-                let client = NexoClient(channel: try await connect(), receive: receive)
-                do {
-                    let alive = try await withTaskCancellationHandler {
-                        try await Self.handshake(client, theme)
-                    } onCancel: {
-                        client.close()
-                    }
-                    return (client, alive)
-                } catch NexoError.channelClosed {
-                    // The service was exiting for lack of use. The next one will answer.
-                    try await Task.sleep(for: .milliseconds(50))
-                }
-            }
-        }
-
-        guard generation == self.generation else {
-            found?.0.close()
-            return nil
-        }
-        guard let (client, alive) = found else {
-            connection = .noService
-            notify(.noService)
-            return nil
-        }
-        guard let alive else {
-            client.close()
-            connection = .otherVersion
-            notify(.otherVersion)
-            return nil
-        }
-        connection = .connected(client)
-        dismiss(.noService)
-        if theme != canvasView.theme { sendTheme() }
-        resume(alive, client)
-        return client
-    }
-
-    /// The live terminals, or `nil` when the service is of another version. In that case nothing else is asked of it.
-    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> [TerminalState]? {
-        guard try await client.hello().version == protocolVersion else { return nil }
-        _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
-        return try await client.request(.list, as: [TerminalState].self)
-    }
-
-    private static func withTimeout<R: Sendable>(
-        _ timeout: Duration, _ work: @escaping @Sendable () async throws -> R
-    ) async -> R? {
-        await withTaskGroup(of: R?.self) { group in
-            group.addTask { try? await work() }
-            group.addTask {
-                try? await Task.sleep(for: timeout)
-                return nil
-            }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
-        }
+    /// The enlarged terminal is about to leave the screen, and its program goes on with the grid of the frame.
+    func restoreGrid() {
+        guard let frameView = canvasView.enlarged else { return }
+        canvasView.show(enlarged: nil)
+        fitGrid(of: frameView)
     }
 
     /// Shows again what was left open, where it was.
-    private func resume(_ alive: [TerminalState], _ client: NexoClient) {
+    func showTerminals() {
+        guard let client = connection.client else { return }
         canvasView.layoutSubtreeIfNeeded()
+        let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
         let placed = Set(model.document.nodes.map(\.terminal))
         let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         for state in alive {
             guard let frame = frames[state.id.value] else { continue }
+            showFrameView(state, client, at: frame)
             // The last window may have gone with this terminal enlarged. One without a saved place keeps the grid it has.
-            let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
-            showFrameView(state, client, at: frame, fittingGrid: needsGrid)
+            if !gridsChecked, placed.contains(state.id.value), state.grid != TerminalFrameView.grid(for: frame.size),
+               let frameView = canvasView.frameView(state.id) { fitGrid(of: frameView) }
         }
+        gridsChecked = true
         reorder()
         if !cameraSettled {
             cameraSettled = true
@@ -194,74 +140,65 @@ final class CanvasController {
         if let front = canvasView.frameViews.last { giveKeyboard(front) }
     }
 
-    private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
-        guard sourceGeneration == generation, case .connected = connection else { return }
+    /// Only for the project on the screen. What is about the others finds nothing here.
+    func receive(_ notice: ServiceNotice) {
         switch notice {
         case .snapshot(let id, let bytes): canvasView.frameView(id)?.surface.show(snapshot: bytes)
         case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
         case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
         case .event(.ended(let id)): removeTerminal(id)
-        case .disconnected: serviceDisconnected()
+        case .disconnected: serviceStopped()
         }
     }
 
-    private func serviceDisconnected() {
-        guard case .connected = connection else { return }
-        connection = .disconnected
+    private func serviceStopped() {
         // The terminals are gone, and the file keeps the last layout with them until another one opens.
-        layoutPending = false
-        dismiss(.layoutNotSaved)
+        dropPending()
         canvasView.show(dialog: nil)
         canvasView.show(enlarged: nil)
         model.removeAll()
         canvasView.frameViews = []
-        notify(.serviceStopped)
-    }
-
-    /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
-    /// service has to know the new ones by then.
-    private func sendTheme() {
-        guard case .connected(let client) = connection else { return }
-        client.post(.appearance(TerminalPalette.of(canvasView.theme)))
     }
 
     // MARK: Open
 
+    /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(at frame: CGRect) async {
-        switch connection {
-        // In both cases the reason is still on the canvas, and drawing an area must not create anything.
-        case .noService, .otherVersion: return
-        case .disconnected, .connected: break
-        }
-        guard let client = await connect() else { return }
-        let sourceGeneration = generation
+        // After a failure the reason is still on the canvas, and drawing an area must not create anything.
+        guard let client = await connection.connect() else { return }
 
-        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalFrameView.grid(for: frame.size))
+        let id = TerminalID()
+        opening.insert(id)
+        defer { opening.remove(id) }
+        let request = Request.open(
+            id: id, project: workspace.id, folder: workspace.folder, grid: TerminalFrameView.grid(for: frame.size)
+        )
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
         } catch {
-            guard sourceGeneration == generation else { return }
-            if error as? NexoError == .channelClosed { serviceDisconnected() } else { notify(.shellFailedToOpen) }
+            guard connection.client === client else { return }
+            if error as? NexoError == .channelClosed { connection.lost() } else { notices.notify(.shellFailedToOpen) }
             return
         }
-        guard sourceGeneration == generation, case .connected = connection else { return }
-        dismiss(.serviceStopped)
-        dismiss(.shellFailedToOpen)
-        model.add(state.id.value, at: frame)
-        showFrameView(state, client, at: frame)
-        reorder()
+        guard connection.client === client else { return }
+        let known = connection.add(state)
+        notices.dismiss(.serviceStopped)
+        notices.dismiss(.shellFailedToOpen)
+        model.add(id.value, at: frame)
+        if isActive {
+            showFrameView(known, client, at: frame)
+            reorder()
+        }
         save()
-        if canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(state.id) {
+        if isActive, canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
             giveKeyboard(frameView)
         }
     }
 
-    private func showFrameView(
-        _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
-    ) {
+    private func showFrameView(_ state: TerminalState, _ client: NexoClient, at frame: CGRect) {
         let id = state.id
-        let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
+        let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: home, clipboard: clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
@@ -277,8 +214,10 @@ final class CanvasController {
             // The shell may have exited between the response and this request.
             do {
                 _ = try await client.request(.attach(id), as: Done.self)
-                if fittingGrid, let frameView = canvasView.frameView(id) { fitGrid(of: frameView) }
+                // The project may have left the screen before this request went out.
+                if canvasView.frameView(id) == nil { client.post(.detach(id)) }
             } catch NexoError.unknownTerminal {
+                connection.forget(id)
                 removeTerminal(id)
             } catch {}
         }
@@ -323,8 +262,7 @@ final class CanvasController {
     /// Asks for the grid that fills the frame. The text changes when the service says the program has it. If it refuses,
     /// the terminal goes on with the one it has.
     private func fitGrid(of frameView: TerminalFrameView) {
-        guard case .connected(let client) = connection else { return }
-        client.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
+        connection.client?.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
     }
 
     // MARK: Close
@@ -339,7 +277,7 @@ final class CanvasController {
     }
 
     private func close(_ id: TerminalID, evenIfRunning: Bool) async {
-        guard case .connected(let client) = connection else { return }
+        guard let client = connection.client else { return }
         do {
             switch try await client.request(.close(id, evenIfRunning: evenIfRunning), as: CloseResult.self) {
             case .closed: removeTerminal(id)
@@ -354,7 +292,7 @@ final class CanvasController {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
         canvasView.show(dialog: DialogView(
-            terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
+            terminal: id, program: program, folder: folder, home: home, theme: canvasView.theme,
             onCancel: { [weak self] in self?.dismissDialog() },
             onConfirm: { [weak self] in
                 self?.dismissDialog()
@@ -371,9 +309,11 @@ final class CanvasController {
     }
 
     private func removeTerminal(_ id: TerminalID) {
-        if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
-        canvasView.frameViews.removeAll { $0.id == id }
-        if canvasView.dialog?.terminal == id { dismissDialog() }
+        if isActive {
+            if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
+            canvasView.frameViews.removeAll { $0.id == id }
+            if canvasView.dialog?.terminal == id { dismissDialog() }
+        }
         if model.remove(id.value) { save() }
     }
 
@@ -408,51 +348,40 @@ final class CanvasController {
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
 
-    // MARK: Layout and notices
+    // MARK: Layout
+
+    /// What the file does not have yet: the last movement of the camera, or a write that failed.
+    func savePending() {
+        cameraSave?.cancel()
+        if layoutPending || model.document.camera != savedCamera { save() }
+    }
 
     /// Without the service nothing is written: the canvas has no terminals then, and the file still does.
     private func save() {
-        guard !newerLayout, case .connected = connection else { return }
+        guard !newerLayout, connection.client != nil else { return }
         do {
-            try environment.layoutFile.write(model.document)
-            layoutPending = false
+            try layoutFile.write(model.document)
             savedCamera = model.document.camera
-            dismiss(.layoutNotSaved)
+            dropPending()
         } catch LayoutError.newerVersion {
             newerLayout = true
-            notify(.newerLayout)
+            dropPending()
+            if isActive { notices.notify(.newerLayout) }
         } catch {
             layoutPending = true
-            notify(.layoutNotSaved)
+            showLayoutPending()
         }
     }
 
-    /// The most recent notice shows. The others come back when it leaves.
-    private func notify(_ notice: CanvasNotice) {
-        notices.removeAll { $0 == notice }
-        notices.append(notice)
-        showNotice()
+    /// There is nothing left to write.
+    func dropPending() {
+        layoutPending = false
+        notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 
-    private func dismiss(_ notice: CanvasNotice) {
-        notices.removeAll { $0 == notice }
-        showNotice()
-    }
-
-    private func showNotice() {
-        let current = notices.last
-        canvasView.show(notice: current) { [weak self] in
-            guard let self, let current else { return }
-            switch current {
-            case .noService:
-                dismiss(current)
-                connection = .disconnected
-                Task { await self.connect() }
-            case .layoutNotSaved:
-                save()
-            case .shellFailedToOpen, .serviceStopped, .newerLayout, .otherVersion:
-                dismiss(current)
-            }
-        }
+    /// The notice names the project only when it is not the one on the screen.
+    private func showLayoutPending() {
+        notices.dismiss(isActive ? .otherLayoutNotSaved(workspace) : .layoutNotSaved)
+        notices.notify(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 }

@@ -1,0 +1,741 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+/// Stands between the window and the service. Counts the text that reaches the window, and may keep the answers to `open`
+/// while everything else goes on.
+private actor Relay {
+    private(set) var texts: [TerminalID: Int] = [:]
+    private var holdsOpen = false
+    private var asked: Set<Int> = []
+    private var held: [Frame] = []
+    private var near: Channel?
+    var isHolding: Bool { !held.isEmpty }
+
+    func hold() { holdsOpen = true }
+
+    func release() {
+        holdsOpen = false
+        held.forEach { near?.send($0) }
+        held = []
+    }
+
+    func forgetTexts() { texts = [:] }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        self.near = near
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body), case .open = call.request { asked.insert(call.n) }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                if let id = frame.terminal?.id { texts[id, default: 0] += 1 }
+                if holdsOpen, frame.kind == .control, let n = try? Message.readNumber(frame.body), asked.contains(n) {
+                    held.append(frame)
+                } else {
+                    near.send(frame)
+                }
+            }
+            near.close()
+        }
+        return windowSide
+    }
+}
+
+/// Another window with the same terminal, which goes on seeing it.
+private actor Watcher {
+    private(set) var text = ""
+
+    func receive(_ notice: ServiceNotice) {
+        switch notice {
+        case .snapshot(_, let bytes), .output(_, let bytes): text += String(decoding: bytes, as: UTF8.self)
+        case .event, .disconnected: break
+        }
+    }
+}
+
+/// Real folders with the names of the examples.
+private struct Folders {
+    let base = FileManager.default.temporaryDirectory.appending(path: "nexo-projects-\(UUID())", directoryHint: .isDirectory)
+
+    func project(_ name: String) throws -> Workspace {
+        let folder = base.appending(path: name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return Workspace(id: UUID(), folder: folder.path)
+    }
+
+    func cleanUp() { try? FileManager.default.removeItem(at: base) }
+}
+
+@MainActor
+private extension Scene {
+    func layout(of project: Workspace) -> LayoutFile { LayoutFile(base: base, id: project.id) }
+
+    func json(of project: Workspace) -> URL { folder.appending(path: "\(project.id.uuidString.lowercased()).json") }
+
+    func savedNodes(of project: Workspace) -> [CanvasNode]? {
+        if case .current(let document) = layout(of: project).read() { document.nodes } else { nil }
+    }
+
+    func enter(_ project: Workspace) async { await controller.enter(project.id) }
+
+    var focused: TerminalID? { canvas.frameViews.first(where: \.isFocused)?.id }
+}
+
+private func frame(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 540, _ height: CGFloat = 342) -> CGRect {
+    CGRect(x: x, y: y, width: width, height: height)
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct SwitchTests {
+    private let folders = Folders()
+
+    /// Two projects, the first one on the screen with two terminals, the second of them in front.
+    private func twoProjects(
+        _ service: TestService = TestService(), relay: Relay? = nil
+    ) async throws -> (scene: Scene, a: Workspace, b: Workspace) {
+        let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
+        let scene = Scene(service: service, projects: [a, b]) {
+            if let relay { try await relay.connect(to: service) } else { try service.connect() }
+        }
+        await scene.controller.start()
+        for area in [frame(100, 100), frame(400, 300)] {
+            let count = scene.canvas.frameViews.count
+            scene.drawArea(area)
+            try #require(await waitUntil { scene.canvas.frameViews.count == count + 1 })
+        }
+        return (scene, a, b)
+    }
+
+    // MARK: There and back
+
+    private nonisolated static let visits: [(CGFloat, Bool)] = [(0.42, false), (1, false), (1.56, false), (1, true)]
+
+    @Test(arguments: visits)
+    func `going to another project and back finds everything as it was`(scale: CGFloat, enlarged: Bool) async throws {
+        try await goAndComeBack(scale, enlarged, TestService())
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), arguments: visits)
+    func `a real shell goes on counting while another project is on the screen`(scale: CGFloat, enlarged: Bool) async throws {
+        try await goAndComeBack(scale, enlarged, TestService(realShell: ()))
+    }
+
+    private func goAndComeBack(_ scale: CGFloat, _ enlarged: Bool, _ service: TestService) async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects(service)
+        let counting = scene.canvas.frameViews[0], front = scene.canvas.frameViews[1], fake = service.shells.first
+        // On the header of each one, which brings it to the front with the keyboard.
+        scene.click(at: CGPoint(x: 150, y: 117))
+        if fake == nil {
+            // Without the prompt, which has the name of this Mac, the command fits in a line.
+            scene.type("PS1=")
+            scene.type("i=0; while true; do echo $((++i)); sleep 0.1; done")
+        }
+        fake?.emit("1\r\n2\r\n3\r\n")
+        scene.click(at: CGPoint(x: 700, y: 317))
+        try #require(await waitUntil { (counting.lastLine ?? 0) >= 3 })
+        scene.pinch(to: scale, at: CGPoint(x: 300, y: 200))
+        scene.scroll(-60, 35)
+        if enlarged {
+            scene.click(counting.enlargeButton)
+            try #require(await waitUntil { counting.columns > 63 })
+        }
+
+        let camera = scene.canvas.camera, ids = scene.canvas.frameViews.map(\.id), pids = scene.canvas.frameViews.map(\.state.pid)
+        let frames = scene.controller.document.nodes.map(\.frame), grid = Grid(columns: 63, rows: 13)
+        #expect(ids == (enlarged ? [front.id, counting.id] : [counting.id, front.id]))
+        #expect(camera.scale == scale && camera.origin != .zero)
+
+        let watcher = Watcher(), other = NexoClient(channel: try service.connect()) { await watcher.receive($0) }
+        defer { other.close() }
+        _ = try await other.request(.attach(counting.id), as: Done.self)
+        let last = try #require(counting.lastLine)
+        await scene.enter(b)
+        #expect(scene.canvas.frameViews.isEmpty && scene.canvas.enlarged == nil && !scene.canvas.toolbar.isHidden)
+        #expect(scene.canvas.camera == Camera())
+        fake?.emit((last + 1...last + 6).map { "\($0)\r\n" }.joined())
+        try #require(await waitUntil { await watcher.text.contains("\(last + 5)\r\n") })
+        await scene.enter(a)
+
+        #expect(scene.canvas.camera == camera && scene.canvas.enlarged == nil)
+        #expect(scene.canvas.frameViews.map(\.id) == ids && scene.canvas.frameViews.map(\.state.pid) == pids)
+        #expect(scene.canvas.frameViews.map(\.frame) == frames)
+        #expect(scene.focused == ids.last)
+        let back = try #require(scene.canvas.frameView(counting.id))
+        try #require(await waitUntil { back.lastLine != nil })
+        // It went on with nobody looking, and did not start over: the numbers on the screen follow each other.
+        let numbers = back.text.split(separator: "\n").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+        #expect(try #require(numbers.last) >= last + 5)
+        #expect(zip(numbers, numbers.dropFirst()).allSatisfy { $1 == $0 + 1 })
+        #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.state.grid == grid && $0.columns == 63 && $0.rows == 13 } })
+        #expect(scene.canvas.notice == nil)
+        await scene.enter(b)
+        #expect(scene.canvas.camera == Camera())
+        for id in ids { _ = try await other.request(.close(id, evenIfRunning: true), as: CloseResult.self) }
+    }
+
+    @Test func `a terminal without a saved place keeps the grid it has after a switch`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), scene = Scene(projects: [a, b])
+        let other = NexoClient(channel: try scene.service.connect()) { _ in }
+        defer { other.close() }
+        let grid = Grid(columns: 62, rows: 13)
+        _ = try await other.request(.open(id: TerminalID(), project: a.id, folder: a.folder, grid: grid), as: TerminalState.self)
+        await scene.controller.start()
+        await scene.enter(b)
+        await scene.enter(a)
+        let back = try #require(scene.canvas.frameViews.first)
+        scene.service.shells[0].emit("back")
+        try #require(await waitUntil { back.text.contains("back") })
+        // By now the window knows it is attached, and any request for another size goes ahead of this one.
+        let states = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(states?.map(\.grid) == [grid] && scene.service.shells[0].resizes == 0)
+    }
+
+    @Test func `the grid left by an enlarged terminal is put right even if the project leaves the screen at once`() async throws {
+        defer { folders.cleanUp() }
+        let (first, a, b) = try await twoProjects()
+        let id = first.canvas.frameViews[0].id, client = try #require(first.controller.connection.client)
+        _ = try await client.request(.resize(id, Grid(columns: 125, rows: 29)), as: TerminalState.self)
+        first.service.crash()
+        let scene = Scene(service: first.service, base: first.base)
+        await scene.controller.start()
+        await scene.enter(b)
+        #expect(await waitUntil(.seconds(10)) {
+            scene.controller.connection.terminals.first { $0.id == id }?.grid == Grid(columns: 63, rows: 13)
+        })
+        await scene.enter(a)
+        #expect(scene.canvas.frameView(id)?.columns == 63)
+    }
+
+    @Test func `after the window shrinks, a project whose terminals would be out of view shows them all`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        scene.scroll(-10, 0)
+        let camera = scene.canvas.camera
+        await scene.enter(b)
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        await scene.enter(a)
+        // Both still show a part of themselves.
+        #expect(scene.canvas.camera == camera)
+
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        try await scene.open(at: 60, 420)
+        scene.scroll(-10, 0)
+        await scene.enter(b)
+        scene.window.setContentSize(CGSize(width: Metrics.minWindow.width, height: 400))
+        scene.window.layoutIfNeeded()
+        try #require(scene.canvas.bounds.height < 420)
+        await scene.enter(a)
+        #expect(scene.canvas.camera != camera)
+        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
+    }
+
+    /// `reabrir-fiel` makes the snapshot keep both screens. When this stops failing, the mark has to go.
+    @Test func `a program with a screen of its own is found as it was, and leaves the text of before`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        let shell = scene.service.shells[1], id = scene.canvas.frameViews[1].id
+        shell.emit("\r\nbefore-less\r\n\u{1B}[?1049h\u{1B}[H\u{1B}[2Jline 50\r\nline 51")
+        try #require(await waitUntil { scene.canvas.frameView(id)?.text.contains("line 51") == true })
+        await scene.enter(b)
+        await scene.enter(a)
+        let back = try #require(scene.canvas.frameView(id))
+        try #require(await waitUntil { back.text.contains("line 51") })
+        #expect(back.text.hasPrefix("line 50") && !back.text.contains("before-less"))
+        shell.emit("\u{1B}[?1049lready")
+        try #require(await waitUntil { back.text.contains("ready") })
+        withKnownIssue("the snapshot does not keep the other screen yet") {
+            #expect(back.text.contains("before-less") && !back.text.contains("line 50"))
+        }
+    }
+
+    // MARK: Nothing crosses
+
+    @Test func `each project shows only its own terminals, even without a layout`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        let fromA = scene.canvas.frameViews.map(\.id)
+        await scene.enter(b)
+        #expect(scene.canvas.frameViews.isEmpty && scene.controller.document.nodes.isEmpty)
+        let fromB = try await scene.open(at: 200, 200)
+        #expect(scene.service.shells.map(\.folder) == [a.folder, a.folder, b.folder])
+        #expect(scene.controller.connection.terminals.map(\.project) == [a.id, a.id, b.id])
+
+        let reopened = await scene.reopen()
+        // It is the last one used.
+        #expect(reopened.canvas.frameViews.map(\.id) == [fromB.id])
+        await reopened.enter(a)
+        #expect(reopened.canvas.frameViews.map(\.id) == fromA)
+        #expect(reopened.canvas.frameViews.map(\.frame) == [frame(100, 100), frame(400, 300)])
+    }
+
+    @Test func `a project out of view sends no text, and gets it all when it comes back`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        for shell in scene.service.shells { shell.emit("before") }
+        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before") } })
+        await scene.enter(b)
+        // The answer comes after what was sent before it.
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        await relay.forgetTexts()
+        for shell in scene.service.shells { shell.emit(" and after") }
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(await relay.texts.isEmpty)
+        await scene.enter(a)
+        #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before and after") } })
+    }
+
+    @Test func `with many switches in a row the last one counts, and only its terminals send text`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        await scene.enter(b)
+        let mine = try await scene.open(at: 200, 200)
+        await scene.enter(a)
+        // Whoever had the keyboard when each letter was typed, and its project.
+        var expected = ["", "", ""]
+        var switches: [Task<Void, Never>] = []
+        for i in 0..<10 {
+            let project = i.isMultiple(of: 2) ? a : b
+            switches.append(Task.immediate { await scene.enter(project) })
+            // Some of the answers of the service come in the middle.
+            if i.isMultiple(of: 3) { await Task.yield() }
+            let letter = String(UnicodeScalar(UInt8(ascii: "a") + UInt8(i)))
+            if let focused = scene.focused, let index = scene.controller.connection.terminals.firstIndex(where: { $0.id == focused }) {
+                expected[index] += letter
+            }
+            scene.key(letter)
+        }
+        for task in switches { await task.value }
+
+        #expect(scene.canvas.frameViews.map(\.id) == [mine.id] && scene.focused == mine.id)
+        try #require(await waitUntil { scene.canvas.frameViews[0].text.hasPrefix("%") })
+        // Typed text waits for the snapshot. In a project that left before it came, it goes nowhere.
+        let typed = scene.service.shells.map(\.typed)
+        #expect(zip(typed, expected).allSatisfy { typed, expected in typed.allSatisfy(expected.contains) })
+
+        // The answer comes after all the requests of the switches.
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        await relay.forgetTexts()
+        for shell in scene.service.shells { shell.emit("\r\nto everyone") }
+        #expect(await waitUntil { scene.canvas.frameViews[0].text.contains("to everyone") })
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(await Set(relay.texts.keys) == [mine.id])
+        #expect(scene.service.shells.allSatisfy { !$0.terminated })
+    }
+
+    @Test func `of two choices waiting for the service the last one counts, and going back to the same project is one`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        scene.service.crash()
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        // Each one starts right away, in this order, and waits for the connection.
+        let choices = [b, a].map { project in Task.immediate { await scene.enter(project) } }
+        for choice in choices { await choice.value }
+        #expect(scene.controller.document.id == a.id)
+    }
+
+    @Test func `a terminal asked for before the switch goes to its own project, where it was drawn`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        await scene.enter(b)
+        let mine = try await scene.open(at: 200, 200)
+        await scene.enter(a)
+        await relay.hold()
+        scene.drawArea(frame(700, 80, 400, 260))
+        try #require(await waitUntil { await relay.isHolding })
+        // The service tells the windows about the new terminal before the answer gets here.
+        let shell = scene.service.shells[3]
+        shell.folder = "/private/tmp"
+        try #require(await waitUntil { scene.controller.connection.terminals.contains { $0.folder == "/private/tmp" } })
+        await scene.enter(b)
+        await scene.enter(a)
+        #expect(scene.canvas.frameViews.count == 2)
+        await scene.enter(b)
+
+        await relay.release()
+        try #require(await waitUntil { scene.savedNodes(of: a)?.count == 3 })
+        #expect(scene.canvas.frameViews.map(\.id) == [mine.id] && scene.focused == mine.id)
+        #expect(scene.savedNodes(of: a)?.last?.frame == frame(700, 80, 400, 260))
+        #expect(scene.savedNodes(of: b)?.map(\.terminal) == [mine.id.value])
+
+        await scene.enter(a)
+        let late = try #require(scene.canvas.frameViews.last)
+        #expect(scene.canvas.frameViews.count == 3 && late.frame == frame(700, 80, 400, 260))
+        #expect(late.state.pid == shell.pid && late.state.folder == "/private/tmp")
+        shell.emit("late")
+        #expect(await waitUntil { late.text.contains("late") })
+    }
+
+    @Test func `the answer that comes back in the same project shows the terminal once`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        await relay.hold()
+        scene.drawArea(frame(700, 80, 400, 260))
+        try #require(await waitUntil { await relay.isHolding })
+        await scene.enter(b)
+        await scene.enter(a)
+        await relay.release()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        #expect(scene.canvas.frameViews.last?.frame == frame(700, 80, 400, 260))
+        #expect(scene.focused == scene.canvas.frameViews.last?.id)
+    }
+
+    @Test func `the tool, the question and the rest of a scroll do not go to the next project`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 30, 600)
+        scene.mouse(.leftMouseDragged, 300, 760)
+        try #require(scene.canvas.preview != nil)
+        await scene.enter(b)
+        #expect(!scene.canvas.isToolActive && scene.canvas.preview == nil)
+        scene.mouse(.leftMouseUp, 300, 760)
+        #expect(scene.service.shells.count == 2)
+
+        scene.fingers(0, 10, at: CGPoint(x: 50, y: 700), .began)
+        await scene.enter(a)
+        let camera = scene.canvas.camera
+        scene.fingers(0, 40, at: CGPoint(x: 50, y: 700), [], inertia: .changed)
+        #expect(scene.canvas.camera == camera)
+
+        scene.service.shells[1].inForeground = .program("sleep")
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        await scene.enter(b)
+        #expect(scene.canvas.dialog == nil)
+        // With no terminal here, a key has nowhere to go.
+        scene.key("x")
+        await scene.enter(a)
+        #expect(scene.canvas.frameViews.allSatisfy { $0.isOutlined == $0.isFocused })
+        #expect(scene.service.shells.allSatisfy { !$0.typed.contains("x") && !$0.terminated })
+    }
+
+    // MARK: Out of view
+
+    @Test func `what changes in a project out of view is known, and a terminal that ended there does not come back`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        let ids = scene.canvas.frameViews.map(\.id)
+        await scene.enter(b)
+        func programs() -> [String?] { scene.controller.connection.terminals.map(\.program) }
+        #expect(programs() == [nil, nil])
+        scene.service.shells[0].inForeground = .program("sleep")
+        #expect(await waitUntil { programs() == ["sleep", nil] })
+        scene.service.shells[0].inForeground = .shell
+        #expect(await waitUntil { programs() == [nil, nil] })
+        scene.service.shells[1].exit()
+        #expect(await waitUntil { scene.controller.connection.terminals.map(\.id) == [ids[0]] })
+        await scene.enter(a)
+        #expect(scene.canvas.frameViews.map(\.id) == [ids[0]])
+        #expect(scene.savedNodes(of: a)?.map(\.terminal) == [ids[0].value])
+    }
+
+    @Test func `when the service stops, the layout of every project stays in the file`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects()
+        await scene.enter(b)
+        try await scene.open(at: 200, 200)
+        let before = try [a, b].map { try Data(contentsOf: scene.json(of: $0)) }
+        scene.service.crash()
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.notice?.notice == .serviceStopped)
+        #expect(scene.controller.connection.terminals.isEmpty)
+        #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == before)
+
+        // The service of these tests goes on after the connection drops. What counts from here on is in the file.
+        guard case .current(var document) = scene.layout(of: a).read() else { return #expect(Bool(false), "no layout") }
+        document.nodes[0].frame = frame(140, 120)
+        try scene.layout(of: a).write(document)
+        await scene.enter(a)
+        #expect(scene.service.connections == 2)
+        #expect(scene.canvas.frameViews.map(\.frame) == [frame(140, 120), frame(400, 300)])
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct WorkspaceStorageTests {
+    private let folders = Folders()
+
+    private func start(_ projects: [Workspace], service: TestService = TestService()) async -> Scene {
+        let scene = Scene(service: service, projects: projects)
+        await scene.controller.start()
+        return scene
+    }
+
+    private func list(_ scene: Scene) -> [UUID]? {
+        if case .current(let list) = scene.listFile.read() { list.workspaces.map(\.id) } else { nil }
+    }
+
+    private func setWritable(_ writable: Bool, _ url: URL) throws {
+        try FileManager.default.setAttributes([.posixPermissions: writable ? 0o700 : 0o500], ofItemAtPath: url.path)
+    }
+
+    private func retry(_ scene: Scene) throws {
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.notice?.button))
+    }
+
+    @Test func `the app opens in the last project used`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), c = try folders.project("c")
+        let scene = await start([a, b, c])
+        #expect(scene.controller.document.id == a.id)
+        await scene.enter(c)
+        #expect(list(scene) == [c.id, a.id, b.id])
+        #expect(await scene.reopen().controller.document.id == c.id)
+        // One that is not in the list changes nothing.
+        await scene.controller.enter(UUID())
+        #expect(scene.controller.document.id == c.id)
+    }
+
+    // MARK: What does not save
+
+    @Test func `a layout that cannot be written does not hold the switch, and trying again writes the right one`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
+        let scene = await start([a, b])
+        await scene.enter(b)
+        scene.scroll(-5, 0)
+        await scene.enter(a)
+        let inB = try Data(contentsOf: scene.json(of: b))
+        try setWritable(false, scene.folder)
+        let frameView = try await scene.open(at: 300, 200)
+        #expect(scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac.")
+
+        await scene.enter(b)
+        #expect(scene.controller.document.id == b.id)
+        #expect(scene.canvas.notice?.text.text == "Não foi possível salvar o layout de app-pedidos neste Mac.")
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+        try retry(scene)
+        #expect(scene.canvas.notice?.notice == .otherLayoutNotSaved(a))
+
+        await scene.enter(a)
+        #expect(scene.canvas.notice?.notice == .layoutNotSaved)
+        await scene.enter(b)
+        try setWritable(true, scene.folder)
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+        #expect(scene.savedNodes(of: a) == [CanvasNode(terminal: frameView.id.value, frame: frame(300, 200))])
+        #expect(try Data(contentsOf: scene.json(of: b)) == inB)
+        // Nothing else was hidden behind it.
+        await scene.enter(a)
+        #expect(scene.canvas.notice == nil)
+    }
+
+    @Test func `what could not be written goes to the file on the way out, also of a project out of view`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), scene = await start([a, b])
+        try await scene.open(at: 100, 100)
+        try setWritable(false, scene.folder)
+        try await scene.open(at: 300, 200)
+        await scene.enter(b)
+        try setWritable(true, scene.folder)
+        scene.controller.shutDown()
+        #expect(scene.savedNodes(of: a)?.map(\.frame) == [frame(100, 100), frame(300, 200)])
+    }
+
+    @Test func `a list that cannot be written does not hold the switch either`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), scene = await start([a, b])
+        try setWritable(false, scene.base)
+        await scene.enter(b)
+        #expect(scene.controller.document.id == b.id)
+        #expect(scene.canvas.notice?.text.text == "Não foi possível salvar a lista de projetos neste Mac.")
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+        try setWritable(true, scene.base)
+        #expect(list(scene) == [a.id, b.id])
+        try retry(scene)
+        #expect(scene.canvas.notice == nil && list(scene) == [b.id, a.id])
+    }
+
+    // MARK: What is wrong in the files
+
+    @Test func `a damaged list gives way to the previous copy`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), first = await start([a, b])
+        await first.enter(b)
+        first.controller.shutDown()
+        let file = first.base.appending(path: "workspaces.json"), broken = Data("{broken".utf8)
+        try broken.write(to: file)
+        let scene = await first.reopen()
+        #expect(scene.controller.list.workspaces.map(\.id) == [a.id, b.id])
+        #expect(scene.controller.document.id == a.id)
+        #expect(try Data(contentsOf: URL(filePath: file.path + ".corrupted")) == broken)
+        #expect(list(scene) == [a.id, b.id])
+    }
+
+    @Test func `without a good list the app opens the home folder, and the layouts stay`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), first = await start([a, b])
+        for project in [a, b] {
+            try first.layout(of: project).write(CanvasDocument(
+                id: project.id, nodes: [CanvasNode(terminal: UUID(), frame: frame(100, 100))]
+            ))
+        }
+        let layouts = try [a, b].map { try Data(contentsOf: first.json(of: $0)) }
+        first.controller.shutDown()
+        try? FileManager.default.removeItem(at: first.base.appending(path: "workspaces.json.previous"))
+        let text = #"{"version":1,"workspaces":[{"id":"\#(a.id)","folder":"/a"},{"id":"\#(a.id)","folder":"/b"}]}"#
+        try Data(text.utf8).write(to: first.base.appending(path: "workspaces.json"))
+        let scene = await first.reopen()
+        #expect(scene.controller.list.workspaces == [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
+        #expect(scene.canvas.notice == nil && scene.canvas.frameViews.isEmpty)
+        #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == layouts)
+    }
+
+    @Test func `a list of a newer version is not overwritten`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), service = TestService()
+        let client = NexoClient(channel: try service.connect()) { _ in }
+        defer { client.close() }
+        _ = try await client.request(
+            .open(id: TerminalID(), project: a.id, folder: a.folder, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+        )
+        let first = Scene(service: service)
+        let file = first.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
+        try newer.write(to: file)
+        let scene = await first.reopen()
+        #expect(scene.canvas.notice?.text.text == "Esta lista de projetos é de uma versão mais nova do Nexo.")
+        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
+        await scene.enter(a)
+        #expect(scene.canvas.frameViews.count == 1)
+        try await scene.open()
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: file) == newer)
+    }
+
+    @Test func `a layout of a newer version is said only in its own project`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), first = await start([a, b])
+        try await first.open()
+        let newer = Data(#"{"version":99}"#.utf8)
+        try newer.write(to: first.json(of: b))
+        await first.enter(b)
+        #expect(first.canvas.notice?.notice == .newerLayout)
+        try await first.open()
+        await first.enter(a)
+        #expect(first.canvas.notice == nil)
+        await first.enter(b)
+        #expect(first.canvas.notice?.notice == .newerLayout)
+        #expect(try Data(contentsOf: first.json(of: b)) == newer)
+    }
+
+    // MARK: Projects that were not in the list
+
+    @Test func `the only project of before becomes the first of the list, as it was`() async throws {
+        let first = Scene(projects: [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
+        await first.controller.start()
+        let pid = try await first.open(at: 300, 200).state.pid
+        first.pinch(to: 1.56, at: CGPoint(x: 500, y: 400))
+        let camera = first.canvas.camera
+        first.controller.shutDown()
+        for name in try FileManager.default.contentsOfDirectory(atPath: first.base.path) where name.hasPrefix("workspaces") {
+            try FileManager.default.removeItem(at: first.base.appending(path: name))
+        }
+
+        let scene = await first.reopen()
+        #expect(scene.controller.list.workspaces == [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
+        #expect(list(scene) == [NexoApp.homeProject])
+        #expect(scene.canvas.camera == camera)
+        #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)] && scene.canvas.frameViews.map(\.state.pid) == [pid])
+    }
+
+    @Test func `a live terminal of a project out of the list brings the project back`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), lost = try folders.project("lost"), service = TestService()
+        let first = await start([lost], service: service)
+        try await first.open(at: 300, 200)
+        service.shells[0].folder = "/private/tmp"
+        first.controller.shutDown()
+        try first.listFile.write(WorkspaceList([a]))
+
+        let scene = await first.reopen()
+        #expect(scene.controller.document.id == a.id && scene.canvas.frameViews.isEmpty)
+        #expect(scene.controller.list.workspaces == [a, Workspace(id: lost.id, folder: "/private/tmp")])
+        #expect(list(scene) == [a.id, lost.id])
+        await scene.enter(lost)
+        #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)])
+    }
+
+    // MARK: Without the service
+
+    @Test(arguments: [true, false])
+    func `without the service, or with one of another version, the switch does not happen`(otherVersion: Bool) async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), service = TestService(), broken = Broken(otherVersion)
+        let scene = Scene(service: service, timeout: .seconds(2), projects: [a, b]) {
+            if broken.isOn { try broken.channel() } else { try service.connect() }
+        }
+        scene.controller.connection.timeout = .seconds(60)
+        await scene.controller.start()
+        try await scene.open(at: 100, 100)
+        try scene.layout(of: b).write(CanvasDocument(id: b.id, nodes: [CanvasNode(terminal: UUID(), frame: frame(300, 200))]))
+        let before = try [a, b].map { try Data(contentsOf: scene.json(of: $0)) }
+        broken.isOn = true
+        scene.controller.connection.timeout = .seconds(2)
+        service.crash()
+        try #require(await waitUntil { scene.canvas.notice?.notice == .serviceStopped })
+
+        for _ in 0..<2 {
+            await scene.enter(b)
+            #expect(scene.controller.document.id == a.id)
+            #expect(scene.canvas.notice?.notice == (otherVersion ? .otherVersion : .noService))
+        }
+        // As with drawing an area, the second choice does not try on its own.
+        #expect(broken.attempts == 1)
+        scene.controller.shutDown()
+        #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == before)
+        #expect(list(scene) == [a.id, b.id])
+    }
+
+    /// Never answers, or answers that it is of another version.
+    private final class Broken: @unchecked Sendable {
+        private let otherVersion: Bool
+        private let lock = NSLock()
+        private var ends: [Channel] = []
+        private var _isOn = false
+
+        init(_ otherVersion: Bool) { self.otherVersion = otherVersion }
+
+        var isOn: Bool {
+            get { lock.withLock { _isOn } }
+            set { lock.withLock { _isOn = newValue } }
+        }
+        var attempts: Int { lock.withLock { ends.count } }
+
+        func channel() throws -> Channel {
+            let (windowSide, serviceSide) = try TestService.pair()
+            lock.withLock { ends.append(serviceSide) }
+            if otherVersion {
+                Task {
+                    let answer = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion + 1, terminals: []))
+                    guard let hello = try? await serviceSide.next(), let n = try? Message.readNumber(hello.body),
+                          let frame = try? Message.encode(answer, n: n) else { return }
+                    serviceSide.send(frame)
+                }
+            }
+            return windowSide
+        }
+    }
+}

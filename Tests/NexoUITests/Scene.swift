@@ -189,39 +189,41 @@ final class TestWindow: CanvasWindow {
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
 }
 
-/// A window that never appears, a service and a temporary folder.
+/// A window that never appears, a service and a temporary folder, with one project unless the test says otherwise.
 @MainActor
 final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
     let service: TestService
     let window: TestWindow
-    let controller: CanvasController
+    let controller: WorkspaceController
     private var pressed: NSView?
     static let home = "/private/tmp"
     static let project = UUID()
 
     var canvas: CanvasView { window.canvasView }
     var layoutFile: LayoutFile { LayoutFile(base: base, id: Self.project) }
+    var listFile: WorkspaceFile { WorkspaceFile(base: base) }
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
     /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
     /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
+    /// `projects` go to the list of a new folder. With `base`, the files there stay as they are.
     init(
         service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60), screen: CGRect = .infinite,
-        connect: (@Sendable () async throws -> Channel)? = nil
+        projects: [Workspace] = [Workspace(id: project, folder: home)], connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
-        controller = CanvasController(canvasView: window.canvasView, environment: .init(
+        controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: Self.home, clipboard: clipboard, timeout: timeout
+            base: self.base, home: Self.home, clipboard: clipboard, timeout: timeout
         ))
+        if base == nil { try! listFile.write(WorkspaceList(projects)) }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.layoutIfNeeded()
     }

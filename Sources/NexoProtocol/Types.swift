@@ -4,7 +4,8 @@ import Foundation
 /// The cost: a new window cannot reach the terminals of that old service, and only says so.
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
-public let protocolVersion = 3
+/// 4: each terminal belongs to a project, `detach`, and every window is told what changes in every terminal.
+public let protocolVersion = 4
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
@@ -86,6 +87,8 @@ public struct Palette: Codable, Equatable, Sendable {
 
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
+    /// The one it was opened in. Nothing changes it.
+    public var project: UUID
     public var pid: Int32
     public var folder: String
     /// "zsh". The only name shown in the frame header.
@@ -94,8 +97,9 @@ public struct TerminalState: Codable, Equatable, Sendable {
     public var program: String?
     public var grid: Grid
 
-    public init(id: TerminalID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid) {
+    public init(id: TerminalID, project: UUID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid) {
         self.id = id
+        self.project = project
         self.pid = pid
         self.folder = folder
         self.shell = shell
@@ -110,6 +114,7 @@ public enum CloseResult: Codable, Equatable, Sendable {
     case busy(program: String?, folder: String)
 }
 
+/// Sent to every window, whether it shows the terminal or not.
 public enum Event: Codable, Equatable, Sendable {
     case changed(TerminalState)
     case ended(TerminalID)

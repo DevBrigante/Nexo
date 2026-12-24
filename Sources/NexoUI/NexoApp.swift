@@ -4,8 +4,8 @@ import NexoProtocol
 
 @MainActor
 public enum NexoApp {
-    /// The only workspace of this version, in the home folder.
-    static let project = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
+    /// The one in the home folder, which was the only project before there was a list of them.
+    static let homeProject = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
 
     private static let delegate = AppDelegate()
 
@@ -64,7 +64,7 @@ public enum NexoApp {
 
     private final class AppDelegate: NSObject, NSApplicationDelegate {
         private var window: CanvasWindow?
-        private var controller: CanvasController?
+        private var controller: WorkspaceController?
 
         func applicationDidFinishLaunching(_ notification: Notification) {
             let address = ServiceAddress.standard()
@@ -73,10 +73,9 @@ public enum NexoApp {
             let launcher = ServiceLauncher(address: address, executable: executable)
 
             let window = CanvasWindow()
-            let controller = CanvasController(canvasView: window.canvasView, environment: .init(
+            let controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
                 connect: { try await launcher.connect() },
-                layoutFile: LayoutFile(base: address.base, id: project),
-                project: project,
+                base: address.base,
                 home: NSHomeDirectory(),
                 clipboard: SystemClipboard()
             ))
