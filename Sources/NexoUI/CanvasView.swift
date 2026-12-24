@@ -86,6 +86,7 @@ final class CanvasView: NSView {
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
         set {
             framesLayer.subviews = newValue
+            takeLostKeyboard()
             if !arrange.hasItsTerminals { cancelArranging() }
             hideOtherFrames()
             contentChanged()
@@ -315,7 +316,7 @@ final class CanvasView: NSView {
         defer { contentChanged() }
         dialog?.removeFromSuperview()
         dialog = replacement
-        guard let replacement else { return }
+        guard let replacement else { return takeLostKeyboard() }
         cancelArranging()
         deactivateTool()
         replacement.frame = bounds
@@ -688,6 +689,11 @@ final class CanvasView: NSView {
     // MARK: Focus
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// When the view with the keyboard leaves, AppKit gives it to the window, which does nothing with the keys.
+    private func takeLostKeyboard() {
+        if let window, window.firstResponder === window { window.makeFirstResponder(self) }
+    }
 
     /// Clicking the empty canvas takes the keyboard away from the terminal.
     override func mouseDown(with event: NSEvent) {

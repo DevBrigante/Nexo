@@ -546,6 +546,65 @@ struct KeyboardTests {
         #expect(empty.canvas.camera == Camera() && empty.notice == nil && empty.announcements.isEmpty)
     }
 
+    enum Departure: CaseIterable { case closeButton, shortcut, exit, enlarged, confirmed, underTheQuestion }
+
+    @Test(arguments: Departure.allCases)
+    func `when the terminal in use leaves, the canvas gets the keyboard, and Tab picks another`(departure: Departure) async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
+        let shells = scene.service.shells
+        scene.click(a.surface)
+        #expect(a.isFocused)
+        switch departure {
+        case .closeButton: scene.click(a.closeButton)
+        case .shortcut: scene.window.closeTerminal(nil)
+        case .exit: shells[0].exit()
+        case .enlarged:
+            scene.click(a.enlargeButton)
+            #expect(scene.canvas.enlarged === a)
+            shells[0].exit()
+        case .confirmed, .underTheQuestion:
+            let asked = departure == .confirmed ? 0 : 1
+            shells[asked].inForeground = .program("npm")
+            scene.click(frames[asked].closeButton)
+            try #require(await waitUntil { scene.canvas.dialog != nil })
+            let dialog = try #require(scene.canvas.dialog)
+            if departure == .confirmed {
+                scene.click(dialog.confirmButton)
+            } else {
+                shells[0].exit()
+                try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+                // The question is about another one, and goes on with the keyboard.
+                #expect(scene.canvas.dialog === dialog && scene.window.firstResponder === dialog.cancelButton)
+                scene.esc()
+                #expect(scene.canvas.dialog == nil)
+            }
+        }
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.window.firstResponder === scene.canvas && scene.selected.isEmpty && !b.isFocused && !c.isFocused)
+        scene.key("\t", code: 48)
+        #expect(scene.selected == [c.id])
+        scene.arrow(.up)
+        #expect(scene.selected == [b.id])
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.enlarged === b && b.isFocused)
+        #expect(shells[1].typed.isEmpty && shells[2].typed.isEmpty)
+    }
+
+    @Test func `another terminal that leaves does not take the keyboard from the one in use`() async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, c) = (frames[0], frames[2])
+        #expect(c.isFocused)
+        scene.click(a.closeButton)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(c.isFocused)
+        scene.service.shells[1].exit()
+        try #require(await waitUntil { scene.canvas.frameViews == [c] })
+        #expect(c.isFocused && scene.selected.isEmpty)
+        // With all of them gone at once, the keys still have where to go.
+        scene.service.crash()
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.window.firstResponder === scene.canvas)
+    }
+
     @Test func `no key of the canvas reaches a program`() async throws {
         let (scene, frames) = try await openScene([trio[0], trio[1]], camera(1)), (a, b) = (frames[0], frames[1])
         let shells = scene.service.shells
