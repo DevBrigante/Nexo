@@ -1,0 +1,115 @@
+import AppKit
+
+/// Covers the canvas while saved terminals are still coming back.
+final class LoadingView: NSView {
+    let title: TextLabel
+    let progressBar: ProgressBarView
+    let subtitle: TextLabel
+    private var tokens: Tokens
+
+    var progress: Double {
+        get { progressBar.progress }
+        set { progressBar.progress = newValue }
+    }
+
+    init(progress: Double, theme: Theme) {
+        let tokens = Tokens.of(theme)
+        self.tokens = tokens
+        title = TextLabel("Reabrindo o Nexo", font: Fonts.loadingTitle, color: tokens.text.ns, centered: true)
+        progressBar = ProgressBarView(progress: progress, theme: theme)
+        subtitle = TextLabel("Carregando posições…", font: Fonts.secondaryText, color: tokens.secondary.ns, centered: true)
+        super.init(frame: .zero)
+        for view in [title, progressBar, subtitle] { addSubview(view) }
+        setAccessibilityElement(false)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        title.color = tokens.text.ns
+        progressBar.apply(theme)
+        subtitle.color = tokens.secondary.ns
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+    override func mouseDown(with event: NSEvent) {}
+    override func keyDown(with event: NSEvent) {}
+
+    override func layout() {
+        super.layout()
+        typealias L = Metrics.Loading
+        let available = max(0, bounds.width - L.margin * 2)
+        let textWidth = min(L.textWidth, available)
+        let barWidth = min(L.barWidth, available)
+        let textX = ((bounds.width - textWidth) / 2).rounded()
+        title.frame = CGRect(
+            x: textX, y: (bounds.midY + L.titleOffsetY).rounded(), width: textWidth, height: title.height(forWidth: textWidth)
+        )
+        progressBar.frame = CGRect(
+            x: ((bounds.width - barWidth) / 2).rounded(), y: (bounds.midY + L.barOffsetY).rounded(),
+            width: barWidth, height: L.barHeight
+        )
+        subtitle.frame = CGRect(
+            x: textX, y: (bounds.midY + L.subtitleOffsetY).rounded(),
+            width: textWidth, height: subtitle.height(forWidth: textWidth)
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawCanvasGrid(in: dirtyRect, tokens: tokens)
+    }
+}
+
+final class ProgressBarView: NSView {
+    var progress: Double {
+        didSet {
+            let clamped = min(max(progress, 0), 1)
+            if clamped != progress {
+                progress = clamped
+                return
+            }
+            setAccessibilityValue(progress)
+            needsDisplay = true
+        }
+    }
+    private var tokens: Tokens
+
+    init(progress: Double, theme: Theme) {
+        self.progress = min(max(progress, 0), 1)
+        tokens = .of(theme)
+        super.init(frame: .zero)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.progressIndicator)
+        setAccessibilityLabel("Reabrindo o Nexo")
+        setAccessibilityMinValue(0)
+        setAccessibilityMaxValue(1)
+        setAccessibilityValue(self.progress)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = Metrics.Loading.barRadius
+        tokens.progressTrack.ns.setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        let filled = (bounds.width * CGFloat(progress)).rounded()
+        guard filled > 0 else { return }
+        tokens.blue.ns.setFill()
+        NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: filled, height: bounds.height), xRadius: radius, yRadius: radius).fill()
+    }
+}

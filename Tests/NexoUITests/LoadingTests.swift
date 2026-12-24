@@ -1,0 +1,485 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+/// Holds snapshots one by one so tests can watch each real step of the loading screen.
+private actor SnapshotGate {
+    private var queued: [(Frame, Channel)] = []
+    private var totalHeld = 0
+    private var passThrough = false
+    private var dropAfter: Int?
+
+    func releaseNext() {
+        guard !queued.isEmpty else { return }
+        let (frame, channel) = queued.removeFirst()
+        channel.send(frame)
+    }
+
+    func releaseAll() {
+        passThrough = true
+        while !queued.isEmpty { releaseNext() }
+    }
+
+    func holdForever(after count: Int) { dropAfter = count }
+    func held() -> Int { totalHeld }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() { far.send(frame) }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                if frame.kind == .snapshot {
+                    handle(frame, to: near)
+                } else {
+                    near.send(frame)
+                }
+            }
+            near.close()
+        }
+        return windowSide
+    }
+
+    private func handle(_ frame: Frame, to channel: Channel) {
+        totalHeld += 1
+        if let limit = dropAfter, totalHeld > limit { return }
+        if passThrough {
+            channel.send(frame)
+        } else {
+            queued.append((frame, channel))
+        }
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct LoadingTests {
+    private func savedScene(count: Int) async throws -> Scene {
+        let scene = Scene()
+        await scene.controller.start()
+        for index in 0..<count {
+            let frameView = try await scene.open(at: 40 + CGFloat(index) * 300, 120)
+            scene.service.shells[index].emit("terminal-\(index)")
+            try #require(await waitUntil { frameView.text.contains("terminal-\(index)") })
+        }
+        return scene
+    }
+
+    @Test func `loading appears after 250 ms, advances by real steps and clears when snapshots arrive`() async throws {
+        let first = try await savedScene(count: 2)
+        first.controller.shutDown()
+
+        let gate = SnapshotGate()
+        let reopened = Scene(service: first.service, base: first.base, loadingDelay: .milliseconds(250)) {
+            try await gate.connect(to: first.service)
+        }
+        let started = ContinuousClock.now
+        let start = Task { await reopened.controller.start() }
+        // Before 250 ms the loading screen does not appear.
+        #expect(reopened.canvas.loading == nil)
+        try #require(await waitUntil { await gate.held() == 2 })
+        if ContinuousClock.now - started < .milliseconds(200) {
+            #expect(reopened.canvas.loading == nil)
+        }
+
+        // After 250 ms it covers the canvas with the expected texts.
+        try #require(await waitUntil(.seconds(2)) { reopened.canvas.loading != nil })
+        let loading = try #require(reopened.canvas.loading)
+        #expect(loading.title.text == "Reabrindo o Nexo")
+        #expect(loading.subtitle.text == "Carregando posições…")
+        #expect(!loading.subtitle.text.contains("notas"))
+        let afterList = loading.progress
+        #expect(afterList > 0 && afterList < 1)
+        // Tool and terminal keyboard stay blocked while loading.
+        #expect(reopened.canvas.frameViews.allSatisfy { !$0.isFocused })
+        reopened.pickTool()
+        #expect(!reopened.canvas.isToolActive)
+
+        // Releasing the first snapshot advances the progress bar.
+        await gate.releaseNext()
+        try #require(await waitUntil { loading.progress > afterList })
+        #expect(loading.progress < 1)
+        #expect(reopened.canvas.loading === loading)
+
+        // Releasing the second snapshot finishes loading and restores focus.
+        await gate.releaseNext()
+        try #require(await waitUntil { reopened.canvas.loading == nil })
+        await start.value
+        #expect(reopened.canvas.frameViews.count == 2)
+        #expect(reopened.canvas.frameViews.last?.isFocused == true)
+    }
+
+    @Test func `loading releases the canvas 2 s after the list if a snapshot never arrives`() async throws {
+        let first = try await savedScene(count: 2)
+        first.controller.shutDown()
+
+        let gate = SnapshotGate()
+        await gate.holdForever(after: 1)
+        let reopened = Scene(service: first.service, base: first.base, loadingDelay: .milliseconds(250)) {
+            try await gate.connect(to: first.service)
+        }
+        await reopened.controller.start()
+        try #require(await waitUntil { await gate.held() == 2 })
+        await gate.releaseNext()
+        try #require(await waitUntil(.seconds(2)) { reopened.canvas.loading != nil })
+        let shownAt = ContinuousClock.now
+        try #require(await waitUntil(.seconds(5)) { reopened.canvas.loading == nil })
+        let elapsed = ContinuousClock.now - shownAt
+        // Loading appeared ~250 ms after start and clears ~2 s after list (~1.75 s after appearing).
+        #expect(elapsed >= .seconds(1) && elapsed < .seconds(4))
+        #expect(reopened.canvas.frameViews.count == 2)
+    }
+
+    @Test func `without saved terminals a slow service never shows the loading screen`() async throws {
+        let service = RestartingService()
+        service.isDown = true
+        let scene = Scene(loadingDelay: .milliseconds(250), connect: service.connect)
+        let start = Task { await scene.controller.start() }
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(scene.canvas.loading == nil)
+        #expect(scene.canvas.notice == nil)
+        service.isDown = false
+        await start.value
+        #expect(scene.canvas.loading == nil)
+        #expect(scene.canvas.notice == nil)
+        #expect(scene.canvas.frameViews.isEmpty)
+    }
+
+    @Test func `progress advances from layout to list before snapshots arrive`() async throws {
+        let first = try await savedScene(count: 2)
+        first.controller.shutDown()
+
+        let gate = SnapshotGate()
+        let delayed = RestartingService()
+        delayed.isDown = true
+        let reopened = Scene(service: first.service, base: first.base, loadingDelay: .milliseconds(250)) {
+            while delayed.isDown { try await Task.sleep(for: .milliseconds(10)) }
+            return try await gate.connect(to: first.service)
+        }
+        let start = Task { await reopened.controller.start() }
+        try #require(await waitUntil(.seconds(2)) { reopened.canvas.loading != nil })
+        let loading = try #require(reopened.canvas.loading)
+        let duringConnect = loading.progress
+        #expect(duringConnect > 0 && duringConnect < 1)
+
+        delayed.isDown = false
+        try #require(await waitUntil { loading.progress > duringConnect })
+        await gate.releaseAll()
+        try #require(await waitUntil { reopened.canvas.loading == nil })
+        await start.value
+    }
+
+    @Test func `a failing service during loading clears it and shows the notice`() async throws {
+        let first = try await savedScene(count: 1)
+        first.controller.shutDown()
+
+        let service = RestartingService()
+        service.isDown = true
+        let scene = Scene(base: first.base, timeout: .milliseconds(500), loadingDelay: .milliseconds(250), connect: service.connect)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil(.seconds(2)) { scene.canvas.loading != nil })
+        await start.value
+        #expect(scene.canvas.loading == nil)
+        #expect(scene.canvas.notice?.text.text == "Não foi possível iniciar o serviço do Nexo.")
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `loading metrics, colors, VoiceOver and narrow window follow the design`(theme: Theme) throws {
+        let scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let loading = LoadingView(progress: 0.72, theme: theme)
+        scene.canvas.show(loading: loading)
+        scene.window.layoutIfNeeded()
+
+        #expect(loading.title.frame.minY == 321)
+        #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
+        #expect(loading.subtitle.frame.minY == 424)
+        #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
+
+        let tokens = Tokens.of(theme)
+        let image = try scene.screenshot()
+        #expect(image.color(10, 410).isClose(tokens.canvas))
+        // The loading screen hides the toolbar behind it, as in restoreLoading.
+        #expect(image.color(550, 15).isClose(tokens.canvas))
+        #expect(image.color(450, 393).isClose(tokens.blue))
+        #expect(image.color(710, 393).isClose(tokens.progressTrack))
+
+        // VoiceOver sees only the loading view and its progress indicator, nothing behind it.
+        #expect(scene.canvas.accessibilityChildren()?.count == 1)
+        #expect(scene.canvas.accessibilityChildren()?.first as? LoadingView === loading)
+        #expect(loading.progressBar.isAccessibilityElement())
+        #expect(loading.progressBar.accessibilityRole() == .progressIndicator)
+        #expect(loading.progressBar.accessibilityValue() as? Double == 0.72)
+
+        // Fits cleanly in the narrowest window.
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        for view in [loading.title, loading.progressBar, loading.subtitle] as [NSView] {
+            #expect(loading.bounds.contains(view.frame))
+        }
+        #expect(loading.title.frame.maxY < loading.progressBar.frame.minY)
+        #expect(loading.progressBar.frame.maxY < loading.subtitle.frame.minY)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ScreenPolishTests {
+    @Test(arguments: Theme.allCases)
+    func `alert dialog follows the design metrics and paints the primary button blue`(theme: Theme) throws {
+        let scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let dialog = DialogView(.damagedLayout, theme: theme) { _ in }
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+
+        #expect(dialog.card.frame == CGRect(x: 315, y: 261, width: 490, height: 258))
+        #expect(dialog.text.frame.minY == 86)
+        #expect(dialog.secondary.frame.minY == 116)
+        #expect(dialog.buttons[0].frame == CGRect(x: 139, y: 193, width: 110, height: 32))
+        #expect(dialog.buttons[1].frame == CGRect(x: 261, y: 193, width: 204, height: 32))
+
+        let tokens = Tokens.of(theme)
+        let image = try scene.screenshot()
+        let primary = scene.canvas.convert(dialog.buttons[1].bounds, from: dialog.buttons[1])
+        #expect(image.color(Int(primary.minX) + 8, Int(primary.midY)).isClose(tokens.primaryButtonBackground))
+
+        // Focusing the primary button draws a visible blue ring separated from the button fill.
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === dialog.buttons[1])
+        let focused = try scene.screenshot()
+        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 1).isClose(tokens.dialogBackground))
+        #expect(focused.color(Int(primary.midX), Int(primary.minY) - 2).isClose(tokens.blue))
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `quit dialog uses its button widths, keeps comfortable spacing and works with VoiceOver`(theme: Theme) throws {
+        let scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let programs = [
+            RunningProgram(id: TerminalID(), program: "claude", folder: "/tmp/filtros"),
+            RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/api"),
+        ]
+        let dialog = DialogView(.question(.running(programs), home: "/"), theme: theme) { _ in }
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+
+        #expect(dialog.buttons.map(\.frame.width) == [100, 140, 130])
+        #expect(dialog.buttons[0].style == .normal)
+        #expect(dialog.buttons[1].style == .normal)
+        #expect(dialog.buttons[2].style == .destructive)
+        let note = try #require(dialog.note)
+        #expect(dialog.buttons[0].frame.minY - note.frame.maxY >= Metrics.Dialog.textToButtons)
+
+        // VoiceOver finds the modal dialog and all three buttons, and nothing behind it.
+        #expect(scene.canvas.accessibilityChildren()?.count == 1)
+        #expect(scene.canvas.accessibilityChildren()?.first as? DialogView === dialog)
+        let children = NSAccessibility.unignoredChildren(from: dialog.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        let buttons = children.filter { $0.accessibilityRole() == .button }
+        #expect(buttons == dialog.buttons)
+        #expect(buttons.map { $0.accessibilityLabel() } == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
+        #expect(buttons.map { $0.isAccessibilityFocused() } == [true, false, false])
+        scene.key("\t", code: 48)
+        #expect(buttons.map { $0.isAccessibilityFocused() } == [false, true, false])
+        scene.key("\t", code: 48)
+        #expect(buttons.map { $0.isAccessibilityFocused() } == [false, false, true])
+        let texts = children.compactMap { ($0 as? TextLabel)?.text }
+        #expect(texts.contains("O Nexo se encerra sozinho 30 minutos depois que tudo terminar."))
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `every dialog keeps space above its buttons in a narrow window with long names`(theme: Theme) {
+        Fonts.register()
+        let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
+        let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
+        let version = HelloResponse(version: 3, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        for content in [
+            DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/"),
+            .question(.running(many), home: "/"),
+            .question(.layoutNotSaved, home: "/"),
+            .question(.textNotSaved, home: "/"),
+            .question(.silentService, home: "/"),
+            .damagedLayout,
+            .otherVersion(version, home: "/"),
+            .otherVersionNotSaved,
+        ] {
+            let dialog = DialogView(content, theme: theme) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+            dialog.layout()
+            #expect(dialog.bounds.contains(dialog.card.frame), "\(content.title)")
+            let shownLabels = [dialog.text, dialog.secondary, dialog.note].compactMap(\.self).filter { !$0.text.isEmpty }
+            let lastLabel = shownLabels.last!
+            #expect(dialog.buttons[0].frame.minY - lastLabel.frame.maxY >= Metrics.Dialog.textToButtons, "\(content.title)")
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `notices use amber for missing folder, neutral for reconnecting and error for failures`(theme: Theme) throws {
+        let scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let tokens = Tokens.of(theme)
+
+        let cases: [(CanvasNotice, ColorValue, String?)] = [
+            (.folderMissing("/tmp/timeout"), tokens.warning, "Localizar"),
+            (.reconnecting, tokens.text, nil),
+            (.layoutNotSaved, tokens.error, "Tentar de novo"),
+            (.textNotSaved, tokens.error, nil),
+        ]
+        for (kind, expected, action) in cases {
+            var clicked = 0
+            scene.canvas.show(notice: kind) { clicked += 1 }
+            scene.window.layoutIfNeeded()
+            let notice = try #require(scene.canvas.notice)
+            #expect(notice.text.color == expected.ns)
+            let image = try scene.screenshot(notice)
+            #expect(image.has(expected, in: notice.text.frame), "\(kind)")
+            #expect(notice.text.isAccessibilityElement())
+            #expect(notice.text.accessibilityValue() as? String == kind.text)
+            if let action {
+                let button = try #require(notice.button)
+                #expect(button.accessibilityLabel() == action)
+                #expect(button.accessibilityPerformPress())
+                #expect(clicked == 1)
+            } else {
+                #expect(notice.button == nil)
+            }
+        }
+    }
+
+    @Test func `restored text renders in ANSI 8 and follows theme changes`() async throws {
+        let service = RestartingService()
+        let first = Scene(connect: service.connect)
+        await first.controller.start()
+        first.drawArea()
+        try #require(await waitUntil { first.canvas.frameViews.count == 1 })
+        let opened = try #require(first.canvas.frameViews.first)
+        service.current.shells[0].emit("\u{1B}[32m████\u{1B}[0m")
+        try #require(await waitUntil { opened.text.contains("████") })
+        #expect(await first.controller.quit())
+        service.crash()
+
+        let reopened = Scene(base: first.base, connect: service.connect)
+        await reopened.controller.start()
+        let frameView = try #require(reopened.canvas.frameViews.first)
+        try #require(await waitUntil { frameView.text.contains("████") && frameView.text.contains("Sessão restaurada") })
+
+        for theme in Theme.allCases {
+            reopened.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+            #expect(await waitUntil(.seconds(1)) { reopened.canvas.theme == theme })
+            let image = try reopened.screenshot(frameView.surface)
+            let palette = TerminalPalette.of(theme)
+            #expect(image.has(palette.ansi[8], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
+            #expect(!image.has(palette.ansi[2], in: CGRect(x: 15, y: 15, width: 60, height: 24)), "\(theme)")
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `every screen renders in light and dark themes`(theme: Theme) async throws {
+        let captureDir = ProcessInfo.processInfo.environment["NEXO_CAPTURE_DIR"].map { URL(filePath: $0, directoryHint: .isDirectory) }
+        let suffix = theme == .light ? "light" : "dark"
+        let appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+
+        func capture(_ scene: Scene, _ name: String) throws {
+            scene.window.appearance = appearance
+            scene.window.layoutIfNeeded()
+            let image = try scene.screenshot()
+            #expect(image.pixelsWide == Int(Metrics.window.width))
+            #expect(image.pixelsHigh == Int(Metrics.window.height))
+            if let captureDir, let data = image.representation(using: .png, properties: [:]) {
+                try FileManager.default.createDirectory(at: captureDir, withIntermediateDirectories: true)
+                try data.write(to: captureDir.appending(path: "\(name)-\(suffix).png"))
+            }
+        }
+
+        // Two live terminals (reopen + background for dialogs and notices).
+        let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: "nexo-capture-\(UUID())", directoryHint: .isDirectory)
+        let filtros = tempRoot.appending(path: "app-pedidos/filtros", directoryHint: .isDirectory)
+        let api = tempRoot.appending(path: "app-pedidos/api", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: filtros, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: api, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let service = RestartingService()
+        let first = Scene(connect: service.connect)
+        first.window.appearance = appearance
+        await first.controller.start()
+        first.drawArea(CGRect(x: 56, y: 112, width: 492, height: 360))
+        try #require(await waitUntil { first.canvas.frameViews.count == 1 })
+        first.drawArea(CGRect(x: 590, y: 112, width: 474, height: 340))
+        try #require(await waitUntil { first.canvas.frameViews.count == 2 })
+        service.current.shells[0].folder = filtros.path
+        service.current.shells[1].folder = api.path
+        service.current.shells[0].emit("filtros % git status\r\n\u{1B}[32mmodified: Lista.tsx\u{1B}[0m\r\n\r\nfiltros % ")
+        service.current.shells[1].emit("api % npm test\r\n\u{1B}[32m3 testes passaram\u{1B}[0m\r\n\r\napi % ")
+        try #require(await waitUntil {
+            first.canvas.frameViews[0].text.contains("Lista.tsx") && first.canvas.frameViews[1].text.contains("3 testes passaram")
+        })
+        try capture(first, "reopen")
+
+        // Dialogs over the canvas.
+        let running = [
+            RunningProgram(id: first.canvas.frameViews[0].id, program: "claude", folder: "/tmp/filtros"),
+            RunningProgram(id: first.canvas.frameViews[1].id, program: "npm", folder: "/tmp/api"),
+        ]
+        let otherHello = HelloResponse(version: 2, terminals: [
+            .init(program: "claude", folder: "/tmp/filtros"),
+            .init(program: "npm", folder: "/tmp/api"),
+        ])
+        let dialogs: [(String, DialogContent)] = [
+            ("restoreDamaged", .damagedLayout),
+            ("quitRunning", .question(.running(running), home: "/")),
+            ("quitFailed", .question(.layoutNotSaved, home: "/")),
+            ("quitTextFailed", .question(.textNotSaved, home: "/")),
+            ("quitSilent", .question(.silentService, home: "/")),
+            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 3)),
+            ("closeBusy", .closing(first.canvas.frameViews[0].id, program: "npm", folder: "/tmp/api", home: "/")),
+        ]
+        for (name, content) in dialogs {
+            first.canvas.show(dialog: DialogView(content, theme: theme) { _ in })
+            try capture(first, name)
+        }
+        first.canvas.show(dialog: nil)
+
+        // Notices over the canvas.
+        for (name, notice) in [
+            ("restorePartial", CanvasNotice.folderMissing("/tmp/timeout")),
+            ("canvasSave", CanvasNotice.layoutNotSaved),
+            ("reconnecting", CanvasNotice.reconnecting),
+        ] {
+            first.canvas.show(notice: notice)
+            try capture(first, name)
+        }
+        first.canvas.show(notice: nil)
+
+        // Loading screen.
+        first.canvas.show(loading: LoadingView(progress: 0.72, theme: theme))
+        try capture(first, "restoreLoading")
+        first.canvas.show(loading: nil)
+
+        // Restored after quit / restartMac (ANSI 8 grey text + Sessão restaurada + prompt).
+        #expect(await first.controller.quit())
+        service.crash()
+        let restarted = Scene(base: first.base, connect: service.connect)
+        restarted.window.appearance = appearance
+        await restarted.controller.start()
+        try #require(await waitUntil {
+            restarted.canvas.frameViews.count == 2
+                && restarted.canvas.frameViews[0].text.contains("Sessão restaurada")
+                && restarted.canvas.frameViews[1].text.contains("Sessão restaurada")
+        })
+        service.current.shells[0].emit("filtros % novo-prompt")
+        service.current.shells[1].emit("api % novo-prompt")
+        try #require(await waitUntil {
+            restarted.canvas.frameViews[0].text.contains("novo-prompt")
+                && restarted.canvas.frameViews[1].text.contains("novo-prompt")
+        })
+        try capture(restarted, "restartMac")
+    }
+}

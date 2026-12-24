@@ -15,6 +15,7 @@ final class CanvasView: NSView {
     let toolbar: ToolbarView
     private(set) var theme: Theme
     private(set) var notice: NoticeView?
+    private(set) var loading: LoadingView?
     private(set) var dialog: DialogView?
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
@@ -87,17 +88,37 @@ final class CanvasView: NSView {
         tip = newTip
     }
 
-    // MARK: Notice and dialog
+    // MARK: Notice, loading and dialog
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
         notice?.removeFromSuperview()
         notice = replacement.map { NoticeView($0, theme: theme, onAction: onAction) }
         if let notice {
-            overlayLayer.addSubview(notice, positioned: .below, relativeTo: dialog)
+            if let above = loading ?? dialog {
+                overlayLayer.addSubview(notice, positioned: .below, relativeTo: above)
+            } else {
+                overlayLayer.addSubview(notice)
+            }
             notice.place(in: bounds)
         }
         contentChanged()
+    }
+
+    func show(loading replacement: LoadingView?) {
+        defer { contentChanged() }
+        loading?.removeFromSuperview()
+        loading = replacement
+        guard let replacement else { return }
+        deactivateTool()
+        replacement.frame = bounds
+        replacement.autoresizingMask = [.width, .height]
+        if let dialog {
+            overlayLayer.addSubview(replacement, positioned: .below, relativeTo: dialog)
+        } else {
+            overlayLayer.addSubview(replacement)
+        }
+        if dialog == nil, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
     }
 
     func show(dialog replacement: DialogView?) {
@@ -134,7 +155,7 @@ final class CanvasView: NSView {
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if dialog == nil { isToolActive = true }
+        if isToolActive { deactivateTool() } else if dialog == nil, loading == nil { isToolActive = true }
     }
 
     @objc func deactivateTool() {
@@ -151,7 +172,7 @@ final class CanvasView: NSView {
         switch (event.type, press) {
         case (.leftMouseDown, _):
             press = .none
-            guard dialog == nil else { return false }
+            guard dialog == nil, loading == nil else { return false }
             if toolbar.frame.contains(point) {
                 press = .toolbar(view(at: point) as? Clickable)
             } else if isToolActive {
@@ -242,7 +263,8 @@ final class CanvasView: NSView {
 
     /// The free strip at the top, which works as the title bar of the window.
     func isTitleBar(_ point: CGPoint) -> Bool {
-        point.y < CanvasMetrics.topInset && view(at: point) === self
+        let target = view(at: point)
+        return point.y < CanvasMetrics.topInset && (target === self || target === loading)
     }
 
     // MARK: Theme
@@ -258,8 +280,15 @@ final class CanvasView: NSView {
         preview?.apply(newTheme)
         tip?.apply(newTheme)
         notice?.apply(newTheme)
+        loading?.apply(newTheme)
         dialog?.apply(newTheme)
         onThemeChange?(newTheme)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        if let dialog { return [dialog] }
+        if let loading { return [loading] }
+        return super.accessibilityChildren()
     }
 
     // MARK: Drawing
@@ -286,22 +315,7 @@ final class CanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let tokens = Tokens.of(theme)
-        tokens.canvas.ns.setFill()
-        dirtyRect.fill()
-
-        tokens.gridLines.ns.setStroke()
-        let lines = NSBezierPath()
-        lines.lineWidth = Metrics.gridThickness
-        for x in stride(from: 0, through: bounds.width, by: Metrics.gridStep) {
-            lines.move(to: CGPoint(x: x, y: 0))
-            lines.line(to: CGPoint(x: x, y: bounds.height))
-        }
-        for y in stride(from: 0, through: bounds.height, by: Metrics.gridStep) {
-            lines.move(to: CGPoint(x: 0, y: y))
-            lines.line(to: CGPoint(x: bounds.width, y: y))
-        }
-        lines.stroke()
+        drawCanvasGrid(in: dirtyRect, tokens: Tokens.of(theme))
     }
 
     // MARK: Focus

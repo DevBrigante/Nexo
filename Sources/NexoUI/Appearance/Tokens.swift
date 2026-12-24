@@ -21,13 +21,16 @@ struct AlphaColor: Sendable, Equatable {
 }
 
 struct Tokens: Sendable {
-    let canvas, gridLines, text, secondary, blue, error: ColorValue
+    let canvas, gridLines, text, secondary, blue, error, warning: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
-    let buttonBackground, buttonBorder, buttonText, destructiveButtonBackground, destructiveButtonText: ColorValue
+    let buttonBackground, buttonBorder, buttonText: ColorValue
+    let primaryButtonBackground, primaryButtonText: ColorValue
+    let destructiveButtonBackground, destructiveButtonText: ColorValue
+    let progressTrack: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
     let activeIconBackground: ColorValue
     let tipBackground, tipText: ColorValue
@@ -46,6 +49,7 @@ struct Tokens: Sendable {
             secondary: color(0x65696F, 0xACAFB6),
             blue: color(0x076DD7, 0x7DB5FB),
             error: color(0xB43225, 0xFFA3A0),
+            warning: color(0x9D4A00, 0xFFBD81),
             toolbarBackground: color(0xFFFFFF, 0x27282B),
             toolbarBorder: color(0xE6E7E9, 0x3A3B40),
             dialogBackground: color(0xFCFCFD, 0x242528),
@@ -60,8 +64,11 @@ struct Tokens: Sendable {
             buttonBackground: color(0xFFFFFF, 0x27282B),
             buttonBorder: color(0xDADCE0, 0x3A3B40),
             buttonText: text,
+            primaryButtonBackground: color(0x076DD7, 0x076DD7),
+            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
             destructiveButtonBackground: color(0xB43225, 0xB43225),
             destructiveButtonText: color(0xFFFFFF, 0xFFFFFF),
+            progressTrack: color(0xDADCE0, 0x3A3B40),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),

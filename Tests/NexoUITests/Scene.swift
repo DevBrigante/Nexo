@@ -184,11 +184,11 @@ final class Scene {
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
-    /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
-    /// about a silent service need a short limit.
+    /// In the app the service has 5 seconds to answer and loading waits 250 ms. Here it shares the process with the heavy
+    /// tests, so only the tests about timeouts, relapses or loading pass short limits.
     init(
         service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
-        relapse: Duration = .seconds(60),
+        relapse: Duration = .seconds(60), loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
@@ -202,7 +202,7 @@ final class Scene {
             project: Self.project, home: Self.home, clipboard: clipboard,
             chooseFolder: { person.scene?.chosenFolders.removeFirst() ?? nil },
             quit: { person.scene?.quitRequests += 1 },
-            timeout: timeout, relapse: relapse
+            timeout: timeout, relapse: relapse, loadingDelay: loadingDelay, loadingLimit: loadingLimit
         ))
         person.scene = self
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }

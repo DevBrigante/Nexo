@@ -40,6 +40,17 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
+    enum Tone { case error, warning, neutral }
+
+    var tone: Tone {
+        switch self {
+        case .folderMissing: .warning
+        case .reconnecting: .neutral
+        case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .layoutNotSaved, .textNotSaved,
+             .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+        }
+    }
+
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
@@ -61,7 +72,7 @@ final class NoticeView: NSView {
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
         tokens = .of(theme)
-        text = TextLabel(notice.text, font: Fonts.notice, color: tokens.error.ns)
+        text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)
@@ -72,12 +83,20 @@ final class NoticeView: NSView {
         }
     }
 
+    private static func textColor(_ tone: CanvasNotice.Tone, _ tokens: Tokens) -> NSColor {
+        switch tone {
+        case .error: tokens.error.ns
+        case .warning: tokens.warning.ns
+        case .neutral: tokens.text.ns
+        }
+    }
+
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        text.color = tokens.error.ns
+        text.color = Self.textColor(notice.tone, tokens)
         button?.apply(theme)
         applyShadow(tokens, Metrics.Notice.shadow)
         needsDisplay = true

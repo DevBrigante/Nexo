@@ -3,6 +3,8 @@ import NexoProtocol
 
 /// What a question says, and its answers. An answer is the position of its button.
 struct DialogContent {
+    enum Layout { case closing, alert }
+
     struct Button {
         var title: String
         var style = ActionButton.Style.normal
@@ -10,6 +12,7 @@ struct DialogContent {
         var width: CGFloat?
     }
 
+    var layout = Layout.alert
     var title: String
     var text: String
     var textLines = Metrics.Dialog.textLines
@@ -25,6 +28,7 @@ struct DialogContent {
 extension DialogContent {
     static func closing(_ terminal: TerminalID, program: String?, folder: String, home: String) -> DialogContent {
         DialogContent(
+            layout: .closing,
             title: "Fechar este terminal?",
             text: "\(program ?? "Um programa") está em execução em \(ProgramList.name(ofFolder: folder, home: home)).",
             secondary: "Fechar interrompe a tarefa.",
@@ -37,17 +41,25 @@ extension DialogContent {
     }
 
     static func question(_ question: QuitFlow.Question, home: String) -> DialogContent {
+        typealias D = Metrics.Dialog
         let lost = "Ao sair sem salvar, o que mudou desde a última gravação se perde."
+        let saveButtons = [
+            Button(title: "Voltar", width: D.alertBackWidth),
+            Button(title: "Sair sem salvar", width: D.saveWithoutWidth),
+            Button(title: "Tentar de novo", style: .primary, width: D.saveRetryWidth),
+        ]
         switch question {
         case .running(let programs):
             return DialogContent(
                 title: "Encerrar o Nexo?",
                 text: "Em execução: \(ProgramList.text(programs.map { ($0.program, $0.folder) }, home: home)).",
-                textLines: Metrics.Dialog.listLines,
+                textLines: D.listLines,
                 secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
                 note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
                 buttons: [
-                    Button(title: "Cancelar"), Button(title: "Deixar rodando"), Button(title: "Encerrar tudo", style: .destructive),
+                    Button(title: "Cancelar", width: D.quitCancelWidth),
+                    Button(title: "Deixar rodando", width: D.quitLeaveWidth),
+                    Button(title: "Encerrar tudo", style: .destructive, width: D.quitEndWidth),
                 ]
             )
         case .layoutNotSaved:
@@ -56,7 +68,7 @@ extension DialogContent {
                 text: "Os terminais continuam ativos no Mac.",
                 secondary: "Libere espaço e tente salvar as posições de novo.",
                 note: lost,
-                buttons: [Button(title: "Voltar"), Button(title: "Sair sem salvar"), Button(title: "Tentar de novo")]
+                buttons: saveButtons
             )
         case .textNotSaved:
             return DialogContent(
@@ -64,14 +76,17 @@ extension DialogContent {
                 text: "Os terminais continuam ativos no Mac.",
                 secondary: "Libere espaço e tente de novo.",
                 note: lost,
-                buttons: [Button(title: "Voltar"), Button(title: "Sair sem salvar"), Button(title: "Tentar de novo")]
+                buttons: saveButtons
             )
         case .silentService:
             return DialogContent(
                 title: "O serviço do Nexo não respondeu",
                 text: "Os terminais podem continuar rodando.",
                 secondary: "",
-                buttons: [Button(title: "Voltar"), Button(title: "Sair assim mesmo")]
+                buttons: [
+                    Button(title: "Voltar", width: D.alertBackWidth),
+                    Button(title: "Sair assim mesmo", style: .primary, width: D.alertPrimaryWidth),
+                ]
             )
         }
     }
@@ -80,7 +95,10 @@ extension DialogContent {
         title: "Layout indisponível",
         text: "A última gravação do layout está incompleta.",
         secondary: "A cópia anterior abre sem executar comandos.",
-        buttons: [Button(title: "Voltar"), Button(title: "Usar cópia anterior")]
+        buttons: [
+            Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+            Button(title: "Usar cópia anterior", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+        ]
     )
 
     static func otherVersion(_ service: HelloResponse, home: String, windowVersion: Int = protocolVersion) -> DialogContent {
@@ -99,7 +117,10 @@ extension DialogContent {
                 : "Encerrar vai parar: \(ProgramList.text(running.map { ($0.program, $0.folder) }, home: home)).",
             textLines: Metrics.Dialog.listLines,
             secondary: ending,
-            buttons: [Button(title: "Sair"), Button(title: "Encerrar e continuar")]
+            buttons: [
+                Button(title: "Sair", width: Metrics.Dialog.alertBackWidth),
+                Button(title: "Encerrar e continuar", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+            ]
         )
     }
 
@@ -108,7 +129,10 @@ extension DialogContent {
         title: "Não foi possível salvar o texto dos terminais",
         text: "Os terminais continuam ativos no Mac.",
         secondary: "Libere espaço e tente de novo.",
-        buttons: [Button(title: "Voltar"), Button(title: "Tentar de novo")]
+        buttons: [
+            Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+            Button(title: "Tentar de novo", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+        ]
     )
 }
 

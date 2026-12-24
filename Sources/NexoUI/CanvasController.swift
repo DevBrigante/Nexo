@@ -23,6 +23,10 @@ final class CanvasController {
         var systemExitLimit: Duration = .milliseconds(2500)
         /// A service that stops again this soon is not started again by itself.
         var relapse: Duration = .seconds(10)
+        /// How long to wait before covering the canvas with the loading screen.
+        var loadingDelay: Duration = .milliseconds(250)
+        /// Maximum time to wait for snapshots after the list arrives.
+        var loadingLimit: Duration = .seconds(2)
     }
 
     private enum Connection {
@@ -53,6 +57,23 @@ final class CanvasController {
     /// The service stopped and has not come back yet.
     private var isRecovering = false
     private var lastRecovery: ContinuousClock.Instant?
+    private struct LoadingState {
+        var expected: Int
+        var received = 0
+        var connected = false
+        var pending: Set<TerminalID> = []
+        var delayTask: Task<Void, Never>?
+        var limitTask: Task<Void, Never>?
+        var isShown = false
+
+        var progress: Double {
+            let total = 2 + max(expected, 1)
+            let done = 1 + (connected ? 1 : 0) + received
+            return min(Double(done) / Double(total), 1)
+        }
+    }
+
+    private var loading: LoadingState?
     private var isQuitting = false
     /// The service was asked to end, so the connection is going to close.
     private var isEnding = false
@@ -105,6 +126,7 @@ final class CanvasController {
             keepsLayoutFile = true
             notify(.newerLayout)
         }
+        if !model.document.nodes.isEmpty { beginLoading(expected: model.document.nodes.count) }
         _ = await connect()
     }
 
@@ -115,6 +137,7 @@ final class CanvasController {
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
         generation += 1
+        finishLoading()
         if case .connected(let client) = connection { client.close() }
         connection = .disconnected
         answer(nil)
@@ -164,13 +187,17 @@ final class CanvasController {
         }
         dismiss(.reconnecting)
         guard let (client, greeting) = found else {
+            finishLoading()
             connection = .noService
             notify(.noService)
             return nil
         }
         switch greeting {
         case .otherVersion(let hello):
-            return await replace(client, hello) ? await tryConnecting() : nil
+            finishLoading()
+            guard await replace(client, hello) else { return nil }
+            if !model.document.nodes.isEmpty { beginLoading(expected: model.document.nodes.count) }
+            return await tryConnecting()
         case .session(let session):
             connection = .connected(client)
             dismiss(.noService)
@@ -303,6 +330,7 @@ final class CanvasController {
         (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
         let frames = framesInView()
         canvasView.frameViews = []
+        loadingAfterList(alive.map(\.id))
         for state in alive {
             if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
         }
@@ -310,7 +338,11 @@ final class CanvasController {
         if changed || layoutPending { save() }
         if let front = canvasView.frameViews.last {
             // Behind a question, it waits for the end of it.
-            if canvasView.dialog == nil { giveKeyboard(front) } else { inUseBeforeDialog = front }
+            if canvasView.dialog == nil {
+                if loading?.isShown != true { giveKeyboard(front) }
+            } else {
+                inUseBeforeDialog = front
+            }
         }
 
         if isRecovering { lastRecovery = .now }
@@ -355,7 +387,9 @@ final class CanvasController {
         if case .event(.storage(let saved)) = notice { return saved ? dismiss(.textNotSaved) : notify(.textNotSaved) }
         guard case .connected = connection else { return }
         switch notice {
-        case .snapshot(let id, let bytes): canvasView.frameView(id)?.surface.show(snapshot: bytes)
+        case .snapshot(let id, let bytes):
+            canvasView.frameView(id)?.surface.show(snapshot: bytes)
+            snapshotArrived(id)
         case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
         case .event(.changed(let state)): update(state)
         case .event(.ended(let id)): removeTerminal(id)
@@ -371,6 +405,7 @@ final class CanvasController {
 
     private func serviceDisconnected() {
         guard case .connected(let client) = connection else { return }
+        finishLoading()
         client.close()
         connection = .disconnected
         if !isEnding { recover() }
@@ -450,9 +485,67 @@ final class CanvasController {
             do {
                 _ = try await client.request(.attach(id), as: Done.self)
             } catch NexoError.unknownTerminal {
+                snapshotArrived(id)
                 removeTerminal(id)
-            } catch {}
+            } catch {
+                snapshotArrived(id)
+            }
         }
+    }
+
+    // MARK: Loading
+
+    private func beginLoading(expected: Int) {
+        finishLoading()
+        let delay = environment.loadingDelay
+        var state = LoadingState(expected: expected)
+        state.delayTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.showLoading()
+        }
+        loading = state
+    }
+
+    private func showLoading() {
+        guard var state = loading, !state.isShown else { return }
+        state.isShown = true
+        loading = state
+        canvasView.show(loading: LoadingView(progress: state.progress, theme: canvasView.theme))
+    }
+
+    private func loadingAfterList(_ ids: [TerminalID]) {
+        guard var state = loading else { return }
+        guard !ids.isEmpty else { return finishLoading() }
+        state.connected = true
+        state.expected = ids.count
+        state.pending = Set(ids)
+        let limit = environment.loadingLimit
+        state.limitTask = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            self?.finishLoading()
+        }
+        loading = state
+        canvasView.loading?.progress = state.progress
+    }
+
+    private func snapshotArrived(_ id: TerminalID) {
+        guard var state = loading, state.pending.remove(id) != nil else { return }
+        state.received += 1
+        loading = state
+        canvasView.loading?.progress = state.progress
+        if state.pending.isEmpty { finishLoading() }
+    }
+
+    private func finishLoading() {
+        guard let state = loading else { return }
+        state.delayTask?.cancel()
+        state.limitTask?.cancel()
+        loading = nil
+        guard state.isShown else { return }
+        canvasView.show(loading: nil)
+        if canvasView.dialog == nil, let front = canvasView.frameViews.last { giveKeyboard(front) }
     }
 
     // MARK: Terminals without a shell
@@ -502,7 +595,7 @@ final class CanvasController {
     }
 
     private func giveKeyboard(_ frameView: TerminalFrameView) {
-        guard case .connected = connection else { return }
+        guard case .connected = connection, loading?.isShown != true else { return }
         frameView.surface.takeKeyboard()
     }
 
@@ -650,6 +743,7 @@ final class CanvasController {
     }
 
     private func removeTerminal(_ id: TerminalID) {
+        snapshotArrived(id)
         canvasView.frameViews.removeAll { $0.id == id }
         if canvasView.dialog?.terminal == id { answer(nil) }
         if model.remove(id.value) { save() }

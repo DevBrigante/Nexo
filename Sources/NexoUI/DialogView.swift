@@ -11,18 +11,21 @@ final class DialogView: NSView {
     let note: TextLabel?
     let buttons: [ActionButton]
     let closeButton: CloseButton
+    private let layoutStyle: DialogContent.Layout
     private let widths: [CGFloat]
     private var tokens: Tokens
     private let onAnswer: (Int) -> Void
 
     init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
+        layoutStyle = content.layout
         terminal = content.terminal
         self.onAnswer = onAnswer
         let tokens = Tokens.of(theme)
         self.tokens = tokens
         card = DialogCard(theme: theme)
         title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
-        text = TextLabel(content.text, font: Fonts.dialogText, color: tokens.text.ns, lines: content.textLines)
+        let textFont = content.layout == .closing ? Fonts.dialogText : Fonts.alertText
+        text = TextLabel(content.text, font: textFont, color: tokens.text.ns, lines: content.textLines)
         func small(_ text: String) -> TextLabel {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines)
         }
@@ -30,8 +33,8 @@ final class DialogView: NSView {
         note = content.note.map(small)
         buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
         widths = zip(content.buttons, buttons).map { content, button in
-            content.width
-                ?? max(Metrics.Dialog.minButtonWidth, button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2)
+            let fitted = button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2
+            return max(content.width ?? Metrics.Dialog.minButtonWidth, fitted)
         }
         closeButton = CloseButton(label: content.buttons[0].title, icon: Metrics.Dialog.close, theme: theme)
         super.init(frame: .zero)
@@ -69,23 +72,30 @@ final class DialogView: NSView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Dialog
+        let isAlert = layoutStyle == .alert
+        let baseSize = isAlert ? D.alertSize : D.size
+        let textY = isAlert ? D.alertTextY : D.textY
+        let secondaryY = isAlert ? D.alertSecondaryY : D.secondaryY
+        let buttonsRight = isAlert ? D.alertButtonsRight : D.margin
+        let buttonsBottom = isAlert ? D.alertButtonsBottom : D.buttonsBottom
+
         // A long title, or a third button, makes it wider. More text makes it taller.
         let buttonsWidth = widths.reduce(D.buttonSpacing * CGFloat(widths.count - 1), +)
-        var size = D.size
-        size.width = max(size.width, D.margin + title.naturalWidth + D.titleToEdge, buttonsWidth + D.margin * 2)
+        var size = baseSize
+        size.width = max(size.width, D.margin + title.naturalWidth + D.titleToEdge, buttonsWidth + D.margin + buttonsRight)
         let width = size.width - D.margin * 2
 
-        text.frame = CGRect(x: D.margin, y: D.textY, width: width, height: text.height(forWidth: width))
+        text.frame = CGRect(x: D.margin, y: textY, width: width, height: text.height(forWidth: width))
         // A long name takes more lines and pushes the text below.
         secondary.frame = CGRect(
-            x: D.margin, y: max(D.secondaryY, text.frame.maxY + D.textSpacing),
+            x: D.margin, y: max(secondaryY, text.frame.maxY + D.textSpacing),
             width: width, height: secondary.height(forWidth: width)
         )
         note?.frame = CGRect(
             x: D.margin, y: secondary.frame.maxY + D.textSpacing, width: width, height: note?.height(forWidth: width) ?? 0
         )
         let textEnd = (note ?? secondary).frame.maxY
-        size.height = max(size.height, textEnd + D.textToButtons + D.buttonHeight + D.buttonsBottom)
+        size.height = max(size.height, textEnd + D.textToButtons + D.buttonHeight + buttonsBottom)
         card.frame = CGRect(
             x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
             width: size.width, height: size.height
@@ -100,10 +110,10 @@ final class DialogView: NSView {
         title.frame = CGRect(
             x: D.margin, y: D.titleY, width: closeButton.frame.minX - D.margin, height: title.height(forWidth: width)
         )
-        var x = size.width - D.margin - buttonsWidth
+        var x = size.width - buttonsRight - buttonsWidth
         for (button, width) in zip(buttons, widths) {
             button.frame = CGRect(
-                x: x, y: size.height - D.buttonsBottom - D.buttonHeight, width: width, height: D.buttonHeight
+                x: x, y: size.height - buttonsBottom - D.buttonHeight, width: width, height: D.buttonHeight
             )
             x += width + D.buttonSpacing
         }
