@@ -51,14 +51,14 @@ final class RealService {
     }()
 
     /// `channels` are the service ends, which reach it as descriptors 3, 4...
-    init(channels: [Int32] = [], environment: [String: String] = [:]) throws {
+    init(channels: [Int32] = [], options: [String] = [], environment: [String: String] = [:]) throws {
         // Short, because the path of a Unix socket has at most 103 bytes.
         base = URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
         let executable = try #require(Self.executable).path
         var arguments = [executable]
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
-            arguments += ["--shell", "/bin/zsh", "-f"]
+            arguments += options + ["--shell", "/bin/zsh", "-f"]
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         environment["NEXO_HOME"] = base.path
@@ -87,7 +87,7 @@ final class RealService {
 }
 
 /// The window side of one channel, with everything that arrived through it.
-private struct Session {
+struct Session {
     let client: NexoClient
     let inbox: Inbox
 
@@ -385,7 +385,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Session(window1), second = Session(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 1, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 2, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
         second.client.close()

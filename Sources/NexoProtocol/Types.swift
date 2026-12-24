@@ -1,7 +1,7 @@
 import Foundation
 
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
-public let protocolVersion = 1
+public let protocolVersion = 2
 
 public struct TerminalID: Hashable, Codable, Sendable {
     public let value: UUID
