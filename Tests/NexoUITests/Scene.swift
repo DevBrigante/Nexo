@@ -212,6 +212,7 @@ final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
     let picker = FakeFolderPicker()
+    private(set) var revealedFolders: [String] = []
     let service: TestService
     let window: TestWindow
     let controller: WorkspaceController
@@ -229,20 +230,28 @@ final class Scene {
     /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
     /// `projects` go to the list of a new folder. With `base`, the files there stay as they are.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60), screen: CGRect = .infinite,
-        projects: [Workspace] = [Workspace(id: project, folder: home)], connect: (@Sendable () async throws -> Channel)? = nil
+        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
+        openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5),
+        screen: CGRect = .infinite, projects: [Workspace]? = [Workspace(id: project, folder: home)],
+        connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
+        var reveal: ((String) -> Void)?
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            base: self.base, home: Self.home, clipboard: clipboard, folderPicker: picker, timeout: timeout
+            base: self.base, home: Self.home, clipboard: clipboard, folderPicker: picker,
+            revealFolder: { reveal?($0) },
+            timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration
         ))
-        if base == nil { try! listFile.write(WorkspaceList(projects)) }
+        reveal = { [weak self] folder in self?.revealedFolders.append(folder) }
+        if base == nil, let projects { try! listFile.write(WorkspaceList(projects)) }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+        window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
+        window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         window.layoutIfNeeded()
     }
 

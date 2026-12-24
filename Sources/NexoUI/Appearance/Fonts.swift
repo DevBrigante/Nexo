@@ -36,6 +36,21 @@ enum Fonts {
     static var zoom: NSFont { inter(13, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 450) }
+    static var workspaceBar: NSFont { inter(13, weight: 600) }
+    static var fieldLabel: NSFont { inter(13, weight: 550) }
+    static var fieldText: NSFont { inter(14, weight: 450) }
+    static var rowTitle: NSFont { inter(14, weight: 560) }
+    static var rowSubtitle: NSFont { inter(12, weight: 400) }
+    static var sectionHeader: NSFont { inter(13, weight: 550) }
+    static var recentHeader: NSFont { inter(14, weight: 550) }
+    static var welcomeTitle: NSFont { inter(32, weight: 650) }
+    static var welcomeSubtitle: NSFont { inter(15, weight: 400) }
+    static var openingTitle: NSFont { inter(19, weight: 600) }
+    static var emptyTitle: NSFont { inter(27, weight: 600) }
+    static var emptyPath: NSFont { mono(14, weight: 400) }
+    static var emptyHint: NSFont { inter(14, weight: 400) }
+    static var emptyFootnote: NSFont { inter(13, weight: 400) }
+    static var emptyPanel: NSFont { inter(15, weight: 550) }
 
     private struct Key: Hashable {
         let file: String

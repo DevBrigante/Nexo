@@ -2,10 +2,10 @@ import AppKit
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, folder, close, minus, plus, expand
+    case terminal, folder, close, minus, plus, expand, side, down, arrow
 
     private static let box: CGFloat = 20
-    private static let stroke: CGFloat = 1.5
+    static let stroke: CGFloat = 1.5
 
     /// For a context with y pointing down (`isFlipped` views).
     func path(in rect: CGRect) -> CGPath {
@@ -43,6 +43,15 @@ enum Icon: String, CaseIterable {
             move(12, 3); line(17, 3); line(17, 8)
             move(3, 12); line(3, 17); line(8, 17)
             move(12, 17); line(17, 17); line(17, 12)
+        case .side:
+            move(4, 3); line(16, 3); curve(18, 3, 18, 5); line(18, 15); curve(18, 17, 16, 17)
+            line(4, 17); curve(2, 17, 2, 15); line(2, 5); curve(2, 3, 4, 3)
+            move(8, 3); line(8, 17)
+        case .down:
+            move(5, 8); line(10, 13); line(15, 8)
+        case .arrow:
+            move(3, 10); line(17, 10)
+            move(11, 4); line(17, 10); line(11, 16)
         }
         return drawing
     }

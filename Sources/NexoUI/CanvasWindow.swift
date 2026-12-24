@@ -8,6 +8,8 @@ class CanvasWindow: NSWindow {
     var onCloseTerminal: (() -> Void)?
     /// ⌘O
     var onOpenFolder: (() -> Void)?
+    /// ⇧⌘O
+    var onSwitchProject: (() -> Void)?
     private var placingMacButtons = false
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
@@ -134,7 +136,9 @@ class CanvasWindow: NSWindow {
             return false
         }
         if canvasView.handleTool(event) || handleTitleBar(event) { return true }
-        if let gesture = PointerGesture(event, at: canvasView.convert(event.locationInWindow, from: nil)) {
+        let canvasPoint = canvasView.convert(event.locationInWindow, from: nil)
+        if let gesture = PointerGesture(event, at: canvasPoint) {
+            if canvasView.dialog == nil, canvasView.keepsScrollInOverlay(at: canvasPoint) { return false }
             canvasView.navigate(gesture)
             return true
         }
@@ -153,7 +157,10 @@ class CanvasWindow: NSWindow {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
             canvasView.canMoveCamera
-        case #selector(openFolder): canvasView.dialog == nil && attachedSheet == nil
+        case #selector(openFolder):
+            canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(switchProject):
+            canvasView.dialog == nil && attachedSheet == nil && canvasView.canSwitchProject
         default: super.validateMenuItem(menuItem)
         }
     }
@@ -216,5 +223,9 @@ class CanvasWindow: NSWindow {
 
     @objc func openFolder(_ sender: Any?) {
         onOpenFolder?()
+    }
+
+    @objc func switchProject(_ sender: Any?) {
+        onSwitchProject?()
     }
 }

@@ -21,7 +21,7 @@ struct AlphaColor: Sendable, Equatable {
 }
 
 struct Tokens: Sendable {
-    let canvas, gridLines, text, secondary, blue, error: ColorValue
+    let canvas, gridLines, text, secondary, blue, error, success: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
@@ -30,7 +30,9 @@ struct Tokens: Sendable {
     let buttonBackground, buttonBorder, buttonText, destructiveButtonBackground, destructiveButtonText: ColorValue
     let primaryButtonBackground, primaryButtonText: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
-    let activeIconBackground: ColorValue
+    let activeIconBackground, selectedRowBackground: ColorValue
+    let fieldBackground, fieldBorder, progressTrack: ColorValue
+    let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
     let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
 
@@ -47,6 +49,7 @@ struct Tokens: Sendable {
             secondary: color(0x65696F, 0xACAFB6),
             blue: color(0x076DD7, 0x7DB5FB),
             error: color(0xB43225, 0xFFA3A0),
+            success: color(0x16724D, 0x92DFA1),
             toolbarBackground: color(0xFFFFFF, 0x27282B),
             toolbarBorder: color(0xE6E7E9, 0x3A3B40),
             dialogBackground: color(0xFCFCFD, 0x242528),
@@ -66,6 +69,13 @@ struct Tokens: Sendable {
             primaryButtonBackground: color(0x076DD7, 0x146BD6),
             primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
+            selectedRowBackground: color(0xEDF5FF, 0x2A3B52),
+            fieldBackground: color(0xFFFFFF, 0x1C1D20),
+            fieldBorder: color(0xDADCE0, 0x3E3F44),
+            progressTrack: color(0xE6E7E9, 0x3A3B40),
+            brandBackground: color(0x1C1D20, 0x1C1D20),
+            brandStroke: color(0xFFFFFF, 0xFFFFFF),
+            brandDot: color(0x6FAFFF, 0x6FAFFF),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),

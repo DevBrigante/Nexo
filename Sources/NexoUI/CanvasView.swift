@@ -11,14 +11,26 @@ final class CanvasView: NSView {
     var onDrawArea: ((CGRect) -> Void)?
     /// Where the next terminal starts, as the preview shows it.
     var newTerminalFolder = ""
+    /// The Git branch (or "Sem Git" / "HEAD destacado") shown on the right of the preview.
+    var newTerminalBranch: String? { didSet { preview?.branchText = newTerminalBranch } }
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
     var onResize: (() -> Void)?
     /// The person wants out of the enlarged terminal.
     var onLeaveEnlarged: (() -> Void)?
+    /// The terminal tool just turned on.
+    var onToolActivate: (() -> Void)?
+    /// The person clicked the workspace bar.
+    var onTogglePanel: (() -> Void)?
+    /// The person dismissed the workspace panel (Esc or click outside).
+    var onDismissPanel: (() -> Void)?
+    /// The person pressed Esc while a slow folder was being read.
+    var onCancelReading: (() -> Void)?
 
     let toolbar: ToolbarView
+    let workspaceBar: WorkspaceBar
+    let emptyCanvasView: EmptyCanvasView
     private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
     /// Shows while there are terminals and none is in view.
     private(set) var showItems: ActionButton?
@@ -30,6 +42,9 @@ final class CanvasView: NSView {
     private var savedFrame = CGRect.zero
     private(set) var camera = Camera()
     private(set) var theme: Theme
+    private(set) var workspacePanel: WorkspacePanelHostView?
+    private(set) var welcomeView: WelcomeHostView?
+    private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
     private(set) var dialog: DialogView?
     private(set) var preview: TerminalPreviewView?
@@ -43,14 +58,20 @@ final class CanvasView: NSView {
     init(theme: Theme) {
         self.theme = theme
         toolbar = ToolbarView(theme: theme)
+        workspaceBar = WorkspaceBar(theme: theme)
+        emptyCanvasView = EmptyCanvasView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
+        emptyCanvasView.frame = bounds
+        emptyCanvasView.autoresizingMask = [.width, .height]
+        addSubview(emptyCanvasView)
         for layerView in [framesLayer, previewLayer, overlayLayer] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
             addSubview(layerView)
         }
         overlayLayer.addSubview(toolbar)
+        overlayLayer.addSubview(workspaceBar)
         overlayLayer.addSubview(zoomControls)
         overlayLayer.addSubview(exitButton)
         exitButton.frame = Metrics.Enlarged.exit
@@ -58,6 +79,7 @@ final class CanvasView: NSView {
         exitButton.onClick = { [weak self] in self?.onLeaveEnlarged?() }
         zoomControls.show(scale: camera.scale)
         toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
+        workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
         // area asks for it.
         addTrackingArea(NSTrackingArea(
@@ -81,6 +103,7 @@ final class CanvasView: NSView {
         set {
             framesLayer.subviews = newValue
             hideOtherFrames()
+            updateChromeVisibility()
             contentChanged()
             updateShowItems()
         }
@@ -116,6 +139,7 @@ final class CanvasView: NSView {
     /// the rest of a scroll, or a key, gets to the next one.
     func clear() {
         window?.makeFirstResponder(self)
+        show(panel: nil)
         show(dialog: nil)
         show(enlarged: nil)
         cancelGestures()
@@ -132,6 +156,7 @@ final class CanvasView: NSView {
         guard replacement !== enlarged else { return }
         cancelGestures()
         deactivateTool()
+        show(panel: nil)
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -141,15 +166,22 @@ final class CanvasView: NSView {
             replacement.surface.screen.wasUsed = false
         }
         changedMode = true
-        toolbar.isHidden = replacement != nil
-        zoomControls.isHidden = replacement != nil
-        exitButton.isHidden = replacement == nil
+        updateChromeVisibility()
         hideOtherFrames()
         applyCamera()
         placeEnlarged()
         contentChanged()
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
+    }
+
+    private func updateChromeVisibility() {
+        let showCanvasChrome = welcomeView == nil && enlarged == nil
+        toolbar.isHidden = !showCanvasChrome
+        workspaceBar.isHidden = !showCanvasChrome
+        zoomControls.isHidden = !showCanvasChrome
+        exitButton.isHidden = enlarged == nil || welcomeView != nil
+        emptyCanvasView.isHidden = !showCanvasChrome || !frameViews.isEmpty || isToolActive
     }
 
     private func hideOtherFrames() {
@@ -188,10 +220,16 @@ final class CanvasView: NSView {
     /// Neither while drawing an area, which would slip from under the pointer, nor behind the question.
     private var takesGestures: Bool {
         if case .drawing = press { return false }
-        return dialog == nil
+        return dialog == nil && welcomeView == nil && openingView == nil
     }
 
     var canMoveCamera: Bool { takesGestures && enlarged == nil }
+    var canSwitchProject: Bool { welcomeView == nil && enlarged == nil && dialog == nil && openingView == nil }
+
+    /// Scroll and pinch gestures over a SwiftUI card belong to it and never move the canvas.
+    func keepsScrollInOverlay(at point: CGPoint) -> Bool {
+        [workspacePanel, welcomeView, openingView].contains { $0?.frame.contains(point) == true }
+    }
 
     func request(_ change: CameraChange) {
         if canMoveCamera { onCamera?(change) }
@@ -201,6 +239,9 @@ final class CanvasView: NSView {
     private var pinching = ScrollGesture()
 
     func navigate(_ gesture: PointerGesture) {
+        if dialog == nil, keepsScrollInOverlay(at: gesture.point) {
+            return
+        }
         switch gesture.kind {
         case .scroll(let delta):
             switch scrolling.target(for: gesture, pick: { startScroll(at: gesture.point) }) {
@@ -243,7 +284,8 @@ final class CanvasView: NSView {
         pendingShowItems?.cancel()
         pendingShowItems = nil
         let count = frameViews.count
-        let isAway = enlarged == nil && count > 0 && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
+        let isAway = welcomeView == nil && enlarged == nil && count > 0
+            && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
         let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
         if isAway, showItems?.label.text == text { return }
         let hadButton = showItems != nil
@@ -277,7 +319,43 @@ final class CanvasView: NSView {
         )
     }
 
-    // MARK: Notice and dialog
+    // MARK: Panels, welcome, notice and dialog
+
+    func show(panel replacement: WorkspacePanelHostView?) {
+        defer { contentChanged() }
+        workspacePanel?.removeFromSuperview()
+        workspacePanel = replacement
+        guard let replacement else { return }
+        deactivateTool()
+        overlayLayer.addSubview(replacement, positioned: .below, relativeTo: notice ?? dialog)
+        replacement.place(in: bounds)
+        replacement.focusFilter()
+    }
+
+    func show(welcome replacement: WelcomeHostView?) {
+        defer { contentChanged() }
+        welcomeView?.removeFromSuperview()
+        welcomeView = replacement
+        if let replacement {
+            deactivateTool()
+            show(panel: nil)
+            overlayLayer.addSubview(replacement, positioned: .below, relativeTo: openingView ?? notice ?? dialog)
+            replacement.place(in: bounds)
+        }
+        updateChromeVisibility()
+        updateShowItems()
+    }
+
+    func show(opening replacement: OpeningHostView?) {
+        defer { contentChanged() }
+        openingView?.removeFromSuperview()
+        openingView = replacement
+        guard let replacement else { return }
+        deactivateTool()
+        show(panel: nil)
+        overlayLayer.addSubview(replacement, positioned: .below, relativeTo: dialog)
+        replacement.place(in: bounds)
+    }
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
@@ -296,6 +374,7 @@ final class CanvasView: NSView {
         dialog = replacement
         guard let replacement else { return }
         deactivateTool()
+        show(panel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         overlayLayer.addSubview(replacement)
@@ -319,12 +398,18 @@ final class CanvasView: NSView {
     private(set) var isToolActive = false {
         didSet {
             toolbar.terminalButton.isActive = isToolActive
+            updateChromeVisibility()
             updateCursor()
+            if isToolActive && !oldValue { onToolActivate?() }
         }
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if dialog == nil, enlarged == nil { isToolActive = true }
+        if isToolActive {
+            deactivateTool()
+        } else if dialog == nil, enlarged == nil, welcomeView == nil, openingView == nil {
+            isToolActive = true
+        }
     }
 
     @objc func deactivateTool() {
@@ -342,6 +427,16 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             press = .none
             guard dialog == nil else { return false }
+            if let openingView {
+                return !openingView.frame.contains(point) && !isTitleBar(point)
+            }
+            if welcomeView != nil { return false }
+            if let workspacePanel {
+                if workspacePanel.frame.contains(point) { return false }
+                press = .cancelled
+                onDismissPanel?()
+                return true
+            }
             if event.clickCount < 2 { changedMode = false }
             if changedMode {
                 press = .cancelled
@@ -377,6 +472,7 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled):
             break
         case (.keyDown, _):
+            if let panel = workspacePanel, dialog == nil, takesPanelKey(event, in: panel) { return true }
             // Holding the key down does not reach the program after the first one did its job here.
             if !event.isARepeat || !tookEsc { tookEsc = takesEsc(event) }
             return tookEsc
@@ -391,13 +487,40 @@ final class CanvasView: NSView {
     private var changedMode = false
     private var tookEsc = false
 
+    private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            panel.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            panel.model.moveSelection(delta: -1)
+            return true
+        case "\r", "\u{03}":
+            panel.model.confirmSelection()
+            return true
+        default:
+            return false
+        }
+    }
+
     private func takesEsc(_ event: NSEvent) -> Bool {
         guard event.charactersIgnoringModifiers == "\u{1B}" else { return false }
+        if dialog != nil { return false }
+        if openingView != nil {
+            onCancelReading?()
+            return true
+        }
+        if workspacePanel != nil {
+            onDismissPanel?()
+            return true
+        }
         if isToolActive {
             deactivateTool()
             return true
         }
-        guard let enlarged, dialog == nil, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
+        guard let enlarged, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
             return false
         }
         // Once the person uses the terminal, the key is of the program, as in every terminal.
@@ -414,11 +537,11 @@ final class CanvasView: NSView {
 
     /// The bars and the button of the canvas work the same with the tool on.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, zoomControls, exitButton, showItems].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
+        [toolbar, workspaceBar, zoomControls, exitButton, showItems].contains { $0?.isHidden == false && $0?.frame.contains(point) == true }
     }
 
     private func showPreview(_ area: CGRect) {
-        let preview = preview ?? TerminalPreviewView(folder: newTerminalFolder, theme: theme)
+        let preview = preview ?? TerminalPreviewView(folder: newTerminalFolder, branch: newTerminalBranch, theme: theme)
         preview.frame = area
         if preview.superview == nil { previewLayer.addSubview(preview) }
         self.preview = preview
@@ -452,6 +575,7 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
+        if dialog == nil, keepsScrollInOverlay(at: point) { return nil }
         if isToolActive, !isControl(point) { return .crosshair }
         switch view(at: point) {
         case is Clickable: return .pointingHand
@@ -487,12 +611,17 @@ final class CanvasView: NSView {
         theme = newTheme
         needsDisplay = true
         toolbar.apply(newTheme)
+        workspaceBar.apply(newTheme)
+        emptyCanvasView.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
         exitButton.apply(newTheme)
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         tip?.apply(newTheme)
+        workspacePanel?.apply(newTheme)
+        welcomeView?.apply(newTheme)
+        openingView?.apply(newTheme)
         notice?.apply(newTheme)
         dialog?.apply(newTheme)
         onThemeChange?(newTheme)
@@ -528,8 +657,13 @@ final class CanvasView: NSView {
         super.layout()
         typealias B = Metrics.Toolbar
         toolbar.frame = CGRect(x: (bounds.width - B.size.width) / 2, y: B.y, width: B.size.width, height: B.size.height)
+        workspaceBar.place(in: bounds, toolbarMinX: toolbar.frame.minX)
+        emptyCanvasView.frame = bounds
         zoomControls.place(in: bounds)
         placeShowItems()
+        workspacePanel?.place(in: bounds)
+        welcomeView?.place(in: bounds)
+        openingView?.place(in: bounds)
         notice?.place(in: bounds)
     }
 

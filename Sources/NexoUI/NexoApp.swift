@@ -45,8 +45,13 @@ public enum NexoApp {
             .separator(),
             NSMenuItem(title: "Encerrar Nexo", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ]))
+        let switchProject = NSMenuItem(
+            title: "Trocar de projeto…", action: #selector(CanvasWindow.switchProject), keyEquivalent: "o"
+        )
+        switchProject.keyEquivalentModifierMask = [.command, .shift]
         menuBar.addItem(submenu("Projeto", [
             NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
+            switchProject,
         ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
@@ -87,6 +92,7 @@ public enum NexoApp {
             window.onOpenFolder = { [weak controller] in
                 Task { await controller?.chooseFolder() }
             }
+            window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
             self.window = window
             self.controller = controller
             window.makeKeyAndOrderFront(nil)

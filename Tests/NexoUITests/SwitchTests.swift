@@ -633,7 +633,7 @@ struct WorkspaceStorageTests {
         #expect(list(scene) == [a.id, b.id])
     }
 
-    @Test func `without a good list the app opens the home folder, and the layouts stay`() async throws {
+    @Test func `without a good list the app opens the welcome screen, and the layouts stay`() async throws {
         defer { folders.cleanUp() }
         let a = try folders.project("a"), b = try folders.project("b"), first = await start([a, b])
         for project in [a, b] {
@@ -647,7 +647,8 @@ struct WorkspaceStorageTests {
         let text = #"{"version":1,"workspaces":[{"id":"\#(a.id)","folder":"/a"},{"id":"\#(a.id)","folder":"/b"}]}"#
         try Data(text.utf8).write(to: first.base.appending(path: "workspaces.json"))
         let scene = await first.reopen()
-        #expect(scene.controller.list.workspaces == [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
+        #expect(scene.controller.list.workspaces.isEmpty)
+        #expect(scene.canvas.welcomeView?.model.mode == .firstLaunch)
         #expect(scene.canvas.notice == nil && scene.canvas.frameViews.isEmpty)
         #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == layouts)
     }

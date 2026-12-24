@@ -147,4 +147,21 @@ private func json(version: Int = 1, _ items: [String]) -> String {
                 == FileManager.default.contentsOfDirectory(atPath: "/private/tmp"))
         }
     }
+
+    @Test func `matching searches name and path without accents or case`() {
+        let app = Workspace(id: UUID(), folder: "/tmp/app-pedidos")
+        let sao = Workspace(id: UUID(), folder: "/tmp/Clientes/São João")
+        let apiX = Workspace(id: UUID(), folder: "/tmp/x/api")
+        let apiY = Workspace(id: UUID(), folder: "/tmp/y/api")
+        let list = WorkspaceList([app, sao, apiX, apiY])
+
+        #expect(list.matching("") == [app, sao, apiX, apiY])
+        #expect(list.matching("   ") == [app, sao, apiX, apiY])
+        #expect(list.matching("sao") == [sao])
+        #expect(list.matching("JOÃO") == [sao])
+        #expect(list.matching("clientes") == [sao])
+        #expect(list.matching("API") == [apiX, apiY])
+        #expect(list.matching("/x/") == [apiX])
+        #expect(list.matching("zzz").isEmpty)
+    }
 }

@@ -84,6 +84,17 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         workspaces.append(Workspace(id: id, folder: free))
     }
 
+    /// Projects whose name or path matches `text`, ignoring case and accents.
+    public func matching(_ text: String) -> [Workspace] {
+        let query = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return workspaces }
+        let options: String.CompareOptions = [.caseInsensitive, .diacriticInsensitive]
+        return workspaces.filter { workspace in
+            workspace.name.range(of: query, options: options) != nil
+                || workspace.folder.range(of: query, options: options) != nil
+        }
+    }
+
     var isValid: Bool {
         version == Self.currentVersion && workspaces.count <= Self.limit
             && Set(workspaces.map(\.id)).count == workspaces.count

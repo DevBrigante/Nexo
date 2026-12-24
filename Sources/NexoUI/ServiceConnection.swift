@@ -26,6 +26,8 @@ final class ServiceConnection {
 
     /// `terminals` is ready, and `connect` has not returned yet.
     var onConnect: (() -> Void)?
+    /// Whenever `terminals` changes (open, exit, foreground program change, disconnect).
+    var onTerminalsChange: (() -> Void)?
     /// `terminals` already counts on it. After `.disconnected` there is no client and no terminal.
     var onNotice: ((ServiceNotice) -> Void)?
     /// With `.noService` or `.otherVersion`.
@@ -67,6 +69,7 @@ final class ServiceConnection {
         client?.close()
         state = .disconnected
         terminals = []
+        onTerminalsChange?()
     }
 
     /// The service is gone, and the terminals with it. Does nothing the second time.
@@ -74,7 +77,17 @@ final class ServiceConnection {
         guard client != nil else { return }
         state = .disconnected
         terminals = []
+        onTerminalsChange?()
         onNotice?(.disconnected)
+    }
+
+    /// Fetches the current list of terminals from the service, if connected.
+    func refreshTerminals() async {
+        guard let client, let alive = try? await client.request(.list, as: [TerminalState].self),
+              self.client === client
+        else { return }
+        terminals = alive
+        onTerminalsChange?()
     }
 
     /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
@@ -87,12 +100,14 @@ final class ServiceConnection {
     func add(_ state: TerminalState) -> TerminalState {
         if let known = terminals.first(where: { $0.id == state.id }) { return known }
         terminals.append(state)
+        onTerminalsChange?()
         return state
     }
 
     /// The service says it does not have this one.
     func forget(_ id: TerminalID) {
         terminals.removeAll { $0.id == id }
+        onTerminalsChange?()
     }
 
     private func tryConnecting() async -> NexoClient? {
@@ -138,6 +153,7 @@ final class ServiceConnection {
         }
         earlyEvents = []
         if theme != self.theme() { sendTheme() }
+        onTerminalsChange?()
         onConnect?()
         return client
     }
@@ -192,6 +208,7 @@ final class ServiceConnection {
             } else {
                 terminals.append(state)
             }
+            onTerminalsChange?()
         case .ended(let id): forget(id)
         }
     }

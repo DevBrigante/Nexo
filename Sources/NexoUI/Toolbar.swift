@@ -86,22 +86,37 @@ private extension CGRect {
 /// The dashed rectangle where the terminal will appear.
 final class TerminalPreviewView: NSView {
     let folder: TextLabel
+    let branch: TextLabel
+    private let fullFolder: String
     private var tokens: Tokens
 
-    /// `folder` is where the terminal will start, as it shows.
-    init(folder text: String, theme: Theme) {
+    /// `folder` is where the terminal will start, as it shows. `branch` is the Git branch, "Sem Git", "HEAD destacado", or nil.
+    init(folder text: String, branch branchText: String? = nil, theme: Theme) {
+        fullFolder = text
         tokens = .of(theme)
         folder = TextLabel(text, font: Fonts.preview, color: tokens.blue.ns)
+        branch = TextLabel(branchText ?? "", font: Fonts.preview, color: tokens.blue.ns)
         super.init(frame: .zero)
+        branch.isHidden = branch.text.isEmpty
         addSubview(folder)
+        addSubview(branch)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    var branchText: String? {
+        get { branch.text.isEmpty ? nil : branch.text }
+        set {
+            branch.text = newValue ?? ""
+            needsLayout = true
+        }
+    }
+
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         folder.color = tokens.blue.ns
+        branch.color = tokens.blue.ns
         needsDisplay = true
     }
 
@@ -111,7 +126,23 @@ final class TerminalPreviewView: NSView {
 
     override func layout() {
         super.layout()
-        folder.place(x: Metrics.TerminalPreview.textX, midY: folderLineY, width: bounds.width - Metrics.TerminalPreview.textX * 2)
+        typealias P = Metrics.TerminalPreview
+        let available = max(0, bounds.width - P.textX - P.rightMargin)
+        let folderWidth: CGFloat
+        if !branch.text.isEmpty, available >= P.minFolderWidth + P.branchGap + branch.naturalWidth {
+            let branchWidth = branch.naturalWidth
+            branch.isHidden = false
+            branch.place(x: bounds.width - P.rightMargin - branchWidth, midY: folderLineY, width: branchWidth)
+            folderWidth = available - branchWidth - P.branchGap
+        } else {
+            branch.isHidden = true
+            folderWidth = available
+        }
+        folder.place(x: P.textX, midY: folderLineY, width: folderWidth)
+        let characterWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
+        if characterWidth > 0 {
+            folder.text = truncateMiddle(fullFolder, to: Int(folderWidth / characterWidth))
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

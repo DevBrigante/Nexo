@@ -4,6 +4,8 @@ import NexoProtocol
 
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
+    enum Tone: Equatable, Sendable { case error, info, success }
+
     case shellFailedToOpen
     case noService
     case serviceStopped
@@ -14,6 +16,8 @@ enum CanvasNotice: Equatable, Sendable {
     case newerLayout
     case listNotSaved
     case newerList
+    case alreadyOpen(String)
+    case folderLocated(path: String, restored: Bool)
 
     var text: String {
         switch self {
@@ -27,6 +31,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
         case .listNotSaved: "Não foi possível salvar a lista de projetos neste Mac."
         case .newerList: "Esta lista de projetos é de uma versão mais nova do Nexo."
+        case .alreadyOpen(let name): "\(CleanName.clean(name)) já está aberto."
+        case .folderLocated(_, let restored): restored ? "Pasta localizada. Layout restaurado." : "Pasta localizada."
         }
     }
 
@@ -36,6 +42,23 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved: "Tentar de novo"
         case .shellFailedToOpen, .serviceStopped, .newerLayout, .newerList: "Voltar"
         case .otherVersion: nil
+        case .alreadyOpen: "Ver projetos"
+        case .folderLocated: "Ver pasta"
+        }
+    }
+
+    var tone: Tone {
+        switch self {
+        case .alreadyOpen: .info
+        case .folderLocated: .success
+        default: .error
+        }
+    }
+
+    var isTemporary: Bool {
+        switch self {
+        case .alreadyOpen, .folderLocated: true
+        default: false
         }
     }
 }
@@ -46,21 +69,47 @@ final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
     private let canvasView: CanvasView
+    private let temporaryDuration: Duration
     private var notices: [CanvasNotice] = []
+    private var temporaryTimer: Task<Void, Never>?
 
-    init(canvasView: CanvasView) {
+    init(canvasView: CanvasView, temporaryDuration: Duration = .seconds(5)) {
         self.canvasView = canvasView
+        self.temporaryDuration = temporaryDuration
     }
 
     /// The most recent notice shows. The others come back when it leaves.
     func notify(_ notice: CanvasNotice) {
+        if notice.isTemporary {
+            // Only one temporary notice at a time; a newer one replaces any earlier temporary one.
+            dismissTemporary()
+        }
         notices.removeAll { $0 == notice }
         notices.append(notice)
+        if notice.isTemporary {
+            temporaryTimer?.cancel()
+            temporaryTimer = Task { [weak self] in
+                try? await Task.sleep(for: self?.temporaryDuration ?? .seconds(5))
+                guard !Task.isCancelled else { return }
+                self?.dismiss(notice)
+            }
+        }
         show()
     }
 
     func dismiss(_ notice: CanvasNotice) {
+        if notice.isTemporary {
+            temporaryTimer?.cancel()
+            temporaryTimer = nil
+        }
         notices.removeAll { $0 == notice }
+        show()
+    }
+
+    func dismissTemporary() {
+        temporaryTimer?.cancel()
+        temporaryTimer = nil
+        notices.removeAll(where: \.isTemporary)
         show()
     }
 
@@ -81,7 +130,7 @@ final class NoticeView: NSView {
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
         tokens = .of(theme)
-        text = TextLabel(notice.text, font: Fonts.notice, color: tokens.error.ns)
+        text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)
@@ -95,9 +144,17 @@ final class NoticeView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
+    private static func textColor(_ tone: CanvasNotice.Tone, _ tokens: Tokens) -> NSColor {
+        switch tone {
+        case .error: tokens.error.ns
+        case .info: tokens.text.ns
+        case .success: tokens.success.ns
+        }
+    }
+
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        text.color = tokens.error.ns
+        text.color = Self.textColor(notice.tone, tokens)
         button?.apply(theme)
         applyShadow(tokens, Metrics.Notice.shadow)
         needsDisplay = true
