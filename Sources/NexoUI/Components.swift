@@ -164,6 +164,8 @@ final class CloseButton: Clickable {
 final class ActionButton: Clickable {
     enum Style {
         case normal, destructive
+        /// Alone on the canvas.
+        case primary
         /// Only the blue text, as in the notices.
         case link
     }
@@ -191,6 +193,7 @@ final class ActionButton: Clickable {
         switch style {
         case .normal: tokens.buttonText.ns
         case .destructive: tokens.destructiveButtonText.ns
+        case .primary: tokens.primaryButtonText.ns
         case .link: tokens.blue.ns
         }
     }
@@ -211,8 +214,8 @@ final class ActionButton: Clickable {
 
     // MARK: Keyboard
 
-    /// Only in the dialog. The action of a notice must not take the keyboard from the terminal.
-    override var acceptsFirstResponder: Bool { style != .link }
+    /// Only in the dialog. The buttons of the canvas must not take the keyboard from the terminal.
+    override var acceptsFirstResponder: Bool { style == .normal || style == .destructive }
 
     /// What the ring says, to VoiceOver.
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
@@ -234,8 +237,12 @@ final class ActionButton: Clickable {
     // MARK: Drawing
 
     private func drawFace() {
-        guard style != .link else { return }
-        (style == .destructive ? tokens.destructiveButtonBackground : tokens.buttonBackground).ns.setFill()
+        switch style {
+        case .normal: tokens.buttonBackground.ns.setFill()
+        case .destructive: tokens.destructiveButtonBackground.ns.setFill()
+        case .primary: tokens.primaryButtonBackground.ns.setFill()
+        case .link: return
+        }
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()

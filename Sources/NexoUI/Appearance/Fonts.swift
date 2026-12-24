@@ -33,6 +33,7 @@ enum Fonts {
     static var button: NSFont { inter(13, weight: 550) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
+    static var zoom: NSFont { inter(13, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 450) }
 

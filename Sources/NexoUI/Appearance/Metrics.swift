@@ -3,7 +3,9 @@ import CoreGraphics
 enum Metrics {
     static let window = CGSize(width: 1120, height: 780)
     static let minWindow = CGSize(width: 640, height: 480)
+    /// In document points. It doubles while it would show smaller than `minGridStep` on the screen.
     static let gridStep: CGFloat = 20
+    static let minGridStep: CGFloat = 14
     static let gridThickness: CGFloat = 0.8
     /// Outlines and separators.
     static let border: CGFloat = 1
@@ -33,6 +35,27 @@ enum Metrics {
         static let shadow: CGFloat = 13
         static let highlight = CGSize(width: 35, height: 30)
         static let highlightRadius: CGFloat = 8
+    }
+
+    enum ZoomControls {
+        static let size = CGSize(width: 162, height: 38)
+        /// To the right and to the bottom of the canvas.
+        static let margin: CGFloat = 16
+        static let icon: CGFloat = 18
+        /// The columns of the bar that take each click.
+        static let zoomOut: ClosedRange<CGFloat> = 6...40
+        static let percentage: ClosedRange<CGFloat> = 40...84
+        static let zoomIn: ClosedRange<CGFloat> = 84...122
+        static let fitAll: ClosedRange<CGFloat> = 122...156
+        static let step: CGFloat = 1.25
+    }
+
+    /// The button that brings the terminals back into view.
+    enum ShowItems {
+        static let height: CGFloat = 32
+        static let sideMargin: CGFloat = 34
+        /// From its middle to the middle of the canvas.
+        static let aboveMiddle: CGFloat = 13
     }
 
     enum TerminalFrame {

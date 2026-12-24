@@ -18,7 +18,8 @@ struct ResourcesTests {
     func icons(icon: Icon) {
         let rect = CGRect(x: 5, y: 7, width: 40, height: 40)
         let box = icon.path(in: rect).boundingBoxOfPath
-        #expect(!box.isEmpty)
+        // The minus is a single line, without height.
+        #expect(max(box.width, box.height) > 0)
         #expect(rect.contains(box))
     }
 }

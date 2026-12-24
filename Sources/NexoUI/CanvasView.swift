@@ -4,15 +4,20 @@ import NexoProtocol
 
 /// The canvas: the grid, the frames and whatever sits above them. It only shows and reports. `CanvasController` decides.
 ///
-/// Two fingers and pinch do nothing in this version: the window keeps them.
+/// The frames and the preview are in document points, and the camera moves them. Everything else stays where it is.
 final class CanvasView: NSView {
-    /// The person drew this area with the tool.
+    /// The person drew this area with the tool. In document points.
     var onDrawArea: ((CGRect) -> Void)?
     var onThemeChange: ((Theme) -> Void)?
+    var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
     var onResize: (() -> Void)?
 
     let toolbar: ToolbarView
+    private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
+    /// Shows while there are terminals and none is in view.
+    private(set) var showItems: ActionButton?
+    private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var notice: NoticeView?
     private(set) var dialog: DialogView?
@@ -20,7 +25,8 @@ final class CanvasView: NSView {
     private(set) var tip: TipView?
     private weak var tipOwner: TerminalFrameView?
     /// Only frames, so that reordering them does not disturb what sits above.
-    private let framesLayer = LayerView()
+    private let framesLayer = WorldView()
+    private let previewLayer = WorldView()
     private let overlayLayer = LayerView()
 
     init(theme: Theme) {
@@ -28,12 +34,14 @@ final class CanvasView: NSView {
         toolbar = ToolbarView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
-        for layerView in [framesLayer, overlayLayer] {
+        for layerView in [framesLayer, previewLayer, overlayLayer] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
             addSubview(layerView)
         }
         overlayLayer.addSubview(toolbar)
+        overlayLayer.addSubview(zoomControls)
+        zoomControls.show(scale: camera.scale)
         toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
         // area asks for it.
@@ -58,6 +66,7 @@ final class CanvasView: NSView {
         set {
             framesLayer.subviews = newValue
             contentChanged()
+            updateShowItems()
         }
     }
 
@@ -85,6 +94,89 @@ final class CanvasView: NSView {
         if newTip.frame.minY < 0 { newTip.frame.origin.y = closeFrame.midY + distance }
         overlayLayer.addSubview(newTip)
         tip = newTip
+    }
+
+    // MARK: Camera
+
+    func show(_ camera: Camera) {
+        self.camera = camera
+        applyCamera()
+        zoomControls.show(scale: camera.scale)
+        contentChanged()
+        // The X is still under the pointer, in another place.
+        if let tipOwner { showTip(for: tipOwner, true) }
+        updateShowItems()
+    }
+
+    private func applyCamera() {
+        [framesLayer, previewLayer].forEach { $0.show(alignedCamera) }
+        needsDisplay = true
+    }
+
+    private var alignedCamera: Camera { camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) }
+
+    /// Neither while drawing an area, which would slip from under the pointer, nor behind the question.
+    var canMoveCamera: Bool {
+        if case .drawing = press { return false }
+        return dialog == nil
+    }
+
+    func request(_ change: CameraChange) {
+        if canMoveCamera { onCamera?(change) }
+    }
+
+    func navigate(_ gesture: PointerGesture) {
+        switch gesture.kind {
+        case .scroll(let delta): request(.pan(delta))
+        case .magnify(let factor): request(.zoom(factor, at: gesture.point))
+        }
+    }
+
+    /// The part of the document in view, without the strip at the top.
+    var visibleArea: CGRect {
+        let top = min(CanvasMetrics.topInset, bounds.height)
+        return camera.toDocument(CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top))
+    }
+
+    private var pendingShowItems: Task<Void, Never>?
+
+    /// The button leaves as soon as a terminal shows, and comes only once everything stops.
+    private func updateShowItems() {
+        pendingShowItems?.cancel()
+        pendingShowItems = nil
+        let count = frameViews.count
+        let isAway = count > 0 && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
+        let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
+        if isAway, showItems?.label.text == text { return }
+        let hadButton = showItems != nil
+        showItems?.removeFromSuperview()
+        showItems = nil
+        if hadButton { contentChanged() }
+        guard isAway else { return }
+        if hadButton { return addShowItems(text) }
+        pendingShowItems = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(300))
+            if !Task.isCancelled { self?.addShowItems(text) }
+        }
+    }
+
+    private func addShowItems(_ text: String) {
+        let button = ActionButton(text, style: .primary, theme: theme)
+        button.onClick = { [weak self] in self?.request(.fitAll) }
+        overlayLayer.addSubview(button, positioned: .below, relativeTo: toolbar)
+        showItems = button
+        placeShowItems()
+        contentChanged()
+    }
+
+    private func placeShowItems() {
+        guard let showItems else { return }
+        typealias S = Metrics.ShowItems
+        let width = showItems.label.naturalWidth + S.sideMargin * 2
+        showItems.frame = CGRect(
+            x: (bounds.midX - width / 2).rounded(), y: (bounds.midY - S.aboveMiddle - S.height / 2).rounded(),
+            width: width, height: S.height
+        )
     }
 
     // MARK: Notice and dialog
@@ -117,8 +209,8 @@ final class CanvasView: NSView {
     /// What the button that is down is doing.
     private enum Press {
         case none
-        /// With what it clicks there, if anything.
-        case toolbar(Clickable?)
+        /// It belongs to this view. `nil` when there is nothing to click there.
+        case forwarded(NSView?)
         case drawing(AreaDrawing)
         /// What is left of a drawing that ended before the release.
         case cancelled
@@ -144,23 +236,28 @@ final class CanvasView: NSView {
         if isToolActive { isToolActive = false }
     }
 
-    /// The window hands events here before anyone else: the toolbar is under the title bar, a drawing may start over a
-    /// terminal, and Esc would go to the focused one. Returns true when the event ends here.
+    /// The window hands events here before anyone else: what is at the top is under the title bar, a drawing may start
+    /// over a terminal, and Esc would go to the focused one. Returns true when the event ends here.
     func handleTool(_ event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
         switch (event.type, press) {
         case (.leftMouseDown, _):
             press = .none
             guard dialog == nil else { return false }
-            if toolbar.frame.contains(point) {
-                press = .toolbar(view(at: point) as? Clickable)
+            if isControl(point) {
+                forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
-                press = .drawing(AreaDrawing(from: point, minimum: CanvasMetrics.minTerminal))
+                press = .drawing(AreaDrawing(
+                    from: camera.toDocument(point), minimum: CanvasMetrics.minTerminal,
+                    slack: CanvasMetrics.clickSlack / camera.scale
+                ))
+            } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
+                forward(event, to: target)
             } else {
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
-            drawing.move(to: point, visibleArea: bounds)
+            drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
             if let area = drawing.area { showPreview(area) }
         case (.leftMouseUp, .drawing(let drawing)):
@@ -169,12 +266,14 @@ final class CanvasView: NSView {
             guard let area = drawing.area else { break }
             deactivateTool()
             onDrawArea?(area)
-        case (.leftMouseUp, .toolbar(let button)):
+        case (.leftMouseDragged, .forwarded(let target)):
+            target?.mouseDragged(with: event)
+        case (.leftMouseUp, .forwarded(let target)):
             press = .none
-            button?.mouseUp(with: event)
+            target?.mouseUp(with: event)
         case (.leftMouseUp, .cancelled):
             press = .none
-        case (.leftMouseDragged, .toolbar), (.leftMouseDragged, .cancelled):
+        case (.leftMouseDragged, .cancelled):
             break
         case (.keyDown, _) where isToolActive && event.charactersIgnoringModifiers == "\u{1B}":
             deactivateTool()
@@ -184,10 +283,20 @@ final class CanvasView: NSView {
         return true
     }
 
+    private func forward(_ event: NSEvent, to target: NSView?) {
+        press = .forwarded(target)
+        target?.mouseDown(with: event)
+    }
+
+    /// The bars and the button of the canvas work the same with the tool on.
+    private func isControl(_ point: CGPoint) -> Bool {
+        [toolbar, zoomControls, showItems].contains { $0?.frame.contains(point) == true }
+    }
+
     private func showPreview(_ area: CGRect) {
         let preview = preview ?? TerminalPreviewView(theme: theme)
         preview.frame = area
-        if preview.superview == nil { overlayLayer.addSubview(preview, positioned: .below, relativeTo: toolbar) }
+        if preview.superview == nil { previewLayer.addSubview(preview) }
         self.preview = preview
     }
 
@@ -219,7 +328,7 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
-        if isToolActive, !toolbar.frame.contains(point) { return .crosshair }
+        if isToolActive, !isControl(point) { return .crosshair }
         switch view(at: point) {
         case is Clickable: return .pointingHand
         case let screen as TerminalScreenView: return screen.textCursor
@@ -254,6 +363,8 @@ final class CanvasView: NSView {
         theme = newTheme
         needsDisplay = true
         toolbar.apply(newTheme)
+        zoomControls.apply(newTheme)
+        showItems?.apply(newTheme)
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         tip?.apply(newTheme)
@@ -269,8 +380,17 @@ final class CanvasView: NSView {
     override var mouseDownCanMoveWindow: Bool { false }
 
     override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
         super.setFrameSize(newSize)
+        guard changed else { return }
+        updateShowItems()
         if !inLiveResize { onResize?() }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        // The pixels of another screen have another size.
+        applyCamera()
     }
 
     override func viewDidEndLiveResize() {
@@ -282,6 +402,8 @@ final class CanvasView: NSView {
         super.layout()
         typealias B = Metrics.Toolbar
         toolbar.frame = CGRect(x: (bounds.width - B.size.width) / 2, y: B.y, width: B.size.width, height: B.size.height)
+        zoomControls.place(in: bounds)
+        placeShowItems()
         notice?.place(in: bounds)
     }
 
@@ -293,15 +415,23 @@ final class CanvasView: NSView {
         tokens.gridLines.ns.setStroke()
         let lines = NSBezierPath()
         lines.lineWidth = Metrics.gridThickness
-        for x in stride(from: 0, through: bounds.width, by: Metrics.gridStep) {
+        for x in Self.gridLines(from: alignedCamera.origin.x, scale: camera.scale, length: bounds.width) {
             lines.move(to: CGPoint(x: x, y: 0))
             lines.line(to: CGPoint(x: x, y: bounds.height))
         }
-        for y in stride(from: 0, through: bounds.height, by: Metrics.gridStep) {
+        for y in Self.gridLines(from: alignedCamera.origin.y, scale: camera.scale, length: bounds.height) {
             lines.move(to: CGPoint(x: 0, y: y))
             lines.line(to: CGPoint(x: bounds.width, y: y))
         }
         lines.stroke()
+    }
+
+    /// Where the lines cross one side of the canvas, with the document at `origin` in its start.
+    static func gridLines(from origin: CGFloat, scale: CGFloat, length: CGFloat) -> [CGFloat] {
+        var step = Metrics.gridStep
+        while step * scale < Metrics.minGridStep { step *= 2 }
+        let first = (origin / step).rounded(.up), last = ((origin + length / scale) / step).rounded(.down)
+        return stride(from: first, through: last, by: 1).map { ($0 * step - origin) * scale }
     }
 
     // MARK: Focus
@@ -320,15 +450,5 @@ final class CanvasView: NSView {
 extension Theme {
     init(_ appearance: NSAppearance) {
         self = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
-    }
-}
-
-/// Groups views without taking clicks on empty areas.
-private final class LayerView: NSView {
-    override var isFlipped: Bool { true }
-
-    override func hitTest(_ point: NSPoint) -> NSView? {
-        let found = super.hitTest(point)
-        return found === self ? nil : found
     }
 }

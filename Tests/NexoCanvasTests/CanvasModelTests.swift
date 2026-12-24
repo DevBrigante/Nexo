@@ -3,7 +3,8 @@ import Foundation
 import Testing
 @testable import NexoCanvas
 
-private let screen = CGRect(x: 0, y: 0, width: 1120, height: 780)
+/// Of the default window, below the strip at the top.
+private let screen = CGRect(x: 0, y: 62, width: 1120, height: 718)
 
 private func terminalRect(_ x: CGFloat, _ y: CGFloat) -> CGRect {
     CGRect(origin: CGPoint(x: x, y: y), size: CanvasMetrics.newTerminal)
@@ -17,7 +18,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 @MainActor
 @Suite struct CanvasModelTests {
     @Test func areaGoesFromThePressToThePointer() {
-        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), minimum: CanvasMetrics.minTerminal)
+        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), minimum: CanvasMetrics.minTerminal, slack: 4)
         func area(_ x: CGFloat, _ y: CGFloat) -> CGRect? {
             drawing.move(to: CGPoint(x: x, y: y), visibleArea: screen)
             return drawing.area
@@ -37,18 +38,9 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
             (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 339, height: 199)),
             (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438)),
         ] {
-            var drawing = AreaDrawing(from: start, minimum: CanvasMetrics.minTerminal)
+            var drawing = AreaDrawing(from: start, minimum: CanvasMetrics.minTerminal, slack: 4)
             drawing.move(to: end, visibleArea: screen)
             #expect(drawing.area == area)
-        }
-    }
-
-    @Test func outOfViewIsShownWithItsOwnSize() {
-        let small = CGRect(x: 1400, y: 900, width: 339, height: 199), large = CGRect(x: 1400, y: 900, width: 900, height: 500)
-        for frame in [small, large] {
-            let shown = model([frame]).framesInView(screen)
-            #expect(shown.map(\.size) == [frame.size])
-            #expect(shown.allSatisfy(screen.contains))
         }
     }
 
@@ -86,35 +78,13 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.document.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(560, 62))])
     }
 
-    @Test func outOfViewIsShownInViewWithoutChangingTheDocument() {
-        let m = model([terminalRect(1400, 900), terminalRect(100, 100), terminalRect(1500, 950), terminalRect(290, 464)])
-        let before = m.document
-        let shown = m.framesInView(screen)
-        #expect(m.document == before)
-        // With only the footer out, it stays.
-        #expect(shown[1] == terminalRect(100, 100) && shown[3] == terminalRect(290, 464))
-        #expect(screen.contains(shown[0]) && screen.contains(shown[2]) && Set(shown.map(\.minX)).count == 4)
-        #expect(m.framesInView(CGRect(x: 0, y: 0, width: 2100, height: 1300)) == before.nodes.map(\.frame))
-    }
-
-    @Test func movedIntoViewStaysPutUntilItsOwnPlaceShows() {
-        let m = model([terminalRect(1400, 900), terminalRect(100, 100)])
-        let ids = m.document.nodes.map(\.terminal)
-        let current = [ids[0]: terminalRect(300, 200), ids[1]: terminalRect(100, 100)]
-        #expect(m.framesInView(screen, showing: current) == [terminalRect(300, 200), terminalRect(100, 100)])
-        let narrow = m.framesInView(CGRect(x: 0, y: 0, width: 700, height: 780), showing: current)
-        #expect(narrow[0].maxX <= 700 && narrow[1] == terminalRect(100, 100))
-        let large = CGRect(x: 0, y: 0, width: 2100, height: 1300)
-        #expect(m.framesInView(large, showing: current) == m.document.nodes.map(\.frame))
-    }
-
     @Test func freeSpotLeavesAGap() {
-        let area = CGRect(x: 0, y: 0, width: 1200, height: 800)
+        let area = CGRect(x: 0, y: 62, width: 1200, height: 738)
         #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))
     }
 
     @Test func noGapWhenOnlyThatFits() {
-        let area = CGRect(x: 0, y: 0, width: 1090, height: 500)
+        let area = CGRect(x: 0, y: 62, width: 1090, height: 438)
         #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(540, 62))
     }
 
@@ -129,12 +99,12 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
     @Test func severalNewOnesDoNotOverlapWhileThereIsRoom() {
         let m = model()
-        let area = CGRect(x: 0, y: 0, width: 1200, height: 900)
+        let area = CGRect(x: 0, y: 62, width: 1200, height: 838)
         m.reconcile(alive: (0..<4).map { _ in UUID() }, visibleArea: area)
         let frames = m.document.nodes.map(\.frame)
         #expect(frames.count == 4)
         for (i, a) in frames.enumerated() {
-            #expect(area.contains(a) && a.minY >= CanvasMetrics.topInset)
+            #expect(area.contains(a))
             for b in frames.dropFirst(i + 1) {
                 #expect(a.intersection(b).isEmpty)
             }
@@ -142,7 +112,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     }
 
     @Test func withoutRoomFallsIntoTheCascadeSkippingTaken() {
-        let area = CGRect(x: 0, y: 0, width: 600, height: 450)
+        let area = CGRect(x: 0, y: 62, width: 600, height: 388)
         let m = model([terminalRect(0, 62)])
         m.reconcile(alive: m.document.nodes.map(\.terminal) + (0..<4).map { _ in UUID() }, visibleArea: area)
         // Three positions fit (up to y 102); the fourth one uses the start again.

@@ -34,6 +34,11 @@ final class CanvasController {
     private var notices: [CanvasNotice] = []
     private var newerLayout = false
     private var layoutPending = false
+    /// The camera in the layout file.
+    private var savedCamera: SavedCamera?
+    private var cameraSave: Task<Void, Never>?
+    /// The terminals of the first connection may ask for another camera. Later ones find the canvas as it is.
+    private var cameraSettled = false
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -50,7 +55,8 @@ final class CanvasController {
             Task { await self?.openTerminal(at: frame) }
         }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
-        canvasView.onResize = { [weak self] in self?.placeFrames() }
+        canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
+        canvasView.onResize = { [weak self] in self?.windowResized() }
     }
 
     var document: CanvasDocument { model.document }
@@ -59,7 +65,11 @@ final class CanvasController {
     func start() async {
         switch environment.layoutFile.read() {
         case .current(let document), .recovered(previous: let document?):
-            for node in document.nodes { model.add(node.terminal, at: node.frame) }
+            if let saved = document.camera { (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport) }
+            // After the window: its new size must not take the place of the saved one.
+            model.load(document)
+            savedCamera = document.camera
+            canvasView.show(model.camera)
         case .newerVersion:
             newerLayout = true
             notify(.newerLayout)
@@ -71,7 +81,8 @@ final class CanvasController {
 
     /// The window is about to close. The terminals stay in the service, and nothing here holds back the exit.
     func shutDown() {
-        if layoutPending { save() }
+        cameraSave?.cancel()
+        if layoutPending || model.document.camera != savedCamera { save() }
         generation += 1
         if case .connected(let client) = connection { client.close() }
         connection = .disconnected
@@ -160,32 +171,18 @@ final class CanvasController {
     /// Shows again what was left open, where it was.
     private func resume(_ alive: [TerminalState], _ client: NexoClient) {
         canvasView.layoutSubtreeIfNeeded()
-        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.bounds)
-        // The window opens in its default size, and some terminal may have been placed in a larger one.
-        let extent = model.document.nodes.reduce(CGRect.zero) { $0.union($1.frame) }
-        (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
-        let frames = framesInView()
+        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
+        let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         for state in alive {
             if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
         }
         reorder()
+        if !cameraSettled {
+            cameraSettled = true
+            setCamera(model.reopeningCamera(in: canvasView.bounds.size))
+        }
         if changed { save() }
         if let front = canvasView.frameViews.last { giveKeyboard(front) }
-    }
-
-    private func framesInView() -> [UUID: CGRect] {
-        let current = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0.frame) })
-        let frames = model.framesInView(canvasView.bounds, showing: current)
-        return Dictionary(uniqueKeysWithValues: zip(model.document.nodes.map(\.terminal), frames))
-    }
-
-    /// In a larger window, as in full screen, each terminal goes back to its saved place. In a smaller one, none is left
-    /// out of reach.
-    private func placeFrames() {
-        let frames = framesInView()
-        for frameView in canvasView.frameViews {
-            if let frame = frames[frameView.id.value] { frameView.frame = frame }
-        }
     }
 
     private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
@@ -202,6 +199,9 @@ final class CanvasController {
     private func serviceDisconnected() {
         guard case .connected = connection else { return }
         connection = .disconnected
+        // The terminals are gone, and the file keeps the last layout with them until another one opens.
+        layoutPending = false
+        dismiss(.layoutNotSaved)
         canvasView.show(dialog: nil)
         model.removeAll()
         canvasView.frameViews = []
@@ -336,13 +336,45 @@ final class CanvasController {
         if model.remove(id.value) { save() }
     }
 
+    // MARK: Camera
+
+    private func moveCamera(_ change: CameraChange) {
+        let camera = model.camera, bounds = canvasView.bounds, middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        switch change {
+        case .pan(let delta): setCamera(camera.panned(by: delta))
+        case .zoom(let factor, let point): setCamera(camera.zoomed(by: factor, at: point))
+        case .zoomIn: setCamera(camera.zoomed(by: Metrics.ZoomControls.step, at: middle))
+        case .zoomOut: setCamera(camera.zoomed(by: 1 / Metrics.ZoomControls.step, at: middle))
+        case .actualSize: setCamera(camera.zoomed(to: 1, at: middle))
+        case .fitAll: setCamera(model.cameraShowingAll(in: bounds.size) ?? camera)
+        }
+    }
+
+    private func setCamera(_ camera: Camera) {
+        guard camera != model.camera else { return }
+        model.setCamera(camera, viewport: canvasView.bounds.size)
+        canvasView.show(camera)
+        cameraSave?.cancel()
+        cameraSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { self?.save() }
+        }
+    }
+
+    /// The size goes to the file with the next change, or on the way out.
+    private func windowResized() {
+        model.setCamera(model.camera, viewport: canvasView.bounds.size)
+    }
+
     // MARK: Layout and notices
 
+    /// Without the service nothing is written: the canvas has no terminals then, and the file still does.
     private func save() {
-        guard !newerLayout else { return }
+        guard !newerLayout, case .connected = connection else { return }
         do {
             try environment.layoutFile.write(model.document)
             layoutPending = false
+            savedCamera = model.document.camera
             dismiss(.layoutNotSaved)
         } catch LayoutError.newerVersion {
             newerLayout = true

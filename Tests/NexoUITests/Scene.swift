@@ -17,6 +17,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _inForeground = Foreground.shell
     private var _folder: String
     private var _answerToTyping: String?
+    private var _resizes = 0
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -54,7 +55,9 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         // The responses to queries also come through here, and they are not typing.
         if let answerToTyping, bytes.first != 0x1B { emit(answerToTyping) }
     }
-    func resize(_ grid: Grid) {}
+    /// How many times the window asked for another size.
+    var resizes: Int { lock.withLock { _resizes } }
+    func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
     func terminate() { lock.withLock { _terminated = true } }
@@ -82,6 +85,15 @@ final class TestService: @unchecked Sendable {
                 return shell
             }
         }
+    }
+
+    /// With `/bin/zsh -f` in real PTYs, and nothing in `shells`.
+    init(realShell: Void) {
+        core = ServiceCore(shell: {
+            var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
+            shell.options = ["-f"]
+            return shell
+        })
     }
 
     var shells: [FakeProcess] { lock.withLock { _shells } }
@@ -165,7 +177,7 @@ final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
     let service: TestService
-    let window = TestWindow()
+    let window: TestWindow
     let controller: CanvasController
     private var pressed: NSView?
     static let home = "/private/tmp"
@@ -177,14 +189,15 @@ final class Scene {
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
     /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
-    /// about a silent service need a short limit.
+    /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
+        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60), screen: CGRect = .infinite,
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
@@ -196,11 +209,18 @@ final class Scene {
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
-    func reopen(connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
+    func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base, connect: connect)
+        let reopened = Scene(service: service, base: base, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
+    }
+
+    /// The same, with this layout in the file.
+    func reopen(with document: CanvasDocument, screen: CGRect = .infinite) async throws -> Scene {
+        controller.shutDown()
+        try layoutFile.write(document)
+        return await reopen(screen: screen)
     }
 
     // MARK: Gestures, in canvas points
@@ -239,6 +259,17 @@ final class Scene {
             eventNumber: 0, clickCount: 0, pressure: 0
         )!
     }
+
+    func scroll(_ x: CGFloat, _ y: CGFloat, at point: CGPoint = CGPoint(x: 50, y: 700)) {
+        canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: x, height: y)), point: point))
+    }
+
+    func pinch(to scale: CGFloat, at point: CGPoint) {
+        canvas.navigate(PointerGesture(kind: .magnify(scale / canvas.camera.scale), point: point))
+    }
+
+    /// Where this terminal is on the screen, in canvas points.
+    func shownFrame(_ frameView: TerminalFrameView) -> CGRect { canvas.convert(frameView.bounds, from: frameView) }
 
     func center(_ view: NSView) -> CGPoint {
         window.layoutIfNeeded()
@@ -289,16 +320,18 @@ final class Scene {
         return frameView
     }
 
-    /// What is on the screen, at 1 pixel per point.
-    func screenshot(_ view: NSView? = nil) throws -> NSBitmapImageRep {
+    /// What is on the screen.
+    func screenshot(_ view: NSView? = nil, pixelsPerPoint: Int = 1) throws -> NSBitmapImageRep {
         let view = view ?? canvas
         window.layoutIfNeeded()
         canvas.frameViews.forEach { $0.surface.screen.publishFrame() }
         let screenshot = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width), pixelsHigh: Int(view.bounds.height),
+            bitmapDataPlanes: nil, pixelsWide: Int(view.bounds.width) * pixelsPerPoint,
+            pixelsHigh: Int(view.bounds.height) * pixelsPerPoint,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB,
             bytesPerRow: 0, bitsPerPixel: 0
         )?.retagging(with: .sRGB))
+        screenshot.size = view.bounds.size
         view.cacheDisplay(in: view.bounds, to: screenshot)
         return screenshot
     }
