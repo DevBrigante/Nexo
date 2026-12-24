@@ -126,7 +126,10 @@ final class TerminalScreenView: TerminalView {
         releaseHeld()
     }
 
+    /// Before the first snapshot, it is what was still on its way to a view of this terminal that left the screen. The
+    /// snapshot already has it.
     func show(output: Data) {
+        guard held == nil else { return }
         if read(output) { showColors() }
     }
 

@@ -6,21 +6,32 @@ import NexoCanvas
 import Testing
 
 /// Stands between the window and the service. Counts the text that reaches the window, and may keep the answers to `open`
-/// while everything else goes on.
+/// while everything else goes on, or everything, as when the window is late.
 private actor Relay {
     private(set) var texts: [TerminalID: Int] = [:]
     private var holdsOpen = false
+    private var holdsAll = false
     private var asked: Set<Int> = []
     private var held: [Frame] = []
     private var near: Channel?
     var isHolding: Bool { !held.isEmpty }
 
     func hold() { holdsOpen = true }
+    func holdAll() { holdsAll = true }
+    func isHolding(_ kind: Frame.Kind) -> Bool { held.contains { $0.kind == kind } }
 
     func release() {
         holdsOpen = false
+        holdsAll = false
         held.forEach { near?.send($0) }
         held = []
+    }
+
+    /// Only what the service sent before the next snapshot. The rest stays here.
+    func releaseUntilSnapshot() {
+        let before = held.prefix { $0.kind != .snapshot }
+        before.forEach { near?.send($0) }
+        held.removeFirst(before.count)
     }
 
     func forgetTexts() { texts = [:] }
@@ -39,7 +50,9 @@ private actor Relay {
         Task {
             while let frame = try? await far.next() {
                 if let id = frame.terminal?.id { texts[id, default: 0] += 1 }
-                if holdsOpen, frame.kind == .control, let n = try? Message.readNumber(frame.body), asked.contains(n) {
+                if holdsAll {
+                    held.append(frame)
+                } else if holdsOpen, frame.kind == .control, let n = try? Message.readNumber(frame.body), asked.contains(n) {
                     held.append(frame)
                 } else {
                     near.send(frame)
@@ -298,6 +311,31 @@ struct SwitchTests {
         #expect(await relay.texts.isEmpty)
         await scene.enter(a)
         #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before and after") } })
+    }
+
+    @Test func `text still on its way from the last visit does not show before the snapshot of this one`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        let shell = scene.service.shells[0], id = scene.canvas.frameViews[0].id
+        shell.emit("before")
+        try #require(await waitUntil { scene.canvas.frameView(id)?.text.contains("before") == true })
+        await relay.holdAll()
+        shell.folder = "/private/tmp"
+        shell.emit(" late")
+        // The service looks at the folder after the text, and tells the window.
+        try #require(await waitUntil { await relay.isHolding(.output) })
+        try #require(await waitUntil { await relay.isHolding(.control) })
+        await scene.enter(b)
+        await scene.enter(a)
+        try #require(await waitUntil { await relay.isHolding(.snapshot) })
+
+        await relay.releaseUntilSnapshot()
+        // The window takes everything in order: when it knows the folder, the text has already come.
+        try #require(await waitUntil { scene.controller.connection.terminals.first { $0.id == id }?.folder == "/private/tmp" })
+        #expect(scene.canvas.frameView(id)?.text.contains("late") == false)
+        await relay.release()
+        #expect(await waitUntil { scene.canvas.frameView(id)?.text.contains("before late") == true })
     }
 
     @Test func `with many switches in a row the last one counts, and only its terminals send text`() async throws {
