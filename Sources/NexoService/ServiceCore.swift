@@ -30,6 +30,8 @@ public actor ServiceCore {
     /// The shell exited by itself. When the Mac shuts down it kills the shells before the service, and those terminals must
     /// come back: only after a while are they really closed.
     private var exited: [TerminalID: LiveTerminal] = [:]
+    /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
+    private var terminating: [any TerminalProcess] = []
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
@@ -438,7 +440,7 @@ public actor ServiceCore {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
         if terminating {
-            terminal.process?.terminate()
+            terminate(terminal)
             forget([id])
         } else if persists {
             exited[id] = terminal
@@ -454,6 +456,18 @@ public actor ServiceCore {
             window.awaitingSnapshot.removeAll { $0 == id }
         }
         checkIdle()
+    }
+
+    private func terminate(_ terminal: LiveTerminal) {
+        guard let process = terminal.process else { return }
+        process.terminate()
+        terminating.append(process)
+        let key = ObjectIdentifier(process)
+        Task {
+            // By then it was killed, and its number may already belong to another process.
+            try? await Task.sleep(for: timing.endLimit, clock: .suspending)
+            terminating.removeAll { ObjectIdentifier($0) == key }
+        }
     }
 
     // MARK: Folder and program in use
@@ -653,10 +667,12 @@ public actor ServiceCore {
     // MARK: End of the service
 
     /// The Mac is shutting down. There is no time to ask nor to try again, and a shell that has just exited was closed by it.
-    public func prepareToExit() {
+    /// Everything is saved before waiting for the shells, in case the Mac does not wait.
+    public func prepareToExit() async {
         for terminal in terminals.values { refresh(terminal) }
         _ = saveEverything()
-        _ = closeShells()
+        closeShells()
+        await waitToExit()
     }
 
     private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool) -> Result<QuitResult, NexoError> {
@@ -672,15 +688,24 @@ public actor ServiceCore {
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
     /// back.
-    private func closeShells() -> [any TerminalProcess] {
+    private func closeShells() {
         phase = .ending
-        let processes = terminals.values.compactMap(\.process)
-        for process in processes { process.terminate() }
-        for terminal in terminals.values { terminal.textSave?.cancel() }
+        for terminal in terminals.values {
+            terminate(terminal)
+            terminal.textSave?.cancel()
+        }
         terminals = [:]
         exited = [:]
         updatePower()
-        return processes
+    }
+
+    /// Until no process is left, also of the terminals closed just before, and the windows got their responses.
+    private func waitToExit() async {
+        let deadline = ContinuousClock.now + timing.endLimit
+        while ContinuousClock.now < deadline,
+              !terminating.allSatisfy(\.isGone) || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     /// Nothing ends when saving fails.
@@ -691,14 +716,9 @@ public actor ServiceCore {
             for terminal in terminals.values { refresh(terminal) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }
-        let processes = closeShells()
+        closeShells()
         Task {
-            let deadline = ContinuousClock.now + timing.endLimit
-            // The windows still have to get the response.
-            while ContinuousClock.now < deadline,
-                  !processes.allSatisfy(\.isGone) || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
+            await waitToExit()
             onFinish()
         }
         return .success(())

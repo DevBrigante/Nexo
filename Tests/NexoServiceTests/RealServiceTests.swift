@@ -347,6 +347,14 @@ struct RealServiceTests {
         return state
     }
 
+    /// Runs a program that ignores SIGHUP, and returns its PID.
+    private func startStubborn(_ window: Connection, _ id: TerminalID, ending: String = "") async throws -> pid_t {
+        window.sendInput(id, "/bin/sh -c 'trap \"\" HUP; echo pid-$$-; while :; do sleep 0.2; done'\(ending)\n")
+        try #require(await waitUntil { await window.text(id).contains(/pid-\d+-/) })
+        let printed = await window.text(id).firstMatch(of: /pid-(\d+)-/).flatMap { Int32($0.1) }
+        return try #require(printed)
+    }
+
     private func savedText(_ id: TerminalID) -> String {
         let file = folder.appending(path: "text/\(id.value.uuidString.lowercased()).txt")
         return (try? String(contentsOf: file, encoding: .utf8)) ?? ""
@@ -390,11 +398,8 @@ struct RealServiceTests {
     func `quitting leaves no process behind within 3 seconds, not even the stubborn ones`() async throws {
         let (service, window) = try start()
         let idle = try await open(window), background = try await open(window)
-        // Ignores SIGHUP, and is no longer a job of the shell.
-        window.sendInput(background.id, "/bin/sh -c 'trap \"\" HUP; echo pid-$$-; while :; do sleep 0.2; done' &!\n")
-        try #require(await waitUntil { await window.text(background.id).contains(/pid-\d+-/) })
-        let printed = await window.text(background.id).firstMatch(of: /pid-(\d+)-/).flatMap { Int32($0.1) }
-        let stubborn = try #require(printed)
+        // No longer a job of the shell.
+        let stubborn = try await startStubborn(window, background.id, ending: " &!")
         #expect(nexo_shell_has_programs(background.pid) == 1)
         #expect(nexo_shell_has_programs(idle.pid) == 0)
 
@@ -406,6 +411,27 @@ struct RealServiceTests {
         let (second, again) = try self.start()
         #expect(try await again.client.request(.list, as: Session.self).terminals.map(\.id) == [idle.id, background.id])
         withExtendedLifetime(second) {}
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), arguments: [false, true])
+    func `ending right after closing a stubborn terminal leaves no process behind either`(bySignal: Bool) async throws {
+        let (service, window) = try start()
+        let closed = try await open(window), stays = try await open(window)
+        let stubborn = try await startStubborn(window, closed.id)
+        // When this fails, nothing of the test stays in the Mac.
+        defer { if isAlive(stubborn) { kill(stubborn, SIGKILL) } }
+
+        let start = ContinuousClock.now
+        #expect(try await window.client.request(.close(closed.id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        if bySignal {
+            kill(service.pid, SIGTERM)
+        } else {
+            #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        }
+        #expect(await waitUntil(.seconds(3)) {
+            service.hasExited() && [closed.pid, stays.pid, stubborn].allSatisfy { !isAlive($0) }
+        })
+        #expect(ContinuousClock.now - start < .seconds(3))
     }
 
     /// Needs no PTY: the folder of the only terminal is missing, so no shell opens.

@@ -1,6 +1,7 @@
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import Synchronization
 import Testing
 
 /// What a service leaves on the disk and the next one brings back, with fake shells.
@@ -174,6 +175,46 @@ import Testing
         await #expect(throws: NexoError.channelClosed) { try await self.list(late) }
         #expect(await waitUntil { await inbox.disconnected })
         #expect(folder.listed.count == 1)
+    }
+
+    /// How the service ends right after a terminal was closed.
+    enum Ending: CaseIterable {
+        case quit, signal, signalWhileQuitting
+    }
+
+    /// Only the service kills what ignores the request to exit, and it cannot do that after it has exited.
+    @Test(arguments: Ending.allCases)
+    func `the service waits for a terminal closed just before it ends`(ending: Ending) async throws {
+        // Far longer than the test: only the closed terminal may end the wait.
+        let service = Service(folder, timing: .init(endLimit: .seconds(600)))
+        let (client, _) = try service.window()
+        let closed = try await open(client), stays = try await open(client)
+        let stubborn = service.shells.created[0]
+        stubborn.ignoresHangUp = true
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+
+        if ending != .signal { #expect(try await quit(client) == .ended) }
+        let hasLeft = Mutex(false)
+        async let leaving: Void = {
+            if ending == .quit { await service.hasEnded() } else { await service.core.prepareToExit() }
+            hasLeft.withLock { $0 = true }
+        }()
+        #expect(await waitUntil { service.shells.created[1].terminated })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!hasLeft.withLock { $0 })
+        stubborn.ignoresHangUp = false
+        await leaving
+        #expect(folder.listed == [stays])
+    }
+
+    @Test func `a closed terminal that never exits does not hold the service`() async throws {
+        let service = Service(folder, timing: .init(endLimit: .milliseconds(200)))
+        let (client, _) = try service.window()
+        let closed = try await open(client)
+        service.shells.created[0].ignoresHangUp = true
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(try await quit(client) == .ended)
+        await service.hasEnded()
     }
 
     @Test func `the request every version understands also saves before ending`() async throws {

@@ -14,6 +14,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _terminated = false
     private var _inForeground = Foreground.shell
     private var _inBackground = false
+    private var _ignoresHangUp = false
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
@@ -42,6 +43,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var inBackground: Bool {
         get { lock.withLock { _inBackground } }
         set { lock.withLock { _inBackground = newValue } }
+    }
+    /// Asked to exit, it stays until this is false again, as if killed then.
+    var ignoresHangUp: Bool {
+        get { lock.withLock { _ignoresHangUp } }
+        set { lock.withLock { _ignoresHangUp = newValue } }
     }
     var folder: String {
         get { lock.withLock { _folder } }
@@ -78,7 +84,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     }
     func currentFolder() -> String? { folder }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
-    var isGone: Bool { terminated }
+    var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
