@@ -132,6 +132,16 @@ struct Connection {
         await waitUntil { await text(id).contains(fragment) }
     }
 
+    /// Every new shell needs it before `run`, also the one of a restored terminal: the prompt belongs to the shell, and the
+    /// text before `mark` may still show the one of the previous shell.
+    func setPrompt(_ id: TerminalID, after mark: String? = nil) async throws {
+        sendInput(id, "PS1='rea''dy> '\n")
+        try #require(await waitUntil {
+            let text = await self.text(id)
+            return mark.map { isReady(text, after: $0) } ?? text.contains(prompt)
+        })
+    }
+
     /// Runs and returns the output between two markers, which do not appear whole in the command echo. Waits for the
     /// prompt, so that the next command is not typed while this one is still ending.
     func run(_ id: TerminalID, _ command: String) async throws -> String {
@@ -161,8 +171,7 @@ struct RealServiceTests {
         let id = TerminalID()
         let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
         try await session.attach(id)
-        session.sendInput(id, "PS1='rea''dy> '\n")
-        try #require(await session.saw(id, prompt))
+        try await session.setPrompt(id)
         return state
     }
 
@@ -358,8 +367,7 @@ struct RealServiceTests {
         let request = Request.open(id: TerminalID(), folder: work.path, grid: defaultGrid)
         let state = try await window.client.request(request, as: TerminalState.self)
         try await window.attach(state.id)
-        window.sendInput(state.id, "PS1='rea''dy> '\n")
-        try #require(await window.saw(state.id, "ready> "))
+        try await window.setPrompt(state.id)
         return state
     }
 
@@ -404,6 +412,7 @@ struct RealServiceTests {
         let end = text.range(of: "90mbefore-the-end")?.upperBound, mark = text.range(of: "── Sessão restaurada")?.lowerBound
         let isInOrder = end.flatMap { end in mark.map { end < $0 } } == true
         check(isInOrder, "gray-text-before-mark")
+        try await again.setPrompt(state.id, after: "Sessão restaurada")
         check(try await again.run(state.id, "wc -l < made.txt; echo $PWD").hasSuffix(folder), "shell-folder")
         // The command that made the file did not run again.
         #expect(try String(contentsOf: work.appending(path: "api/made.txt"), encoding: .utf8) == "line\n")
@@ -514,6 +523,10 @@ struct RealServiceTests {
         for text in ["ready> echo e''nd-1\r\none\r\nend-1\r\n", "ready> echo e''nd-1\r\n", "end-2\r\nready> ", ""] {
             #expect(!isReady(text, after: "end-1"))
         }
+        // The prompt of the shell before the restored one does not count.
+        let restored = "ready> pwd\r\n── Sessão restaurada ──\r\n\r\nmac% "
+        #expect(!isReady(restored, after: "Sessão restaurada"))
+        #expect(isReady(restored + "PS1='rea''dy> '\r\nready> ", after: "Sessão restaurada"))
     }
 
     @Test func `a failed check writes its code and none of the values`() {
