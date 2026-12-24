@@ -14,12 +14,14 @@ public enum Server {
             let list = arguments.dropFirst(i + 1).first?.split(separator: ",").compactMap { Int32($0) } ?? []
             guard !list.isEmpty else { return EX_USAGE }
             let shell = shell(from: arguments)
-            let core = ServiceCore(shell: { shell }, onFinish: { exit(0) })
+            // Like `--shell`, only for the tests: they cannot depend on where the Mac is plugged.
+            let power = MacPower(assumesPluggedIn: arguments.prefix { $0 != "--shell" }.contains("--plugged-in"))
+            let core = ServiceCore(shell: { shell }, onFinish: { exit(0) }, power: power)
             for descriptor in list { serve(descriptor, core) }
             dispatchMain()
         }
 
-        let core = ServiceCore(onFinish: { exit(0) })
+        let core = ServiceCore(onFinish: { exit(0) }, power: MacPower())
         let address = ServiceAddress.standard()
         let listener: Int32
         do {

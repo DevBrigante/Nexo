@@ -854,7 +854,10 @@ struct ConnectionTests {
         let silentService = SilentService()
         let scene = Scene(service: service, timeout: .seconds(2)) {
             if silentService.isSilent { return try silentService.channel() }
-            return try service.connect()
+            let channel = try service.connect()
+            // Slower than the limit that proves the silence, as on a busy machine.
+            try await Task.sleep(for: .seconds(3))
+            return channel
         }
         let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342))])
         try scene.layoutFile.write(document)
@@ -868,6 +871,8 @@ struct ConnectionTests {
         try await Task.sleep(for: .milliseconds(100))
         #expect(silentService.attempts == 1)
 
+        // The short limit was only for the silence.
+        scene.controller.environment.timeout = .seconds(60)
         silentService.isSilent = false
         scene.window.layoutIfNeeded()
         scene.click(try #require(scene.canvas.notice?.button))
@@ -901,7 +906,7 @@ struct ConnectionTests {
         #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
         scene.drawArea()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: 1)])
+        #expect(await other.requests == [.hello(version: protocolVersion)])
         #expect(try Data(contentsOf: scene.json) == before)
     }
 
@@ -931,7 +936,7 @@ struct ConnectionTests {
             Task {
                 while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
                     if let request = call.request { requests.append(request) }
-                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: 2, terminals: [.init(program: nil, folder: "/")]))
+                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion + 1, terminals: [.init(program: nil, folder: "/")]))
                     if let frame = try? Message.encode(response, n: call.n) { serviceSide.send(frame) }
                 }
             }
