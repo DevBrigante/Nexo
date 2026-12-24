@@ -12,6 +12,7 @@ final class TerminalFrameView: NSView {
     private let home: String
     private var tokens: Tokens
     private let outline: FocusOutline
+    private lazy var face = FaceView { [unowned self] in drawFace() }
 
     private(set) var state: TerminalState
 
@@ -27,7 +28,7 @@ final class TerminalFrameView: NSView {
         outline = FocusOutline(color: tokens.blue.ns, radius: Metrics.TerminalFrame.radius)
         super.init(frame: .zero)
         outline.isHidden = true
-        for view in [outline, surface, name, folder, closeButton] { addSubview(view) }
+        for view in [outline, face, surface, name, folder, closeButton] { addSubview(view) }
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
         surface.onFocusChange = { [weak self] focus in self?.isFocused = focus }
     }
@@ -55,7 +56,7 @@ final class TerminalFrameView: NSView {
         closeButton.apply(theme)
         outline.color = tokens.blue.ns
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
-        needsDisplay = true
+        face.needsDisplay = true
     }
 
     /// With `~` in place of the home folder.
@@ -81,6 +82,7 @@ final class TerminalFrameView: NSView {
         super.layout()
         typealias M = Metrics.TerminalFrame
         outline.surround(bounds)
+        face.frame = bounds
         surface.frame = CGRect(x: 0, y: M.header, width: bounds.width, height: bounds.height - M.header - M.footer)
 
         let closeCenter = CGPoint(x: bounds.width - M.closeInset + M.close / 2, y: M.header / 2)
@@ -96,7 +98,7 @@ final class TerminalFrameView: NSView {
         updateFolderText()
     }
 
-    override func draw(_ dirtyRect: NSRect) {
+    private func drawFace() {
         typealias M = Metrics.TerminalFrame
         let shape = NSBezierPath(roundedRect: bounds, xRadius: M.radius, yRadius: M.radius)
         NSGraphicsContext.saveGraphicsState()

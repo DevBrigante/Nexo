@@ -61,7 +61,6 @@ struct ContrastTests {
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),
-            ("dragged", t.draggedIcon, t.blue),
             ("in use", t.blue, t.activeIconBackground),
         ]
         for (name, foreground, background) in pairs {

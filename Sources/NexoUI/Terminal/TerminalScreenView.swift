@@ -11,6 +11,8 @@ final class TerminalScreenView: TerminalView {
     var onInput: ((Data) -> Void)?
     var onClick: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
+    /// The cursor to show while something else is on top of the text under the pointer. `nil` when nothing is.
+    var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
 
     private(set) var colors: TerminalColors
     private let clipboard: any Clipboard
@@ -217,6 +219,18 @@ final class TerminalScreenView: TerminalView {
         onClick?()
         super.mouseDown(with: event)
     }
+
+    /// The one over the text: the I-beam, or the arrow while the program has the mouse.
+    var textCursor: NSCursor { super.pointerCursor(modifiers: NSEvent.modifierFlags) }
+
+    /// The library sets the cursor on its own, also when the output changes the mouse mode, and does not know that
+    /// something covers it.
+    override func pointerCursor(modifiers: NSEvent.ModifierFlags) -> NSCursor {
+        cursorAbove?(self) ?? super.pointerCursor(modifiers: modifiers)
+    }
+
+    /// A cursor rect also counts where something covers the view. `CanvasView` picks the cursor for the whole window.
+    override func addCursorRect(_ rect: NSRect, cursor: NSCursor) {}
 
     private func releaseHeld() {
         guard let inputs = held else { return }

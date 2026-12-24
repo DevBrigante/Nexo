@@ -149,13 +149,23 @@ final class FakeClipboard: Clipboard {
     var text: String?
 }
 
+/// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
+final class TestWindow: CanvasWindow {
+    enum Action { case move, zoom, minimize }
+    var actions: [Action] = []
+
+    override func performDrag(with event: NSEvent) { actions.append(.move) }
+    override func zoom(_ sender: Any?) { actions.append(.zoom) }
+    override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
+}
+
 /// A window that never appears, a service and a temporary folder.
 @MainActor
 final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
     let service: TestService
-    let window = CanvasWindow()
+    let window = TestWindow()
     let controller: CanvasController
     private var pressed: NSView?
     static let home = "/private/tmp"
@@ -195,15 +205,15 @@ final class Scene {
 
     // MARK: Gestures, in canvas points
 
-    /// AppKit does not dispatch clicks in a window that never appeared. What is not part of the drag goes straight to the
+    /// AppKit does not dispatch clicks in a window that never appeared. What the window does not keep goes straight to the
     /// view under the pointer, and stays with it until released, as in a visible window.
-    func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) {
+    func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1) {
         let event = NSEvent.mouseEvent(
-            with: kind, location: CGPoint(x: x, y: canvas.bounds.height - y), modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
         )!
-        if canvas.handleDrag(event) { return }
         window.layoutIfNeeded()
+        if window.keeps(event) { return }
         switch kind {
         case .leftMouseDown:
             pressed = canvas.hitTest(canvas.convert(CGPoint(x: x, y: y), to: canvas.superview))
@@ -215,8 +225,28 @@ final class Scene {
         }
     }
 
+    /// What macOS tells about the pointer. A tracking area gets it also when something else covers it.
+    func pointer(_ kind: NSEvent.EventType, _ point: CGPoint) -> NSEvent {
+        let location = canvas.convert(point, to: nil)
+        guard kind == .mouseMoved else {
+            return NSEvent.enterExitEvent(
+                with: kind, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                eventNumber: 0, trackingNumber: 0, userData: nil
+            )!
+        }
+        return NSEvent.mouseEvent(
+            with: kind, location: location, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            eventNumber: 0, clickCount: 0, pressure: 0
+        )!
+    }
+
+    func center(_ view: NSView) -> CGPoint {
+        window.layoutIfNeeded()
+        return canvas.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
+    }
+
     func click(_ view: NSView) {
-        let point = canvas.convert(CGPoint(x: view.bounds.midX, y: view.bounds.midY), from: view)
+        let point = center(view)
         mouse(.leftMouseDown, point.x, point.y)
         mouse(.leftMouseUp, point.x, point.y)
     }
@@ -232,16 +262,25 @@ final class Scene {
 
     static let icon = CGPoint(x: 560, y: 31)
 
-    func drag(to x: CGFloat, _ y: CGFloat) {
+    /// Clicks the icon, which turns the tool on or off.
+    func pickTool() {
         mouse(.leftMouseDown, Self.icon.x, Self.icon.y)
-        mouse(.leftMouseDragged, x, y)
+        mouse(.leftMouseUp, Self.icon.x, Self.icon.y)
     }
 
+    /// Draws from the top left corner to the opposite one.
+    func drawArea(_ area: CGRect = CGRect(x: 290, y: 283, width: 540, height: 342), pickingTool: Bool = true) {
+        if pickingTool { pickTool() }
+        mouse(.leftMouseDown, area.minX, area.minY)
+        mouse(.leftMouseDragged, area.maxX, area.maxY)
+        mouse(.leftMouseUp, area.maxX, area.maxY)
+    }
+
+    /// Opens a terminal with its top left corner here.
     @discardableResult
-    func open(at x: CGFloat = 560, _ y: CGFloat = 300) async throws -> TerminalFrameView {
+    func open(at x: CGFloat = 290, _ y: CGFloat = 283, pickingTool: Bool = true) async throws -> TerminalFrameView {
         let before = canvas.frameViews.count
-        drag(to: x, y)
-        mouse(.leftMouseUp, x, y)
+        drawArea(CGRect(x: x, y: y, width: 540, height: 342), pickingTool: pickingTool)
         try #require(await waitUntil { self.canvas.frameViews.count == before + 1 })
         let frameView = try #require(canvas.frameViews.last)
         // Only after attaching does what the shell prints arrive as output.

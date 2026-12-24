@@ -35,6 +35,12 @@ final class TerminalSurface: NSView {
         set { screen.onFocusChange = newValue }
     }
 
+    /// See `TerminalScreenView.cursorAbove`.
+    var cursorAbove: ((TerminalScreenView) -> NSCursor?)? {
+        get { screen.cursorAbove }
+        set { screen.cursorAbove = newValue }
+    }
+
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)
         self.theme = theme
@@ -46,10 +52,16 @@ final class TerminalSurface: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    /// How many cells fit in a new surface of this size. From then on the grid is the one the service has.
+    /// How many cells fit in a new surface of this size, as far as the service accepts. From then on the grid is the one
+    /// the service has.
     static func grid(for size: CGSize) -> Grid {
         let margins = Metrics.Terminal.margin * 2, cell = TerminalScreenView.cell
-        return Grid(columns: Int((size.width - margins) / cell.width), rows: Int((size.height - margins) / cell.height))
+        func fitting(_ length: CGFloat, _ cell: CGFloat, _ limits: ClosedRange<Int>) -> Int {
+            min(max(Int((length - margins) / cell), limits.lowerBound), limits.upperBound)
+        }
+        return Grid(
+            columns: fitting(size.width, cell.width, Grid.columnLimits), rows: fitting(size.height, cell.height, Grid.rowLimits)
+        )
     }
 
     func show(snapshot: Data) { screen.show(snapshot: snapshot) }

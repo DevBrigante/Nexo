@@ -16,19 +16,40 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
 @MainActor
 @Suite struct CanvasModelTests {
-    @Test(arguments: [
-        (CGPoint(x: 560, y: 300), CGPoint(x: 290, y: 283)),
-        (CGPoint(x: 30, y: 770), CGPoint(x: 0, y: 438)),
-        (CGPoint(x: 560, y: 65), CGPoint(x: 290, y: 62)),
-    ])
-    func newTerminalFollowsThePointer(pointer: CGPoint, origin: CGPoint) {
-        #expect(CanvasModel.newTerminalFrame(pointer: pointer, visibleArea: screen) == terminalRect(origin.x, origin.y))
+    @Test func areaGoesFromThePressToThePointer() {
+        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), minimum: CanvasMetrics.minTerminal)
+        func area(_ x: CGFloat, _ y: CGFloat) -> CGRect? {
+            drawing.move(to: CGPoint(x: x, y: y), visibleArea: screen)
+            return drawing.area
+        }
+        #expect(area(504, 400) == nil && area(497, 402) == nil)
+        #expect(area(900, 700) == CGRect(x: 500, y: 400, width: 400, height: 300))
+        #expect(area(100, 100) == CGRect(x: 100, y: 100, width: 400, height: 300))
+        // Back to the start, it is still a drawing.
+        #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 339, height: 199))
+        #expect(area(499, 399) == CGRect(x: 161, y: 201, width: 339, height: 199))
+        #expect(area(-50, 5000) == CGRect(x: 0, y: 400, width: 500, height: 380))
     }
 
-    @Test func smallAreaFavorsTheTopLeftCorner() {
-        let area = CGRect(x: 10, y: 0, width: 300, height: 200)
-        let frame = CanvasModel.newTerminalFrame(pointer: CGPoint(x: 200, y: 150), visibleArea: area)
-        #expect(frame == terminalRect(10, 62))
+    @Test func areaStaysInViewAndBelowTheToolbar() {
+        for (start, end, area) in [
+            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 781, y: 581, width: 339, height: 199)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 339, height: 199)),
+            (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438)),
+        ] {
+            var drawing = AreaDrawing(from: start, minimum: CanvasMetrics.minTerminal)
+            drawing.move(to: end, visibleArea: screen)
+            #expect(drawing.area == area)
+        }
+    }
+
+    @Test func outOfViewIsShownWithItsOwnSize() {
+        let small = CGRect(x: 1400, y: 900, width: 339, height: 199), large = CGRect(x: 1400, y: 900, width: 900, height: 500)
+        for frame in [small, large] {
+            let shown = model([frame]).framesInView(screen)
+            #expect(shown.map(\.size) == [frame.size])
+            #expect(shown.allSatisfy(screen.contains))
+        }
     }
 
     @Test func addDoesNotDuplicate() {

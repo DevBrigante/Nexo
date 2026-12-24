@@ -3,13 +3,19 @@ import Foundation
 
 /// Document geometry, in points.
 public enum CanvasMetrics {
+    /// Of a terminal that has no saved place.
     public static let newTerminal = CGSize(width: 540, height: 342)
+    public static let minTerminal = CGSize(width: 339, height: 199)
     /// No new terminal starts above this.
     public static let topInset: CGFloat = 62
     public static let footer: CGFloat = 26
+
+    /// Up to 4 pt, a press that moves is still a click.
+    public static func isDrag(from start: CGPoint, to pointer: CGPoint) -> Bool {
+        hypot(pointer.x - start.x, pointer.y - start.y) > 4
+    }
 }
 
-private let pointerInset: CGFloat = 17
 private let gap: CGFloat = 20
 private let cascadeStep: CGFloat = 20
 
@@ -19,15 +25,6 @@ public final class CanvasModel {
 
     public init(document: CanvasDocument) {
         self.document = document
-    }
-
-    /// Pointer at the horizontal center, 17 pt below the top edge, adjusted to fit the visible area.
-    public static func newTerminalFrame(pointer p: CGPoint, visibleArea: CGRect) -> CGRect {
-        let size = CanvasMetrics.newTerminal
-        // The outer `max` makes the top left corner win when the area is smaller than the terminal.
-        let x = max(visibleArea.minX, min(p.x - size.width / 2, visibleArea.maxX - size.width))
-        let y = max(CanvasMetrics.topInset, visibleArea.minY, min(p.y - pointerInset, visibleArea.maxY - size.height))
-        return CGRect(origin: CGPoint(x: x, y: y), size: size)
     }
 
     /// Goes in front; a repeated id is not duplicated.
@@ -82,25 +79,28 @@ public final class CanvasModel {
         var shown = settled.compactMap(\.self)
         return zip(document.nodes, settled).map { node, frame in
             if let frame { return frame }
-            let spot = CGRect(origin: Self.freeSpot(among: shown, visibleArea: area).origin, size: node.frame.size)
+            let spot = Self.freeSpot(of: node.frame.size, among: shown, visibleArea: area)
             shown.append(spot)
             return spot
         }
     }
 
-    static func freeSpot(among occupied: [CGRect], visibleArea area: CGRect) -> CGRect {
+    static func freeSpot(
+        of size: CGSize = CanvasMetrics.newTerminal, among occupied: [CGRect], visibleArea area: CGRect
+    ) -> CGRect {
         let attempts: [(margin: CGFloat, overflow: CGFloat)] = [(gap, 0), (0, 0), (0, CanvasMetrics.footer)]
         for (margin, overflow) in attempts {
-            if let frame = scan(occupied, area: area, margin: margin, overflow: overflow) {
+            if let frame = scan(size, occupied, area: area, margin: margin, overflow: overflow) {
                 return frame
             }
         }
-        return cascade(occupied, area: area)
+        return cascade(size, occupied, area: area)
     }
 
     /// Testing the edges of the area and of the frames is enough: if there is room, some spot touches them.
-    private static func scan(_ occupied: [CGRect], area: CGRect, margin: CGFloat, overflow: CGFloat) -> CGRect? {
-        let size = CanvasMetrics.newTerminal
+    private static func scan(
+        _ size: CGSize, _ occupied: [CGRect], area: CGRect, margin: CGFloat, overflow: CGFloat
+    ) -> CGRect? {
         let lowestX = area.minX
         let highestX = area.maxX - size.width
         let lowestY = max(area.minY, CanvasMetrics.topInset)
@@ -134,10 +134,10 @@ public final class CanvasModel {
         a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY
     }
 
-    private static func cascade(_ occupied: [CGRect], area: CGRect) -> CGRect {
+    private static func cascade(_ size: CGSize, _ occupied: [CGRect], area: CGRect) -> CGRect {
         let start = CGRect(
             origin: CGPoint(x: area.minX + cascadeStep, y: max(area.minY, CanvasMetrics.topInset)),
-            size: CanvasMetrics.newTerminal
+            size: size
         )
         var frame = start
         while occupied.contains(frame) {

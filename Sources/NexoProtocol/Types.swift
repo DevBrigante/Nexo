@@ -29,8 +29,11 @@ public struct Grid: Codable, Equatable, Sendable {
         self.rows = rows
     }
 
+    public static let columnLimits = 20...500
+    public static let rowLimits = 5...300
+
     public var isValid: Bool {
-        (20...500).contains(columns) && (5...300).contains(rows)
+        Self.columnLimits.contains(columns) && Self.rowLimits.contains(rows)
     }
 }
 

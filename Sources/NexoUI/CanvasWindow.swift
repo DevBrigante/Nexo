@@ -1,7 +1,8 @@
 import AppKit
+import NexoCanvas
 
 /// The only window of Nexo. The canvas takes all of it, even behind the three macOS buttons.
-final class CanvasWindow: NSWindow {
+class CanvasWindow: NSWindow {
     let canvasView: CanvasView
     /// ⌘W closes the focused terminal, not the window.
     var onCloseTerminal: (() -> Void)?
@@ -22,6 +23,7 @@ final class CanvasWindow: NSWindow {
         tabbingMode = .disallowed
         isReleasedWhenClosed = false
         isRestorable = false
+        acceptsMouseMovedEvents = true
         contentMinSize = Metrics.minWindow
         contentView = canvasView
         setContentSize(Metrics.window)
@@ -94,18 +96,85 @@ final class CanvasWindow: NSWindow {
         }
     }
 
+    /// Who a press in the window belongs to.
+    enum Zone {
+        case canvas, macButton
+        /// macOS resizes the window from here.
+        case edge
+    }
+
+    func zone(at point: CGPoint) -> Zone {
+        guard !styleMask.contains(.fullScreen) else { return .canvas }
+        if macButtons.contains(where: { $0.convert($0.bounds, to: nil).contains(point) }) { return .macButton }
+        let inside = CGRect(origin: .zero, size: frame.size).insetBy(dx: Metrics.resizeEdge, dy: Metrics.resizeEdge)
+        return inside.contains(point) ? .canvas : .edge
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if !keeps(event) { super.sendEvent(event) }
+        // After everyone else: the views also set the cursor, and the canvas has the last word. During a drag it stays.
+        if event.type == .mouseMoved || event.type == .leftMouseUp { canvasView.pointerMoved(event) }
     }
 
     /// Whether the event ends here, before any view sees it.
     func keeps(_ event: NSEvent) -> Bool {
-        if canvasView.handleDrag(event) { return true }
+        if event.type == .leftMouseDown, zone(at: event.locationInWindow) != .canvas {
+            // The release goes with it, even if the last move of the window never told of its own.
+            titleBarPress = .none
+            return false
+        }
+        if canvasView.handleTool(event) || handleTitleBar(event) { return true }
         switch event.type {
         // On the canvas, two fingers and pinch never belong to the terminal, which would scroll or tell the program.
         case .scrollWheel, .magnify: return true
         case .keyDown: return (firstResponder as? TerminalScreenView)?.takes(event) == true
         default: return false
+        }
+    }
+
+    // MARK: Title bar
+
+    private enum TitleBarPress {
+        case none
+        case pressed(NSEvent)
+        /// macOS has the window, and may not tell when it lets go.
+        case moving
+    }
+
+    private var titleBarPress = TitleBarPress.none
+
+    /// With the canvas behind a transparent title bar, macOS does not zoom the window by itself.
+    private func handleTitleBar(_ event: NSEvent) -> Bool {
+        switch (event.type, titleBarPress) {
+        case (.leftMouseDown, _):
+            titleBarPress = .none
+            guard canvasView.isTitleBar(canvasView.convert(event.locationInWindow, from: nil)) else { return false }
+            titleBarPress = .pressed(event)
+        case (.leftMouseDragged, .pressed(let start)):
+            guard CanvasMetrics.isDrag(from: start.locationInWindow, to: event.locationInWindow) else { break }
+            titleBarPress = .moving
+            if !styleMask.contains(.fullScreen) { performDrag(with: start) }
+        case (.leftMouseDragged, .moving):
+            break
+        case (.leftMouseUp, .pressed):
+            titleBarPress = .none
+            if event.clickCount == 2 { titleBarDoubleClicked() }
+        case (.leftMouseUp, .moving):
+            titleBarPress = .none
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// Does what the person chose in System Settings.
+    private func titleBarDoubleClicked() {
+        guard !styleMask.contains(.fullScreen) else { return }
+        switch UserDefaults.standard.string(forKey: "AppleActionOnDoubleClick") {
+        case "None": break
+        case "Minimize": miniaturize(nil)
+        // Fill or zoom. This window has no ideal size, so both take the whole screen, and the next one brings it back.
+        default: zoom(nil)
         }
     }
 

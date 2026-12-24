@@ -172,6 +172,7 @@ final class ActionButton: Clickable {
     private let style: Style
     private var tokens: Tokens
     private let focusOutline: FocusOutline
+    private lazy var face = FaceView { [unowned self] in drawFace() }
 
     init(_ text: String, style: Style, theme: Theme) {
         self.style = style
@@ -183,8 +184,7 @@ final class ActionButton: Clickable {
         focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius)
         super.init(label: text)
         focusOutline.isHidden = true
-        addSubview(focusOutline)
-        addSubview(label)
+        for view in [focusOutline, face, label] { addSubview(view) }
     }
 
     private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
@@ -199,12 +199,13 @@ final class ActionButton: Clickable {
         tokens = .of(theme)
         label.color = Self.textColor(style, tokens)
         focusOutline.color = tokens.blue.ns
-        needsDisplay = true
+        face.needsDisplay = true
     }
 
     override func layout() {
         super.layout()
         focusOutline.surround(bounds)
+        face.frame = bounds
         label.place(x: 0, midY: bounds.midY, width: bounds.width)
     }
 
@@ -232,7 +233,7 @@ final class ActionButton: Clickable {
 
     // MARK: Drawing
 
-    override func draw(_ dirtyRect: NSRect) {
+    private func drawFace() {
         guard style != .link else { return }
         (style == .destructive ? tokens.destructiveButtonBackground : tokens.buttonBackground).ns.setFill()
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
@@ -246,6 +247,9 @@ final class ActionButton: Clickable {
 }
 
 /// The ring around whoever has the keyboard. It sits outside, and does not change the size of what it surrounds.
+///
+/// It is solid, and what it surrounds covers the middle. With a hole in the ring, the two curves would only touch, and
+/// what is behind would show between them.
 final class FocusOutline: NSView {
     var color: NSColor { didSet { needsDisplay = true } }
     /// Of the corners of what is inside.
@@ -265,14 +269,28 @@ final class FocusOutline: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        // Only the ring: this view sits above what is inside.
-        let width = Metrics.focus
-        let ring = NSBezierPath(roundedRect: bounds, xRadius: radius + width, yRadius: radius + width)
-        ring.appendRoundedRect(bounds.insetBy(dx: width, dy: width), xRadius: radius, yRadius: radius)
-        ring.windingRule = .evenOdd
+        let outer = radius + Metrics.focus
         color.setFill()
-        ring.fill()
+        NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer).fill()
     }
+}
+
+/// What a view with a `FocusOutline` would draw itself. A subview always sits above that drawing, and the outline has to
+/// be under it.
+final class FaceView: NSView {
+    private let content: () -> Void
+
+    init(_ content: @escaping () -> Void) {
+        self.content = content
+        super.init(frame: .zero)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func draw(_ dirtyRect: NSRect) { content() }
 }
 
 extension NSView {

@@ -46,7 +46,7 @@ final class CanvasController {
         self.canvasView = canvasView
         self.environment = environment
         model = CanvasModel(document: CanvasDocument(id: environment.project))
-        canvasView.onDropTerminal = { [weak self] frame in
+        canvasView.onDrawArea = { [weak self] frame in
             Task { await self?.openTerminal(at: frame) }
         }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
@@ -219,7 +219,7 @@ final class CanvasController {
 
     private func openTerminal(at frame: CGRect) async {
         switch connection {
-        // In both cases the reason is still on the canvas, and dropping the icon must not create anything.
+        // In both cases the reason is still on the canvas, and drawing an area must not create anything.
         case .noService, .otherVersion: return
         case .disconnected, .connected: break
         }
@@ -252,6 +252,7 @@ final class CanvasController {
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
+        frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
         frameView.closeButton.onHover = { [weak self, weak frameView] hovering in
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }

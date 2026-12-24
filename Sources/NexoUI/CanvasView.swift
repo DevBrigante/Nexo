@@ -6,7 +6,8 @@ import NexoProtocol
 ///
 /// Two fingers and pinch do nothing in this version: the window keeps them.
 final class CanvasView: NSView {
-    var onDropTerminal: ((CGRect) -> Void)?
+    /// The person drew this area with the tool.
+    var onDrawArea: ((CGRect) -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
     var onResize: (() -> Void)?
@@ -15,10 +16,9 @@ final class CanvasView: NSView {
     private(set) var theme: Theme
     private(set) var notice: NoticeView?
     private(set) var dialog: DialogView?
-    private(set) var preview: DropPreviewView?
+    private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
     private weak var tipOwner: TerminalFrameView?
-    private var draggedIcon: DraggedIconView?
     /// Only frames, so that reordering them does not disturb what sits above.
     private let framesLayer = LayerView()
     private let overlayLayer = LayerView()
@@ -34,9 +34,15 @@ final class CanvasView: NSView {
             addSubview(layerView)
         }
         overlayLayer.addSubview(toolbar)
-        // The gesture depends on the app being in front: without it, the drop may never arrive.
+        toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
+        // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
+        // area asks for it.
+        addTrackingArea(NSTrackingArea(
+            rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self
+        ))
+        // The gesture depends on the app being in front: without it, the release may never arrive.
         NotificationCenter.default.addObserver(
-            self, selector: #selector(cancelDrag), name: NSApplication.didResignActiveNotification, object: nil
+            self, selector: #selector(deactivateTool), name: NSApplication.didResignActiveNotification, object: nil
         )
     }
 
@@ -51,14 +57,18 @@ final class CanvasView: NSView {
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
         set {
             framesLayer.subviews = newValue
-            updateHover()
+            contentChanged()
         }
     }
 
     func frameView(_ id: TerminalID) -> TerminalFrameView? { frameViews.first { $0.id == id } }
 
-    /// Something came on top of the frames or left, and the pointer may be over an X.
-    private func updateHover() { frameViews.forEach { $0.closeButton.updateHover() } }
+    /// Something came or left under the pointer, which may not move for a while.
+    private func contentChanged() {
+        layoutSubtreeIfNeeded()
+        frameViews.forEach { $0.closeButton.updateHover() }
+        updateCursor()
+    }
 
     func showTip(for frameView: TerminalFrameView, _ visible: Bool) {
         // The X the pointer left may only say so after the tip already belongs to another.
@@ -87,82 +97,152 @@ final class CanvasView: NSView {
             overlayLayer.addSubview(notice, positioned: .below, relativeTo: dialog)
             notice.place(in: bounds)
         }
-        updateHover()
+        contentChanged()
     }
 
     func show(dialog replacement: DialogView?) {
-        defer { updateHover() }
+        defer { contentChanged() }
         dialog?.removeFromSuperview()
         dialog = replacement
         guard let replacement else { return }
-        cancelDrag()
+        deactivateTool()
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         overlayLayer.addSubview(replacement)
         replacement.takeKeyboard()
     }
 
-    // MARK: Dragging the icon
+    // MARK: Tool
 
-    private enum Drag {
-        case idle
-        /// Pressed on the icon and has not moved far enough yet.
-        case armed(CGPoint)
-        case dragging
+    /// What the button that is down is doing.
+    private enum Press {
+        case none
+        /// With what it clicks there, if anything.
+        case toolbar(Clickable?)
+        case drawing(AreaDrawing)
+        /// What is left of a drawing that ended before the release.
+        case cancelled
     }
 
-    private var drag = Drag.idle
+    private var press = Press.none
+    /// While active, pressing the canvas draws an area.
+    private(set) var isToolActive = false {
+        didSet {
+            toolbar.terminalButton.isActive = isToolActive
+            updateCursor()
+        }
+    }
 
-    /// The window hands events here before anyone else: the toolbar is under the title bar, and Esc would go to the
-    /// focused terminal. Returns true when the event belonged to the drag.
-    func handleDrag(_ event: NSEvent) -> Bool {
+    private func toggleTool() {
+        if isToolActive { deactivateTool() } else if dialog == nil { isToolActive = true }
+    }
+
+    @objc func deactivateTool() {
+        if case .drawing = press { press = .cancelled }
+        preview?.removeFromSuperview()
+        preview = nil
+        if isToolActive { isToolActive = false }
+    }
+
+    /// The window hands events here before anyone else: the toolbar is under the title bar, a drawing may start over a
+    /// terminal, and Esc would go to the focused one. Returns true when the event ends here.
+    func handleTool(_ event: NSEvent) -> Bool {
         let point = convert(event.locationInWindow, from: nil)
-        switch (event.type, drag) {
+        switch (event.type, press) {
         case (.leftMouseDown, _):
-            guard dialog == nil, toolbar.frame.contains(point) else { return false }
-            drag = .armed(point)
-        case (.leftMouseDragged, .armed(let start)):
-            guard hypot(point.x - start.x, point.y - start.y) >= Metrics.Toolbar.dragThreshold else { return true }
-            drag = .dragging
-            toolbar.inUse = true
-            showPreview(point)
-        case (.leftMouseDragged, .dragging):
-            showPreview(point)
-        case (.leftMouseUp, .armed):
-            drag = .idle
-        case (.leftMouseUp, .dragging):
-            let frame = preview?.frame
-            cancelDrag()
-            if let frame, bounds.contains(point), !toolbar.frame.contains(point) { onDropTerminal?(frame) }
-        case (.keyDown, .dragging) where event.charactersIgnoringModifiers == "\u{1B}":
-            cancelDrag()
+            press = .none
+            guard dialog == nil else { return false }
+            if toolbar.frame.contains(point) {
+                press = .toolbar(view(at: point) as? Clickable)
+            } else if isToolActive {
+                press = .drawing(AreaDrawing(from: point, minimum: CanvasMetrics.minTerminal))
+            } else {
+                return false
+            }
+        case (.leftMouseDragged, .drawing(var drawing)):
+            drawing.move(to: point, visibleArea: bounds)
+            press = .drawing(drawing)
+            if let area = drawing.area { showPreview(area) }
+        case (.leftMouseUp, .drawing(let drawing)):
+            press = .none
+            // A click draws nothing, and the tool waits for the next press.
+            guard let area = drawing.area else { break }
+            deactivateTool()
+            onDrawArea?(area)
+        case (.leftMouseUp, .toolbar(let button)):
+            press = .none
+            button?.mouseUp(with: event)
+        case (.leftMouseUp, .cancelled):
+            press = .none
+        case (.leftMouseDragged, .toolbar), (.leftMouseDragged, .cancelled):
+            break
+        case (.keyDown, _) where isToolActive && event.charactersIgnoringModifiers == "\u{1B}":
+            deactivateTool()
         default:
             return false
         }
         return true
     }
 
-    @objc func cancelDrag() {
-        drag = .idle
-        toolbar.inUse = false
-        preview?.removeFromSuperview()
-        draggedIcon?.removeFromSuperview()
-        preview = nil
-        draggedIcon = nil
+    private func showPreview(_ area: CGRect) {
+        let preview = preview ?? TerminalPreviewView(theme: theme)
+        preview.frame = area
+        if preview.superview == nil { overlayLayer.addSubview(preview, positioned: .below, relativeTo: toolbar) }
+        self.preview = preview
     }
 
-    private func showPreview(_ point: CGPoint) {
-        let preview = preview ?? DropPreviewView(theme: theme)
-        let icon = draggedIcon ?? DraggedIconView(theme: theme)
-        preview.frame = CanvasModel.newTerminalFrame(pointer: point, visibleArea: bounds)
-        let offset = Metrics.DraggedIcon.offset
-        icon.frame.origin = CGPoint(x: point.x + offset.width, y: point.y + offset.height)
-        if preview.superview == nil {
-            overlayLayer.addSubview(preview, positioned: .below, relativeTo: toolbar)
-            overlayLayer.addSubview(icon)
+    // MARK: Pointer
+
+    /// The last place of the pointer in the canvas. `nil` when it left.
+    private var pointer: CGPoint?
+
+    override func mouseEntered(with event: NSEvent) { pointerMoved(event) }
+    override func mouseExited(with event: NSEvent) { pointer = nil }
+    override func cursorUpdate(with event: NSEvent) { pointerMoved(event) }
+
+    func pointerMoved(_ event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        pointer = bounds.contains(point) ? point : nil
+        updateCursor()
+    }
+
+    /// The canvas decides for everything in it, because only what is on top under the pointer counts.
+    private func updateCursor() {
+        guard let pointer, let cursor = cursor(at: pointer), NSCursor.current != cursor else { return }
+        cursor.set()
+    }
+
+    /// `nil` at the edges, where macOS shows how the window resizes.
+    private func cursor(at point: CGPoint) -> NSCursor? {
+        switch (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) {
+        case .edge: return nil
+        case .macButton: return .arrow
+        case .canvas, nil: break
         }
-        self.preview = preview
-        draggedIcon = icon
+        if isToolActive, !toolbar.frame.contains(point) { return .crosshair }
+        switch view(at: point) {
+        case is Clickable: return .pointingHand
+        case let screen as TerminalScreenView: return screen.textCursor
+        default: return .arrow
+        }
+    }
+
+    /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
+    func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
+        guard let pointer, isToolActive || view(at: pointer) !== screen else { return nil }
+        return cursor(at: pointer)
+    }
+
+    /// What a click here would reach.
+    private func view(at point: CGPoint) -> NSView? {
+        let found = hitTest(convert(point, to: superview))
+        // The library puts views of its own over the text, such as its cursor.
+        return frameViews.map(\.surface.screen).first { found?.isDescendant(of: $0) == true } ?? found
+    }
+
+    /// The free strip at the top, which works as the title bar of the window.
+    func isTitleBar(_ point: CGPoint) -> Bool {
+        point.y < CanvasMetrics.topInset && view(at: point) === self
     }
 
     // MARK: Theme
@@ -176,7 +256,6 @@ final class CanvasView: NSView {
         toolbar.apply(newTheme)
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
-        draggedIcon?.apply(newTheme)
         tip?.apply(newTheme)
         notice?.apply(newTheme)
         dialog?.apply(newTheme)

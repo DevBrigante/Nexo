@@ -1,19 +1,19 @@
 import AppKit
 
-/// The top toolbar. In this version it only has the terminal icon, where the drag starts.
-/// The gesture is driven by `CanvasView`, which gets the events before the window title bar.
+/// The top toolbar. In this version it only has the terminal tool.
+/// `CanvasView` hands it the clicks, because the window title bar would get them first.
 final class ToolbarView: NSView {
-    var inUse = false { didSet { needsDisplay = true } }
+    let terminalButton: ToolButton
     private var tokens: Tokens
 
     init(theme: Theme) {
         tokens = .of(theme)
+        terminalButton = ToolButton(
+            .terminal, label: "Terminal", help: "Clique e arraste no canvas para desenhar a área de um terminal", theme: theme
+        )
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Toolbar.shadow)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel("Terminal")
-        setAccessibilityHelp("Arraste para o canvas para abrir um terminal")
+        addSubview(terminalButton)
     }
 
     @available(*, unavailable)
@@ -21,31 +21,70 @@ final class ToolbarView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
+        terminalButton.apply(theme)
         applyShadow(tokens, Metrics.Toolbar.shadow)
         needsDisplay = true
     }
 
     override var isFlipped: Bool { true }
-    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func layout() {
+        super.layout()
+        terminalButton.frame = bounds.centered(Metrics.Toolbar.highlight)
+    }
 
     override func draw(_ dirtyRect: NSRect) {
-        typealias B = Metrics.Toolbar
-        drawCard(bounds, radius: B.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns)
-        func centered(_ size: CGSize) -> CGRect {
-            CGRect(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
-        }
-        if inUse {
-            tokens.activeIconBackground.ns.setFill()
-            NSBezierPath(roundedRect: centered(B.highlight), xRadius: B.highlightRadius, yRadius: B.highlightRadius).fill()
-        }
-        Icon.terminal.draw(
-            in: centered(CGSize(width: B.icon, height: B.icon)), color: (inUse ? tokens.blue : tokens.text).ns
+        drawCard(
+            bounds, radius: Metrics.Toolbar.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns
         )
     }
 }
 
+/// An icon that turns a canvas tool on and off.
+final class ToolButton: Clickable {
+    var isActive = false {
+        didSet {
+            setAccessibilityValue(isActive ? 1 : 0)
+            needsDisplay = true
+        }
+    }
+    private let icon: Icon
+    private var tokens: Tokens
+
+    init(_ icon: Icon, label: String, help: String, theme: Theme) {
+        self.icon = icon
+        tokens = .of(theme)
+        super.init(label: label)
+        setAccessibilitySubrole(.toggle)
+        setAccessibilityValue(0)
+        setAccessibilityHelp(help)
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        typealias B = Metrics.Toolbar
+        if isActive {
+            tokens.activeIconBackground.ns.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: B.highlightRadius, yRadius: B.highlightRadius).fill()
+        }
+        icon.draw(
+            in: bounds.centered(CGSize(width: B.icon, height: B.icon)), color: (isActive ? tokens.blue : tokens.text).ns
+        )
+    }
+}
+
+private extension CGRect {
+    func centered(_ size: CGSize) -> CGRect {
+        CGRect(x: midX - size.width / 2, y: midY - size.height / 2, width: size.width, height: size.height)
+    }
+}
+
 /// The dashed rectangle where the terminal will appear.
-final class DropPreviewView: NSView {
+final class TerminalPreviewView: NSView {
     let folder: TextLabel
     private var tokens: Tokens
 
@@ -68,15 +107,15 @@ final class DropPreviewView: NSView {
 
     override var isFlipped: Bool { true }
 
-    private var folderLineY: CGFloat { bounds.height - Metrics.DropPreview.textBase + Metrics.DropPreview.icon / 2 }
+    private var folderLineY: CGFloat { bounds.height - Metrics.TerminalPreview.textBase + Metrics.TerminalPreview.icon / 2 }
 
     override func layout() {
         super.layout()
-        folder.place(x: Metrics.DropPreview.textX, midY: folderLineY, width: bounds.width - Metrics.DropPreview.textX * 2)
+        folder.place(x: Metrics.TerminalPreview.textX, midY: folderLineY, width: bounds.width - Metrics.TerminalPreview.textX * 2)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        typealias P = Metrics.DropPreview
+        typealias P = Metrics.TerminalPreview
         let outline = NSBezierPath(
             roundedRect: bounds.insetBy(dx: P.thickness / 2, dy: P.thickness / 2), xRadius: P.radius, yRadius: P.radius
         )
@@ -89,34 +128,6 @@ final class DropPreviewView: NSView {
         Icon.folder.draw(
             in: CGRect(x: P.iconX, y: folderLineY - P.icon / 2, width: P.icon, height: P.icon), color: tokens.blue.ns
         )
-    }
-}
-
-/// The icon that follows the pointer.
-final class DraggedIconView: NSView {
-    private var tokens: Tokens
-
-    init(theme: Theme) {
-        tokens = .of(theme)
-        super.init(frame: CGRect(origin: .zero, size: Metrics.DraggedIcon.size))
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func apply(_ theme: Theme) {
-        tokens = .of(theme)
-        needsDisplay = true
-    }
-
-    override var isFlipped: Bool { true }
-
-    override func draw(_ dirtyRect: NSRect) {
-        typealias I = Metrics.DraggedIcon
-        tokens.blue.ns.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: I.radius, yRadius: I.radius).fill()
-        let margin = (bounds.width - I.icon) / 2
-        Icon.terminal.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.draggedIcon.ns)
     }
 }
 

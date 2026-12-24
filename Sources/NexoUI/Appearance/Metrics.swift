@@ -8,7 +8,9 @@ enum Metrics {
     /// Outlines and separators.
     static let border: CGFloat = 1
     /// The ring around whoever has the keyboard.
-    static let focus: CGFloat = 3
+    static let focus: CGFloat = 2
+    /// How far inside the window macOS still takes a press to resize it.
+    static let resizeEdge: CGFloat = 4
 
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
@@ -29,8 +31,6 @@ enum Metrics {
         static let y: CGFloat = 12
         static let icon: CGFloat = 20
         static let shadow: CGFloat = 13
-        /// How far the pointer moves before pressing the icon becomes a drag.
-        static let dragThreshold: CGFloat = 4
         static let highlight = CGSize(width: 35, height: 30)
         static let highlightRadius: CGFloat = 8
     }
@@ -105,7 +105,7 @@ enum Metrics {
         static let shadow: CGFloat = 14
     }
 
-    enum DropPreview {
+    enum TerminalPreview {
         static let radius: CGFloat = 10
         static let dash: [CGFloat] = [6, 4]
         static let thickness: CGFloat = 1.5
@@ -114,13 +114,5 @@ enum Metrics {
         static let textX: CGFloat = 37
         /// From the top of the text to the bottom edge.
         static let textBase: CGFloat = 29
-    }
-
-    enum DraggedIcon {
-        static let size = CGSize(width: 32, height: 32)
-        static let radius: CGFloat = 8
-        static let icon: CGFloat = 20
-        /// From the pointer to the corner of the icon, so the cursor does not cover it.
-        static let offset = CGSize(width: 20, height: 18)
     }
 }
