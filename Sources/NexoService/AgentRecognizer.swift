@@ -1,0 +1,75 @@
+import CNexoPosix
+import Foundation
+import NexoProtocol
+
+/// A process of the foreground group, as the system lists it.
+struct SeenProcess: Equatable, Sendable {
+    let pid: pid_t
+    let parent: pid_t
+    /// The one the system keeps, which behind a link may be the name of the file: `2.1.356`.
+    let systemName: String?
+
+    /// Those of the group that are still running, up to 256.
+    static func members(of group: pid_t) -> [SeenProcess] {
+        guard group > 0 else { return [] }
+        var pids = [pid_t](repeating: 0, count: 256)
+        let count = nexo_group_members(group, &pids, Int32(pids.count))
+        return pids.prefix(Int(max(count, 0))).compactMap { pid in
+            let parent = nexo_parent(pid)
+            // Already gone, or only waiting for its parent to notice.
+            guard parent >= 0 else { return nil }
+            return SeenProcess(pid: pid, parent: parent, systemName: ProgramName.systemName(pid))
+        }
+    }
+}
+
+/// Which agent is in the foreground, by the names of its processes alone: never by the screen, the title or an argument.
+enum AgentRecognizer {
+    private static let names: [String: Agent] = ["claude": .claudeCode, "codex": .codex, "agy": .antigravity]
+
+    /// The shallowest one in the tree wins, so a `codex` that Claude Code calls does not take its place. `invokedName` is
+    /// asked only when the system name says nothing.
+    static func recognize(_ group: [SeenProcess], invokedName: (pid_t) -> String?) -> Agent? {
+        let parents = Dictionary(group.map { ($0.pid, $0.parent) }) { first, _ in first }
+        func depth(_ process: SeenProcess) -> Int {
+            var depth = 0, next = process.parent
+            // A number the system reused while the list was being read could close a circle.
+            while let parent = parents[next], depth < group.count {
+                depth += 1
+                next = parent
+            }
+            return depth
+        }
+        let ordered = group.map { (depth: depth($0), process: $0) }
+            .sorted { ($0.depth, $0.process.pid) < ($1.depth, $1.process.pid) }
+        for (_, process) in ordered {
+            if let agent = process.systemName.flatMap({ names[$0] }) ?? invokedName(process.pid).flatMap({ names[$0] }) {
+                return agent
+            }
+        }
+        return nil
+    }
+}
+
+/// What is in the foreground of the terminal.
+enum Foreground: Equatable, Sendable {
+    case shell
+    /// The name is missing when the system does not report it.
+    case program(name: String?, agent: Agent?)
+
+    /// There is something, or it was not possible to tell. Never taken for a free shell, which closes without a question.
+    static let unknown = Foreground.program(name: nil, agent: nil)
+
+    /// `group` is what the terminal reports, zero or less when it reports nothing.
+    static func decide(
+        group: pid_t, shell: pid_t, members: [SeenProcess],
+        invokedName: (pid_t) -> String? = ProgramName.invokedName, programName: (pid_t) -> String? = ProgramName.read
+    ) -> Foreground {
+        if group > 0, group == shell { return .shell }
+        guard group > 0, let leader = members.first(where: { $0.pid == group }) ?? members.first else { return .unknown }
+        if let agent = AgentRecognizer.recognize(members, invokedName: invokedName) {
+            return .program(name: agent.displayName, agent: agent)
+        }
+        return .program(name: programName(leader.pid), agent: nil)
+    }
+}

@@ -144,7 +144,7 @@ struct OpenTests {
         let scene = Scene()
         await scene.controller.start()
         try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.pickTool()
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -218,7 +218,7 @@ struct CloseTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.service.shells[0].folder = "/private/tmp/projects/api"
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -257,7 +257,7 @@ struct CloseTests {
         await scene.controller.start()
         let other = try await scene.open(at: 30, 83)
         try await scene.open(at: 430, 383)
-        scene.service.shells[1].inForeground = .program(nil)
+        scene.service.shells[1].inForeground = .unknown
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.dialog?.text.text == "Um programa está em execução em ~.")
@@ -279,7 +279,7 @@ struct CloseTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         return (scene, frameView, try #require(scene.canvas.dialog))
@@ -373,7 +373,7 @@ struct CloseTests {
         await scene.controller.start()
         let busy = try await scene.open(at: 30, 83)
         let inUse = try await scene.open(at: 430, 383)
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.click(busy.closeButton)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         // The outline stays on the terminal in use, but the keyboard and ⌘W are not its own while the question is open.
@@ -450,7 +450,7 @@ struct CanvasTerminalTests {
         #expect(frameView.name.text == "zsh")
         #expect(frameView.folder.text == "~")
 
-        shell.inForeground = .program("claude")
+        shell.inForeground = .program(name: "claude", agent: nil)
         shell.folder = Scene.home + "/projects/api"
         shell.emit("\u{1B}]0;Codex\u{07}\u{1B}]2;Codex\u{07}")
         // The limit of 3 seconds is of the service, and its own tests measure it.
@@ -484,7 +484,7 @@ struct CanvasTerminalTests {
         let x = scene.center(close)
         close.mouseEntered(with: scene.pointer(.mouseEntered, x))
         try #require(scene.canvas.tip != nil)
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.tip == nil && !close.isHovered)
@@ -524,7 +524,7 @@ struct CanvasTerminalTests {
         let client = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { client.close() }
         let grid = Grid(columns: 62, rows: 13), id = TerminalID()
-        _ = try await client.request(.open(id: id, folder: Scene.home, grid: grid), as: TerminalState.self)
+        _ = try await client.request(.open(id: id, folder: Scene.home, expectedBranch: nil, grid: grid), as: TerminalState.self)
         await scene.controller.start()
         let frameView = try #require(scene.canvas.frameView(id))
         scene.window.layoutIfNeeded()
@@ -739,7 +739,7 @@ struct DrawingTests {
         #expect(frameView.closeButton.frame.size == CGSize(width: 24, height: 24))
         #expect(frameView.name.frame.minX == 40 && frameView.folder.frame.minX == 34)
 
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         scene.window.layoutIfNeeded()
@@ -901,7 +901,7 @@ struct ConnectionTests {
         #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
         scene.drawArea()
         try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: 1)])
+        #expect(await other.requests == [.hello(version: protocolVersion)])
         #expect(try Data(contentsOf: scene.json) == before)
     }
 
@@ -931,7 +931,7 @@ struct ConnectionTests {
             Task {
                 while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
                     if let request = call.request { requests.append(request) }
-                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: 2, terminals: [.init(program: nil, folder: "/")]))
+                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion + 1, terminals: [.init(program: nil, folder: "/")]))
                     if let frame = try? Message.encode(response, n: call.n) { serviceSide.send(frame) }
                 }
             }

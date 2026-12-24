@@ -31,10 +31,12 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        // Stands for the real agents in the tests, and never goes into the app.
+        .executableTarget(name: "fake-agent"),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
         .testTarget(
             name: "NexoServiceTests",
-            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service"]
+            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service", "fake-agent"]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
         .testTarget(

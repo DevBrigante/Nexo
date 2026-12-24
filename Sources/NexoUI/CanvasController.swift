@@ -227,7 +227,9 @@ final class CanvasController {
         let sourceGeneration = generation
 
         let surface = CGSize(width: frame.width, height: frame.height - Metrics.TerminalFrame.header - Metrics.TerminalFrame.footer)
-        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalSurface.grid(for: surface))
+        let request = Request.open(
+            id: TerminalID(), folder: environment.home, expectedBranch: nil, grid: TerminalSurface.grid(for: surface)
+        )
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
