@@ -17,6 +17,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
+    private var _checks = 0
+    private var _failsNextCheck = false
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -48,6 +50,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     /// How long the service took to look at the foreground after it changed.
     var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
 
+    /// How many times the service looked at the foreground.
+    var checks: Int { lock.withLock { _checks } }
+    /// The next reading finds the shell, as when the system does not answer.
+    func failNextCheck() { lock.withLock { _failsNextCheck = true } }
+
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
     func exit() { queue.async { self.onFinish?() } }
 
@@ -60,6 +67,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) {}
     func foreground() -> Foreground {
         lock.withLock {
+            _checks += 1
+            if _failsNextCheck {
+                _failsNextCheck = false
+                return .shell
+            }
             if _noticedAfter == nil { _noticedAfter = .now - changedAt }
             return _inForeground
         }
@@ -140,33 +152,33 @@ func socketPair() throws -> (Int32, Int32) {
 
 let defaultGrid = Grid(columns: 62, rows: 13)
 
+func connect(_ core: ServiceCore) throws -> Int32 {
+    let (windowSide, serviceSide) = try socketPair()
+    let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
+    Task { await core.serve(channel) }
+    return windowSide
+}
+
+func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
+    let channel = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
+    let inbox = Inbox()
+    return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
+}
+
+func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
+    let state = try await client.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+    _ = try await client.request(.attach(id), as: Done.self)
+    return state
+}
+
 @Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
     private let factory = Factory()
 
     private func core(idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}) -> ServiceCore {
         let factory = factory
         return ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, power: FakePower()
         ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
-    }
-
-    private func connect(_ core: ServiceCore) throws -> Int32 {
-        let (windowSide, serviceSide) = try socketPair()
-        let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
-        Task { await core.serve(channel) }
-        return windowSide
-    }
-
-    private func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
-        let channel = Channel(descriptor: try connect(core), inputLimit: Frame.serviceToWindowLimit)
-        let inbox = Inbox()
-        return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
-    }
-
-    private func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
-        let state = try await client.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
-        _ = try await client.request(.attach(id), as: Done.self)
-        return state
     }
 
     @Test func `opening again with the same id returns the same terminal`() async throws {
@@ -339,9 +351,9 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         let raw = try connect(core())
         let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
-        channel.send(try Message.encode(.hello(version: 2), n: 2))
+        channel.send(try Message.encode(.hello(version: 3), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":2}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
         channel.close()
     }
 
@@ -350,7 +362,7 @@ let defaultGrid = Grid(columns: 62, rows: 13)
         let (good, _) = try window(core)
         let state = try await open(good)
         let (other, _) = try window(core)
-        #expect(try await other.request(.hello(version: 3), as: HelloResponse.self).terminals.count == 1)
+        #expect(try await other.request(.hello(version: 2), as: HelloResponse.self).terminals.count == 1)
         await #expect(throws: NexoError.versionMismatch) {
             try await other.request(.close(state.id, evenIfRunning: true), as: CloseResult.self)
         }

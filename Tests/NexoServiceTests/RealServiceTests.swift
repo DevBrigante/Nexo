@@ -53,7 +53,7 @@ final class RealService {
 
     /// `channels` are the service ends, which reach it as descriptors 3, 4... With a `store`, the terminals are kept there,
     /// and it outlives this service.
-    init(channels: [Int32] = [], store: URL? = nil, environment: [String: String] = [:]) throws {
+    init(channels: [Int32] = [], store: URL? = nil, options: [String] = [], environment: [String: String] = [:]) throws {
         ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
         base = store ?? URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
@@ -62,7 +62,7 @@ final class RealService {
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
             if store != nil { arguments.append("--store") }
-            arguments += ["--shell", "/bin/zsh", "-f"]
+            arguments += options + ["--shell", "/bin/zsh", "-f"]
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         environment["NEXO_HOME"] = base.path
@@ -91,7 +91,7 @@ final class RealService {
 }
 
 /// The window side of one channel, with everything that arrived through it.
-private struct Connection {
+struct Connection {
     let client: NexoClient
     let inbox: Inbox
 
@@ -306,7 +306,7 @@ struct RealServiceTests {
 
     @Test(arguments: ["/does/not/exist/zsh", "/etc/hosts"])
     func `a shell that fails to open is an error, not a terminal`(path: String) async throws {
-        let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) })
+        let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) }, power: FakePower())
         let (windowSide, serviceSide) = try socketPair()
         let channel = Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)
         Task { await core.serve(channel) }
@@ -461,16 +461,16 @@ struct RealServiceTests {
 @Suite struct DiagnosticsTests {
     @Test func `output without its markers is nothing, and not everything the shell printed`() {
         #expect(output(in: "start-1\r\none\r\ntwo\r\nend-1\r\n", from: "start-1\r\n", to: "end-1") == "one\ntwo")
-        for text in ["fake-secret end-1", "start-1\r\nfake-secret", "end-1 start-1\r\nfake-secret", ""] {
+        for text in ["loose-text end-1", "start-1\r\nloose-text", "end-1 start-1\r\nloose-text", ""] {
             let isNothing = output(in: text, from: "start-1\r\n", to: "end-1") == nil
             #expect(isNothing)
         }
     }
 
     @Test func `a failed check writes its code and none of the values`() {
-        let actual = "/fake/home/person", expected = "/fake/home/other"
-        let safe = diagnostic { check(actual == expected, "home-folder") }
-        #expect(safe.contains("home-folder") && !safe.contains(actual) && !safe.contains(expected))
+        let actual = "printed-value", expected = "wanted-value"
+        let safe = diagnostic { check(actual == expected, "some-code") }
+        #expect(safe.contains("some-code") && !safe.contains(actual) && !safe.contains(expected))
         // The macro alone keeps them, so the line above would notice.
         let unsafe = diagnostic { #expect(actual == expected) }
         #expect(unsafe.contains(actual))
@@ -528,7 +528,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Connection(window1), second = Connection(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 2, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: 3, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: Session.self).terminals.isEmpty)
         second.client.close()

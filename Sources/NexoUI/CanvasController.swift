@@ -38,7 +38,7 @@ final class CanvasController {
     }
 
     let canvasView: CanvasView
-    private let environment: Environment
+    var environment: Environment
     private let model: CanvasModel
     private var connection = Connection.disconnected
     private var attempt: Task<NexoClient?, Never>?
@@ -262,7 +262,7 @@ final class CanvasController {
         }
     }
 
-    /// Waits until it is gone: on its way out, version 1 still takes connections. `nil` when it does not answer.
+    /// Waits until it is gone: on their way out, versions 1 and 2 still take connections. `nil` when it does not answer.
     private func end(otherVersion client: NexoClient) async -> Result<Void, NexoError>? {
         await Self.race(environment.timeout) {
             do {

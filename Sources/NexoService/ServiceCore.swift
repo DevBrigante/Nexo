@@ -21,6 +21,7 @@ public actor ServiceCore {
     private let timing: Timing
     private let now: @Sendable () -> Date
     private let onFinish: @Sendable () -> Void
+    private let power: PowerControl
 
     private var phase = Phase.pending
     /// How the last session was read, until a window hears about it.
@@ -31,7 +32,7 @@ public actor ServiceCore {
     private var exited: [TerminalID: LiveTerminal] = [:]
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
-    private var polling: Task<Void, Never>?
+    private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
@@ -61,37 +62,20 @@ public actor ServiceCore {
         var quietCheck = Duration.seconds(60)
     }
 
+    /// Without a `store`, everything stays in memory.
+    ///
     /// `onFinish` is called when the service has to exit: a window asked, it spent `idleTimeout` with no shell and no
     /// window, or half an hour with no program and no window.
-    public init(
+    /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
+    init(
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
-        idleTimeout: Duration = .seconds(5),
-        onFinish: @escaping @Sendable () -> Void = {}
-    ) {
-        self.init(shell: shell, store: nil, idleTimeout: idleTimeout, onFinish: onFinish)
-    }
-
-    init(
-        shell: @escaping @Sendable () -> UserShell,
-        store: TerminalStore?,
-        idleTimeout: Duration = .seconds(5),
-        onFinish: @escaping @Sendable () -> Void = {}
-    ) {
-        self.init(shell: shell, store: store, idleTimeout: idleTimeout, onFinish: onFinish) {
-            shell, folder, grid, queue throws(NexoError) in
-            try PTYProcess(shell: shell, folder: folder, grid: grid, queue: queue)
-        }
-    }
-
-    /// Without a `store`, everything stays in memory.
-    init(
-        shell: @escaping @Sendable () -> UserShell,
         store: TerminalStore? = nil,
         idleTimeout: Duration = .seconds(5),
         timing: Timing = Timing(),
         now: @escaping @Sendable () -> Date = { Date() },
         onFinish: @escaping @Sendable () -> Void = {},
-        opener: sending @escaping ProcessOpener
+        power: any PowerSystem,
+        opener: sending @escaping ProcessOpener = PTYProcess.init
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -101,6 +85,10 @@ public actor ServiceCore {
         self.opener = opener
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
+        self.power = PowerControl(system: power)
+        power.monitorSource(on: queue) { [weak self] isPluggedIn in
+            self?.assumeIsolated { $0.powerSourceChanged(isPluggedIn) }
+        }
     }
 
     /// Starts counting idle time. Without this, a service no window ever reaches would stay forever.
@@ -459,6 +447,7 @@ public actor ServiceCore {
                 forgetExited([id])
             }
         }
+        updatePower()
         notify(.ended(id), about: id)
         for window in windows.values {
             window.attached.remove(id)
@@ -486,26 +475,43 @@ public actor ServiceCore {
         Task {
             try? await Task.sleep(for: .milliseconds(300))
             terminals[id]?.checkScheduled = false
-            checkProcess(id)
+            checkProcesses([id])
         }
     }
 
-    /// A `cd` with no output at all must also show in the footer. Without a window, nobody is looking.
+    /// A `cd` with no output at all must also show in the footer. Without a window, nobody is looking, but a silent
+    /// program still decides whether the Mac stays awake. On battery it does not, and nothing wakes the processor.
     private func pollProcesses() {
         guard polling == nil else { return }
         polling = Task {
-            while !windows.isEmpty {
-                for id in terminals.keys { checkProcess(id) }
+            while !windows.isEmpty || (power.isPluggedIn && hasShell) {
+                checkProcesses(terminals.keys)
                 try? await Task.sleep(for: .seconds(2))
             }
             polling = nil
         }
     }
 
-    private func checkProcess(_ id: TerminalID) {
-        guard let terminal = terminals[id] else { return }
-        if refresh(terminal) { notify(.changed(terminal.state), about: id) }
-        if terminal.state.program != nil { quietSince = nil }
+    private func checkProcesses(_ ids: some Sequence<TerminalID>) {
+        for id in ids {
+            guard let terminal = terminals[id] else { continue }
+            if refresh(terminal) { notify(.changed(terminal.state), about: id) }
+            if terminal.state.program != nil { quietSince = nil }
+        }
+        updatePower()
+    }
+
+    // MARK: Power
+
+    private func updatePower() {
+        power.update(isBusy: terminals.values.contains { $0.state.program != nil })
+    }
+
+    private func powerSourceChanged(_ isPluggedIn: Bool) {
+        power.isPluggedIn = isPluggedIn
+        // Without a window, nobody looked at the programs while on battery.
+        checkProcesses(terminals.keys)
+        pollProcesses()
     }
 
     // MARK: What goes to the disk
@@ -673,6 +679,7 @@ public actor ServiceCore {
         for terminal in terminals.values { terminal.textSave?.cancel() }
         terminals = [:]
         exited = [:]
+        updatePower()
         return processes
     }
 

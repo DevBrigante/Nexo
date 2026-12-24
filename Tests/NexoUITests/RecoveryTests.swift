@@ -361,7 +361,7 @@ struct DamagedLayoutTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct OtherVersionTests {
-    /// A service of another version. Once ended, it still takes connections for a while, as version 1 does.
+    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 and 2 do.
     private actor Other {
         private(set) var requests: [Request] = []
         let version: Int
@@ -415,8 +415,9 @@ struct OtherVersionTests {
         .init(program: "npm", folder: "/tmp/api"),
     ]
 
-    @Test func `the list of what will stop is confirmed before ending anything`() async throws {
-        let other = Other(version: 1, busy, next: TestService())
+    @Test(arguments: [1, 2])
+    func `the list of what will stop is confirmed before ending anything`(version: Int) async throws {
+        let other = Other(version: version, busy, next: TestService())
         let scene = Scene { try await other.connect() }
         let start = Task { await scene.controller.start() }
         var dialog = try await scene.dialog(Self.title)

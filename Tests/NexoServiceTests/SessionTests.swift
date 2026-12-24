@@ -40,13 +40,16 @@ import Testing
         let shells = Shells()
         let ended: AsyncStream<Void>
 
-        init(_ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init()) {
+        init(
+            _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(),
+            power: FakePower = FakePower()
+        ) {
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
             let shells = shells
             core = ServiceCore(
                 shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: TerminalStore(folder: folder.url),
-                idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }
+                idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power
             ) { _, path, _, queue throws(NexoError) in
                 if shells.refuses { throw .shellFailedToOpen }
                 return shells.factory.create(queue, folder: path)
@@ -566,5 +569,39 @@ import Testing
         again.close()
         await second.hasEnded()
         #expect(folder.listed == [id])
+    }
+
+    // MARK: Power
+
+    @Test func `a program in a terminal that came back holds the Mac awake, and quitting lets go`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let power = FakePower(pluggedIn: true), second = Service(folder, power: power)
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        second.shells.created[0].inForeground = .program("sleep")
+        #expect(await waitUntil { power.active == 1 })
+        #expect(try await quit(again) == .busy([RunningProgram(id: id, program: "sleep", folder: api)]))
+        #expect(power.active == 1)
+        #expect(try await quit(again, [id]) == .ended)
+        #expect(power.active == 0)
+    }
+
+    @Test func `without a window, a terminal without a shell is not checked, not even with the Mac plugged in`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        _ = try await open(client)
+        #expect(try await quit(client) == .ended)
+        try FileManager.default.removeItem(atPath: api)
+
+        let second = Service(folder, power: FakePower(pluggedIn: true))
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing])
+        #expect(await second.core.polling != nil)
+        again.close()
+        #expect(await waitUntil(.seconds(20)) { await second.core.polling == nil })
     }
 }

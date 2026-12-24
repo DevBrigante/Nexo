@@ -206,7 +206,8 @@ struct QuitFlowTests {
 
     @MainActor @Test(arguments: [
         (1, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
-        (2, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (2, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (3, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (4, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (6, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
