@@ -111,7 +111,27 @@ enum Metrics {
     }
 
     enum Dialog {
-        static let size = CGSize(width: 460, height: 222)
+        /// What changes from one question to another.
+        struct Shape {
+            let size: CGSize
+            /// The first line, and the ones below it.
+            let textY, secondaryY: CGFloat
+            let cancelWidth, confirmWidth, buttonSpacing, buttonsBottom: CGFloat
+
+            static let closeTerminal = Shape(
+                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, cancelWidth: 111, confirmWidth: 157,
+                buttonSpacing: 12, buttonsBottom: 23
+            )
+            static let folder = Shape(
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, cancelWidth: 110, confirmWidth: 204,
+                buttonSpacing: 12, buttonsBottom: 33
+            )
+            static let locate = Shape(
+                size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, cancelWidth: 94, confirmWidth: 171,
+                buttonSpacing: 8, buttonsBottom: 26
+            )
+        }
+
         static let radius: CGFloat = 17
         static let header: CGFloat = 56
         static let margin: CGFloat = 23
@@ -120,17 +140,14 @@ enum Metrics {
         /// From the left edge of the X to the right edge of the dialog.
         static let closeInset: CGFloat = 38
         static let closeY: CGFloat = 20
-        static let textY: CGFloat = 78
         static let textLines = 3
-        static let secondaryY: CGFloat = 109
+        static let secondaryLines = 2
         static let textSpacing: CGFloat = 6
-        static let buttonSpacing: CGFloat = 12
+        /// Of a path, so that it fits in the lines above.
+        static let pathLetters = 90
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
-        static let cancelWidth: CGFloat = 111
-        static let closeWidth: CGFloat = 157
-        static let buttonsBottom: CGFloat = 23
     }
 
     enum Notice {

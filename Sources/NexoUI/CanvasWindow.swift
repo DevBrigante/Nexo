@@ -6,6 +6,8 @@ class CanvasWindow: NSWindow {
     let canvasView: CanvasView
     /// ⌘W closes the focused terminal, not the window.
     var onCloseTerminal: (() -> Void)?
+    /// ⌘O
+    var onOpenFolder: (() -> Void)?
     private var placingMacButtons = false
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
@@ -151,6 +153,7 @@ class CanvasWindow: NSWindow {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
             canvasView.canMoveCamera
+        case #selector(openFolder): canvasView.dialog == nil && attachedSheet == nil
         default: super.validateMenuItem(menuItem)
         }
     }
@@ -209,5 +212,9 @@ class CanvasWindow: NSWindow {
 
     @objc func closeTerminal(_ sender: Any?) {
         onCloseTerminal?()
+    }
+
+    @objc func openFolder(_ sender: Any?) {
+        onOpenFolder?()
     }
 }

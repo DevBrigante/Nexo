@@ -45,6 +45,9 @@ public enum NexoApp {
             .separator(),
             NSMenuItem(title: "Encerrar Nexo", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ]))
+        menuBar.addItem(submenu("Projeto", [
+            NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
+        ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
         ]))
@@ -77,9 +80,13 @@ public enum NexoApp {
                 connect: { try await launcher.connect() },
                 base: address.base,
                 home: NSHomeDirectory(),
-                clipboard: SystemClipboard()
+                clipboard: SystemClipboard(),
+                folderPicker: SystemFolderPicker(window: window)
             ))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+            window.onOpenFolder = { [weak controller] in
+                Task { await controller?.chooseFolder() }
+            }
             self.window = window
             self.controller = controller
             window.makeKeyAndOrderFront(nil)

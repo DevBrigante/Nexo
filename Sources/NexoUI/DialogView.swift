@@ -1,38 +1,55 @@
 import AppKit
 import NexoProtocol
 
-/// The question before closing a busy terminal. Covers the whole canvas, and nothing behind it gets clicks or keys.
+/// What a dialog says. There is always a first line, which stands out.
+struct DialogContent {
+    let title: String
+    let lines: [String]
+    let cancel: String
+    let confirm: String
+    let confirmStyle: ActionButton.Style
+    let shape: Metrics.Dialog.Shape
+}
+
+/// A question with two answers. Covers the whole canvas, and nothing behind it gets clicks or keys.
 final class DialogView: NSView {
-    let terminal: TerminalID
+    /// The one it asks about, if any.
+    let terminal: TerminalID?
     let card: DialogCard
     let title: TextLabel
-    let text: TextLabel
-    let secondary: TextLabel
+    let lines: [TextLabel]
     let cancelButton: ActionButton
     let confirmButton: ActionButton
     let closeButton: IconButton
+    private let shape: Metrics.Dialog.Shape
     private var tokens: Tokens
     private let onCancel: () -> Void
 
+    var text: TextLabel { lines[0] }
+    /// The line below the first one, in a dialog that has it.
+    var secondary: TextLabel { lines[1] }
+
     init(
-        terminal: TerminalID, program: String?, folder: String, home: String, theme: Theme,
+        _ content: DialogContent, about terminal: TerminalID? = nil, theme: Theme,
         onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void
     ) {
         self.terminal = terminal
         self.onCancel = onCancel
-        tokens = .of(theme)
+        shape = content.shape
+        let tokens = Tokens.of(theme)
+        self.tokens = tokens
         card = DialogCard(theme: theme)
-        title = TextLabel("Fechar este terminal?", font: Fonts.dialogTitle, color: tokens.text.ns)
-        text = TextLabel(
-            Self.describe(program: program, folder: folder, home: home), font: Fonts.dialogText,
-            color: tokens.text.ns, lines: Metrics.Dialog.textLines
-        )
-        secondary = TextLabel("Fechar interrompe a tarefa.", font: Fonts.secondaryText, color: tokens.secondary.ns)
-        cancelButton = ActionButton("Cancelar", style: .normal, theme: theme)
-        confirmButton = ActionButton("Fechar terminal", style: .destructive, theme: theme)
-        closeButton = IconButton(.close, size: Metrics.Dialog.close, label: "Cancelar", theme: theme)
+        title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
+        lines = content.lines.enumerated().map { index, line in
+            index == 0
+                ? TextLabel(line, font: Fonts.dialogText, color: tokens.text.ns, lines: Metrics.Dialog.textLines)
+                : TextLabel(line, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.secondaryLines)
+        }
+        cancelButton = ActionButton(content.cancel, style: .normal, theme: theme)
+        confirmButton = ActionButton(content.confirm, style: content.confirmStyle, theme: theme)
+        closeButton = IconButton(.close, size: Metrics.Dialog.close, label: content.cancel, theme: theme)
         super.init(frame: .zero)
-        for view in [title, text, secondary, cancelButton, confirmButton, closeButton] { card.addSubview(view) }
+        for view in [title] + lines + [cancelButton, confirmButton, closeButton] { card.addSubview(view) }
         addSubview(card)
         cancelButton.onClick = onCancel
         closeButton.onClick = onCancel
@@ -42,8 +59,21 @@ final class DialogView: NSView {
         setAccessibilitySubrole(.dialog)
         setAccessibilityModal(true)
         setAccessibilityLabel(title.text)
-        // It does the same as "Cancelar", which would be read twice.
+        // It does the same as the button that changes nothing, which would be read twice.
         closeButton.setAccessibilityElement(false)
+    }
+
+    /// The question before closing a busy terminal.
+    convenience init(
+        terminal: TerminalID, program: String?, folder: String, home: String, theme: Theme,
+        onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void
+    ) {
+        let content = DialogContent(
+            title: "Fechar este terminal?",
+            lines: [Self.describe(program: program, folder: folder, home: home), "Fechar interrompe a tarefa."],
+            cancel: "Cancelar", confirm: "Fechar terminal", confirmStyle: .destructive, shape: .closeTerminal
+        )
+        self.init(content, about: terminal, theme: theme, onCancel: onCancel, onConfirm: onConfirm)
     }
 
     @available(*, unavailable)
@@ -59,8 +89,7 @@ final class DialogView: NSView {
         tokens = .of(theme)
         card.apply(theme)
         title.color = tokens.text.ns
-        text.color = tokens.text.ns
-        secondary.color = tokens.secondary.ns
+        for (index, line) in lines.enumerated() { line.color = (index == 0 ? tokens.text : tokens.secondary).ns }
         cancelButton.apply(theme)
         confirmButton.apply(theme)
         closeButton.apply(theme)
@@ -72,14 +101,15 @@ final class DialogView: NSView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Dialog
+        let size = shape.size
         card.frame = CGRect(
-            x: ((bounds.width - D.size.width) / 2).rounded(), y: ((bounds.height - D.size.height) / 2).rounded(),
-            width: D.size.width, height: D.size.height
+            x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+            width: size.width, height: size.height
         )
-        let width = D.size.width - D.margin * 2
+        let width = size.width - D.margin * 2
         let highlight = Metrics.TerminalFrame.highlight
         let closeCenter = CGPoint(
-            x: D.size.width - D.closeInset + D.close / 2, y: D.closeY + D.close / 2
+            x: size.width - D.closeInset + D.close / 2, y: D.closeY + D.close / 2
         )
         closeButton.frame = CGRect(
             x: closeCenter.x - highlight.width / 2, y: closeCenter.y - highlight.height / 2,
@@ -88,20 +118,21 @@ final class DialogView: NSView {
         title.frame = CGRect(
             x: D.margin, y: D.titleY, width: closeButton.frame.minX - D.margin, height: title.height(forWidth: width)
         )
-        text.frame = CGRect(x: D.margin, y: D.textY, width: width, height: text.height(forWidth: width))
-        // A long name takes more lines and pushes the text below.
-        secondary.frame = CGRect(
-            x: D.margin, y: max(D.secondaryY, text.frame.maxY + D.textSpacing),
-            width: width, height: secondary.height(forWidth: width)
-        )
-        let buttonsTop = D.size.height - D.buttonsBottom - D.buttonHeight
+        var y = shape.textY
+        for (index, line) in lines.enumerated() {
+            // A long name takes more lines and pushes the text below.
+            if index == 1 { y = max(y, shape.secondaryY) }
+            line.frame = CGRect(x: D.margin, y: y, width: width, height: line.height(forWidth: width))
+            y = line.frame.maxY + D.textSpacing
+        }
+        let buttonsTop = size.height - shape.buttonsBottom - D.buttonHeight
         confirmButton.frame = CGRect(
-            x: D.size.width - D.margin - D.closeWidth, y: buttonsTop,
-            width: D.closeWidth, height: D.buttonHeight
+            x: size.width - D.margin - shape.confirmWidth, y: buttonsTop,
+            width: shape.confirmWidth, height: D.buttonHeight
         )
         cancelButton.frame = CGRect(
-            x: confirmButton.frame.minX - D.buttonSpacing - D.cancelWidth, y: buttonsTop,
-            width: D.cancelWidth, height: D.buttonHeight
+            x: confirmButton.frame.minX - shape.buttonSpacing - shape.cancelWidth, y: buttonsTop,
+            width: shape.cancelWidth, height: D.buttonHeight
         )
     }
 

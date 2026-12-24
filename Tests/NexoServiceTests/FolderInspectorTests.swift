@@ -1,0 +1,241 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import Testing
+
+/// Temporary folders and repositories, with a Git that does not know the settings of whoever runs the tests.
+private final class Disk {
+    /// Without links, as `FolderInspector` answers.
+    let base: String
+    let git: LocalGit
+
+    init() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-folders-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let resolved = try #require(realpath(folder.path, nil))
+        defer { free(resolved) }
+        base = String(cString: resolved)
+        git = try #require(LocalGit(home: base))
+    }
+
+    deinit {
+        chmod(base + "/closed", 0o700)
+        try? FileManager.default.removeItem(atPath: base)
+    }
+
+    func folder(_ name: String) throws -> String {
+        let path = base + "/" + name
+        try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true)
+        return path
+    }
+
+    func script(_ name: String, _ text: String) throws -> String {
+        let path = base + "/" + name
+        try "#!/bin/sh\n\(text)\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try #require(chmod(path, 0o700) == 0)
+        return path
+    }
+
+    @discardableResult
+    func run(_ folder: String, _ arguments: String...) throws -> String {
+        let process = Process(), output = Pipe()
+        process.executableURL = URL(filePath: git.executable)
+        process.arguments = ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
+        process.environment = ["HOME": base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = try output.fileHandleForReading.readToEnd() ?? Data()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0, "git \(arguments.first ?? "")")
+        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
+    /// With this many commits. Returns the folder and the first one.
+    func repository(_ name: String, branch: String = "main", commits: Int = 2) throws -> (folder: String, first: String?) {
+        let path = try folder(name)
+        try run(path, "init", "-b", branch)
+        for i in 0..<commits { try run(path, "commit", "--allow-empty", "-m", "\(name) \(i)") }
+        return (path, commits == 0 ? nil : try run(path, "rev-list", "--max-parents=0", "HEAD"))
+    }
+
+    func inspect(_ folder: String, knownCommit: String? = nil) async -> FolderReport {
+        await FolderInspector(git: git).inspect(folder, .git(knownCommit: knownCommit))
+    }
+}
+
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _isSet = false
+    var isSet: Bool { lock.withLock { _isSet } }
+    func set() { lock.withLock { _isSet = true } }
+}
+
+/// Every name in a folder, hidden ones included.
+private func names(in folder: String) throws -> [String] { try FileManager.default.subpathsOfDirectory(atPath: folder).sorted() }
+
+@Suite(.timeLimit(.minutes(2))) struct FolderInspectorTests {
+    @Test(arguments: ["app-pedidos", "-loja nova", "açaí \"2\"; x", "two\nlines", "$(touch hacked)"])
+    func `a folder of any name is found, with and without Git, and nothing is created in it`(name: String) async throws {
+        let disk = try Disk(), plain = try disk.folder("plain/" + name)
+        #expect(await disk.inspect(plain) == .ready(path: plain, git: .none))
+        #expect(try names(in: plain).isEmpty)
+        let (folder, first) = try disk.repository("git/" + name)
+        let before = try names(in: folder)
+        #expect(await disk.inspect(folder) == .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: first)))
+        #expect(try names(in: folder) == before)
+    }
+
+    @Test func `a link and another spelling lead to the folder on the disk`() async throws {
+        let disk = try Disk(), folder = try disk.folder("app-pedidos"), link = disk.base + "/shortcut"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: folder)
+        for path in [folder, folder + "/", link, "/" + folder] {
+            #expect(await disk.inspect(path) == .ready(path: folder, git: .none), "\(path)")
+        }
+        let shouted = disk.base + "/APP-PEDIDOS"
+        // Only on a disk that does not tell them apart.
+        if FileManager.default.fileExists(atPath: shouted) {
+            #expect(await disk.inspect(shouted) == .ready(path: folder, git: .none))
+        }
+    }
+
+    @Test func `the state of the repository`() async throws {
+        let disk = try Disk()
+        let (empty, _) = try disk.repository("empty", commits: 0)
+        #expect(await disk.inspect(empty) == .ready(path: empty, git: .repository(branch: "main", hasCommits: false, firstCommit: nil)))
+
+        let (folder, first) = try disk.repository("work", branch: "feature/filtros")
+        let inside = try disk.folder("work/src/app")
+        let state = GitState.repository(branch: "feature/filtros", hasCommits: true, firstCommit: first)
+        #expect(await disk.inspect(inside) == .ready(path: inside, git: state))
+        try disk.run(folder, "worktree", "add", "-b", "fix", disk.base + "/tree")
+        #expect(await disk.inspect(disk.base + "/tree") == .ready(
+            path: disk.base + "/tree", git: .repository(branch: "fix", hasCommits: true, firstCommit: first)
+        ))
+        try disk.run(folder, "checkout", "--detach")
+        #expect(await disk.inspect(folder) == .ready(path: folder, git: .repository(branch: nil, hasCommits: true, firstCommit: first)))
+    }
+
+    @Test func `the first commit already known is the one that counts while the repository has it`() async throws {
+        let disk = try Disk()
+        let (folder, first) = try disk.repository("a"), (_, other) = try disk.repository("b")
+        let last = try disk.run(folder, "rev-parse", "HEAD")
+        func commit(_ known: String?) async -> String? {
+            guard case .ready(_, .repository(_, true, let commit)) = await disk.inspect(folder, knownCommit: known) else { return nil }
+            return commit
+        }
+        #expect(first != nil && last != first)
+        #expect(await commit(last) == last)
+        for known in [nil, other, String(repeating: "0", count: 40), "--help", "HEAD"] { #expect(await commit(known) == first) }
+    }
+
+    @Test func `a repository runs nothing while it is read, not even to fetch what it does not have`() async throws {
+        let disk = try Disk(), (folder, first) = try disk.repository("trap")
+        let trace = disk.base + "/executed", program = try disk.script("program", "touch '\(trace)'")
+        for (name, value) in [
+            ("core.fsmonitor", program), ("core.pager", program), ("core.sshCommand", program),
+            ("remote.origin.url", "ext::\(program)"), ("remote.origin.promisor", "true"),
+            ("remote.origin.partialclonefilter", "blob:none"), ("extensions.partialClone", "origin"),
+            ("protocol.ext.allow", "always"),
+        ] { try disk.run(folder, "config", name, value) }
+        #expect(await disk.inspect(folder, knownCommit: String(repeating: "1", count: 40)) == .ready(
+            path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: first)
+        ))
+        #expect(!FileManager.default.fileExists(atPath: trace))
+        // The trap works: a Git without the care taken here falls into it.
+        _ = try? disk.run(folder, "status")
+        #expect(FileManager.default.fileExists(atPath: trace))
+    }
+
+    @Test func `without a good Git the folder is still ready, and nothing says it has no Git`() async throws {
+        let disk = try Disk(), (folder, _) = try disk.repository("a"), plain = try disk.folder("plain")
+        let unreadable = FolderReport.ready(path: folder, git: .unreadable)
+        #expect(await FolderInspector(git: nil).inspect(folder, .git(knownCommit: nil)) == unreadable)
+        #expect(await FolderInspector(git: nil).inspect(plain, .git(knownCommit: nil)) == .ready(path: plain, git: .unreadable))
+        for text in ["exit 128", "kill -9 $$", "/usr/bin/yes | /usr/bin/head -c 70000"] {
+            let git = LocalGit(executable: try disk.script("git", text), home: disk.base)
+            #expect(await FolderInspector(git: git).inspect(folder, .git(knownCommit: nil)) == unreadable, "\(text)")
+        }
+        try "garbage".write(toFile: folder + "/.git/HEAD", atomically: true, encoding: .utf8)
+        #expect(await disk.inspect(folder) == unreadable)
+    }
+
+    @Test func `a Git that never answers is stopped`() async throws {
+        let disk = try Disk(), (folder, _) = try disk.repository("a"), note = disk.base + "/pid"
+        let git = LocalGit(executable: try disk.script("git", "echo $$ > '\(note)'\nexec /bin/sleep 600"), home: disk.base)
+        let inspector = FolderInspector(git: git, gitTimeout: .seconds(2))
+        #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .ready(path: folder, git: .unreadable))
+        let pid = try #require(pid_t(String(contentsOfFile: note, encoding: .utf8).trimmingCharacters(in: .newlines)))
+        #expect(await waitUntil { kill(pid, 0) != 0 })
+    }
+
+    // MARK: Folders with a problem
+
+    @Test(arguments: [FolderCheck.presence, .git(knownCommit: nil)])
+    func `what is wrong with a folder`(check: FolderCheck) async throws {
+        let disk = try Disk(), inspector = FolderInspector(git: disk.git)
+        let file = try disk.script("file", "")
+        let long = disk.base + String(repeating: "/abcdefghi", count: 110)
+        for path in [disk.base + "/gone", file, file + "/inside", "relative", "", "/tmp/a\0b", long] {
+            #expect(await inspector.inspect(path, check) == .missing, "\(path)")
+        }
+        for path in ["/Volumes/nexo-test-absent", "/Volumes/nexo-test-absent/biblioteca", "//Volumes/nexo-test-absent/a"] {
+            #expect(await inspector.inspect(path, check) == .volumeMissing)
+        }
+        let inside = try disk.folder("closed/inside")
+        try #require(chmod(disk.base + "/closed", 0) == 0)
+        #expect(await inspector.inspect(inside, check) == .denied)
+    }
+
+    @Test func `a folder nobody may open is there, and only opening it tells`() async throws {
+        let disk = try Disk(), folder = try disk.folder("closed"), inspector = FolderInspector(git: disk.git)
+        for mode: mode_t in [0, 0o400] {
+            try #require(chmod(folder, mode) == 0)
+            #expect(await inspector.inspect(folder, .presence) == .ready(path: folder, git: .notChecked))
+            #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .denied)
+        }
+    }
+
+    @Test func `many requests for a stuck folder hold a single process, and all of them get an answer`() async throws {
+        let disk = try Disk(), (folder, _) = try disk.repository("a"), count = disk.base + "/count"
+        let git = LocalGit(executable: try disk.script("git", "echo x >> '\(count)'\nexec /bin/sleep 600"), home: disk.base)
+        let inspector = FolderInspector(git: git, gitTimeout: .seconds(2))
+        let reports = await withTaskGroup(of: FolderReport.self) { group in
+            for _ in 0..<20 { group.addTask { await inspector.inspect(folder, .git(knownCommit: nil)) } }
+            return await group.reduce(into: []) { $0.append($1) }
+        }
+        #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
+        #expect(try String(contentsOfFile: count, encoding: .utf8) == "x\n")
+    }
+
+    // MARK: In the service
+
+    @Test func `a stuck folder does not hold the terminals, nor lets a shell wait for it`() async throws {
+        let factory = Factory(), released = Flag()
+        let core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: FakePower(),
+            opener: { _, _, _, queue throws(NexoError) in factory.create(queue) },
+            inspectFolder: { folder, _ in
+                guard folder == "/stuck" else { return .ready(path: folder, git: .none) }
+                while !released.isSet { try? await Task.sleep(for: .milliseconds(10)) }
+                return .notResponding
+            }
+        )
+        let (client, inbox) = try window(core)
+        let id = try await open(client).id
+        let report = Task { try await client.request(.inspectFolder("/stuck", .git(knownCommit: nil)), as: FolderReport.self) }
+        let refused = Task {
+            try await client.request(
+                .open(id: TerminalID(), project: UUID(), folder: "/stuck", grid: defaultGrid), as: TerminalState.self
+            )
+        }
+        client.sendInput(id, Data("echo ok".utf8))
+        #expect(await waitUntil { factory.created[0].typed == "echo ok" })
+        factory.created[0].emit("ok")
+        #expect(await waitUntil { await inbox.text[id]?.hasSuffix("ok") == true })
+        released.set()
+        #expect(try await report.value == .notResponding)
+        await #expect(throws: NexoError.invalidFolder) { try await refused.value }
+        #expect(factory.created.count == 1)
+    }
+}

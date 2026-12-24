@@ -50,6 +50,8 @@ struct BoundaryTests {
         ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
         ("Sources/NexoService/Violation.swift", "let option = \"--force\""),
+        ("Sources/NexoService/Violation.swift", "let process = Process()"),
+        ("Sources/NexoUI/Violation.swift", "try Foundation.Process.run(url, arguments: [])"),
         ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
         ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
         ("Sources/NexoUI/Violation.swift", "label.textColor = .systemBlue"),

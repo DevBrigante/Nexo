@@ -13,6 +13,7 @@ final class WorkspaceController {
         var base: URL
         var home: String
         var clipboard: any Clipboard
+        var folderPicker: any FolderPicker
         var timeout: Duration = .seconds(5)
     }
 
@@ -31,6 +32,9 @@ final class WorkspaceController {
     private lazy var active = canvas(of: Workspace(id: NexoApp.homeProject, folder: environment.home))
     /// Counts the choices, to know the last one.
     private var choice = 0
+    private var isPicking = false
+    /// Projects on the screen whose folder macOS did not let Nexo read. The person hears about each one once.
+    private var saidDenied: Set<UUID> = []
 
     init(canvasView: CanvasView, environment: Environment) {
         self.canvasView = canvasView
@@ -71,6 +75,19 @@ final class WorkspaceController {
         active = canvas(of: list.workspaces[0])
         active.activate(growingWindow: true)
         _ = await connection.connect()
+        await settle()
+    }
+
+    /// The first project of the app goes through what `enter` does for the others: with a problem in its folder, nothing is
+    /// put together, and the layout stays as it is.
+    private func settle() async {
+        let canvas = active, workspace = canvas.workspace
+        if !canvas.isSettled {
+            guard let report = await inspect(workspace.folder, .presence), canvas === active, !canvas.isSettled else { return }
+            if let problem = FolderProblem(report), !hasTerminals(workspace.id) { return tell(problem, about: workspace) }
+            canvas.showTerminals()
+        }
+        Task { await readGit(of: workspace.id) }
     }
 
     /// The window is about to close. The terminals stay in the service, and nothing here holds back the exit.
@@ -81,21 +98,178 @@ final class WorkspaceController {
         connection.close()
     }
 
-    /// Goes to this project. Of several choices in a row, the last one counts.
+    /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
+    /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
         choice += 1
         let choice = choice
-        // Without the service the canvas stays as it is, with the reason on it.
-        guard await connection.connect() != nil, connection.client != nil, choice == self.choice,
-              id != active.workspace.id, let workspace = list.workspace(id)
+        // Without the service, the same.
+        guard await connection.connect() != nil, connection.client != nil, choice == self.choice, !isShowing(id),
+              let workspace = list.workspace(id)
         else { return }
+        if !hasTerminals(id) {
+            guard let report = await inspect(workspace.folder, .presence), choice == self.choice else { return }
+            if let problem = FolderProblem(report), !hasTerminals(id) { return tell(problem, about: workspace) }
+        }
+        show(id)
+    }
+
+    /// `git` is what is already known of the folder. Without it, the reading comes later, and holds nothing.
+    private func show(_ id: UUID, git: GitState? = nil) {
+        guard let workspace = list.workspace(id) else { return }
         // All in the same turn: no key and no text arrives in between.
         active.deactivate()
         active = canvas(of: workspace)
         active.activate()
         active.showTerminals()
         list.touch(id)
+        if let git { note(git, of: id) }
         saveList()
+        if git == nil { Task { await readGit(of: id) } }
+    }
+
+    private func isShowing(_ id: UUID) -> Bool { id == active.workspace.id && active.isSettled }
+
+    private func hasTerminals(_ id: UUID) -> Bool { connection.terminals.contains { $0.project == id } }
+
+    // MARK: Folders
+
+    /// The person chooses a folder, which becomes a project. One that already is a project comes to the screen.
+    func chooseFolder() async {
+        guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir"),
+              let report = await read(folder, .git(knownCommit: nil))
+        else { return }
+        guard case .ready(let path, let git) = report else {
+            let problem = report == .denied ? FolderProblem.denied : .cannotOpen
+            return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
+        }
+        let choice = choice, known = await project(in: path)
+        guard choice == self.choice, connection.client != nil else { return }
+        if let known, isShowing(known.id) { return }
+        show((known ?? list.open(folder: path)).id, git: git)
+    }
+
+    /// The person gave up on the folder being read. Its answer changes nothing.
+    func cancelReading() { choice += 1 }
+
+    /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
+    /// changes.
+    func locate(_ id: UUID) async {
+        guard let workspace = list.workspace(id),
+              let folder = await pick(message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar"),
+              let report = await read(folder, .git(knownCommit: workspace.firstCommit))
+        else { return }
+        func refuse(_ problem: FolderProblem) {
+            ask(problem, project: workspace.name, folder: folder) { await $0.locate(id) }
+        }
+        guard case .ready(let path, let git) = report else { return refuse(report == .denied ? .denied : .cannotOpen) }
+        let choice = choice, owner = await project(in: path)
+        guard choice == self.choice, connection.client != nil else { return }
+        if let owner, owner.id != id { return refuse(.otherProject) }
+        // Without a known commit there is nothing to compare.
+        if let commit = workspace.firstCommit {
+            switch git {
+            case .repository(_, _, firstCommit: commit): break
+            case .repository, .none: return refuse(.otherProject)
+            case .unreadable, .notChecked: return refuse(.unconfirmed)
+            }
+        }
+
+        list.relocate(id, to: path)
+        canvases[id]?.move(to: path)
+        saidDenied.remove(id)
+        if isShowing(id) {
+            note(git, of: id)
+            saveList()
+        } else {
+            show(id, git: git)
+        }
+    }
+
+    private func pick(message: String, prompt: String) async -> String? {
+        guard !isPicking, canvasView.dialog == nil else { return nil }
+        isPicking = true
+        defer { isPicking = false }
+        return await environment.folderPicker.pick(message: message, prompt: prompt)
+    }
+
+    /// What the service says of a folder the person has just chosen. `nil` without an answer, or if meanwhile the person
+    /// chose something else.
+    private func read(_ folder: String, _ check: FolderCheck) async -> FolderReport? {
+        choice += 1
+        let choice = choice
+        guard await connection.connect() != nil, let report = await inspect(folder, check), choice == self.choice else { return nil }
+        return report
+    }
+
+    /// `nil` when the service is gone, and then the canvas already says so.
+    private func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport? {
+        guard let client = connection.client else { return nil }
+        let report = try? await client.request(.inspectFolder(folder, check), as: FolderReport.self)
+        return connection.client === client ? report : nil
+    }
+
+    /// `path` is as on the disk. The list may have the same folder in another way: only the case of a name changed, or it
+    /// came through a link. The last name is the same then, and only the service can tell the rest.
+    private func project(in path: String) async -> Workspace? {
+        if let exact = list.workspace(at: path) { return exact }
+        let name = Workspace.name(of: path)
+        for candidate in list.workspaces where candidate.name.caseInsensitiveCompare(name) == .orderedSame {
+            let report = await inspect(candidate.folder, .git(knownCommit: candidate.firstCommit))
+            if case .ready(path, _) = report { return candidate }
+        }
+        return nil
+    }
+
+    /// Reads again the repository of a project that is open.
+    private func readGit(of id: UUID) async {
+        guard let workspace = list.workspace(id),
+              let report = await inspect(workspace.folder, .git(knownCommit: workspace.firstCommit)),
+              // The person may have shown another folder meanwhile.
+              list.workspace(id)?.folder == workspace.folder
+        else { return }
+        switch report {
+        case .ready(_, let git):
+            note(git, of: id)
+            // The branch waits for the next change in the list. What identifies the project does not.
+            if list.workspace(id)?.firstCommit != workspace.firstCommit { saveList() }
+        case .denied:
+            note(.unreadable, of: id)
+            guard isShowing(id), !hasTerminals(id), canvasView.dialog == nil, saidDenied.insert(id).inserted else { return }
+            tell(.denied, about: workspace)
+        case .missing, .volumeMissing, .notResponding:
+            break
+        }
+    }
+
+    private func note(_ git: GitState, of id: UUID) {
+        switch git {
+        case .notChecked: break
+        case .none: list.update(id, usesGit: false, branch: nil, firstCommit: nil)
+        case .unreadable: list.update(id, usesGit: nil, branch: nil, firstCommit: nil)
+        case .repository(let branch, _, let firstCommit): list.update(id, usesGit: true, branch: branch, firstCommit: firstCommit)
+        }
+    }
+
+    /// The shell did not open in a project. If its folder is why, says so.
+    private func openFailed(in id: UUID) async {
+        guard let workspace = list.workspace(id) else { return notices.notify(.shellFailedToOpen) }
+        guard let report = await inspect(workspace.folder, .git(knownCommit: workspace.firstCommit)) else { return }
+        guard let problem = FolderProblem(report) else { return notices.notify(.shellFailedToOpen) }
+        if id == active.workspace.id { tell(report == .missing ? .gone : problem, about: workspace) }
+    }
+
+    /// The folder of a project has a problem, and the person can show where it is.
+    private func tell(_ problem: FolderProblem, about workspace: Workspace) {
+        ask(problem, project: workspace.name, folder: workspace.folder) { await $0.locate(workspace.id) }
+    }
+
+    private func ask(
+        _ problem: FolderProblem, project: String, folder: String, then next: @escaping (WorkspaceController) async -> Void
+    ) {
+        active.ask(problem.dialog(project: project, folder: folder, home: environment.home)) { [weak self] in
+            Task { if let self { await next(self) } }
+        }
     }
 
     /// ⌘W. Without an enlarged or a focused terminal, does nothing.
@@ -108,6 +282,7 @@ final class WorkspaceController {
             layoutFile: LayoutFile(base: environment.base, id: workspace.id), home: environment.home,
             clipboard: environment.clipboard
         )
+        canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id) }
         canvases[workspace.id] = canvas
         return canvas
     }
@@ -118,7 +293,8 @@ final class WorkspaceController {
         // No live terminal stays out of reach, even if the list was lost.
         for terminal in connection.terminals { list.adopt(terminal.project, folder: terminal.folder) }
         saveList()
-        active.showTerminals()
+        // Otherwise the folder comes first. See `settle`.
+        if active.isSettled || hasTerminals(active.workspace.id) { active.showTerminals() }
     }
 
     private func receive(_ notice: ServiceNotice) {
@@ -152,7 +328,10 @@ final class WorkspaceController {
         switch notice {
         case .noService:
             notices.dismiss(notice)
-            Task { await connection.retry() }
+            Task {
+                await connection.retry()
+                await settle()
+            }
         case .layoutNotSaved: active.savePending()
         case .otherLayoutNotSaved(let project): canvases[project.id]?.savePending()
         case .listNotSaved: saveList()

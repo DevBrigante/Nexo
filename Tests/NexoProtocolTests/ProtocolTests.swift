@@ -32,12 +32,36 @@ import Testing
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
             .open(id: id, project: UUID(), folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+            .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
+            .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
             #expect(call.n == 7)
             #expect(call.request == request)
         }
+    }
+
+    @Test(arguments: [
+        (FolderReport.missing, #"{"missing":{}}"#), (.volumeMissing, #"{"volumeMissing":{}}"#),
+        (.denied, #"{"denied":{}}"#), (.notResponding, #"{"notResponding":{}}"#),
+        (.ready(path: "/a", git: .notChecked), #"{"ready":{"git":{"notChecked":{}},"path":"\/a"}}"#),
+        (.ready(path: "/a", git: .none), #"{"ready":{"git":{"none":{}},"path":"\/a"}}"#),
+        (.ready(path: "/a", git: .unreadable), #"{"ready":{"git":{"unreadable":{}},"path":"\/a"}}"#),
+        (
+            .ready(path: "/a", git: .repository(branch: "main", hasCommits: true, firstCommit: "0a")),
+            #"{"ready":{"git":{"repository":{"branch":"main","firstCommit":"0a","hasCommits":true}},"path":"\/a"}}"#
+        ),
+        (
+            .ready(path: "/a", git: .repository(branch: nil, hasCommits: false, firstCommit: nil)),
+            #"{"ready":{"git":{"repository":{"hasCommits":false}},"path":"\/a"}}"#
+        ),
+    ])
+    func `the format of a folder report does not change`(report: FolderReport, json: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(FolderReport.self, from: Data(json.utf8)) == report)
     }
 
     @Test func `an unknown request is read without a request, and broken JSON is refused`() throws {

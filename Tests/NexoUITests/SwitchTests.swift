@@ -6,12 +6,14 @@ import NexoCanvas
 import Testing
 
 /// Stands between the window and the service. Counts the text that reaches the window, and may keep the answers to `open`
-/// while everything else goes on, or everything, as when the window is late.
+/// while everything else goes on, or everything, as when the window is late. What it says of a folder always goes through:
+/// without it there is no switch.
 private actor Relay {
     private(set) var texts: [TerminalID: Int] = [:]
     private var holdsOpen = false
     private var holdsAll = false
     private var asked: Set<Int> = []
+    private var askedOfFolders: Set<Int> = []
     private var held: [Frame] = []
     private var near: Channel?
     var isHolding: Bool { !held.isEmpty }
@@ -42,7 +44,13 @@ private actor Relay {
         self.near = near
         Task {
             while let frame = try? await near.next() {
-                if frame.kind == .control, let call = try? Message.readCall(frame.body), case .open = call.request { asked.insert(call.n) }
+                if frame.kind == .control, let call = try? Message.readCall(frame.body) {
+                    switch call.request {
+                    case .open: asked.insert(call.n)
+                    case .inspectFolder: askedOfFolders.insert(call.n)
+                    default: break
+                    }
+                }
                 far.send(frame)
             }
             far.close()
@@ -50,9 +58,12 @@ private actor Relay {
         Task {
             while let frame = try? await far.next() {
                 if let id = frame.terminal?.id { texts[id, default: 0] += 1 }
-                if holdsAll {
+                let n = frame.kind == .control ? try? Message.readNumber(frame.body) : nil
+                if let n, askedOfFolders.contains(n) {
+                    near.send(frame)
+                } else if holdsAll {
                     held.append(frame)
-                } else if holdsOpen, frame.kind == .control, let n = try? Message.readNumber(frame.body), asked.contains(n) {
+                } else if holdsOpen, let n, asked.contains(n) {
                     held.append(frame)
                 } else {
                     near.send(frame)

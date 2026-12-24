@@ -9,6 +9,8 @@ import NexoProtocol
 final class CanvasView: NSView {
     /// The person drew this area with the tool. In document points.
     var onDrawArea: ((CGRect) -> Void)?
+    /// Where the next terminal starts, as the preview shows it.
+    var newTerminalFolder = ""
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -416,7 +418,7 @@ final class CanvasView: NSView {
     }
 
     private func showPreview(_ area: CGRect) {
-        let preview = preview ?? TerminalPreviewView(theme: theme)
+        let preview = preview ?? TerminalPreviewView(folder: newTerminalFolder, theme: theme)
         preview.frame = area
         if preview.superview == nil { previewLayer.addSubview(preview) }
         self.preview = preview

@@ -39,6 +39,8 @@ implicitFont="${implicit}[a-z][A-Za-z]*Font[[:space:]]*[(]|[fF]ont[?]?[[:space:]
 measure="${before}[0-9]+\\.[0-9]+${after}|${before}(x|y|dx|dy|width|height|[xy]Radius|size|lineWidth)[[:space:]]*[:=][[:space:]]*[1-9]"
 measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|height|size|[a-z]+[XY])[[:space:]]*([-+][[:space:]]*[1-9]|[*/][[:space:]]*[13-9])"
 
+process="${before}(Process|NSTask)([[:space:]]*[(]|[.](init|run|launchedProcess))"
+
 while IFS= read -r file; do
     case "$file" in
         Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
@@ -50,6 +52,10 @@ while IFS= read -r file; do
         Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/*)
             check "$file" "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}"
             ;;
+    esac
+    case "$file" in
+        Sources/NexoService/LocalGit.swift) ;;
+        *) check "$file" "process outside LocalGit.swift" "$process" ;;
     esac
     check "$file" "TCP or network" "$tcp"
     check "$file" "force option" '--force'

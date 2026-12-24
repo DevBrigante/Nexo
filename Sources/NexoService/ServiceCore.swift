@@ -15,6 +15,7 @@ public actor ServiceCore {
 
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
+    private let inspectFolder: FolderInspecting
     private let idleTimeout: Duration
     private let onFinish: @Sendable () -> Void
     private let power: PowerControl
@@ -32,11 +33,13 @@ public actor ServiceCore {
         idleTimeout: Duration = .seconds(5),
         onFinish: @escaping @Sendable () -> Void = {},
         power: any PowerSystem,
-        opener: sending @escaping ProcessOpener = PTYProcess.init
+        opener: sending @escaping ProcessOpener = PTYProcess.init,
+        inspectFolder: @escaping FolderInspecting = FolderInspector.local()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
         self.opener = opener
+        self.inspectFolder = inspectFolder
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
         self.power = PowerControl(system: power)
@@ -123,7 +126,13 @@ public actor ServiceCore {
         case .appearance(let updated):
             send(apply(updated), call.n, window)
         case .open(let id, let project, let folder, let grid):
-            send(open(id, project, folder, grid), call.n, window)
+            Task {
+                // Starting a shell waits for its folder, and a stuck disk would hold every terminal with it.
+                guard case .ready = await inspectFolder(folder, .presence) else {
+                    return send(Result<TerminalState, NexoError>.failure(.invalidFolder), call.n, window)
+                }
+                send(open(id, project, folder, grid), call.n, window)
+            }
         case .attach(let id):
             guard terminals[id] != nil else {
                 return send(Result<Done, NexoError>.failure(.unknownTerminal), call.n, window)
@@ -139,6 +148,8 @@ public actor ServiceCore {
             send(resize(id, grid), call.n, window)
         case .close(let id, let evenIfRunning):
             send(close(id, evenIfRunning), call.n, window)
+        case .inspectFolder(let folder, let check):
+            Task { send(.success(await inspectFolder(folder, check)), call.n, window) }
         }
     }
 
@@ -207,10 +218,6 @@ public actor ServiceCore {
     ) -> Result<TerminalState, NexoError> {
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
-        var isFolder: ObjCBool = false
-        guard folder.hasPrefix("/"), !folder.utf8.contains(0),
-              FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue
-        else { return .failure(.invalidFolder) }
 
         let shell = shell()
         let process: any TerminalProcess

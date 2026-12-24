@@ -16,7 +16,9 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
         self.folder = folder
     }
 
-    public var name: String { URL(filePath: folder).lastPathComponent }
+    public var name: String { Self.name(of: folder) }
+
+    public static func name(of folder: String) -> String { URL(filePath: folder).lastPathComponent }
 }
 
 /// The projects the person opened, the most recent first.
@@ -32,7 +34,39 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     }
 
     public func workspace(_ id: UUID) -> Workspace? { workspaces.first { $0.id == id } }
-    public func workspace(at folder: String) -> Workspace? { workspaces.first { $0.folder == folder } }
+    public func workspace(at folder: String) -> Workspace? {
+        workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }
+    }
+
+    /// See `adopt`.
+    private static func withoutExtraSlashes(_ folder: String) -> String { "/" + folder.drop { $0 == "/" } }
+
+    /// The project of this folder, or a new one. It goes to the top.
+    @discardableResult
+    public mutating func open(folder: String) -> Workspace {
+        let workspace = workspace(at: folder) ?? Workspace(id: UUID(), folder: folder)
+        if self.workspace(workspace.id) == nil { workspaces.append(workspace) }
+        touch(workspace.id)
+        return workspace
+    }
+
+    /// The same project, now in this folder. The caller makes sure it is of no other.
+    public mutating func relocate(_ id: UUID, to folder: String) {
+        edit(id) { $0.folder = folder }
+    }
+
+    /// What Git said last. A first commit that is known stays, because it is what tells this project from another.
+    public mutating func update(_ id: UUID, usesGit: Bool?, branch: String?, firstCommit: String?) {
+        edit(id) {
+            $0.usesGit = usesGit
+            $0.branch = branch
+            $0.firstCommit = $0.firstCommit ?? firstCommit
+        }
+    }
+
+    private mutating func edit(_ id: UUID, _ change: (inout Workspace) -> Void) {
+        if let i = workspaces.firstIndex(where: { $0.id == id }) { change(&workspaces[i]) }
+    }
 
     /// Puts it at the top.
     public mutating func touch(_ id: UUID) {
@@ -46,7 +80,7 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         // Two projects never have the same folder in the list, and this one cannot be left out: nobody would see its
         // terminals. One more slash is the same folder for macOS.
         var free = folder
-        while workspace(at: free) != nil { free = "/" + free }
+        while workspaces.contains(where: { $0.folder == free }) { free = "/" + free }
         workspaces.append(Workspace(id: id, folder: free))
     }
 

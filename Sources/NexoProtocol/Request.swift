@@ -14,6 +14,8 @@ public enum Request: Equatable, Sendable {
     case detach(TerminalID)
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
+    /// The answer is a `FolderReport`, and may take as long as the disk and Git do. Everything else goes on meanwhile.
+    case inspectFolder(String, FolderCheck)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -39,7 +41,7 @@ public struct HelloResponse: Equatable, Sendable {
 
 // Hand-written coding: the format must not depend on what the compiler generates.
 
-private struct Key: CodingKey {
+struct Key: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
 
@@ -56,18 +58,26 @@ private struct Key: CodingKey {
     }
 }
 
+extension KeyedDecodingContainer<Key> {
+    /// Of a value that is a name with its payload, as in `{"list":{}}`.
+    func onlyName() throws -> String {
+        guard allKeys.count == 1, let name = allKeys.first else { throw NexoError.unknownRequest }
+        return name.stringValue
+    }
+}
+
 extension Request: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
-        guard container.allKeys.count == 1, let name = container.allKeys.first else { throw NexoError.unknownRequest }
+        let name = try container.onlyName()
         func payload() throws -> KeyedDecodingContainer<Key> {
-            try container.nestedContainer(keyedBy: Key.self, forKey: name)
+            try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
         }
         func id(_ payload: KeyedDecodingContainer<Key>) throws -> TerminalID {
             try payload.decode(TerminalID.self, forKey: Key("id"))
         }
 
-        switch name.stringValue {
+        switch name {
         case "hello":
             self = .hello(version: try payload().decode(Int.self, forKey: Key("version")))
         case "shutdownService":
@@ -96,6 +106,12 @@ extension Request: Codable {
             self = .close(
                 try id(payload),
                 evenIfRunning: try payload.decode(Bool.self, forKey: Key("evenIfRunning"))
+            )
+        case "inspectFolder":
+            let payload = try payload()
+            self = .inspectFolder(
+                try payload.decode(String.self, forKey: Key("folder")),
+                try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
         default:
             throw NexoError.unknownRequest
@@ -139,6 +155,10 @@ extension Request: Codable {
             var payload = payload("close")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(evenIfRunning, forKey: Key("evenIfRunning"))
+        case .inspectFolder(let folder, let check):
+            var payload = payload("inspectFolder")
+            try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(check, forKey: Key("check"))
         }
     }
 }

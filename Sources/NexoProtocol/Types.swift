@@ -4,7 +4,8 @@ import Foundation
 /// The cost: a new window cannot reach the terminals of that old service, and only says so.
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
-/// 4: each terminal belongs to a project, `detach`, and every window is told what changes in every terminal.
+/// 4: each terminal belongs to a project, `detach`, `inspectFolder`, and every window is told what changes in every
+/// terminal.
 public let protocolVersion = 4
 
 /// Lines kept above the screen of each terminal, in the service and in the window.

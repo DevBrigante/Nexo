@@ -8,7 +8,9 @@ import NexoProtocol
 /// The service says which terminals exist. The layout says where they go. A frame appears only after the service confirms.
 @MainActor
 final class CanvasController {
-    let workspace: Workspace
+    private(set) var workspace: Workspace
+    /// A terminal did not open, and the reason may be the folder.
+    var onOpenFailed: (() async -> Void)?
     private let canvasView: CanvasView
     private let connection: ServiceConnection
     private let notices: NoticeBoard
@@ -18,6 +20,9 @@ final class CanvasController {
     private let model: CanvasModel
     /// Whether this project is the one on the screen.
     private var isActive = false
+    /// The layout was put together with the live terminals. Until then the file stays as it is: the folder may have a
+    /// problem, and the places in it are all there is to come back to.
+    private(set) var isSettled = false
     private var layoutRead = false
     private var newerLayout = false
     private var layoutPending = false
@@ -76,6 +81,20 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
+        showFolder()
+    }
+
+    private func showFolder() {
+        canvasView.newTerminalFolder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
+    }
+
+    /// The folder of the project is another one from here on. The terminals already open do not move.
+    func move(to folder: String) {
+        // The notice names the project, which takes its name from the folder.
+        if layoutPending { dismissLayoutPending() }
+        workspace.folder = folder
+        if layoutPending { showLayoutPending() }
+        if isActive { showFolder() }
     }
 
     private func readLayout(growingWindow: Bool) {
@@ -118,6 +137,7 @@ final class CanvasController {
     /// Shows again what was left open, where it was.
     func showTerminals() {
         guard let client = connection.client else { return }
+        isSettled = true
         canvasView.layoutSubtreeIfNeeded()
         let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
         let placed = Set(model.document.nodes.map(\.terminal))
@@ -178,13 +198,15 @@ final class CanvasController {
             state = try await client.request(request, as: TerminalState.self)
         } catch {
             guard connection.client === client else { return }
-            if error as? NexoError == .channelClosed { connection.lost() } else { notices.notify(.shellFailedToOpen) }
+            if error as? NexoError == .channelClosed { connection.lost() } else { await onOpenFailed?() }
             return
         }
         guard connection.client === client else { return }
         let known = connection.add(state)
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
+        // The folder is good after all.
+        if !isSettled, isActive { showTerminals() }
         model.add(id.value, at: frame)
         if isActive {
             showFrameView(known, client, at: frame)
@@ -301,10 +323,27 @@ final class CanvasController {
         ))
     }
 
+    /// Something about a folder, over whatever is on the canvas. It takes the place of another question.
+    func ask(_ content: DialogContent, onConfirm: @escaping () -> Void) {
+        if canvasView.dialog == nil { inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) }
+        canvasView.show(dialog: DialogView(
+            content, theme: canvasView.theme,
+            onCancel: { [weak self] in self?.dismissDialog() },
+            onConfirm: { [weak self] in
+                self?.dismissDialog()
+                onConfirm()
+            }
+        ))
+    }
+
     /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
     private func dismissDialog() {
         canvasView.show(dialog: nil)
-        if let frameView = inUseBeforeDialog, frameView.window != nil { giveKeyboard(frameView) }
+        if let frameView = inUseBeforeDialog, frameView.window != nil {
+            giveKeyboard(frameView)
+        } else {
+            canvasView.window?.makeFirstResponder(canvasView)
+        }
         inUseBeforeDialog = nil
     }
 
@@ -358,7 +397,7 @@ final class CanvasController {
 
     /// Without the service nothing is written: the canvas has no terminals then, and the file still does.
     private func save() {
-        guard !newerLayout, connection.client != nil else { return }
+        guard !newerLayout, isSettled, connection.client != nil else { return }
         do {
             try layoutFile.write(model.document)
             savedCamera = model.document.camera
@@ -376,6 +415,10 @@ final class CanvasController {
     /// There is nothing left to write.
     func dropPending() {
         layoutPending = false
+        dismissLayoutPending()
+    }
+
+    private func dismissLayoutPending() {
         notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 

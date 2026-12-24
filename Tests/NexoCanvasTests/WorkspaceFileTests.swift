@@ -109,6 +109,33 @@ private func json(version: Int = 1, _ items: [String]) -> String {
         #expect(list.workspaces.map(\.name) == ["b", "a", "c"])
     }
 
+    @Test func `opening a folder makes one project, and opening it again finds the same`() {
+        var list = WorkspaceList()
+        let a = list.open(folder: "/tmp/a"), b = list.open(folder: "/tmp/b")
+        #expect(a.id != b.id && list.workspaces == [b, a])
+        #expect(list.open(folder: "/tmp/a") == a && list.workspaces == [a, b])
+        // One adopted with a slash of its own is still in that folder.
+        let lost = UUID()
+        var other = WorkspaceList([Workspace(id: UUID(), folder: "/tmp/b")])
+        other.adopt(lost, folder: "/tmp/b")
+        other.relocate(other.workspaces[0].id, to: "/tmp/c")
+        #expect(other.workspace(at: "/tmp/b")?.id == lost && other.open(folder: "/tmp/b").id == lost)
+    }
+
+    @Test func `a known first commit does not change, and the rest is the last thing Git said`() {
+        let first = String(repeating: "0a", count: 20), other = String(repeating: "0b", count: 20)
+        var list = WorkspaceList()
+        let id = list.open(folder: "/tmp/a").id
+        list.update(id, usesGit: true, branch: "main", firstCommit: nil)
+        list.update(id, usesGit: true, branch: "main", firstCommit: first)
+        list.update(id, usesGit: true, branch: nil, firstCommit: other)
+        list.relocate(id, to: "/tmp/b")
+        list.update(UUID(), usesGit: false, branch: nil, firstCommit: nil)
+        #expect(list.workspaces.count == 1 && list.workspace(id)?.folder == "/tmp/b")
+        #expect(list.workspace(id)?.firstCommit == first && list.workspace(id)?.usesGit == true)
+        #expect(list.workspace(id)?.branch == nil)
+    }
+
     @Test func `an adopted project in the folder of another still fits in the list`() throws {
         var list = WorkspaceList([Workspace(id: UUID(), folder: "/private/tmp")])
         list.adopt(UUID(), folder: "/private/tmp")

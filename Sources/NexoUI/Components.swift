@@ -166,6 +166,8 @@ final class IconButton: Clickable {
 final class ActionButton: Clickable {
     enum Style {
         case normal, destructive
+        /// Goes on with what the dialog offers, and destroys nothing.
+        case confirm
         /// Looks like `normal`, but on the canvas.
         case canvas
         /// Alone on the canvas.
@@ -187,7 +189,7 @@ final class ActionButton: Clickable {
             text, font: style == .link ? Fonts.noticeAction : Fonts.button,
             color: Self.textColor(style, tokens), centered: true
         )
-        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius)
+        focusOutline = FocusOutline(color: Self.ringColor(style, tokens), radius: Metrics.Dialog.buttonRadius)
         super.init(label: text)
         focusOutline.isHidden = true
         for view in [focusOutline, face, label] { addSubview(view) }
@@ -197,15 +199,20 @@ final class ActionButton: Clickable {
         switch style {
         case .normal, .canvas: tokens.buttonText.ns
         case .destructive: tokens.destructiveButtonText.ns
-        case .primary: tokens.primaryButtonText.ns
+        case .confirm, .primary: tokens.primaryButtonText.ns
         case .link: tokens.blue.ns
         }
+    }
+
+    /// Around a blue button, a blue ring would not show.
+    private static func ringColor(_ style: Style, _ tokens: Tokens) -> NSColor {
+        (style == .confirm ? tokens.text : tokens.blue).ns
     }
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         label.color = Self.textColor(style, tokens)
-        focusOutline.color = tokens.blue.ns
+        focusOutline.color = Self.ringColor(style, tokens)
         face.needsDisplay = true
     }
 
@@ -219,7 +226,7 @@ final class ActionButton: Clickable {
     // MARK: Keyboard
 
     /// Only in the dialog. The buttons of the canvas must not take the keyboard from the terminal.
-    override var acceptsFirstResponder: Bool { style == .normal || style == .destructive }
+    override var acceptsFirstResponder: Bool { [.normal, .destructive, .confirm].contains(style) }
 
     /// What the ring says, to VoiceOver.
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
@@ -244,7 +251,7 @@ final class ActionButton: Clickable {
         switch style {
         case .normal, .canvas: tokens.buttonBackground.ns.setFill()
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
-        case .primary: tokens.primaryButtonBackground.ns.setFill()
+        case .confirm, .primary: tokens.primaryButtonBackground.ns.setFill()
         case .link: return
         }
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2

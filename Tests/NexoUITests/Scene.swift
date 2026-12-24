@@ -92,17 +92,21 @@ final class TestService: @unchecked Sendable {
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    init() {
-        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower()) {
-            [unowned self] _, folder, _, queue throws(NexoError) in
-            if holdsOpening { gate.wait() }
-            if refusesToOpen { throw .shellFailedToOpen }
-            return lock.withLock {
-                let shell = FakeProcess(pid: pid_t(1000 + _shells.count), folder: folder, queue: queue)
-                _shells.append(shell)
-                return shell
-            }
-        }
+    /// `inspectFolder` stands for the disk and Git. Without it, they are the ones of this Mac.
+    init(inspectFolder: FolderInspecting? = nil) {
+        core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower(),
+            opener: { [unowned self] _, folder, _, queue throws(NexoError) in
+                if holdsOpening { gate.wait() }
+                if refusesToOpen { throw .shellFailedToOpen }
+                return lock.withLock {
+                    let shell = FakeProcess(pid: pid_t(1000 + _shells.count), folder: folder, queue: queue)
+                    _shells.append(shell)
+                    return shell
+                }
+            },
+            inspectFolder: inspectFolder ?? FolderInspector.local()
+        )
     }
 
     /// With `/bin/zsh -f` in real PTYs, and nothing in `shells`.
@@ -179,6 +183,17 @@ final class FakeClipboard: Clipboard {
     var text: String?
 }
 
+/// Chooses, in this order, what the test put in `answers`. `nil`, or nothing left, is giving up.
+final class FakeFolderPicker: FolderPicker {
+    var answers: [String?] = []
+    private(set) var questions: [String] = []
+
+    func pick(message: String, prompt: String) async -> String? {
+        questions.append(message)
+        return answers.isEmpty ? nil : answers.removeFirst()
+    }
+}
+
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
     enum Action { case move, zoom, minimize }
@@ -194,6 +209,7 @@ final class TestWindow: CanvasWindow {
 final class Scene {
     let base: URL
     let clipboard = FakeClipboard()
+    let picker = FakeFolderPicker()
     let service: TestService
     let window: TestWindow
     let controller: WorkspaceController
@@ -221,7 +237,7 @@ final class Scene {
         window.appearance = NSAppearance(named: .aqua)
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            base: self.base, home: Self.home, clipboard: clipboard, timeout: timeout
+            base: self.base, home: Self.home, clipboard: clipboard, folderPicker: picker, timeout: timeout
         ))
         if base == nil { try! listFile.write(WorkspaceList(projects)) }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }

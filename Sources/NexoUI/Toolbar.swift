@@ -88,10 +88,10 @@ final class TerminalPreviewView: NSView {
     let folder: TextLabel
     private var tokens: Tokens
 
-    init(theme: Theme) {
+    /// `folder` is where the terminal will start, as it shows.
+    init(folder text: String, theme: Theme) {
         tokens = .of(theme)
-        // In this version the terminal always starts in the home folder.
-        folder = TextLabel("~", font: Fonts.preview, color: tokens.blue.ns)
+        folder = TextLabel(text, font: Fonts.preview, color: tokens.blue.ns)
         super.init(frame: .zero)
         addSubview(folder)
     }
