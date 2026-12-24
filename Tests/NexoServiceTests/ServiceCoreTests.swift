@@ -118,6 +118,11 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
+/// The disk has more time to answer than in the app, for the same reason.
+func inspector(_ git: LocalGit?, gitTimeout: Duration = .seconds(30)) -> FolderInspector {
+    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
+}
+
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
 /// right to take that as a window reading again.
 func attachWithoutReading(_ descriptor: Int32, _ id: TerminalID) async throws {
@@ -166,7 +171,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         let factory = factory
         return ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, power: FakePower()
-        ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
+        ) { _, _, _, queue throws(NexoError) in factory.create(queue) } inspectFolder: { await inspector(nil).inspect($0, $1) }
     }
 
     @Test func `opening again with the same id returns the same terminal`() async throws {

@@ -60,7 +60,7 @@ private final class Disk {
     }
 
     func inspect(_ folder: String, knownCommit: String? = nil) async -> FolderReport {
-        await FolderInspector(git: git).inspect(folder, .git(knownCommit: knownCommit))
+        await inspector(git).inspect(folder, .git(knownCommit: knownCommit))
     }
 }
 
@@ -150,30 +150,43 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
     @Test func `without a good Git the folder is still ready, and nothing says it has no Git`() async throws {
         let disk = try Disk(), (folder, _) = try disk.repository("a"), plain = try disk.folder("plain")
         let unreadable = FolderReport.ready(path: folder, git: .unreadable)
-        #expect(await FolderInspector(git: nil).inspect(folder, .git(knownCommit: nil)) == unreadable)
-        #expect(await FolderInspector(git: nil).inspect(plain, .git(knownCommit: nil)) == .ready(path: plain, git: .unreadable))
+        #expect(await inspector(nil).inspect(folder, .git(knownCommit: nil)) == unreadable)
+        #expect(await inspector(nil).inspect(plain, .git(knownCommit: nil)) == .ready(path: plain, git: .unreadable))
         for text in ["exit 128", "kill -9 $$", "/usr/bin/yes | /usr/bin/head -c 70000"] {
             let git = LocalGit(executable: try disk.script("git", text), home: disk.base)
-            #expect(await FolderInspector(git: git).inspect(folder, .git(knownCommit: nil)) == unreadable, "\(text)")
+            #expect(await inspector(git).inspect(folder, .git(knownCommit: nil)) == unreadable, "\(text)")
         }
         try "garbage".write(toFile: folder + "/.git/HEAD", atomically: true, encoding: .utf8)
         #expect(await disk.inspect(folder) == unreadable)
     }
 
     @Test func `a Git that never answers is stopped`() async throws {
-        let disk = try Disk(), (folder, _) = try disk.repository("a"), note = disk.base + "/pid"
-        let git = LocalGit(executable: try disk.script("git", "echo $$ > '\(note)'\nexec /bin/sleep 600"), home: disk.base)
-        let inspector = FolderInspector(git: git, gitTimeout: .seconds(2))
-        #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .ready(path: folder, git: .unreadable))
-        let pid = try #require(pid_t(String(contentsOfFile: note, encoding: .utf8).trimmingCharacters(in: .newlines)))
+        let disk = try Disk(), (folder, _) = try disk.repository("a")
+        let started = try await withStuckGit(disk) { inspector in
+            #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .ready(path: folder, git: .unreadable))
+        }
+        let pid = try #require(started.first)
         #expect(await waitUntil { kill(pid, 0) != 0 })
+    }
+
+    /// `work` asks a Git that never answers, and this returns the processes it took. On a busy machine the limit may pass
+    /// before Git even starts, which proves nothing: then it is done again, with more time.
+    private func withStuckGit(_ disk: Disk, _ work: (FolderInspector) async -> Void) async throws -> [pid_t] {
+        for limit in [2, 8, 32] {
+            let note = disk.base + "/started-\(limit)"
+            let script = try disk.script("git-\(limit)", "echo $$ >> '\(note)'\nexec /bin/sleep 600")
+            await work(inspector(LocalGit(executable: script, home: disk.base), gitTimeout: .seconds(limit)))
+            let started = (try? String(contentsOfFile: note, encoding: .utf8)) ?? ""
+            if !started.isEmpty { return started.split(separator: "\n").compactMap { pid_t($0) } }
+        }
+        return []
     }
 
     // MARK: Folders with a problem
 
     @Test(arguments: [FolderCheck.presence, .git(knownCommit: nil)])
     func `what is wrong with a folder`(check: FolderCheck) async throws {
-        let disk = try Disk(), inspector = FolderInspector(git: disk.git)
+        let disk = try Disk(), inspector = inspector(disk.git)
         let file = try disk.script("file", "")
         let long = disk.base + String(repeating: "/abcdefghi", count: 110)
         for path in [disk.base + "/gone", file, file + "/inside", "relative", "", "/tmp/a\0b", long] {
@@ -188,7 +201,7 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
     }
 
     @Test func `a folder nobody may open is there, and only opening it tells`() async throws {
-        let disk = try Disk(), folder = try disk.folder("closed"), inspector = FolderInspector(git: disk.git)
+        let disk = try Disk(), folder = try disk.folder("closed"), inspector = inspector(disk.git)
         for mode: mode_t in [0, 0o400] {
             try #require(chmod(folder, mode) == 0)
             #expect(await inspector.inspect(folder, .presence) == .ready(path: folder, git: .notChecked))
@@ -197,15 +210,15 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
     }
 
     @Test func `many requests for a stuck folder hold a single process, and all of them get an answer`() async throws {
-        let disk = try Disk(), (folder, _) = try disk.repository("a"), count = disk.base + "/count"
-        let git = LocalGit(executable: try disk.script("git", "echo x >> '\(count)'\nexec /bin/sleep 600"), home: disk.base)
-        let inspector = FolderInspector(git: git, gitTimeout: .seconds(2))
-        let reports = await withTaskGroup(of: FolderReport.self) { group in
-            for _ in 0..<20 { group.addTask { await inspector.inspect(folder, .git(knownCommit: nil)) } }
-            return await group.reduce(into: []) { $0.append($1) }
+        let disk = try Disk(), (folder, _) = try disk.repository("a")
+        let started = try await withStuckGit(disk) { inspector in
+            let reports = await withTaskGroup(of: FolderReport.self) { group in
+                for _ in 0..<20 { group.addTask { await inspector.inspect(folder, .git(knownCommit: nil)) } }
+                return await group.reduce(into: []) { $0.append($1) }
+            }
+            #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
         }
-        #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
-        #expect(try String(contentsOfFile: count, encoding: .utf8) == "x\n")
+        #expect(started.count == 1)
     }
 
     // MARK: In the service

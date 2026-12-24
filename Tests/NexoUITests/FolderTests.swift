@@ -23,7 +23,7 @@ private final class Disk: @unchecked Sendable {
         defer { free(resolved) }
         base = String(cString: resolved)
         git = try #require(LocalGit(home: base))
-        inspector = FolderInspector(git: git, gitTimeout: gitTimeout)
+        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
     }
 
     /// Instead of what the disk says.

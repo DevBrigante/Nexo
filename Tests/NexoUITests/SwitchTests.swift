@@ -329,8 +329,9 @@ struct SwitchTests {
         let relay = Relay()
         let (scene, a, b) = try await twoProjects(relay: relay)
         let shell = scene.service.shells[0], id = scene.canvas.frameViews[0].id
-        shell.emit("before")
-        try #require(await waitUntil { scene.canvas.frameView(id)?.text.contains("before") == true })
+        // From both: the first snapshot of any of them, if still on its way, would be taken for one of this visit.
+        for shell in scene.service.shells { shell.emit("before") }
+        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before") } })
         await relay.holdAll()
         shell.folder = "/private/tmp"
         shell.emit(" late")
@@ -742,7 +743,8 @@ struct WorkspaceStorageTests {
         try scene.layout(of: b).write(CanvasDocument(id: b.id, nodes: [CanvasNode(terminal: UUID(), frame: frame(300, 200))]))
         let before = try [a, b].map { try Data(contentsOf: scene.json(of: $0)) }
         broken.isOn = true
-        scene.controller.connection.timeout = .seconds(2)
+        // The other version does answer, and on a busy machine that may take a while.
+        if !otherVersion { scene.controller.connection.timeout = .seconds(2) }
         service.crash()
         try #require(await waitUntil { scene.canvas.notice?.notice == .serviceStopped })
 

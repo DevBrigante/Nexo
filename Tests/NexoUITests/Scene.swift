@@ -92,8 +92,10 @@ final class TestService: @unchecked Sendable {
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    /// `inspectFolder` stands for the disk and Git. Without it, they are the ones of this Mac.
+    /// `inspectFolder` stands for the disk and Git. Without it, they are the ones of this Mac, and the disk has more time to
+    /// answer than in the app: see `Scene`.
     init(inspectFolder: FolderInspecting? = nil) {
+        let inspector = FolderInspector(git: LocalGit(), presenceTimeout: .seconds(60))
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
@@ -105,7 +107,7 @@ final class TestService: @unchecked Sendable {
                     return shell
                 }
             },
-            inspectFolder: inspectFolder ?? FolderInspector.local()
+            inspectFolder: inspectFolder ?? { await inspector.inspect($0, $1) }
         )
     }
 

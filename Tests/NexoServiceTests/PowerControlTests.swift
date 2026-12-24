@@ -71,7 +71,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let factory = factory
         return ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), power: power
-        ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
+        ) { _, _, _, queue throws(NexoError) in factory.create(queue) } inspectFolder: { await inspector(nil).inspect($0, $1) }
     }
 
     /// Two more checks of a terminal that prints nothing: only the periodic one does that.
