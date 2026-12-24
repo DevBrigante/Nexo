@@ -261,6 +261,9 @@ public actor ServiceCore {
             )
         )
         terminals[id] = terminal
+        // The window may have left while the branch was read, and then the service was already on its way out.
+        checkIdle()
+        pollProcesses()
         readBranch(terminal)
         process.monitor(
             onOutput: { bytes in self.assumeIsolated { $0.didOutput(bytes, from: id) } },

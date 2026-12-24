@@ -715,4 +715,58 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         factory.created[0].exit()
         #expect(await finished.value >= exitedAt + .milliseconds(200))
     }
+
+    /// A window asks to open, and leaves while the branch is still being read.
+    private func leaveWhileOpening(_ id: TerminalID, _ core: ServiceCore, _ branches: FakeBranches) async throws {
+        let (windowSide, serviceSide) = try socketPair()
+        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+        let channel = Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)
+        let request = Request.open(id: id, folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
+        channel.send(try Message.encode(request, n: 1))
+        try #require(await waitUntil { branches.readings == 1 })
+        channel.close()
+        await serving.value
+        #expect(factory.created.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func `a shell that opens after its window left keeps the service alive`(reconnecting: Bool) async throws {
+        final class Exits: Sendable {
+            let count = Mutex(0)
+        }
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"])
+        let factory = factory, exits = Exits()
+        let core = core(idleTimeout: .seconds(1), git: branches.git()) {
+            // On a slow machine the time may run out before there is a shell, and then exiting is right.
+            if !factory.created.isEmpty { exits.count.withLock { $0 += 1 } }
+        }
+        let id = TerminalID()
+        try await leaveWhileOpening(id, core, branches)
+        let second = reconnecting ? try window(core).0 : nil
+        branches.release()
+        try #require(await waitUntil { factory.created.count == 1 })
+        if let second {
+            // The window that comes back finds the shell the other one asked for.
+            #expect(try await open(second, id).pid == factory.created[0].pid)
+            second.close()
+        }
+
+        // Longer than the time the service waits while idle.
+        try await Task.sleep(for: .seconds(3))
+        #expect(exits.count.withLock { $0 } == 0)
+        factory.created[0].exit()
+        #expect(await waitUntil { exits.count.withLock { $0 } == 1 })
+    }
+
+    @Test func `a shell that opens after its window left still keeps the Mac awake while busy`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"]), power = FakePower(pluggedIn: true)
+        let core = core(git: branches.git(), power: power)
+        try await leaveWhileOpening(TerminalID(), core, branches)
+        // With no window and no terminal, the service stops looking at the programs.
+        try #require(await waitUntil { await core.polling == nil })
+        branches.release()
+        try #require(await waitUntil { factory.created.count == 1 })
+        factory.created[0].inForeground = .program(name: "npm", agent: nil)
+        #expect(await waitUntil(.seconds(20)) { power.active == 1 })
+    }
 }
