@@ -3,29 +3,51 @@ import AppKit
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
     case shellFailedToOpen
+    /// The terminal is there, with its text, waiting for a shell.
+    case shellFailedToReopen
+    /// With the whole path, and only the name shows.
+    case folderMissing(String)
     case noService
+    case reconnecting
     case serviceStopped
-    case otherVersion
     case layoutNotSaved
+    case textNotSaved
     case newerLayout
+    case damagedLayout
+    case placesLost(Int)
+    case newerSession
+    case unreadableSession
+    case terminalsLost(Int)
 
     var text: String {
         switch self {
-        case .shellFailedToOpen: "O Mac não conseguiu abrir o shell configurado."
+        case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
-        case .serviceStopped: "O serviço parou e os terminais foram encerrados."
-        case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
+        case .folderMissing(let folder):
+            "A pasta \(ProgramList.short(ProgramList.name(ofFolder: folder, home: ""))) não foi encontrada."
+        case .reconnecting: "Reconectando…"
+        case .serviceStopped: "O serviço parou. Os terminais voltaram com um shell novo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
+        case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
+        case .damagedLayout: "Não foi possível recuperar o layout. Os terminais ganharam lugares novos."
+        case .placesLost(1): "Não foi possível recuperar o lugar de 1 terminal."
+        case .placesLost(let count): "Não foi possível recuperar o lugar de \(count) terminais."
+        case .newerSession: "Os terminais anteriores são de uma versão mais nova do Nexo."
+        case .unreadableSession: "Não foi possível recuperar os terminais anteriores."
+        case .terminalsLost(1): "Não foi possível recuperar 1 terminal anterior."
+        case .terminalsLost(let count): "Não foi possível recuperar \(count) terminais anteriores."
         }
     }
 
-    /// `nil` when there is nothing to do here: another version can only be solved outside this window.
+    /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
-        case .noService, .layoutNotSaved: "Tentar de novo"
-        case .shellFailedToOpen, .serviceStopped, .newerLayout: "Voltar"
-        case .otherVersion: nil
+        case .noService, .layoutNotSaved, .shellFailedToReopen: "Tentar de novo"
+        case .folderMissing: "Localizar"
+        case .reconnecting, .textNotSaved: nil
+        case .shellFailedToOpen, .serviceStopped, .newerLayout, .damagedLayout, .placesLost, .newerSession,
+             .unreadableSession, .terminalsLost: "Voltar"
         }
     }
 }
@@ -88,7 +110,8 @@ final class NoticeView: NSView {
         let margin = Metrics.Notice.margin
         // The button takes the full height, to be easy to hit.
         button?.frame = CGRect(x: bounds.width - buttonWidth, y: 0, width: buttonWidth, height: bounds.height)
-        let end = button?.frame.minX ?? bounds.width - margin
+        // In a narrow window the text goes over the empty side of the button, as far as its label.
+        let end = button.map { $0.frame.midX - $0.label.naturalWidth / 2 - Metrics.Notice.actionGap } ?? bounds.width - margin
         text.place(x: margin, midY: bounds.midY, width: end - margin)
     }
 

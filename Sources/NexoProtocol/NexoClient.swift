@@ -17,6 +17,7 @@ public actor NexoClient {
     private var lastNumber = 0
     private var waiters: [Int: CheckedContinuation<Data, any Error>] = [:]
     private var disconnected = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The channel reads the next frame only after `receive` returns. That is what holds back a service faster than the screen.
     /// So `receive` must not wait for a `request`: the response would never arrive.
@@ -68,6 +69,12 @@ public actor NexoClient {
         channel.close()
     }
 
+    /// Returns when the service, or this side, closes the connection.
+    public func waitUntilClosed() async {
+        guard !disconnected else { return }
+        await withCheckedContinuation { closeWaiters.append($0) }
+    }
+
     private func readLoop() async {
         while let frame = try? await channel.next() {
             if frame.kind == .control {
@@ -80,6 +87,8 @@ public actor NexoClient {
         disconnected = true
         for waiter in waiters.values { waiter.resume(throwing: NexoError.channelClosed) }
         waiters = [:]
+        closeWaiters.forEach { $0.resume() }
+        closeWaiters = []
         await receive(.disconnected)
     }
 

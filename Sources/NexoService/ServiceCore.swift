@@ -174,6 +174,8 @@ public actor ServiceCore {
             send(end(saving: true).map { Done() }, call.n, window)
         case .quit(let confirmed, let saving):
             send(quit(Set(confirmed), saving), call.n, window)
+        case .systemExit:
+            send(end(saving: true, keepingExited: true).map { QuitResult.ended }, call.n, window)
         case .list:
             restoreSession()
             for terminal in inOrder {
@@ -675,10 +677,10 @@ public actor ServiceCore {
     }
 
     /// Nothing ends when saving fails.
-    private func end(saving: Bool) -> Result<Void, NexoError> {
+    private func end(saving: Bool, keepingExited: Bool = false) -> Result<Void, NexoError> {
         guard phase != .ending else { return .success(()) }
         if saving {
-            forgetExited(Array(exited.keys))
+            if !keepingExited { forgetExited(Array(exited.keys)) }
             for terminal in terminals.values { refresh(terminal) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }

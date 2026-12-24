@@ -1,0 +1,144 @@
+import Foundation
+import NexoProtocol
+
+/// What a question says, and its answers. An answer is the position of its button.
+struct DialogContent {
+    struct Button {
+        var title: String
+        var style = ActionButton.Style.normal
+        /// `nil` when the title decides.
+        var width: CGFloat?
+    }
+
+    var title: String
+    var text: String
+    var textLines = Metrics.Dialog.textLines
+    var secondary: String
+    /// One more line, below the secondary text.
+    var note: String?
+    /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.
+    var buttons: [Button]
+    /// The question goes away if this terminal ends.
+    var terminal: TerminalID?
+}
+
+extension DialogContent {
+    static func closing(_ terminal: TerminalID, program: String?, folder: String, home: String) -> DialogContent {
+        DialogContent(
+            title: "Fechar este terminal?",
+            text: "\(program ?? "Um programa") está em execução em \(ProgramList.name(ofFolder: folder, home: home)).",
+            secondary: "Fechar interrompe a tarefa.",
+            buttons: [
+                Button(title: "Cancelar", width: Metrics.Dialog.cancelWidth),
+                Button(title: "Fechar terminal", style: .destructive, width: Metrics.Dialog.closeWidth),
+            ],
+            terminal: terminal
+        )
+    }
+
+    static func question(_ question: QuitFlow.Question, home: String) -> DialogContent {
+        let lost = "Ao sair sem salvar, o que mudou desde a última gravação se perde."
+        switch question {
+        case .running(let programs):
+            return DialogContent(
+                title: "Encerrar o Nexo?",
+                text: "Em execução: \(ProgramList.text(programs.map { ($0.program, $0.folder) }, home: home)).",
+                textLines: Metrics.Dialog.listLines,
+                secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
+                note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
+                buttons: [
+                    Button(title: "Cancelar"), Button(title: "Deixar rodando"), Button(title: "Encerrar tudo", style: .destructive),
+                ]
+            )
+        case .layoutNotSaved:
+            return DialogContent(
+                title: "Não foi possível salvar o layout",
+                text: "Os terminais continuam ativos no Mac.",
+                secondary: "Libere espaço e tente salvar as posições de novo.",
+                note: lost,
+                buttons: [Button(title: "Voltar"), Button(title: "Sair sem salvar"), Button(title: "Tentar de novo")]
+            )
+        case .textNotSaved:
+            return DialogContent(
+                title: "Não foi possível salvar o texto dos terminais",
+                text: "Os terminais continuam ativos no Mac.",
+                secondary: "Libere espaço e tente de novo.",
+                note: lost,
+                buttons: [Button(title: "Voltar"), Button(title: "Sair sem salvar"), Button(title: "Tentar de novo")]
+            )
+        case .silentService:
+            return DialogContent(
+                title: "O serviço do Nexo não respondeu",
+                text: "Os terminais podem continuar rodando.",
+                secondary: "",
+                buttons: [Button(title: "Voltar"), Button(title: "Sair assim mesmo")]
+            )
+        }
+    }
+
+    static let damagedLayout = DialogContent(
+        title: "Layout indisponível",
+        text: "A última gravação do layout está incompleta.",
+        secondary: "A cópia anterior abre sem executar comandos.",
+        buttons: [Button(title: "Voltar"), Button(title: "Usar cópia anterior")]
+    )
+
+    static func otherVersion(_ service: HelloResponse, home: String, windowVersion: Int = protocolVersion) -> DialogContent {
+        let running = service.runningPrograms
+        let ending = if service.version < 2 {
+            "Essa versão não guardava o texto, e os terminais abertos não voltam."
+        } else if service.version < windowVersion {
+            "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."
+        } else {
+            "Este Nexo é mais antigo, e os terminais podem não voltar."
+        }
+        return DialogContent(
+            title: "Os terminais abertos são de outra versão do Nexo",
+            text: running.isEmpty
+                ? "Nenhum programa está rodando."
+                : "Encerrar vai parar: \(ProgramList.text(running.map { ($0.program, $0.folder) }, home: home)).",
+            textLines: Metrics.Dialog.listLines,
+            secondary: ending,
+            buttons: [Button(title: "Sair"), Button(title: "Encerrar e continuar")]
+        )
+    }
+
+    /// The service of another version could not save, and ended nothing.
+    static let otherVersionNotSaved = DialogContent(
+        title: "Não foi possível salvar o texto dos terminais",
+        text: "Os terminais continuam ativos no Mac.",
+        secondary: "Libere espaço e tente de novo.",
+        buttons: [Button(title: "Voltar"), Button(title: "Tentar de novo")]
+    )
+}
+
+extension HelloResponse {
+    /// The terminals with a program in the foreground.
+    var runningPrograms: [Summary] { terminals.filter { $0.program != nil } }
+}
+
+/// "claude em filtros e npm em api"
+enum ProgramList {
+    static let maxItems = 6
+    static let maxLetters = 24
+
+    static func text(_ programs: [(name: String?, folder: String)], home: String) -> String {
+        let items = programs.prefix(maxItems).map { program in
+            let name = CleanName.withoutControls(program.name ?? "")
+            return "\(name.isEmpty ? "um programa" : short(name)) em \(short(self.name(ofFolder: program.folder, home: home)))"
+        }
+        let rest = programs.count - items.count
+        if rest > 0 { return items.joined(separator: ", ") + " e mais \(rest)" }
+        guard let last = items.last, items.count > 1 else { return items.first ?? "" }
+        return items.dropLast().joined(separator: ", ") + " e " + last
+    }
+
+    /// Only the last component, or `~`.
+    static func name(ofFolder folder: String, home: String) -> String {
+        folder == home ? "~" : CleanName.withoutControls(URL(filePath: folder).lastPathComponent)
+    }
+
+    static func short(_ name: String) -> String {
+        name.count > maxLetters ? name.prefix(maxLetters - 1) + "…" : name
+    }
+}

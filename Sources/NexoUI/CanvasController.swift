@@ -14,13 +14,22 @@ final class CanvasController {
         var project: UUID
         var home: String
         var clipboard: any Clipboard
+        /// The folder the person picks, or `nil` when they give up.
+        var chooseFolder: @MainActor () async -> String? = { nil }
+        /// Asks the app to quit, as ⌘Q does.
+        var quit: @MainActor () -> Void = {}
         var timeout: Duration = .seconds(5)
+        /// macOS waits 3 s at the most when it is shutting down.
+        var systemExitLimit: Duration = .milliseconds(2500)
+        /// A service that stops again this soon is not started again by itself.
+        var relapse: Duration = .seconds(10)
     }
 
     private enum Connection {
         case disconnected
         case connected(NexoClient)
         case noService
+        /// It stays as it is until the person says so.
         case otherVersion
     }
 
@@ -32,8 +41,22 @@ final class CanvasController {
     /// Each connection has a number: whatever still arrives from an old one is ignored.
     private var generation = 0
     private var notices: [CanvasNotice] = []
-    private var newerLayout = false
+    /// The file on the disk stays as it is in this session.
+    private var keepsLayoutFile = false
+    /// What is on the canvas is not on the disk yet.
     private var layoutPending = false
+    /// Something the layout lost, to be told when there are terminals to look for.
+    private var layoutNotice: CanvasNotice?
+    /// The question about the damaged layout is open, and the service was not even looked for.
+    private var isChoosingLayout = false
+    private var isChoosingFolder = false
+    /// The service stopped and has not come back yet.
+    private var isRecovering = false
+    private var lastRecovery: ContinuousClock.Instant?
+    private var isQuitting = false
+    /// The service was asked to end, so the connection is going to close.
+    private var isEnding = false
+    private var onAnswer: ((Int?) -> Void)?
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -59,23 +82,42 @@ final class CanvasController {
     func start() async {
         environment.layoutFile.removeLeftovers()
         switch environment.layoutFile.read() {
-        case .current(let document), .recovered(previous: let document?):
-            for node in document.nodes { model.add(node.terminal, at: node.frame) }
+        case .missing: break
+        case .current(let document): load(document)
+        case .partial(let document, let lost):
+            load(document)
+            layoutNotice = .placesLost(lost)
+            layoutPending = true
+        case .damaged(previous: let copy?):
+            isChoosingLayout = true
+            let answer = await ask(.damagedLayout)
+            isChoosingLayout = false
+            switch answer {
+            case nil: return
+            case 1:
+                load(copy)
+                // Only after the service answers: a session of a newer version leaves the layout as it is.
+                layoutPending = true
+            default: keepsLayoutFile = true
+            }
+        case .damaged(previous: nil): layoutNotice = .damagedLayout
         case .newerVersion:
-            newerLayout = true
+            keepsLayoutFile = true
             notify(.newerLayout)
-        case .missing, .recovered(previous: nil):
-            break
         }
         _ = await connect()
     }
 
-    /// The window is about to close. The terminals stay in the service, and nothing here holds back the exit.
+    private func load(_ document: CanvasDocument) {
+        for node in document.nodes { model.add(node.terminal, at: node.frame) }
+    }
+
+    /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
-        if layoutPending { save() }
         generation += 1
         if case .connected(let client) = connection { client.close() }
         connection = .disconnected
+        answer(nil)
     }
 
     // MARK: Connection
@@ -84,9 +126,11 @@ final class CanvasController {
     private func connect() async -> NexoClient? {
         if case .connected(let client) = connection { return client }
         if let attempt { return await attempt.value }
-        let newAttempt = Task { await tryConnecting() }
+        let newAttempt = Task {
+            defer { attempt = nil }
+            return await tryConnecting()
+        }
         attempt = newAttempt
-        defer { attempt = nil }
         return await newAttempt.value
     }
 
@@ -101,12 +145,12 @@ final class CanvasController {
             while true {
                 let client = NexoClient(channel: try await connect(), receive: receive)
                 do {
-                    let session = try await withTaskCancellationHandler {
+                    let greeting = try await withTaskCancellationHandler {
                         try await Self.handshake(client, theme)
                     } onCancel: {
                         client.close()
                     }
-                    return (client, session)
+                    return (client, greeting)
                 } catch NexoError.channelClosed {
                     // The service was exiting for lack of use. The next one will answer.
                     try await Task.sleep(for: .milliseconds(50))
@@ -118,31 +162,118 @@ final class CanvasController {
             found?.0.close()
             return nil
         }
-        guard let (client, session) = found else {
+        dismiss(.reconnecting)
+        guard let (client, greeting) = found else {
             connection = .noService
             notify(.noService)
             return nil
         }
-        guard let session else {
-            client.close()
-            connection = .otherVersion
-            notify(.otherVersion)
-            return nil
+        switch greeting {
+        case .otherVersion(let hello):
+            return await replace(client, hello) ? await tryConnecting() : nil
+        case .session(let session):
+            connection = .connected(client)
+            dismiss(.noService)
+            if theme != canvasView.theme { sendTheme() }
+            resume(session, client)
+            return client
         }
-        connection = .connected(client)
-        dismiss(.noService)
-        if theme != canvasView.theme { sendTheme() }
-        // That session stays on the disk as it is, and so do the places of its terminals.
-        if session.previous == .newerVersion { newerLayout = true }
-        resume(session.terminals, client)
-        return client
     }
 
-    /// The open terminals, or `nil` when the service is of another version. In that case nothing else is asked of it.
-    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Session? {
-        guard try await client.hello().version == protocolVersion else { return nil }
+    private enum Greeting: Sendable {
+        case session(Session)
+        case otherVersion(HelloResponse)
+    }
+
+    /// Nothing else is asked of a service of another version.
+    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Greeting {
+        let hello = try await client.hello()
+        guard hello.version == protocolVersion else { return .otherVersion(hello) }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
-        return try await client.request(.list, as: Session.self)
+        return .session(try await client.request(.list, as: Session.self))
+    }
+
+    /// Ends a service of another version, if the person agrees. True when the next connection finds one of this version.
+    private func replace(_ client: NexoClient, _ hello: HelloResponse) async -> Bool {
+        connection = .otherVersion
+        defer { client.close() }
+        guard let ended = await askToEnd(client, hello) else { return false }
+        connection = ended ? .disconnected : .noService
+        if !ended { notify(.noService) }
+        return ended
+    }
+
+    /// `nil` when the app is leaving instead, and false when the service does not answer.
+    private func askToEnd(_ client: NexoClient, _ hello: HelloResponse) async -> Bool? {
+        var known = hello
+        // Without terminals there is nothing to lose.
+        var agreed = known.terminals.isEmpty
+        while true {
+            if !agreed {
+                switch await ask(.otherVersion(known, home: environment.home)) {
+                case nil: return nil
+                case 0:
+                    environment.quit()
+                    return nil
+                default: break
+                }
+                guard let answer = await Self.race(environment.timeout, { try? await client.hello() }) else { return false }
+                // It is already gone.
+                guard let latest = answer else { return true }
+                if latest.runningPrograms != known.runningPrograms {
+                    known = latest
+                    continue
+                }
+            }
+            switch await end(otherVersion: client) {
+            case .success, .failure(.channelClosed): return true
+            case .failure(.storageFailed):
+                guard let answer = await ask(.otherVersionNotSaved) else { return nil }
+                agreed = answer == 1 || known.terminals.isEmpty
+            case .failure, nil: return false
+            }
+        }
+    }
+
+    /// Waits until it is gone: on its way out, version 1 still takes connections. `nil` when it does not answer.
+    private func end(otherVersion client: NexoClient) async -> Result<Void, NexoError>? {
+        await Self.race(environment.timeout) {
+            do {
+                _ = try await client.request(.shutdownService, as: Done.self)
+                await client.waitUntilClosed()
+                return .success(())
+            } catch {
+                return .failure(error as? NexoError ?? .invalidResponse)
+            }
+        }
+    }
+
+    /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
+    private static func race<R: Sendable>(
+        _ limit: Duration, _ work: @escaping @MainActor () async -> R
+    ) async -> R? {
+        let race = Race<R>()
+        return await withCheckedContinuation { continuation in
+            race.continuation = continuation
+            let work = Task { race.finish(await work()) }
+            race.timer = Task {
+                try? await Task.sleep(for: limit)
+                work.cancel()
+                race.finish(nil)
+            }
+        }
+    }
+
+    @MainActor
+    private final class Race<R: Sendable> {
+        var continuation: CheckedContinuation<R?, Never>?
+        var timer: Task<Void, Never>?
+
+        func finish(_ result: R?) {
+            continuation?.resume(returning: result)
+            continuation = nil
+            timer?.cancel()
+        }
     }
 
     private static func withTimeout<R: Sendable>(
@@ -161,19 +292,46 @@ final class CanvasController {
     }
 
     /// Shows again what was left open, where it was.
-    private func resume(_ alive: [TerminalState], _ client: NexoClient) {
+    private func resume(_ session: Session, _ client: NexoClient) {
+        let alive = session.terminals, before = canvasView.frameViews.map(\.state)
+        // That session stays on the disk as it is, and so do the places of its terminals.
+        if session.previous == .newerVersion { keepsLayoutFile = true }
         canvasView.layoutSubtreeIfNeeded()
         let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.bounds)
         // The window opens in its default size, and some terminal may have been placed in a larger one.
         let extent = model.document.nodes.reduce(CGRect.zero) { $0.union($1.frame) }
         (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
         let frames = framesInView()
+        canvasView.frameViews = []
         for state in alive {
             if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
         }
         reorder()
-        if changed { save() }
-        if let front = canvasView.frameViews.last { giveKeyboard(front) }
+        if changed || layoutPending { save() }
+        if let front = canvasView.frameViews.last {
+            // Behind a question, it waits for the end of it.
+            if canvasView.dialog == nil { giveKeyboard(front) } else { inUseBeforeDialog = front }
+        }
+
+        if isRecovering { lastRecovery = .now }
+        isRecovering = false
+        if before.contains(where: { old in alive.contains { $0.id == old.id && $0.pid != old.pid } }) { notify(.serviceStopped) }
+        tellWhatWasLost(session, before)
+        showSituations()
+    }
+
+    private func tellWhatWasLost(_ session: Session, _ before: [TerminalState]) {
+        if let layoutNotice, !session.terminals.isEmpty {
+            self.layoutNotice = nil
+            notify(layoutNotice)
+        }
+        let alive = Set(session.terminals.map(\.id))
+        let lost = max(session.lost, before.count { !alive.contains($0.id) })
+        switch session.previous {
+        case .newerVersion: notify(.newerSession)
+        case .unreadable: notify(.unreadableSession)
+        case .ok: if lost > 0 { notify(.terminalsLost(lost)) }
+        }
     }
 
     private func framesInView() -> [UUID: CGRect] {
@@ -192,24 +350,49 @@ final class CanvasController {
     }
 
     private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
-        guard sourceGeneration == generation, case .connected = connection else { return }
+        guard sourceGeneration == generation else { return }
+        // It may come right behind the list, before the canvas has anything.
+        if case .event(.storage(let saved)) = notice { return saved ? dismiss(.textNotSaved) : notify(.textNotSaved) }
+        guard case .connected = connection else { return }
         switch notice {
         case .snapshot(let id, let bytes): canvasView.frameView(id)?.surface.show(snapshot: bytes)
         case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
-        case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
+        case .event(.changed(let state)): update(state)
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage): break
         case .disconnected: serviceDisconnected()
         }
     }
 
+    private func update(_ state: TerminalState) {
+        canvasView.frameView(state.id)?.update(state)
+        showSituations()
+    }
+
     private func serviceDisconnected() {
-        guard case .connected = connection else { return }
+        guard case .connected(let client) = connection else { return }
+        client.close()
         connection = .disconnected
-        canvasView.show(dialog: nil)
-        // The next service brings the terminals back, and the document has their places.
-        canvasView.frameViews = []
-        notify(.serviceStopped)
+        if !isEnding { recover() }
+    }
+
+    /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
+    private func recover() {
+        if canvasView.dialog?.terminal != nil { answer(nil) }
+        if canvasView.frameViews.contains(where: \.isFocused) { canvasView.window?.makeFirstResponder(canvasView) }
+        notices.removeAll {
+            switch $0 {
+            case .serviceStopped, .textNotSaved, .folderMissing, .shellFailedToReopen: true
+            default: false
+            }
+        }
+        isRecovering = true
+        if let lastRecovery, .now - lastRecovery < environment.relapse {
+            connection = .noService
+            return notify(.noService)
+        }
+        notify(.reconnecting)
+        Task { await connect() }
     }
 
     /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
@@ -272,6 +455,42 @@ final class CanvasController {
         }
     }
 
+    // MARK: Terminals without a shell
+
+    /// One missing folder at a time, and it does not change while it is still missing.
+    private func showSituations() {
+        let states = canvasView.frameViews.map(\.state)
+        let missing = states.filter { $0.situation == .folderMissing }.map(\.folder)
+        let shown = notices.lazy.compactMap { if case .folderMissing(let folder) = $0 { folder } else { nil } }.first
+        if shown.map(missing.contains) != true {
+            if let shown { dismiss(.folderMissing(shown)) }
+            if let next = missing.first { notify(.folderMissing(next)) }
+        }
+        if !states.contains(where: { $0.situation == .shellFailed }) {
+            dismiss(.shellFailedToReopen)
+        } else if !notices.contains(.shellFailedToReopen) {
+            notify(.shellFailedToReopen)
+        }
+    }
+
+    /// The new place of a folder is the same for every terminal that was in it.
+    private func locate(_ folder: String) async {
+        guard !isChoosingFolder else { return }
+        isChoosingFolder = true
+        defer { isChoosingFolder = false }
+        guard let chosen = await environment.chooseFolder() else { return }
+        await reopenShells(in: chosen) { $0.situation == .folderMissing && $0.folder == folder }
+    }
+
+    /// Without `folder`, each one in its own. The ones that fail stay as they are, and so does the notice.
+    private func reopenShells(in folder: String? = nil, where isIncluded: (TerminalState) -> Bool) async {
+        guard case .connected(let client) = connection else { return }
+        for state in canvasView.frameViews.map(\.state).filter(isIncluded) {
+            let request = Request.reopen(state.id, folder: folder ?? state.folder)
+            if let updated = try? await client.request(request, as: TerminalState.self) { update(updated) }
+        }
+    }
+
     // MARK: Focus and order
 
     private func focus(_ id: TerminalID) {
@@ -283,6 +502,7 @@ final class CanvasController {
     }
 
     private func giveKeyboard(_ frameView: TerminalFrameView) {
+        guard case .connected = connection else { return }
         frameView.surface.takeKeyboard()
     }
 
@@ -315,41 +535,138 @@ final class CanvasController {
     }
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
-        guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
+        guard canvasView.dialog == nil, !isQuitting, let frameView = canvasView.frameView(id) else { return }
+        show(.closing(id, program: program, folder: folder, home: environment.home), over: frameView) { [weak self] answer in
+            guard answer == 1 else { return }
+            Task { await self?.close(id, evenIfRunning: true) }
+        }
+    }
+
+    // MARK: Questions
+
+    /// There is never more than one: another that was open goes away without an answer.
+    private func show(
+        _ content: DialogContent, over frameView: TerminalFrameView? = nil, onAnswer: @escaping (Int?) -> Void
+    ) {
+        answer(nil)
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
-        canvasView.show(dialog: DialogView(
-            terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
-            onCancel: { [weak self] in self?.dismissDialog() },
-            onConfirm: { [weak self] in
-                self?.dismissDialog()
-                Task { await self?.close(id, evenIfRunning: true) }
-            }
-        ))
+        self.onAnswer = onAnswer
+        canvasView.show(dialog: DialogView(content, theme: canvasView.theme) { [weak self] in self?.answer($0) })
+    }
+
+    /// The position of the button, or `nil` when the question went away or could not be asked.
+    private func ask(_ content: DialogContent) async -> Int? {
+        // The one about leaving comes first.
+        if isQuitting { return nil }
+        return await withCheckedContinuation { continuation in show(content) { continuation.resume(returning: $0) } }
     }
 
     /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
-    private func dismissDialog() {
+    private func answer(_ button: Int?) {
+        guard let onAnswer else { return }
+        self.onAnswer = nil
         canvasView.show(dialog: nil)
         if let frameView = inUseBeforeDialog, frameView.window != nil { giveKeyboard(frameView) }
         inUseBeforeDialog = nil
+        onAnswer(button)
+    }
+
+    // MARK: Quit
+
+    /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
+    /// does not wait for long.
+    func quit(systemExit: Bool = false) async -> Bool {
+        if case .otherVersion = connection { return true }
+        if isChoosingLayout { return true }
+        if systemExit {
+            answer(nil)
+            _ = saveLayout()
+            _ = await end(.systemExit, within: environment.systemExitLimit)
+            return true
+        }
+        guard !isQuitting else { return false }
+        isQuitting = true
+        defer { isQuitting = false }
+        answer(nil)
+        let flow = QuitFlow(
+            saveLayout: { self.saveLayout() },
+            end: { await self.end(.quit(confirmed: $0, saving: $1), within: self.environment.timeout) },
+            ask: { question in
+                self.bringForward()
+                let answer = await withCheckedContinuation { continuation in
+                    self.show(.question(question, home: self.environment.home)) { continuation.resume(returning: $0) }
+                }
+                return answer.map { question.answers[$0] } ?? .cancel
+            }
+        )
+        return await flow.run()
+    }
+
+    /// The Dock can also ask the app to quit, with the window out of sight.
+    private func bringForward() {
+        if NSApplication.shared.isHidden { NSApplication.shared.unhide(nil) }
+        if let window = canvasView.window, window.isMiniaturized { window.deminiaturize(nil) }
+    }
+
+    private func saveLayout() -> Bool {
+        if layoutPending { save() }
+        return !layoutPending || keepsLayoutFile
+    }
+
+    private func end(_ request: Request, within limit: Duration) async -> QuitFlow.EndResult {
+        if case .noService = connection { return .noService }
+        isEnding = true
+        let result = await Self.race(limit) { await self.requestEnd(request) } ?? .silent
+        guard result != .ended else { return result }
+        isEnding = false
+        if case .disconnected = connection, attempt == nil { recover() }
+        return result
+    }
+
+    private func requestEnd(_ request: Request) async -> QuitFlow.EndResult {
+        while !Task.isCancelled {
+            guard let client = await connect() else {
+                if case .otherVersion = connection { return .noService }
+                return .silent
+            }
+            // Meanwhile the person may have been told that it did not answer, and stayed.
+            if Task.isCancelled { break }
+            do {
+                switch try await client.request(request, as: QuitResult.self) {
+                case .ended: return .ended
+                case .busy(let programs): return .busy(programs)
+                }
+            } catch NexoError.storageFailed {
+                return .notSaved
+            } catch NexoError.channelClosed, NexoError.serviceUnavailable {
+                // It stopped by itself. The next one brings the terminals back, and is the one to end.
+                client.close()
+                if case .connected = connection { connection = .disconnected }
+            } catch {
+                return .silent
+            }
+        }
+        return .silent
     }
 
     private func removeTerminal(_ id: TerminalID) {
         canvasView.frameViews.removeAll { $0.id == id }
-        if canvasView.dialog?.terminal == id { dismissDialog() }
+        if canvasView.dialog?.terminal == id { answer(nil) }
         if model.remove(id.value) { save() }
+        showSituations()
     }
 
     // MARK: Layout and notices
 
     private func save() {
-        guard !newerLayout else { return }
+        guard !keepsLayoutFile else { return }
         do {
             try environment.layoutFile.write(model.document)
             layoutPending = false
             dismiss(.layoutNotSaved)
         } catch LayoutError.newerVersion {
-            newerLayout = true
+            keepsLayoutFile = true
+            layoutPending = false
             notify(.newerLayout)
         } catch {
             layoutPending = true
@@ -380,7 +697,11 @@ final class CanvasController {
                 Task { await self.connect() }
             case .layoutNotSaved:
                 save()
-            case .shellFailedToOpen, .serviceStopped, .newerLayout, .otherVersion:
+            case .folderMissing(let folder):
+                Task { await self.locate(folder) }
+            case .shellFailedToReopen:
+                Task { await self.reopenShells { $0.situation == .shellFailed } }
+            default:
                 dismiss(current)
             }
         }

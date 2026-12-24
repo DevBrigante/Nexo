@@ -792,7 +792,11 @@ struct DrawingTests {
 
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
-        for kind in [CanvasNotice.shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout] {
+        for kind in [
+            CanvasNotice.shellFailedToOpen, .shellFailedToReopen, .folderMissing("/tmp/" + String(repeating: "w", count: 80)),
+            .noService, .reconnecting, .serviceStopped, .layoutNotSaved, .textNotSaved, .newerLayout, .damagedLayout,
+            .placesLost(20), .newerSession, .unreadableSession, .terminalsLost(20),
+        ] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)
@@ -836,8 +840,8 @@ struct DrawingTests {
     func `the dialog text does not touch the buttons`(program: String) {
         Fonts.register()
         let dialog = DialogView(
-            terminal: TerminalID(), program: String(program.prefix(80)), folder: "/tmp/" + String(repeating: "p", count: 40), home: "/",
-            theme: .light, onCancel: {}, onConfirm: {}
+            .closing(TerminalID(), program: String(program.prefix(80)), folder: "/tmp/" + String(repeating: "p", count: 40), home: "/"),
+            theme: .light, onAnswer: { _ in }
         )
         dialog.frame = CGRect(x: 0, y: 0, width: 640, height: 480)
         dialog.layout()
@@ -875,50 +879,6 @@ struct ConnectionTests {
         try await scene.open()
     }
 
-    @Test func `if the service goes down the frames leave and the next drawing starts another`() async throws {
-        let scene = Scene()
-        await scene.controller.start()
-        try await scene.open(at: 30, 83)
-        try await scene.open(at: 430, 383)
-        scene.service.crash()
-        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.notice?.text.text == "O serviço parou e os terminais foram encerrados.")
-        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
-        #expect(scene.service.connections == 1)
-
-        scene.drawArea()
-        #expect(await waitUntil { scene.service.connections == 2 && scene.service.shells.count == 3 })
-        #expect(await waitUntil { scene.canvas.notice == nil })
-    }
-
-    @Test func `the terminals of a service that ended come back in their places, with their text`() async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let first = TestService(folder: folder)
-        let scene = Scene(service: first)
-        await scene.controller.start()
-        try await scene.open(at: 30, 83)
-        try await scene.open(at: 430, 383)
-        first.shells[0].emit("\r\nfrom before")
-        #expect(await waitUntil { scene.canvas.frameViews.first?.text.contains("from before") == true })
-        let client = NexoClient(channel: try first.connect()) { _ in }
-        #expect(try await client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
-        let places = scene.controller.document.nodes
-        first.crash()
-        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.layoutFile.read() == .current(CanvasDocument(id: Scene.project, nodes: places)))
-
-        let second = TestService(folder: folder)
-        let reopened = Scene(service: second, base: scene.base)
-        await reopened.controller.start()
-        #expect(reopened.controller.document.nodes == places)
-        #expect(reopened.canvas.frameViews.map(\.frame) == places.map(\.frame))
-        #expect(second.shells.count == 2)
-        #expect(await waitUntil {
-            reopened.canvas.frameViews.first?.text.contains(/from before\s+── Sessão restaurada  ·  \d\d:\d\d ─/) == true
-        })
-    }
-
     @Test func `a session of a newer version keeps the layout as it is`() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -930,22 +890,10 @@ struct ConnectionTests {
         ]))
         let before = try Data(contentsOf: scene.json)
         await scene.controller.start()
+        #expect(scene.canvas.notice?.text.text == "Os terminais anteriores são de uma versão mais nova do Nexo.")
+        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
         try await scene.open()
-        scene.controller.shutDown()
-        #expect(try Data(contentsOf: scene.json) == before)
-    }
-
-    @Test func `a service of another version is not touched`() async throws {
-        let other = OtherVersion()
-        let scene = Scene { try await other.connect() }
-        let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342))])
-        try scene.layoutFile.write(document)
-        let before = try Data(contentsOf: scene.json)
-        await scene.controller.start()
-        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
-        scene.drawArea()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: protocolVersion)])
+        #expect(await scene.controller.quit())
         #expect(try Data(contentsOf: scene.json) == before)
     }
 
@@ -966,22 +914,6 @@ struct ConnectionTests {
             return windowSide
         }
     }
-
-    private actor OtherVersion {
-        private(set) var requests: [Request] = []
-
-        func connect() throws -> Channel {
-            let (windowSide, serviceSide) = try TestService.pair()
-            Task {
-                while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
-                    if let request = call.request { requests.append(request) }
-                    let response = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion + 1, terminals: [.init(program: nil, folder: "/")]))
-                    if let frame = try? Message.encode(response, n: call.n) { serviceSide.send(frame) }
-                }
-            }
-            return windowSide
-        }
-    }
 }
 
 @MainActor
@@ -994,29 +926,6 @@ struct WindowLayoutTests {
         let frameView = try await scene.open(at: 200, 150)
         try scene.layoutFile.write(scene.controller.document)
         return (scene, frameView)
-    }
-
-    @Test func `a corrupted layout is set aside and the previous copy is used`() async throws {
-        let (scene, frameView) = try await withTerminal()
-        let garbage = Data("{ this is not json".utf8)
-        try garbage.write(to: scene.json)
-        let reopened = await scene.reopen()
-        #expect(reopened.canvas.frameViews.map(\.frame) == [CGRect(x: 200, y: 150, width: 540, height: 342)])
-        #expect(reopened.canvas.frameViews.map(\.state.pid) == [frameView.state.pid])
-        #expect(try Data(contentsOf: URL(filePath: scene.json.path + ".corrupted")) == garbage)
-    }
-
-    @Test func `without a previous copy the live terminal gets a visible place`() async throws {
-        let (scene, frameView) = try await withTerminal()
-        try FileManager.default.removeItem(atPath: scene.json.path + ".previous")
-        let text = try String(contentsOf: scene.json, encoding: .utf8)
-        let broken = text.replacing(/"x" : [0-9.]+/, with: "\"x\" : 1e999")
-        #expect(broken != text)
-        try Data(broken.utf8).write(to: scene.json)
-        let reopened = await scene.reopen()
-        #expect(reopened.canvas.frameViews.map(\.id) == [frameView.id])
-        #expect(reopened.canvas.frameViews.allSatisfy { reopened.canvas.bounds.contains($0.frame) && $0.frame.minY >= 62 })
-        #expect(reopened.layoutFile.read() == .current(reopened.controller.document))
     }
 
     @Test func `a layout of a newer version is not overwritten`() async throws {
@@ -1139,9 +1048,7 @@ struct PointerTests {
     }
 
     private func dialog(_ frameView: TerminalFrameView) -> DialogView {
-        DialogView(
-            terminal: frameView.id, program: "npm", folder: "/", home: "/", theme: .light, onCancel: {}, onConfirm: {}
-        )
+        DialogView(.closing(frameView.id, program: "npm", folder: "/", home: "/"), theme: .light, onAnswer: { _ in })
     }
 
     @Test func `the I-beam is only over the text, and the hand over what takes a click`() async throws {

@@ -33,8 +33,11 @@ private struct Fixture {
     }
 }
 
-private func node(x: String = "0", y: String = "62", width: String = "540", height: String = "342") -> String {
-    let terminal = "00000000-0000-0000-0000-000000000001"
+/// `last` is the last digit of the terminal id.
+private func node(
+    _ last: Int = 1, x: String = "0", y: String = "62", width: String = "540", height: String = "342"
+) -> String {
+    let terminal = "00000000-0000-0000-0000-00000000000\(last)"
     return "{\"terminal\":\"\(terminal)\",\"x\":\(x),\"y\":\(y),\"width\":\(width),\"height\":\(height)}"
 }
 
@@ -84,11 +87,19 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try FileManager.default.contentsOfDirectory(atPath: c.folder.path).count == 2)
 
         try FileManager.default.removeItem(at: c.current)
-        #expect(c.layoutFile.read() == .recovered(previous: first))
+        #expect(c.layoutFile.read() == .damaged(previous: first))
         try c.write("garbage")
-        #expect(c.layoutFile.read() == .recovered(previous: first))
-        #expect(!exists(c.current))
+        #expect(c.layoutFile.read() == .damaged(previous: first))
+        // Reading changes nothing.
+        #expect(try String(contentsOf: c.current, encoding: .utf8) == "garbage")
+        #expect(!exists(c.corrupted))
+
+        // What replaces the damaged file keeps it, and the copy stays the good one.
+        try c.layoutFile.write(second)
+        #expect(c.layoutFile.read() == .current(second))
         #expect(try String(contentsOf: c.corrupted, encoding: .utf8) == "garbage")
+        #expect(mode(c.corrupted) == 0o600)
+        #expect(try JSONDecoder().decode(CanvasDocument.self, from: Data(contentsOf: c.previous)) == first)
     }
 
     @Test func onlyRemovesGroupAndOtherBits() throws {
@@ -128,11 +139,17 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try FileManager.default.contentsOfDirectory(atPath: c.folder.path).count == 1)
     }
 
-    @Test(arguments: [
-        "json", "id", "version", "x1e999", "x", "y", "width", "zeroHeight", "negativeHeight", "huge",
-        "repeated", "tooLarge",
-    ])
-    func invalidContentBecomesCorrupted(scenario: String) throws {
+    @Test func aNewerPreviousCopyCountsAsNewer() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        try c.write("{\"version\":99}", to: c.previous)
+        #expect(c.layoutFile.read() == .newerVersion)
+        try c.write("garbage")
+        #expect(c.layoutFile.read() == .newerVersion)
+    }
+
+    @Test(arguments: ["json", "id", "version", "noNodes", "tooLarge"])
+    func aDamagedFileStaysUntilAnotherReplacesIt(scenario: String) throws {
         let c = Fixture()
         defer { c.cleanUp() }
         let text: String
@@ -140,22 +157,46 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         case "json": text = "{"
         case "id": text = c.json(id: UUID())
         case "version": text = c.json(version: 0)
-        case "x1e999": text = c.json(nodes: [node(x: "1e999")])
-        case "x": text = c.json(nodes: [node(x: "-1000001")])
-        case "y": text = c.json(nodes: [node(y: "1000001")])
-        case "width": text = c.json(nodes: [node(width: "-5")])
-        case "zeroHeight": text = c.json(nodes: [node(height: "0")])
-        case "negativeHeight": text = c.json(nodes: [node(height: "-1")])
-        case "huge": text = c.json(nodes: [node(width: "100001")])
-        case "repeated": text = c.json(nodes: [node(), node()])
+        case "noNodes": text = "{\"version\":1,\"id\":\"\(c.id.uuidString)\"}"
         default: text = c.json() + String(repeating: " ", count: 8 * 1024 * 1024)
         }
         try c.write("old", to: c.corrupted)
         try c.write(text)
-        #expect(c.layoutFile.read() == .recovered(previous: nil))
-        #expect(!exists(c.current))
-        let stored = try Data(contentsOf: c.corrupted)
-        #expect(stored == Data(text.utf8))
+        #expect(c.layoutFile.read() == .damaged(previous: nil))
+        #expect(try Data(contentsOf: c.current) == Data(text.utf8))
+        #expect(try String(contentsOf: c.corrupted, encoding: .utf8) == "old")
+
+        let d = c.document()
+        try c.layoutFile.write(d)
+        #expect(c.layoutFile.read() == .current(d))
+        #expect(try Data(contentsOf: c.corrupted) == Data(text.utf8))
+        #expect(!exists(c.previous))
+    }
+
+    @Test(arguments: [
+        node(x: "1e999"), node(x: "-1000001"), node(y: "1000001"), node(width: "-5"), node(height: "0"), node(height: "-1"),
+        node(width: "100001"), "{}", "7",
+        // Repeated: the first one stays.
+        node(2, x: "9"),
+    ])
+    func aDamagedPlaceTakesOnlyItselfAway(damaged: String) throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let text = c.json(nodes: [node(2), damaged, node(3, x: "40")])
+        try c.write(text)
+        let expected = try CanvasDocument(id: c.id, nodes: [(2, 0), (3, 40)].map { last, x in
+            CanvasNode(
+                terminal: try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000000\(last)")),
+                frame: CGRect(x: x, y: 62, width: 540, height: 342)
+            )
+        })
+        #expect(c.layoutFile.read() == .partial(expected, lost: 1))
+        #expect(try String(contentsOf: c.current, encoding: .utf8) == text)
+
+        try c.layoutFile.write(expected)
+        #expect(c.layoutFile.read() == .current(expected))
+        #expect(try String(contentsOf: c.corrupted, encoding: .utf8) == text)
+        #expect(!exists(c.previous))
     }
 
     @Test func symbolicLinkIsNotFollowed() throws {
@@ -165,11 +206,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.write(c.json(), to: c.folder.appendingPathComponent("other"))
         try c.write(c.json(), to: target)
         try FileManager.default.createSymbolicLink(at: c.current, withDestinationURL: target)
-        #expect(c.layoutFile.read() == .recovered(previous: nil))
-        #expect(!exists(c.current))
-
-        try FileManager.default.removeItem(at: c.corrupted)
-        try FileManager.default.createSymbolicLink(at: c.current, withDestinationURL: target)
+        #expect(c.layoutFile.read() == .damaged(previous: nil))
         try c.layoutFile.write(c.document())
         #expect(try String(contentsOf: target, encoding: .utf8) == c.json())
         #expect(!exists(c.previous))

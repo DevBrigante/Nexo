@@ -74,13 +74,14 @@ final class TestService: @unchecked Sendable {
     private var core: ServiceCore!
 
     /// With a folder, the terminals come back in the next service that uses it.
-    init(folder: URL? = nil) {
+    /// Each one with its own process ids.
+    init(folder: URL? = nil, firstPID: Int = 1000) {
         core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init)) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
             if refusesToOpen { throw .shellFailedToOpen }
             return lock.withLock {
-                let shell = FakeProcess(pid: pid_t(1000 + _shells.count), folder: folder, queue: queue)
+                let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                 _shells.append(shell)
                 return shell
             }
@@ -170,6 +171,10 @@ final class Scene {
     let service: TestService
     let window = TestWindow()
     let controller: CanvasController
+    /// How many times the window asked the app to quit.
+    private(set) var quitRequests = 0
+    /// What the person picks in the folder panel, one for each time it opens.
+    var chosenFolders: [String?] = []
     private var pressed: NSView?
     static let home = "/private/tmp"
     static let project = UUID()
@@ -183,19 +188,30 @@ final class Scene {
     /// about a silent service need a short limit.
     init(
         service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
+        relapse: Duration = .seconds(60),
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         window.appearance = NSAppearance(named: .aqua)
+        let person = Person()
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: Self.home, clipboard: clipboard, timeout: timeout
+            project: Self.project, home: Self.home, clipboard: clipboard,
+            chooseFolder: { person.scene?.chosenFolders.removeFirst() ?? nil },
+            quit: { person.scene?.quitRequests += 1 },
+            timeout: timeout, relapse: relapse
         ))
+        person.scene = self
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.layoutIfNeeded()
+    }
+
+    /// Who answers for the scene, which does not exist yet when the controller needs it.
+    private final class Person {
+        weak var scene: Scene?
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
@@ -327,6 +343,12 @@ extension ColorValue {
         func isClose(_ a: UInt8, _ b: UInt8) -> Bool { abs(Int(a) - Int(b)) <= 1 }
         return isClose(r, other.r) && isClose(g, other.g) && isClose(b, other.b)
     }
+}
+
+extension DialogView {
+    var cancelButton: ActionButton { buttons[0] }
+    var confirmButton: ActionButton { buttons[buttons.count - 1] }
+    var titles: [String] { buttons.map(\.label.text) }
 }
 
 extension TerminalFrameView {

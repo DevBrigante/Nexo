@@ -78,14 +78,22 @@ enum Metrics {
         static let closeY: CGFloat = 20
         static let textY: CGFloat = 78
         static let textLines = 3
+        /// For a list of programs, all with long names.
+        static let listLines = 12
         static let secondaryY: CGFloat = 109
         static let textSpacing: CGFloat = 6
+        /// At the least.
+        static let textToButtons: CGFloat = 9
+        /// From the end of a title that takes the whole line to the right edge.
+        static let titleToEdge: CGFloat = 42
         static let buttonSpacing: CGFloat = 12
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
         static let cancelWidth: CGFloat = 111
         static let closeWidth: CGFloat = 157
+        static let minButtonWidth: CGFloat = 100
+        static let buttonPadding: CGFloat = 18
         static let buttonsBottom: CGFloat = 23
     }
 
@@ -102,6 +110,8 @@ enum Metrics {
         static let slack: CGFloat = 90
         /// From the estimated end of the action to the right edge.
         static let actionInset: CGFloat = 22
+        /// At the least, between the text and the action.
+        static let actionGap: CGFloat = 12
         static let shadow: CGFloat = 14
     }
 

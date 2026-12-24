@@ -222,16 +222,27 @@ import Testing
         #expect(await waitUntil { self.folder.listed == [stays] && self.folder.text(exited) == nil })
     }
 
-    @Test(arguments: [true, false])
-    func `after an exit, shutting down the Mac keeps the terminal and quitting does not`(shuttingDown: Bool) async throws {
+    /// The Mac shuts down through the window, when it is open, and through a signal to the service.
+    enum ExitCause: CaseIterable {
+        case systemExit, signal, quit
+    }
+
+    @Test(arguments: ExitCause.allCases)
+    func `after an exit, shutting down the Mac keeps the terminal and quitting does not`(cause: ExitCause) async throws {
         let service = Service(folder)
         let (client, inbox) = try service.window()
         let exited = try await open(client), stays = try await open(client)
         try await emit("end of the work", service.shells.created[0], inbox, exited)
         service.shells.created[0].exit()
         try #require(await waitUntil { await inbox.events.contains(.ended(exited)) })
-        if shuttingDown {
-            await service.core.prepareToExit()
+        if cause != .quit {
+            if cause == .signal {
+                await service.core.prepareToExit()
+            } else {
+                service.shells.created[1].inForeground = .program("npm")
+                #expect(try await client.request(.systemExit, as: QuitResult.self) == .ended)
+                await service.hasEnded()
+            }
             #expect(folder.listed == [exited, stays])
             #expect(folder.text(exited) == "end of the work")
         } else {

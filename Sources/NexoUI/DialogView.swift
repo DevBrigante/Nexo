@@ -1,59 +1,56 @@
 import AppKit
 import NexoProtocol
 
-/// The question before closing a busy terminal. Covers the whole canvas, and nothing behind it gets clicks or keys.
+/// A question with two or three answers. Covers the whole canvas, and nothing behind it gets clicks or keys.
 final class DialogView: NSView {
-    let terminal: TerminalID
+    let terminal: TerminalID?
     let card: DialogCard
     let title: TextLabel
     let text: TextLabel
     let secondary: TextLabel
-    let cancelButton: ActionButton
-    let confirmButton: ActionButton
+    let note: TextLabel?
+    let buttons: [ActionButton]
     let closeButton: CloseButton
+    private let widths: [CGFloat]
     private var tokens: Tokens
-    private let onCancel: () -> Void
+    private let onAnswer: (Int) -> Void
 
-    init(
-        terminal: TerminalID, program: String?, folder: String, home: String, theme: Theme,
-        onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void
-    ) {
-        self.terminal = terminal
-        self.onCancel = onCancel
-        tokens = .of(theme)
+    init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
+        terminal = content.terminal
+        self.onAnswer = onAnswer
+        let tokens = Tokens.of(theme)
+        self.tokens = tokens
         card = DialogCard(theme: theme)
-        title = TextLabel("Fechar este terminal?", font: Fonts.dialogTitle, color: tokens.text.ns)
-        text = TextLabel(
-            Self.describe(program: program, folder: folder, home: home), font: Fonts.dialogText,
-            color: tokens.text.ns, lines: Metrics.Dialog.textLines
-        )
-        secondary = TextLabel("Fechar interrompe a tarefa.", font: Fonts.secondaryText, color: tokens.secondary.ns)
-        cancelButton = ActionButton("Cancelar", style: .normal, theme: theme)
-        confirmButton = ActionButton("Fechar terminal", style: .destructive, theme: theme)
-        closeButton = CloseButton(label: "Cancelar", icon: Metrics.Dialog.close, theme: theme)
+        title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
+        text = TextLabel(content.text, font: Fonts.dialogText, color: tokens.text.ns, lines: content.textLines)
+        func small(_ text: String) -> TextLabel {
+            TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines)
+        }
+        secondary = small(content.secondary)
+        note = content.note.map(small)
+        buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
+        widths = zip(content.buttons, buttons).map { content, button in
+            content.width
+                ?? max(Metrics.Dialog.minButtonWidth, button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2)
+        }
+        closeButton = CloseButton(label: content.buttons[0].title, icon: Metrics.Dialog.close, theme: theme)
         super.init(frame: .zero)
-        for view in [title, text, secondary, cancelButton, confirmButton, closeButton] { card.addSubview(view) }
+        for view in [title, text, secondary] + [note].compactMap(\.self) + buttons + [closeButton] { card.addSubview(view) }
         addSubview(card)
-        cancelButton.onClick = onCancel
-        closeButton.onClick = onCancel
-        confirmButton.onClick = onConfirm
+        for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
+        closeButton.onClick = { onAnswer(0) }
+        secondary.setAccessibilityElement(!content.secondary.isEmpty)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         setAccessibilitySubrole(.dialog)
         setAccessibilityModal(true)
         setAccessibilityLabel(title.text)
-        // It does the same as "Cancelar", which would be read twice.
+        // It does the same as the first button, which would be read twice.
         closeButton.setAccessibilityElement(false)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
-
-    /// The folder is only the last component, or `~`.
-    static func describe(program: String?, folder: String, home: String) -> String {
-        let name = folder == home ? "~" : CleanName.withoutControls(URL(filePath: folder).lastPathComponent)
-        return "\(program ?? "Um programa") está em execução em \(name)."
-    }
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
@@ -61,8 +58,8 @@ final class DialogView: NSView {
         title.color = tokens.text.ns
         text.color = tokens.text.ns
         secondary.color = tokens.secondary.ns
-        cancelButton.apply(theme)
-        confirmButton.apply(theme)
+        note?.color = tokens.secondary.ns
+        buttons.forEach { $0.apply(theme) }
         closeButton.apply(theme)
         needsDisplay = true
     }
@@ -72,15 +69,30 @@ final class DialogView: NSView {
     override func layout() {
         super.layout()
         typealias D = Metrics.Dialog
+        // A long title, or a third button, makes it wider. More text makes it taller.
+        let buttonsWidth = widths.reduce(D.buttonSpacing * CGFloat(widths.count - 1), +)
+        var size = D.size
+        size.width = max(size.width, D.margin + title.naturalWidth + D.titleToEdge, buttonsWidth + D.margin * 2)
+        let width = size.width - D.margin * 2
+
+        text.frame = CGRect(x: D.margin, y: D.textY, width: width, height: text.height(forWidth: width))
+        // A long name takes more lines and pushes the text below.
+        secondary.frame = CGRect(
+            x: D.margin, y: max(D.secondaryY, text.frame.maxY + D.textSpacing),
+            width: width, height: secondary.height(forWidth: width)
+        )
+        note?.frame = CGRect(
+            x: D.margin, y: secondary.frame.maxY + D.textSpacing, width: width, height: note?.height(forWidth: width) ?? 0
+        )
+        let textEnd = (note ?? secondary).frame.maxY
+        size.height = max(size.height, textEnd + D.textToButtons + D.buttonHeight + D.buttonsBottom)
         card.frame = CGRect(
-            x: ((bounds.width - D.size.width) / 2).rounded(), y: ((bounds.height - D.size.height) / 2).rounded(),
-            width: D.size.width, height: D.size.height
+            x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+            width: size.width, height: size.height
         )
-        let width = D.size.width - D.margin * 2
+
         let highlight = Metrics.TerminalFrame.highlight
-        let closeCenter = CGPoint(
-            x: D.size.width - D.closeInset + D.close / 2, y: D.closeY + D.close / 2
-        )
+        let closeCenter = CGPoint(x: size.width - D.closeInset + D.close / 2, y: D.closeY + D.close / 2)
         closeButton.frame = CGRect(
             x: closeCenter.x - highlight.width / 2, y: closeCenter.y - highlight.height / 2,
             width: highlight.width, height: highlight.height
@@ -88,21 +100,13 @@ final class DialogView: NSView {
         title.frame = CGRect(
             x: D.margin, y: D.titleY, width: closeButton.frame.minX - D.margin, height: title.height(forWidth: width)
         )
-        text.frame = CGRect(x: D.margin, y: D.textY, width: width, height: text.height(forWidth: width))
-        // A long name takes more lines and pushes the text below.
-        secondary.frame = CGRect(
-            x: D.margin, y: max(D.secondaryY, text.frame.maxY + D.textSpacing),
-            width: width, height: secondary.height(forWidth: width)
-        )
-        let buttonsTop = D.size.height - D.buttonsBottom - D.buttonHeight
-        confirmButton.frame = CGRect(
-            x: D.size.width - D.margin - D.closeWidth, y: buttonsTop,
-            width: D.closeWidth, height: D.buttonHeight
-        )
-        cancelButton.frame = CGRect(
-            x: confirmButton.frame.minX - D.buttonSpacing - D.cancelWidth, y: buttonsTop,
-            width: D.cancelWidth, height: D.buttonHeight
-        )
+        var x = size.width - D.margin - buttonsWidth
+        for (button, width) in zip(buttons, widths) {
+            button.frame = CGRect(
+                x: x, y: size.height - D.buttonsBottom - D.buttonHeight, width: width, height: D.buttonHeight
+            )
+            x += width + D.buttonSpacing
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -113,7 +117,7 @@ final class DialogView: NSView {
     // MARK: Keyboard and mouse
 
     /// The keyboard starts at the button that changes nothing.
-    func takeKeyboard() { window?.makeFirstResponder(cancelButton) }
+    func takeKeyboard() { window?.makeFirstResponder(buttons[0]) }
 
     override var mouseDownCanMoveWindow: Bool { false }
     override func mouseDown(with event: NSEvent) {}
@@ -122,11 +126,17 @@ final class DialogView: NSView {
     /// terminal could close it by accident.
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
-        case "\u{1B}": onCancel()
-        // With only two buttons, Tab and Shift+Tab, which comes as 0x19, go to the same one.
-        case "\t", "\u{19}": window?.makeFirstResponder(window?.firstResponder === cancelButton ? confirmButton : cancelButton)
+        case "\u{1B}": onAnswer(0)
+        case "\t": moveFocus(by: 1)
+        // Shift+Tab.
+        case "\u{19}": moveFocus(by: -1)
         default: break
         }
+    }
+
+    private func moveFocus(by step: Int) {
+        let current = buttons.firstIndex { window?.firstResponder === $0 } ?? 0
+        window?.makeFirstResponder(buttons[(current + step + buttons.count) % buttons.count])
     }
 }
 

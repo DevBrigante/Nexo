@@ -14,6 +14,9 @@ public enum Request: Equatable, Sendable {
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had.
     case quit(confirmed: [TerminalID], saving: Bool = true)
+    /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
+    /// has just exited may have been closed by the Mac, and comes back too.
+    case systemExit
     /// A new shell for a terminal that only shows its text.
     case reopen(TerminalID, folder: String)
 }
@@ -102,6 +105,8 @@ extension Request: Codable {
                 confirmed: try payload.decode([TerminalID].self, forKey: Key("confirmed")),
                 saving: try payload.decode(Bool.self, forKey: Key("saving"))
             )
+        case "systemExit":
+            self = .systemExit
         case "reopen":
             let payload = try payload()
             self = .reopen(try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")))
@@ -147,6 +152,8 @@ extension Request: Codable {
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))
             try payload.encode(saving, forKey: Key("saving"))
+        case .systemExit:
+            _ = payload("systemExit")
         case .reopen(let id, let folder):
             var payload = payload("reopen")
             try payload.encode(id, forKey: Key("id"))

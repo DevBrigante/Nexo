@@ -4,7 +4,10 @@ import NexoStorage
 public enum LayoutReadResult: Equatable, Sendable {
     case missing
     case current(CanvasDocument)
-    case recovered(previous: CanvasDocument?)
+    /// Without the places that were damaged, and how many they were.
+    case partial(CanvasDocument, lost: Int)
+    /// Nothing in the file can be used. With the previous copy, when that one can.
+    case damaged(previous: CanvasDocument?)
     case newerVersion
 }
 
@@ -29,35 +32,38 @@ public struct LayoutFile: Sendable {
 
     private var current: String { "\(id.uuidString.lowercased()).json" }
     private var previous: String { current + ".previous" }
+    private var corrupted: String { current + ".corrupted" }
 
     private enum Contents {
         case missing
         case unreadable
-        case corrupted
+        /// `nil` when it is a link, not a file, or too large.
+        case damaged(Data?)
         case newer
-        case valid(CanvasDocument, Data)
+        case valid(CanvasDocument, Data, lost: Int)
     }
 
+    /// Changes nothing on the disk: what to do about a damaged file is up to the person.
     public func read() -> LayoutReadResult {
+        let isMissing: Bool
         switch examine(current) {
-        case .missing:
-            if let document = previousCopy() { return .recovered(previous: document) }
-            return .missing
-        case .unreadable:
-            // A read failure does not prove damage: the file stays where it is.
-            return .recovered(previous: previousCopy())
-        case .corrupted:
-            folder.setAside(current)
-            return .recovered(previous: previousCopy())
-        case .newer:
-            return .newerVersion
-        case .valid(let document, _):
-            return .current(document)
+        case .newer: return .newerVersion
+        case .valid(let document, _, let lost):
+            return lost == 0 ? .current(document) : .partial(document, lost: lost)
+        case .missing: isMissing = true
+        case .unreadable, .damaged: isMissing = false
+        }
+        switch examine(previous) {
+        case .newer: return .newerVersion
+        case .valid(let document, _, _): return .damaged(previous: document)
+        case .missing where isMissing: return .missing
+        case .missing, .unreadable, .damaged: return .damaged(previous: nil)
         }
     }
 
+    /// A damaged file does not get lost when another takes its place: it stays next to it, as `.corrupted`.
     public func write(_ d: CanvasDocument) throws {
-        // What `read` would call corrupted must not replace a good file.
+        // What `read` would not accept must not replace a good file.
         guard isValid(d) else { throw LayoutError.noPermissionOrSpace }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
@@ -65,16 +71,18 @@ public struct LayoutFile: Sendable {
             throw LayoutError.noPermissionOrSpace
         }
 
-        var currentBytes: Data?
-        switch examine(current) {
-        case .newer: throw LayoutError.newerVersion
-        case .unreadable: throw LayoutError.noPermissionOrSpace
-        case .valid(_, let bytes): currentBytes = bytes
-        case .missing, .corrupted: break
-        }
-
+        let existing = examine(current)
+        if case .newer = existing { throw LayoutError.newerVersion }
         do {
-            if let currentBytes { try folder.write(previous, currentBytes) }
+            switch existing {
+            case .missing, .newer: break
+            // A read failure does not prove damage: the file stays where it is.
+            case .unreadable: throw LayoutError.noPermissionOrSpace
+            case .valid(_, let bytes, lost: 0): try folder.write(previous, bytes)
+            // A copy: without space on the disk, nothing leaves its place.
+            case .valid(_, let bytes, _), .damaged(let bytes?): try folder.write(corrupted, bytes)
+            case .damaged(nil): folder.setAside(current)
+            }
             try folder.write(current, encoded)
         } catch {
             throw LayoutError.noPermissionOrSpace
@@ -86,41 +94,45 @@ public struct LayoutFile: Sendable {
         folder.removeLeftovers()
     }
 
-    private func previousCopy() -> CanvasDocument? {
-        if case .valid(let document, _) = examine(previous) { return document }
-        return nil
-    }
-
     private func examine(_ name: String) -> Contents {
         let data: Data
         switch folder.read(name, limit: readLimit) {
         case .missing: return .missing
         case .unreadable: return .unreadable
-        case .invalid: return .corrupted
+        case .invalid: return .damaged(nil)
         case .data(let contents): data = contents
         }
 
         struct Header: Decodable { var version: Int }
-        let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data) else { return .corrupted }
-        if header.version > CanvasDocument.currentVersion { return .newer }
-        guard let document = try? decoder.decode(CanvasDocument.self, from: data), isValid(document) else {
-            return .corrupted
+        struct Record: Decodable {
+            var node: CanvasNode?
+            init(from decoder: any Decoder) { node = try? CanvasNode(from: decoder) }
         }
-        return .valid(document, data)
+        struct Body: Decodable {
+            var id: UUID
+            var nodes: [Record]
+        }
+        let decoder = JSONDecoder()
+        guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
+        if header.version > CanvasDocument.currentVersion { return .newer }
+        guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
+
+        var terminals: Set<UUID> = []
+        let nodes = body.nodes.compactMap(\.node).filter { isValid($0) && terminals.insert($0.terminal).inserted }
+        return .valid(CanvasDocument(id: id, nodes: nodes), data, lost: body.nodes.count - nodes.count)
     }
 
     private func isValid(_ d: CanvasDocument) -> Bool {
-        guard d.id == id, d.version >= 1, d.version <= CanvasDocument.currentVersion,
-              Set(d.nodes.map(\.terminal)).count == d.nodes.count
-        else { return false }
-        return d.nodes.allSatisfy { node in
-            let origin = node.frame.origin
-            let size = node.frame.size
-            // Comparisons with NaN and infinity are false here.
-            return abs(origin.x) <= positionLimit && abs(origin.y) <= positionLimit
-                && size.width > 0 && size.width <= sizeLimit
-                && size.height > 0 && size.height <= sizeLimit
-        }
+        d.id == id && d.version >= 1 && d.version <= CanvasDocument.currentVersion
+            && Set(d.nodes.map(\.terminal)).count == d.nodes.count && d.nodes.allSatisfy { isValid($0) }
+    }
+
+    private func isValid(_ node: CanvasNode) -> Bool {
+        let origin = node.frame.origin
+        let size = node.frame.size
+        // Comparisons with NaN and infinity are false here.
+        return abs(origin.x) <= positionLimit && abs(origin.y) <= positionLimit
+            && size.width > 0 && size.width <= sizeLimit
+            && size.height > 0 && size.height <= sizeLimit
     }
 }

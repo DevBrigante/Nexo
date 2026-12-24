@@ -1,0 +1,633 @@
+import AppKit
+import CoreServices
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+/// The service of one folder. When it stops, the next connection starts another, as in the app.
+final class RestartingService: @unchecked Sendable {
+    let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    private let lock = NSLock()
+    private var _services: [TestService] = []
+    private var _isDown = false
+    private var _isMute = false
+    private var _refusesToOpen = false
+
+    init() { _services = [TestService(folder: folder)] }
+    deinit {
+        chmod(folder.path, 0o700)
+        chmod(folder.appending(path: "text").path, 0o700)
+        try? FileManager.default.removeItem(at: folder)
+    }
+
+    var services: [TestService] { lock.withLock { _services } }
+    var current: TestService { services.last! }
+    /// Nothing answers a new connection.
+    var isDown: Bool {
+        get { lock.withLock { _isDown } }
+        set { lock.withLock { _isDown = newValue } }
+    }
+    /// The connections stay open, and nothing goes through.
+    var isMute: Bool {
+        get { lock.withLock { _isMute } }
+        set { lock.withLock { _isMute = newValue } }
+    }
+
+    /// The service dies, and the next one reads the disk.
+    func crash(refusingToOpen: Bool = false) {
+        let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1))
+        next.refusesToOpen = refusingToOpen
+        let old = lock.withLock {
+            _services.append(next)
+            return _services[_services.count - 2]
+        }
+        old.crash()
+    }
+
+    @Sendable func connect() async throws -> Channel {
+        while isDown { try await Task.sleep(for: .milliseconds(10)) }
+        let (windowSide, near) = try TestService.pair()
+        let far = try current.connect()
+        Task {
+            while let frame = try? await near.next() { if !isMute { far.send(frame) } }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { if !isMute { near.send(frame) } }
+            near.close()
+        }
+        return windowSide
+    }
+
+    var listed: [String] {
+        struct Contents: Decodable {
+            struct Entry: Decodable { var folder: String }
+            var terminals: [Entry]
+        }
+        let data = try? Data(contentsOf: folder.appending(path: "terminals.json"))
+        return data.flatMap { try? JSONDecoder().decode(Contents.self, from: $0) }?.terminals.map(\.folder) ?? []
+    }
+
+    func text(_ id: TerminalID) -> String? {
+        try? String(contentsOf: folder.appending(path: "text/\(id.value.uuidString.lowercased()).txt"), encoding: .utf8)
+    }
+}
+
+@MainActor
+extension Scene {
+    /// Leaves as ⌘Q does, without waiting for the answer.
+    func startQuitting() -> Task<Bool, Never> { Task { await controller.quit() } }
+
+    func dialog(_ title: String) async throws -> DialogView {
+        try #require(await waitUntil { self.canvas.dialog?.title.text == title }, "\(canvas.dialog?.title.text ?? "none")")
+        window.layoutIfNeeded()
+        return try #require(canvas.dialog)
+    }
+
+    func notice(_ text: String) async throws -> NoticeView {
+        try #require(await waitUntil { self.canvas.notice?.text.text == text }, "\(canvas.notice?.text.text ?? "none")")
+        window.layoutIfNeeded()
+        return try #require(canvas.notice)
+    }
+}
+
+@MainActor
+@Suite(.timeLimit(.minutes(2)))
+struct QuitFlowTests {
+    @MainActor private final class Script {
+        var layout: [Bool] = []
+        var ends: [QuitFlow.EndResult] = []
+        var answers: [QuitFlow.Answer] = []
+        var asked: [QuitFlow.Question] = []
+        var requests: [(confirmed: [TerminalID], saving: Bool)] = []
+
+        func run() async -> Bool {
+            await QuitFlow(
+                saveLayout: { self.layout.isEmpty ? true : self.layout.removeFirst() },
+                end: { self.requests.append(($0, $1)); return self.ends.removeFirst() },
+                ask: { self.asked.append($0); return self.answers.removeFirst() }
+            ).run()
+        }
+    }
+
+    private static let npm = RunningProgram(id: TerminalID(), program: "npm", folder: "/tmp/api")
+    private static let vim = RunningProgram(id: TerminalID(), program: "vim", folder: "/tmp/docs")
+
+    @Test(arguments: [QuitFlow.EndResult.ended, .noService])
+    func `without anything running, or without a service, it leaves without asking`(end: QuitFlow.EndResult) async {
+        let script = Script()
+        script.ends = [end]
+        #expect(await script.run())
+        #expect(script.asked.isEmpty)
+    }
+
+    @Test func `a program that was not in the question is asked about again`() async {
+        let script = Script()
+        script.ends = [.busy([Self.npm]), .busy([Self.npm, Self.vim]), .ended]
+        script.answers = [.endAll, .endAll]
+        #expect(await script.run())
+        #expect(script.asked == [.running([Self.npm]), .running([Self.npm, Self.vim])])
+        #expect(script.requests.map(\.confirmed) == [[], [Self.npm.id], [Self.npm.id, Self.vim.id]])
+    }
+
+    @Test(arguments: [(.cancel, false), (.leaveRunning, true)] as [(QuitFlow.Answer, Bool)])
+    func `the other answers end nothing`(answer: QuitFlow.Answer, leaves: Bool) async {
+        let script = Script()
+        script.ends = [.busy([Self.npm])]
+        script.answers = [answer]
+        #expect(await script.run() == leaves)
+        #expect(script.requests.count == 1)
+    }
+
+    @Test func `a layout that is not saved holds the exit until it is`() async {
+        let script = Script()
+        script.layout = [false, false, true]
+        script.answers = [.retry, .retry]
+        script.ends = [.ended]
+        #expect(await script.run())
+        #expect(script.asked == [.layoutNotSaved, .layoutNotSaved])
+        #expect(script.requests.map(\.saving) == [true])
+
+        let stays = Script()
+        stays.layout = [false]
+        stays.answers = [.cancel]
+        #expect(await stays.run() == false)
+        #expect(stays.requests.isEmpty)
+    }
+
+    @Test func `leaving without saving still asks about the programs`() async {
+        let script = Script()
+        script.layout = [false]
+        script.answers = [.leaveWithoutSaving, .endAll]
+        script.ends = [.busy([Self.npm]), .ended]
+        #expect(await script.run())
+        #expect(script.asked == [.layoutNotSaved, .running([Self.npm])])
+        #expect(script.requests.map(\.saving) == [false, false])
+    }
+
+    @Test func `a text that is not saved is tried again, or left behind`() async {
+        let script = Script()
+        script.ends = [.busy([Self.npm]), .notSaved, .notSaved, .ended]
+        script.answers = [.endAll, .retry, .leaveWithoutSaving]
+        #expect(await script.run())
+        #expect(script.requests.map(\.confirmed) == [[], [Self.npm.id], [Self.npm.id], [Self.npm.id]])
+        #expect(script.requests.map(\.saving) == [true, true, true, false])
+    }
+
+    @Test(arguments: [(.cancel, false), (.leaveAnyway, true)] as [(QuitFlow.Answer, Bool)])
+    func `a silent service is told to the person`(answer: QuitFlow.Answer, leaves: Bool) async {
+        let script = Script()
+        script.ends = [.silent]
+        script.answers = [answer]
+        #expect(await script.run() == leaves)
+        #expect(script.asked == [.silentService])
+    }
+}
+
+@Suite struct DialogContentTests {
+    @Test func `the list has one item for each terminal, up to six`() {
+        func text(_ programs: [(String?, String)]) -> String {
+            ProgramList.text(programs.map { (name: $0.0, folder: $0.1) }, home: "/Users/someone")
+        }
+        #expect(text([("claude", "/tmp/filtros")]) == "claude em filtros")
+        #expect(text([("claude", "/tmp/filtros"), ("npm", "/tmp/api")]) == "claude em filtros e npm em api")
+        #expect(text([("a", "/1"), ("b", "/2"), ("c", "/3")]) == "a em 1, b em 2 e c em 3")
+        let eight = [
+            (String(repeating: "x", count: 30), "/tmp/api"), (nil, "/tmp/docs"), ("vim", "/Users/someone"), ("", "/4"),
+            ("e", "/5"), ("f", "/6"), ("g", "/7"), ("h", "/8"),
+        ] as [(String?, String)]
+        #expect(text(eight) == String(repeating: "x", count: 23)
+            + "… em api, um programa em docs, vim em ~, um programa em 4, e em 5, f em 6 e mais 2")
+        #expect(text(Array(eight[2...7])) == "vim em ~, um programa em 4, e em 5, f em 6, g em 7 e h em 8")
+        #expect(text([("np\u{1B}m\n", "/tmp/a\u{7}pi")]) == "npm em api")
+    }
+
+    @MainActor @Test(arguments: [
+        (1, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (2, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (4, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (6, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+    ])
+    func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
+        let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 5)
+        #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
+        #expect(content.text == "Nenhum programa está rodando.")
+        #expect(content.secondary == ending)
+        #expect(content.buttons.map(\.title) == ["Sair", "Encerrar e continuar"])
+    }
+
+    @MainActor @Test(arguments: Theme.allCases)
+    func `every question shows whole in the smallest window`(theme: Theme) {
+        Fonts.register()
+        let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
+        let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
+        let version = HelloResponse(version: 3, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        for content in [
+            DialogContent.closing(TerminalID(), program: "npm", folder: "/tmp", home: "/"), .question(.running(many), home: "/"),
+            .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.silentService, home: "/"),
+            .damagedLayout, .otherVersion(version, home: "/"), .otherVersionNotSaved,
+        ] {
+            let dialog = DialogView(content, theme: theme) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+            dialog.layout()
+            #expect(dialog.bounds.contains(dialog.card.frame), "\(content.title)")
+            #expect(dialog.title.frame.width >= dialog.title.naturalWidth, "\(content.title)")
+            let labels = [dialog.text, dialog.secondary] + [dialog.note].compactMap(\.self)
+            for (above, below) in zip(labels, labels.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }
+            for label in labels {
+                // More lines than it may have would be cut.
+                let unlimited = TextLabel(label.text, font: label.font, color: label.color, lines: 100)
+                #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
+            }
+            for (button, title) in zip(dialog.buttons, dialog.titles) {
+                #expect(button.frame.width >= button.label.naturalWidth, "\(title)")
+                #expect(button.frame.minY >= labels[labels.count - 1].frame.maxY && button.frame.minX >= 0)
+            }
+            for (left, right) in zip(dialog.buttons, dialog.buttons.dropFirst()) { #expect(left.frame.maxX < right.frame.minX) }
+        }
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct QuitTests {
+    /// `claude` in filtros and `npm` in api, both in the foreground, and an idle one in docs.
+    private func busyScene() async throws -> (Scene, RestartingService, [FakeProcess]) {
+        let service = RestartingService()
+        let scene = Scene(connect: service.connect)
+        await scene.controller.start()
+        for (index, folder) in ["filtros", "api", "docs"].enumerated() {
+            scene.drawArea(CGRect(x: 20 + CGFloat(index) * 280, y: 100, width: 540, height: 342))
+            try #require(await waitUntil { scene.canvas.frameViews.count == index + 1 })
+            service.current.shells[index].folder = "/tmp/\(folder)"
+        }
+        let shells = service.current.shells
+        try #require(shells.count == 3)
+        shells[0].inForeground = .program("claude")
+        shells[1].inForeground = .program("npm")
+        return (scene, service, shells)
+    }
+
+    @Test func `with nothing running it saves, ends everything and leaves without asking`() async throws {
+        let service = RestartingService()
+        let scene = Scene(connect: service.connect)
+        await scene.controller.start()
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0], shell = service.current.shells[0]
+        shell.emit("last line")
+        try #require(await waitUntil { frameView.text.contains("last line") })
+        let places = scene.controller.document
+        #expect(await scene.controller.quit())
+        #expect(scene.canvas.dialog == nil)
+        #expect(shell.terminated)
+        #expect(service.text(frameView.id) == "last line")
+        // The connection closes because it was asked to, and nothing starts again.
+        service.crash()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(service.current.connections == 0)
+        #expect(scene.canvas.notice == nil)
+
+        let reopened = Scene(base: scene.base, connect: service.connect)
+        await reopened.controller.start()
+        #expect(reopened.controller.document == places)
+        #expect(reopened.canvas.frameViews.map(\.frame) == [frameView.frame])
+        #expect(reopened.canvas.frameViews.map(\.state.pid) == service.current.shells.map(\.pid))
+        #expect(await waitUntil {
+            reopened.canvas.frameViews[0].text.contains(/last line\s+── Sessão restaurada  ·  \d\d:\d\d ─/)
+        })
+        #expect(service.current.shells[0].typed.isEmpty)
+        #expect(reopened.canvas.notice == nil)
+    }
+
+    enum Choice: CaseIterable { case cancel, esc, x, leaveRunning, endAll }
+
+    @Test(arguments: Choice.allCases)
+    func `with something running it asks, and does what the person says`(choice: Choice) async throws {
+        let (scene, _, shells) = try await busyScene()
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Encerrar o Nexo?")
+        #expect(dialog.text.text == "Em execução: claude em filtros e npm em api.")
+        #expect(dialog.secondary.text == "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.")
+        #expect(dialog.note?.text == "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.")
+        #expect(dialog.titles == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
+        // Asking again changes nothing.
+        #expect(await scene.controller.quit() == false)
+        #expect(scene.canvas.dialog === dialog)
+        switch choice {
+        case .cancel: scene.click(dialog.buttons[0])
+        case .esc: scene.esc()
+        case .x: scene.click(dialog.closeButton)
+        case .leaveRunning: scene.click(dialog.buttons[1])
+        case .endAll: scene.click(dialog.buttons[2])
+        }
+        #expect(await quitting.value == (choice == .leaveRunning || choice == .endAll))
+        #expect(scene.canvas.dialog == nil)
+        #expect(shells.allSatisfy { $0.terminated == (choice == .endAll) })
+        if choice == .cancel {
+            #expect(scene.canvas.frameViews.last?.isFocused == true)
+            scene.key("a")
+            #expect(await waitUntil { shells[2].typed == "a" })
+        }
+    }
+
+    @Test func `the keyboard goes through the three buttons in both directions`() async throws {
+        let (scene, _, shells) = try await busyScene()
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Encerrar o Nexo?")
+        func focused() -> Int? { dialog.buttons.firstIndex { scene.window.firstResponder === $0 } }
+        #expect(focused() == 0)
+        for expected in [1, 2, 0] {
+            scene.key("\t", code: 48)
+            #expect(focused() == expected)
+        }
+        for expected in [2, 1] {
+            scene.key("\u{19}", .shift, code: 48)
+            #expect(focused() == expected)
+        }
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.dialog === dialog)
+        scene.key(" ", code: 49)
+        #expect(await quitting.value)
+        #expect(shells.allSatisfy { !$0.terminated })
+    }
+
+    @Test func `a program that starts while the question is open stops everything from ending`() async throws {
+        let (scene, _, shells) = try await busyScene()
+        let quitting = scene.startQuitting()
+        var dialog = try await scene.dialog("Encerrar o Nexo?")
+        shells[2].inForeground = .program("vim")
+        scene.click(dialog.buttons[2])
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        dialog = try await scene.dialog("Encerrar o Nexo?")
+        #expect(dialog.text.text == "Em execução: claude em filtros, npm em api e vim em docs.")
+        #expect(shells.allSatisfy { !$0.terminated })
+        scene.click(dialog.buttons[2])
+        #expect(await quitting.value)
+        #expect(shells.allSatisfy { $0.terminated })
+    }
+
+    @Test func `the question about leaving takes the place of the one about closing`() async throws {
+        let (scene, _, shells) = try await busyScene()
+        scene.click(scene.canvas.frameViews[1].closeButton)
+        _ = try await scene.dialog("Fechar este terminal?")
+        let quitting = scene.startQuitting()
+        _ = try await scene.dialog("Encerrar o Nexo?")
+        scene.esc()
+        #expect(scene.canvas.dialog == nil)
+        #expect(await quitting.value == false)
+        #expect(shells.allSatisfy { !$0.terminated })
+        // The answer that never came closes nothing.
+        #expect(scene.canvas.frameViews.count == 3)
+    }
+
+    // MARK: Ways to leave
+
+    @Test func `the red button asks to leave, and the window stays`() {
+        let scene = Scene()
+        var asked = 0
+        scene.window.onClose = { asked += 1 }
+        scene.window.orderFront(nil)
+        scene.window.standardWindowButton(.closeButton)?.performClick(nil)
+        scene.window.performClose(nil)
+        #expect(asked == 2)
+        #expect(scene.window.isVisible)
+        scene.window.orderOut(nil)
+    }
+
+    @Test func `the app says no until it may leave, and then asks again`() async throws {
+        let (scene, _, shells) = try await busyScene()
+        let delegate = NexoApp.AppDelegate()
+        var terminations = 0
+        delegate.controller = scene.controller
+        delegate.terminate = { terminations += 1 }
+        #expect(delegate.reply(systemExit: false) {} == .terminateCancel)
+        scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[0])
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(terminations == 0)
+
+        #expect(delegate.reply(systemExit: false) {} == .terminateCancel)
+        scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[2])
+        #expect(await waitUntil { terminations == 1 })
+        #expect(delegate.reply(systemExit: false) {} == .terminateNow)
+        #expect(shells.allSatisfy { $0.terminated })
+    }
+
+    @Test func `the Mac shutting down is told apart from the person quitting`() {
+        func event(_ reason: Int?, asParameter: Bool = false, id: AEEventID = kAEQuitApplication) -> NSAppleEventDescriptor {
+            let event = NSAppleEventDescriptor(
+                eventClass: kCoreEventClass, eventID: id, targetDescriptor: nil,
+                returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID)
+            )
+            if let reason {
+                let value = NSAppleEventDescriptor(typeCode: OSType(reason)), key = AEKeyword(kAEQuitReason)
+                if asParameter { event.setParam(value, forKeyword: key) } else { event.setAttribute(value, forKeyword: key) }
+            }
+            return event
+        }
+        for reason in [kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown] {
+            #expect(NexoApp.isSystemExit(event(Int(reason))))
+            #expect(NexoApp.isSystemExit(event(Int(reason), asParameter: true)))
+        }
+        #expect(!NexoApp.isSystemExit(nil))
+        #expect(!NexoApp.isSystemExit(event(nil)))
+        #expect(!NexoApp.isSystemExit(event(Int(kAEShutDown), id: kAEOpenDocuments)))
+    }
+
+    @Test func `when the Mac shuts down it saves and leaves without asking`() async throws {
+        let (scene, service, shells) = try await busyScene()
+        let ids = scene.canvas.frameViews.map(\.id)
+        shells[1].emit("last line")
+        try #require(await waitUntil { scene.canvas.frameView(ids[1])?.text.contains("last line") == true })
+        // One question was already open.
+        let quitting = scene.startQuitting()
+        _ = try await scene.dialog("Encerrar o Nexo?")
+        let delegate = NexoApp.AppDelegate()
+        var ready = false
+        delegate.controller = scene.controller
+        delegate.terminate = { Issue.record("macOS is the one waiting") }
+        #expect(delegate.reply(systemExit: true) { ready = true } == .terminateLater)
+        #expect(await waitUntil { ready })
+        #expect(scene.canvas.dialog == nil)
+        #expect(await quitting.value == false)
+        #expect(shells.allSatisfy { $0.terminated })
+        #expect(service.text(ids[1]) == "last line")
+        #expect(service.listed.count == 3)
+    }
+
+    @Test func `a silent service does not hold the Mac for more than 3 seconds`() async throws {
+        let (scene, service, shells) = try await busyScene()
+        service.isMute = true
+        let start = ContinuousClock.now
+        #expect(await scene.controller.quit(systemExit: true))
+        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(scene.canvas.dialog == nil)
+        #expect(shells.allSatisfy { !$0.terminated })
+    }
+
+    // MARK: Failures
+
+    @Test func `a silent service is told after the wait, and the person decides`() async throws {
+        let service = RestartingService()
+        let scene = Scene(timeout: .seconds(1), connect: service.connect)
+        await scene.controller.start()
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        // What is typed waits for the first snapshot, and a mute service loses it.
+        service.current.shells[0].emit("ready")
+        try #require(await waitUntil { scene.canvas.frameViews[0].text.contains("ready") })
+        for leaves in [false, true] {
+            service.isMute = true
+            let quitting = scene.startQuitting()
+            let dialog = try await scene.dialog("O serviço do Nexo não respondeu")
+            #expect(dialog.text.text == "Os terminais podem continuar rodando.")
+            #expect(dialog.titles == ["Voltar", "Sair assim mesmo"])
+            scene.click(dialog.buttons[leaves ? 1 : 0])
+            #expect(await quitting.value == leaves)
+            #expect(scene.canvas.dialog == nil && scene.canvas.frameViews.count == 1)
+            guard !leaves else { break }
+            // The window goes on as before.
+            service.isMute = false
+            scene.key("a")
+            #expect(await waitUntil { service.current.shells[0].typed == "a" })
+        }
+        #expect(!service.current.shells[0].terminated)
+    }
+
+    @Test func `quitting while it connects waits for the service`() async throws {
+        let service = RestartingService()
+        service.isDown = true
+        let scene = Scene(connect: service.connect)
+        let start = Task { await scene.controller.start() }
+        let quitting = scene.startQuitting()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(scene.canvas.dialog == nil)
+        service.isDown = false
+        #expect(await quitting.value)
+        await start.value
+        #expect(service.services.count == 1 && scene.canvas.dialog == nil)
+    }
+
+    @Test func `quitting while it connects to nobody ends in the question`() async throws {
+        let service = RestartingService()
+        service.isDown = true
+        let scene = Scene(timeout: .milliseconds(500), connect: service.connect)
+        let start = Task { await scene.controller.start() }
+        let quitting = scene.startQuitting()
+        scene.click(try await scene.dialog("O serviço do Nexo não respondeu").buttons[1])
+        #expect(await quitting.value)
+        await start.value
+    }
+
+    @Test func `without a service it saves the layout and leaves without asking`() async throws {
+        let service = RestartingService()
+        service.isDown = true
+        let scene = Scene(timeout: .milliseconds(200), connect: service.connect)
+        let document = CanvasDocument(id: Scene.project, nodes: [
+            CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342)),
+        ])
+        try scene.layoutFile.write(document)
+        // One damaged place, so that there is something to save.
+        let text = try String(contentsOf: scene.json, encoding: .utf8)
+        try text.replacing("\"nodes\" : [", with: "\"nodes\" : [ {},").write(to: scene.json, atomically: true, encoding: .utf8)
+        await scene.controller.start()
+        _ = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
+        #expect(await scene.controller.quit())
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.layoutFile.read() == .current(document))
+    }
+
+    enum Unsaved: CaseIterable { case layout, session }
+
+    @Test(arguments: Unsaved.allCases)
+    func `what cannot be saved is told in use, and holds the exit until it can`(what: Unsaved) async throws {
+        let service = RestartingService()
+        let scene = Scene(connect: service.connect)
+        await scene.controller.start()
+        for x in [20, 560] as [CGFloat] {
+            scene.drawArea(CGRect(x: x, y: 100, width: 540, height: 342))
+            try #require(await waitUntil { scene.canvas.frameViews.last?.frame.minX == x })
+        }
+        let ids = scene.canvas.frameViews.map(\.id), shells = service.current.shells
+        try #require(await waitUntil { ids.allSatisfy { service.text($0) == "" } && service.listed.count == 2 })
+        let locked = what == .layout ? [scene.folder.path] : [service.folder.path, service.folder.path + "/text"]
+        locked.forEach { chmod($0, 0o500) }
+
+        let title: String, secondary: String
+        if what == .layout {
+            scene.mouse(.leftMouseDown, 30, 110)
+            scene.mouse(.leftMouseUp, 30, 110)
+            #expect(try await scene.notice("Não foi possível salvar o layout neste Mac.").button?.label.text == "Tentar de novo")
+            (title, secondary) = ("Não foi possível salvar o layout", "Libere espaço e tente salvar as posições de novo.")
+        } else {
+            shells[0].emit("important")
+            try #require(await waitUntil { scene.canvas.frameView(ids[0])?.text.contains("important") == true })
+            (title, secondary) = ("Não foi possível salvar o texto dos terminais", "Libere espaço e tente de novo.")
+        }
+        for goesBack in [true, false] {
+            let quitting = scene.startQuitting()
+            let dialog = try await scene.dialog(title)
+            #expect(dialog.text.text == "Os terminais continuam ativos no Mac.")
+            #expect(dialog.secondary.text == secondary)
+            #expect(dialog.note?.text == "Ao sair sem salvar, o que mudou desde a última gravação se perde.")
+            #expect(dialog.titles == ["Voltar", "Sair sem salvar", "Tentar de novo"])
+            #expect(scene.window.firstResponder === dialog.buttons[0])
+            #expect(shells.allSatisfy { !$0.terminated })
+            if goesBack {
+                scene.click(dialog.buttons[0])
+                #expect(await quitting.value == false)
+                if what == .session {
+                    let notice = try await scene.notice("Não foi possível salvar o texto dos terminais neste Mac.")
+                    #expect(notice.button == nil)
+                }
+                continue
+            }
+            // Still locked, it asks once more.
+            scene.click(dialog.buttons[2])
+            try #require(await waitUntil { scene.canvas.dialog != nil && scene.canvas.dialog !== dialog })
+            locked.forEach { chmod($0, 0o700) }
+            scene.window.layoutIfNeeded()
+            scene.click(try #require(scene.canvas.dialog).buttons[2])
+            #expect(await quitting.value)
+        }
+        #expect(shells.allSatisfy { $0.terminated })
+        #expect(scene.layoutFile.read() == .current(scene.controller.document))
+        #expect(service.listed.count == 2)
+        #expect(service.text(ids[0]) == (what == .layout ? "" : "important"))
+    }
+
+    @Test(arguments: Unsaved.allCases)
+    func `leaving without saving ends everything and keeps what was on the disk`(what: Unsaved) async throws {
+        let service = RestartingService()
+        let scene = Scene(connect: service.connect)
+        await scene.controller.start()
+        for x in [20, 560] as [CGFloat] {
+            scene.drawArea(CGRect(x: x, y: 100, width: 540, height: 342))
+            try #require(await waitUntil { scene.canvas.frameViews.last?.frame.minX == x })
+        }
+        let ids = scene.canvas.frameViews.map(\.id), shells = service.current.shells
+        try #require(await waitUntil { ids.allSatisfy { service.text($0) == "" } && service.listed.count == 2 })
+        let before = try Data(contentsOf: scene.json)
+        let locked = what == .layout ? [scene.folder.path] : [service.folder.path, service.folder.path + "/text"]
+        locked.forEach { chmod($0, 0o500) }
+        shells[0].emit("to lose")
+        try #require(await waitUntil { scene.canvas.frameView(ids[0])?.text.contains("to lose") == true })
+        if what == .layout {
+            scene.mouse(.leftMouseDown, 30, 110)
+            scene.mouse(.leftMouseUp, 30, 110)
+        }
+        let quitting = scene.startQuitting()
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.window.layoutIfNeeded()
+        scene.click(try #require(scene.canvas.dialog).buttons[1])
+        #expect(await quitting.value)
+        locked.forEach { chmod($0, 0o700) }
+        scene.controller.shutDown()
+        #expect(shells.allSatisfy { $0.terminated })
+        #expect(try Data(contentsOf: scene.json) == before)
+        #expect(service.text(ids[0]) == "")
+    }
+}

@@ -32,7 +32,7 @@ import Testing
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
             .open(id: id, folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
             .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
-            .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false), .reopen(id, folder: "/tmp/naïve folder"),
+            .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false), .systemExit, .reopen(id, folder: "/tmp/naïve folder"),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
