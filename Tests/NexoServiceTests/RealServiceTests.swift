@@ -318,16 +318,16 @@ struct RealServiceTests {
 @Suite struct DiagnosticsTests {
     @Test func `output without its markers is nothing, and not everything the shell printed`() {
         #expect(output(in: "start-1\r\none\r\ntwo\r\nend-1\r\n", from: "start-1\r\n", to: "end-1") == "one\ntwo")
-        for text in ["fake-secret end-1", "start-1\r\nfake-secret", "end-1 start-1\r\nfake-secret", ""] {
+        for text in ["loose-text end-1", "start-1\r\nloose-text", "end-1 start-1\r\nloose-text", ""] {
             let isNothing = output(in: text, from: "start-1\r\n", to: "end-1") == nil
             #expect(isNothing)
         }
     }
 
     @Test func `a failed check writes its code and none of the values`() {
-        let actual = "/fake/home/person", expected = "/fake/home/other"
-        let safe = diagnostic { check(actual == expected, "home-folder") }
-        #expect(safe.contains("home-folder") && !safe.contains(actual) && !safe.contains(expected))
+        let actual = "printed-value", expected = "wanted-value"
+        let safe = diagnostic { check(actual == expected, "some-code") }
+        #expect(safe.contains("some-code") && !safe.contains(actual) && !safe.contains(expected))
         // The macro alone keeps them, so the line above would notice.
         let unsafe = diagnostic { #expect(actual == expected) }
         #expect(unsafe.contains(actual))
