@@ -437,7 +437,7 @@ struct ShowAllTests {
         #expect(scene.canvas.showItems == nil)
         scene.scroll(3000, 3000)
         #expect(scene.canvas.showItems == nil)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         let button = try #require(scene.canvas.showItems)
         #expect(button.label.text == "Mostrar os 4 itens do canvas")
         // As in the design, up to the width of the letters.
@@ -449,7 +449,7 @@ struct ShowAllTests {
         scene.scroll(-2500, -2500)
         #expect(scene.canvas.showItems == nil)
         scene.scroll(2500, 2500)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
 
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.showItems == nil)
@@ -462,14 +462,14 @@ struct ShowAllTests {
     @Test func `with one terminal the button says so, and it shows at its real size`() async throws {
         let scene = try await scene([terminal(100, 100)])
         scene.scroll(-3000, 0)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         #expect(scene.canvas.showItems?.label.text == "Mostrar o item do canvas")
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.camera.scale == 1)
         #expect(isClose(union(scene).midX, 560, 1) && isClose(union(scene).midY, 390, 1))
         // Without terminals there is nothing to bring back.
         scene.scroll(-3000, 0)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         scene.service.shells[0].exit()
         #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
         #expect(scene.canvas.showItems == nil)
@@ -638,7 +638,7 @@ struct SavedCameraTests {
         let before = try inode(scene)
         for i in 0..<20 { scene.scroll(i.isMultiple(of: 2) ? 10 : -10, 0) }
         #expect(try inode(scene) == before)
-        try #require(await waitUntil(.seconds(5)) { (try? inode(scene)) != before })
+        try #require(await waitUntil { (try? inode(scene)) != before })
         let written = try inode(scene)
         #expect(try savedDocument(scene).nodes == document.nodes)
         let camera = try #require(try savedDocument(scene).camera)
@@ -727,7 +727,7 @@ struct SavedCameraTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scene.folder.path) }
         scene.scroll(-40, 30)
         let camera = scene.canvas.camera
-        #expect(await waitUntil(.seconds(5)) { scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac." })
+        #expect(await waitUntil { scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac." })
         #expect(scene.canvas.camera == camera)
         scene.scroll(-40, 30)
         #expect(scene.canvas.camera != camera)

@@ -318,7 +318,7 @@ struct ScrollTests {
         let text = scene.center(frameView.surface)
         scene.mouse(.leftMouseDown, text.x, text.y)
         scene.mouse(.leftMouseDragged, text.x, 100)
-        #expect(await waitUntil(.seconds(5)) { (frameView.lastLine ?? 200) < 195 })
+        #expect(await waitUntil { (frameView.lastLine ?? 200) < 195 })
         scene.mouse(.leftMouseUp, text.x, 100)
         #expect(!frameView.surface.historyBar.isHidden)
     }
