@@ -429,7 +429,7 @@ struct TerminalSurfaceTests {
         var zsh = UserShell.fromAccount()
         zsh.path = "/bin/zsh"
         zsh.options = ["-f"]
-        let core = ServiceCore(shell: { [zsh] in zsh })
+        let core = ServiceCore(shell: { [zsh] in zsh }, power: BatteryPower())
         let (windowSide, serviceSide) = try TestService.pair()
         Task { await core.serve(serviceSide) }
         let id = TerminalID(), window = Window(surface: surface)
