@@ -59,6 +59,8 @@ enum Metrics {
         static let iconX: CGFloat = 12
         static let textX: CGFloat = 34
         static let rightMargin: CGFloat = 12
+        /// Preferred distance from the right edge to the start of the branch, as in the design.
+        static let branchInset: CGFloat = 138
     }
 
     enum Terminal {
@@ -72,6 +74,7 @@ enum Metrics {
         static let header: CGFloat = 56
         static let margin: CGFloat = 23
         static let titleY: CGFloat = 18
+        static let titleGap: CGFloat = 12
         static let close: CGFloat = 18
         /// From the left edge of the X to the right edge of the dialog.
         static let closeInset: CGFloat = 38
@@ -81,6 +84,8 @@ enum Metrics {
         static let secondaryY: CGFloat = 109
         static let textSpacing: CGFloat = 6
         static let buttonSpacing: CGFloat = 12
+        static let buttonPadding: CGFloat = 16
+        static let buttonsGap: CGFloat = 20
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
@@ -112,7 +117,12 @@ enum Metrics {
         static let icon: CGFloat = 15
         static let iconX: CGFloat = 15
         static let textX: CGFloat = 37
+        static let rightMargin: CGFloat = 15
+        /// Preferred distance from the right edge to the start of the branch, as in the design.
+        static let branchInset: CGFloat = 113
         /// From the top of the text to the bottom edge.
         static let textBase: CGFloat = 29
+        /// Below this height, no folder or branch fits without clipping.
+        static let minHeightForText: CGFloat = 36
     }
 }

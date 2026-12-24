@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import NexoCanvas
 import NexoProtocol
 import Testing
 @testable import NexoUI
@@ -58,6 +59,7 @@ struct ContrastTests {
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame header", t.frameIcons, t.frameHeader),
             ("shell", t.blue, t.frameHeader),
+            ("claude", t.claude, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),
@@ -66,6 +68,35 @@ struct ContrastTests {
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
         }
+    }
+
+    @Test("each agent and the shell have distinct icons")
+    func agentIcons() {
+        let icons: [Icon] = [nil, .claudeCode, .codex, .antigravity].map(Icon.of)
+        #expect(Set(icons).count == 4)
+        let box = CGRect(x: 0, y: 0, width: 18, height: 18)
+        let paths = icons.map { $0.path(in: box) }
+        for i in paths.indices {
+            for j in paths.indices where j > i {
+                #expect(paths[i] != paths[j])
+            }
+        }
+    }
+
+    @MainActor
+    @Test("the terminal minimum size matches the real frame metrics")
+    func minimumTerminalSizeMatchesMetrics() {
+        typealias M = Metrics.TerminalFrame
+        let minSize = CanvasElement.terminal.minimumSize
+        // Height: header + footer + top/bottom margins + at least 1 terminal row.
+        let requiredHeight = M.header + M.footer + Metrics.Terminal.margin * 2 + TerminalScreenView.cell.height
+        #expect(minSize.height >= requiredHeight)
+        #expect(minSize.height - requiredHeight < 2)
+        // Width: icon, name, close button without overlap, and enough room for 11 columns.
+        let closeLeft = minSize.width - M.closeInset + M.close / 2 - M.highlight.width / 2
+        #expect(closeLeft > M.nameX)
+        let grid = TerminalFrameView.grid(for: minSize)
+        #expect(grid == Grid(columns: 11, rows: 1))
     }
 }
 

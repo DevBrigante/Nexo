@@ -3,6 +3,7 @@ import AppKit
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
     case shellFailedToOpen
+    case destinationChanged
     case noService
     case serviceStopped
     case otherVersion
@@ -12,6 +13,7 @@ enum CanvasNotice: Equatable, Sendable {
     var text: String {
         switch self {
         case .shellFailedToOpen: "O Mac não conseguiu abrir o shell configurado."
+        case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
         case .serviceStopped: "O serviço parou e os terminais foram encerrados."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
@@ -20,12 +22,10 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
-    /// `nil` when there is nothing to do here: another version can only be solved outside this window.
     var action: String? {
         switch self {
-        case .noService, .layoutNotSaved: "Tentar de novo"
-        case .shellFailedToOpen, .serviceStopped, .newerLayout: "Voltar"
-        case .otherVersion: nil
+        case .noService, .layoutNotSaved, .otherVersion: "Tentar de novo"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout: "Voltar"
         }
     }
 }

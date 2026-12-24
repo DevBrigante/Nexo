@@ -8,6 +8,8 @@ import NexoProtocol
 final class CanvasView: NSView {
     /// The person drew this area with the tool.
     var onDrawArea: ((CGRect) -> Void)?
+    var onToolChange: ((Bool) -> Void)?
+    var onStartDrawing: (() -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
     var onResize: (() -> Void)?
@@ -125,12 +127,21 @@ final class CanvasView: NSView {
     }
 
     private var press = Press.none
+    private var previewFolder = "~"
+    private var previewBranch: String?
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
         didSet {
             toolbar.terminalButton.isActive = isToolActive
             updateCursor()
+            onToolChange?(isToolActive)
         }
+    }
+
+    func setPreviewDestination(folder: String, branch: String?) {
+        previewFolder = folder
+        previewBranch = branch
+        preview?.update(folder: folder, branch: branch)
     }
 
     private func toggleTool() {
@@ -139,8 +150,7 @@ final class CanvasView: NSView {
 
     @objc func deactivateTool() {
         if case .drawing = press { press = .cancelled }
-        preview?.removeFromSuperview()
-        preview = nil
+        hidePreview()
         if isToolActive { isToolActive = false }
     }
 
@@ -154,21 +164,30 @@ final class CanvasView: NSView {
             guard dialog == nil else { return false }
             if toolbar.frame.contains(point) {
                 press = .toolbar(view(at: point) as? Clickable)
+            } else if noticeButton(at: point) != nil {
+                return false
             } else if isToolActive {
-                press = .drawing(AreaDrawing(from: point, minimum: CanvasMetrics.minTerminal))
+                press = .drawing(AreaDrawing(from: point))
+                onStartDrawing?()
             } else {
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
             drawing.move(to: point, visibleArea: bounds)
             press = .drawing(drawing)
-            if let area = drawing.area { showPreview(area) }
+            if toolbar.frame.contains(point) {
+                hidePreview()
+            } else if let area = drawing.area {
+                showPreview(area)
+            }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
-            // A click draws nothing, and the tool waits for the next press.
-            guard let area = drawing.area else { break }
-            deactivateTool()
-            onDrawArea?(area)
+            if toolbar.frame.contains(point) {
+                deactivateTool()
+            } else if let area = drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: bounds) {
+                onDrawArea?(area)
+                deactivateTool()
+            }
         case (.leftMouseUp, .toolbar(let button)):
             press = .none
             button?.mouseUp(with: event)
@@ -185,10 +204,21 @@ final class CanvasView: NSView {
     }
 
     private func showPreview(_ area: CGRect) {
-        let preview = preview ?? TerminalPreviewView(theme: theme)
+        let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
         if preview.superview == nil { overlayLayer.addSubview(preview, positioned: .below, relativeTo: toolbar) }
+        preview.layoutSubtreeIfNeeded()
         self.preview = preview
+    }
+
+    private func hidePreview() {
+        preview?.removeFromSuperview()
+        preview = nil
+    }
+
+    private func noticeButton(at point: CGPoint) -> Clickable? {
+        guard dialog == nil, let button = notice?.button, view(at: point) === button else { return nil }
+        return button
     }
 
     // MARK: Pointer
@@ -219,7 +249,9 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
-        if isToolActive, !toolbar.frame.contains(point) { return .crosshair }
+        if isToolActive, !toolbar.frame.contains(point) {
+            return noticeButton(at: point) != nil ? .pointingHand : .crosshair
+        }
         switch view(at: point) {
         case is Clickable: return .pointingHand
         case let screen as TerminalScreenView: return screen.textCursor
