@@ -162,8 +162,10 @@ public actor ServiceCore {
             })), call.n, window)
         case .shutdownService:
             send(end(saving: true).map { Done() }, call.n, window)
-        case .quit(let confirmed, let saving):
-            send(quit(Set(confirmed), saving), call.n, window)
+        case .quit(let confirmed, let saving, let until):
+            send(quit(Set(confirmed), saving, until), call.n, window)
+        case .clock:
+            send(.success(clock), call.n, window)
         case .systemExit:
             send(end(saving: true, keepingExited: true).map { QuitResult.ended }, call.n, window)
         case .list:
@@ -675,7 +677,10 @@ public actor ServiceCore {
         await waitToExit()
     }
 
-    private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool) -> Result<QuitResult, NexoError> {
+    private let started = ContinuousClock.now
+    private var clock: Int { Int((ContinuousClock.now - started) / .milliseconds(1)) }
+
+    private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool, _ until: Int?) -> Result<QuitResult, NexoError> {
         for terminal in inOrder { refresh(terminal) }
         let running = inOrder.compactMap { terminal in
             terminal.state.program.map {
@@ -683,7 +688,7 @@ public actor ServiceCore {
             }
         }
         guard running.allSatisfy({ confirmed.contains($0.id) }) else { return .success(.busy(running)) }
-        return end(saving: saving).map { .ended }
+        return end(saving: saving, until: until).map { .ended }
     }
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
@@ -708,14 +713,15 @@ public actor ServiceCore {
         }
     }
 
-    /// Nothing ends when saving fails.
-    private func end(saving: Bool, keepingExited: Bool = false) -> Result<Void, NexoError> {
+    /// Nothing ends when saving fails, or takes longer than `until`.
+    private func end(saving: Bool, keepingExited: Bool = false, until: Int? = nil) -> Result<Void, NexoError> {
         guard phase != .ending else { return .success(()) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
             for terminal in terminals.values { refresh(terminal) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }
+        if let until, clock >= until { return .failure(.tooLate) }
         closeShells()
         Task {
             await waitToExit()

@@ -13,7 +13,10 @@ final class RestartingService: @unchecked Sendable {
     private var _services: [TestService] = []
     private var _isDown = false
     private var _isMute = false
-    private var _refusesToOpen = false
+    private var _stall: Stall?
+
+    /// The service stops reading at this point, and goes on from there when it is `nil` again.
+    enum Stall: CaseIterable { case everything, quit }
 
     init() { _services = [TestService(folder: folder)] }
     deinit {
@@ -34,6 +37,18 @@ final class RestartingService: @unchecked Sendable {
         get { lock.withLock { _isMute } }
         set { lock.withLock { _isMute = newValue } }
     }
+    /// What the window sends from there on waits, and arrives late instead of being lost.
+    var stall: Stall? {
+        get { lock.withLock { _stall } }
+        set { lock.withLock { _stall = newValue } }
+    }
+
+    private func waitForStall(_ frame: Frame) async {
+        if stall == .quit {
+            guard frame.kind == .control, case .quit = try? Message.readCall(frame.body).request else { return }
+        }
+        while stall != nil { try? await Task.sleep(for: .milliseconds(10)) }
+    }
 
     /// The service dies, and the next one reads the disk.
     func crash(refusingToOpen: Bool = false) {
@@ -51,7 +66,10 @@ final class RestartingService: @unchecked Sendable {
         let (windowSide, near) = try TestService.pair()
         let far = try current.connect()
         Task {
-            while let frame = try? await near.next() { if !isMute { far.send(frame) } }
+            while let frame = try? await near.next() {
+                await waitForStall(frame)
+                if !isMute { far.send(frame) }
+            }
             far.close()
         }
         Task {
@@ -456,6 +474,23 @@ struct QuitTests {
         #expect(shells.allSatisfy { $0.terminated })
     }
 
+    @Test func `the question comes to the front of the other apps`() async throws {
+        let (scene, _, shells) = try await busyScene()
+        var hadQuestion: [Bool] = []
+        scene.controller.environment.activate = { hadQuestion.append(scene.canvas.dialog != nil) }
+        let quitting = scene.startQuitting()
+        scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[0])
+        #expect(await quitting.value == false)
+        // Once, before the question shows.
+        #expect(hadQuestion == [false])
+        #expect(scene.window.actions == [.comeToFront])
+
+        // Without a question the window stays where it is.
+        shells.forEach { $0.inForeground = .shell }
+        #expect(await scene.controller.quit())
+        #expect(hadQuestion.count == 1 && scene.window.actions == [.comeToFront])
+    }
+
     @Test func `the Mac shutting down is told apart from the person quitting`() {
         func event(_ reason: Int?, asParameter: Bool = false, id: AEEventID = kAEQuitApplication) -> NSAppleEventDescriptor {
             let event = NSAppleEventDescriptor(
@@ -535,6 +570,44 @@ struct QuitTests {
             #expect(await waitUntil { service.current.shells[0].typed == "a" })
         }
         #expect(!service.current.shells[0].terminated)
+    }
+
+    @Test(arguments: RestartingService.Stall.allCases, [false, true])
+    func `after the person stays, a service that answers again ends nothing`(
+        stall: RestartingService.Stall, isRunning: Bool
+    ) async throws {
+        let service = RestartingService()
+        let scene = Scene(timeout: .seconds(1), connect: service.connect)
+        await scene.controller.start()
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let shell = service.current.shells[0]
+        shell.emit("ready")
+        try #require(await waitUntil { scene.canvas.frameViews[0].text.contains("ready") })
+
+        if isRunning { shell.inForeground = .program("npm") } else { service.stall = stall }
+        let quitting = scene.startQuitting()
+        if isRunning {
+            let dialog = try await scene.dialog("Encerrar o Nexo?")
+            service.stall = stall
+            scene.click(dialog.buttons[2])
+        }
+        scene.click(try await scene.dialog("O serviço do Nexo não respondeu").buttons[0])
+        #expect(await quitting.value == false)
+        service.stall = nil
+        // It arrives after everything that was waiting.
+        scene.key("a")
+        _ = await waitUntil(.seconds(10)) { shell.typed == "a" || shell.terminated }
+        try #require(!shell.terminated)
+        #expect(shell.typed == "a")
+        #expect(service.current.shells.count == 1 && scene.canvas.frameViews.map(\.state.pid) == [shell.pid])
+        #expect(scene.canvas.notice == nil)
+
+        scene.controller.environment.timeout = .seconds(60)
+        let again = scene.startQuitting()
+        if isRunning { scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[2]) }
+        #expect(await again.value)
+        #expect(shell.terminated)
     }
 
     @Test func `quitting while it connects waits for the service`() async throws {

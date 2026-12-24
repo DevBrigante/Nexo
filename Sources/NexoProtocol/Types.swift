@@ -183,4 +183,6 @@ public enum NexoError: String, Error, Codable, Sendable {
     case channelClosed
     case serviceUnavailable
     case storageFailed
+    /// The request was only good until a moment that has passed, and nothing was done.
+    case tooLate
 }

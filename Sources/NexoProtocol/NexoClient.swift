@@ -49,6 +49,18 @@ public actor NexoClient {
         return response
     }
 
+    /// Whoever asks stops waiting at `deadline`, but the request may stay in the queue of a service that stopped for a
+    /// while. So the service gets the deadline too, in its own clock: it may be in another computer. The time its answer took
+    /// to come only makes the deadline earlier.
+    public func quit(
+        confirmed: [TerminalID], saving: Bool, before deadline: ContinuousClock.Instant
+    ) async throws -> QuitResult {
+        let clock = try await request(.clock, as: Int.self)
+        let left = ContinuousClock.now.duration(to: deadline)
+        let until = clock + Int((left / .milliseconds(1)).rounded(.down))
+        return try await request(.quit(confirmed: confirmed, saving: saving, until: until), as: QuitResult.self)
+    }
+
     /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.
     public nonisolated func post(_ request: Request) {
         // Requests that wait start at 1.

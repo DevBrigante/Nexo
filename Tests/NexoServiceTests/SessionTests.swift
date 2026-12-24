@@ -38,6 +38,7 @@ import Testing
     /// One life of the service.
     private struct Service {
         let core: ServiceCore
+        let store: TerminalStore
         let shells = Shells()
         let ended: AsyncStream<Void>
 
@@ -48,8 +49,9 @@ import Testing
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
             let shells = shells
+            store = TerminalStore(folder: folder.url)
             core = ServiceCore(
-                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: TerminalStore(folder: folder.url),
+                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
                 idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power
             ) { _, path, _, queue throws(NexoError) in
                 if shells.refuses { throw .shellFailedToOpen }
@@ -163,6 +165,39 @@ import Testing
         #expect(try await quit(client, [a, b, c]) == .ended)
         #expect(shells.allSatisfy { $0.terminated })
         await service.hasEnded()
+    }
+
+    /// The window has already told the person that the service did not answer.
+    @Test(arguments: [true, false])
+    func `after the time the window gave it, quitting ends nothing`(saving: Bool) async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await emit("important", shell, inbox, id)
+        shell.inForeground = .program("npm")
+        // It was waiting in the queue.
+        let clock = try await client.request(.clock, as: Int.self)
+        await #expect(throws: NexoError.tooLate) {
+            try await client.request(.quit(confirmed: [id], saving: saving, until: clock), as: QuitResult.self)
+        }
+        if saving {
+            // It arrived in time, and the disk took too long.
+            let disk = DispatchSemaphore(value: 0)
+            shell.emit("\r\nand more")
+            service.store.save(text: Data(), of: id) { _ in disk.wait() }
+            let limit = ContinuousClock.now + .seconds(1)
+            let quitting = Task { try await client.quit(confirmed: [id], saving: true, before: limit) }
+            try await Task.sleep(until: limit + .milliseconds(100))
+            disk.signal()
+            await #expect(throws: NexoError.tooLate) { try await quitting.value }
+            #expect(folder.text(id) == "important\nand more")
+        }
+        #expect(!shell.terminated)
+        #expect(try await list(client).terminals.map(\.id) == [id])
+
+        #expect(try await client.quit(confirmed: [id], saving: saving, before: .now + .seconds(60)) == .ended)
+        #expect(shell.terminated)
     }
 
     @Test func `while it ends, the service opens nothing and refuses new windows`() async throws {

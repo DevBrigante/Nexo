@@ -86,7 +86,8 @@ public enum NexoApp {
                     guard let window else { return nil }
                     return await chooseFolder(over: window)
                 },
-                quit: { NSApplication.shared.terminate(nil) }
+                quit: { NSApplication.shared.terminate(nil) },
+                activate: { NSApplication.shared.activate() }
             ))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
             // The red button is equivalent to ⌘Q.

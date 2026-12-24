@@ -18,6 +18,8 @@ final class CanvasController {
         var chooseFolder: @MainActor () async -> String? = { nil }
         /// Asks the app to quit, as ⌘Q does.
         var quit: @MainActor () -> Void = {}
+        /// Makes this the app in use.
+        var activate: @MainActor () -> Void = {}
         var timeout: Duration = .seconds(5)
         /// macOS waits 3 s at the most when it is shutting down.
         var systemExitLimit: Duration = .milliseconds(2500)
@@ -716,7 +718,10 @@ final class CanvasController {
         if systemExit {
             answer(nil)
             _ = saveLayout()
-            _ = await end(.systemExit, within: environment.systemExitLimit)
+            // Nobody can give up on this one, so it may also arrive late.
+            _ = await end(within: environment.systemExitLimit) { client, _ in
+                try await client.request(.systemExit, as: QuitResult.self)
+            }
             return true
         }
         guard !isQuitting else { return false }
@@ -725,7 +730,11 @@ final class CanvasController {
         answer(nil)
         let flow = QuitFlow(
             saveLayout: { self.saveLayout() },
-            end: { await self.end(.quit(confirmed: $0, saving: $1), within: self.environment.timeout) },
+            end: { confirmed, saving in
+                await self.end(within: self.environment.timeout) { client, deadline in
+                    try await client.quit(confirmed: confirmed, saving: saving, before: deadline)
+                }
+            },
             ask: { question in
                 self.bringForward()
                 let answer = await withCheckedContinuation { continuation in
@@ -741,10 +750,15 @@ final class CanvasController {
         return true
     }
 
-    /// The Dock can also ask the app to quit, with the window out of sight.
+    /// The Dock can also ask the app to quit, with the window out of sight or behind another app. macOS may refuse to make
+    /// this the app in use, and even then the window has to be on top.
     private func bringForward() {
         if NSApplication.shared.isHidden { NSApplication.shared.unhide(nil) }
-        if let window = canvasView.window, window.isMiniaturized { window.deminiaturize(nil) }
+        environment.activate()
+        guard let window = canvasView.window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        window.orderFrontRegardless()
     }
 
     private func saveLayout() -> Bool {
@@ -752,17 +766,21 @@ final class CanvasController {
         return !layoutPending || keepsLayoutFile
     }
 
-    private func end(_ request: Request, within limit: Duration) async -> QuitFlow.EndResult {
+    private typealias EndRequest = @MainActor (NexoClient, _ deadline: ContinuousClock.Instant) async throws -> QuitResult
+
+    private func end(within limit: Duration, _ request: @escaping EndRequest) async -> QuitFlow.EndResult {
         if case .noService = connection { return .noService }
         isEnding = true
-        let result = await Self.race(limit) { await self.requestEnd(request) } ?? .silent
+        // Taken before the race starts, so that the service gives up first.
+        let deadline = ContinuousClock.now + limit
+        let result = await Self.race(limit) { await self.requestEnd(request, deadline) } ?? .silent
         guard result != .ended else { return result }
         isEnding = false
         if case .disconnected = connection, attempt == nil { recover() }
         return result
     }
 
-    private func requestEnd(_ request: Request) async -> QuitFlow.EndResult {
+    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant) async -> QuitFlow.EndResult {
         while !Task.isCancelled {
             guard let client = await connect() else {
                 if case .otherVersion = connection { return .noService }
@@ -771,7 +789,7 @@ final class CanvasController {
             // Meanwhile the person may have been told that it did not answer, and stayed.
             if Task.isCancelled { break }
             do {
-                switch try await client.request(request, as: QuitResult.self) {
+                switch try await request(client, deadline) {
                 case .ended: return .ended
                 case .busy(let programs): return .busy(programs)
                 }

@@ -12,8 +12,11 @@ public enum Request: Equatable, Sendable {
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
-    /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had.
-    case quit(confirmed: [TerminalID], saving: Bool = true)
+    /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
+    /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
+    case quit(confirmed: [TerminalID], saving: Bool = true, until: Int? = nil)
+    /// Milliseconds that only mean something to this service. They go on while the Mac sleeps.
+    case clock
     /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
     /// has just exited may have been closed by the Mac, and comes back too.
     case systemExit
@@ -103,8 +106,11 @@ extension Request: Codable {
             let payload = try payload()
             self = .quit(
                 confirmed: try payload.decode([TerminalID].self, forKey: Key("confirmed")),
-                saving: try payload.decode(Bool.self, forKey: Key("saving"))
+                saving: try payload.decode(Bool.self, forKey: Key("saving")),
+                until: try payload.decodeIfPresent(Int.self, forKey: Key("until"))
             )
+        case "clock":
+            self = .clock
         case "systemExit":
             self = .systemExit
         case "reopen":
@@ -148,10 +154,13 @@ extension Request: Codable {
             var payload = payload("close")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(evenIfRunning, forKey: Key("evenIfRunning"))
-        case .quit(let confirmed, let saving):
+        case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))
             try payload.encode(saving, forKey: Key("saving"))
+            try payload.encodeIfPresent(until, forKey: Key("until"))
+        case .clock:
+            _ = payload("clock")
         case .systemExit:
             _ = payload("systemExit")
         case .reopen(let id, let folder):

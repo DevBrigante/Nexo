@@ -187,7 +187,7 @@ final class FakeClipboard: Clipboard {
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
-    enum Action { case move, zoom, minimize }
+    enum Action { case move, zoom, minimize, comeToFront }
     var actions: [Action] = []
     /// Stands for the folder panel, which only opens over a window that is on a screen.
     var folderPanel: NSWindow?
@@ -196,6 +196,8 @@ final class TestWindow: CanvasWindow {
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
+    override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
 /// A window that never appears, a service and a temporary folder.
