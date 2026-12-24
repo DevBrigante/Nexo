@@ -436,6 +436,74 @@ let dark = Palette(
         #expect(!text.contains("line-1\u{1B}[m"))
     }
 
+    // MARK: Another grid
+
+    private static let narrow = Grid(columns: 63, rows: 13), wide = Grid(columns: 125, rows: 29)
+    private static let digits = (0..<400).map { String($0 % 10) }.joined()
+    /// What a program wrote before it stopped, with the cursor still on the line.
+    private static let unfinished: [String] = [
+        (90, ""), (125, ""), (126, ""), (63, ""), (64, ""), (400, ""), (62, "日本 and more"), (61, "日"), (126, "\u{1B}[32mx"),
+        (90, "     "), (125, "e\u{301}"),
+    ].map { count, end in "\u{1B}[31m\(digits.prefix(count))\(end)" }
+
+    private func emulator(_ grid: Grid, _ outputs: String...) -> TerminalEmulator {
+        let emulator = TerminalEmulator(grid: grid, palette: light) { _ in }
+        for output in outputs { _ = feed(emulator, output) }
+        return emulator
+    }
+
+    /// The engine moves the saved cursor along with the lines, even if nobody saved one. Saved now, it is where the cursor is.
+    private func afterSavingCursor(_ emulator: TerminalEmulator) -> Data {
+        _ = feed(emulator, "\u{1B}7")
+        return emulator.snapshot()
+    }
+
+    @Test(arguments: unfinished, ["", "above\r\n", (1...40).map { "line-\($0)\r\n" }.joined()])
+    func `the line of the cursor ends up as if the terminal always had this grid`(line: String, before: String) {
+        let there = emulator(Self.wide, before + line)
+        for _ in 0..<3 {
+            there.resize(Self.narrow)
+            #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, before + line)))
+            there.resize(Self.wide)
+            #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.wide, before + line)))
+        }
+        there.resize(Self.narrow)
+        for next in ["next", "\r\nend"] { _ = feed(there, next) }
+        #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, before + line, "next", "\r\nend")))
+    }
+
+    /// A menu leaves the cursor above other text. The mark goes over the character the cursor was on.
+    @Test(arguments: ["", "\r\nbelow"], [0, 30, 62, 63, 89])
+    func `the cursor stays on the same character`(below: String, column: Int) {
+        // In the narrow grid the wide character does not fit at the end of the second row.
+        let text = Self.digits.prefix(125) + "日本"
+        let there = emulator(Self.wide, "above\r\n" + text + below + "\u{1B}[2;\(column + 1)H")
+        there.resize(Self.narrow)
+        _ = feed(there, "X")
+        _ = feed(there, "\u{1B}[H")
+        let marked = text.prefix(column) + "X" + text.dropFirst(column + 1)
+        #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, "above\r\n" + marked + below + "\u{1B}[H")))
+    }
+
+    /// To write its line again, an editor goes up the rows the line had. It must find it there, and nothing else.
+    @Test func `the line someone is editing is left for the editor`() {
+        let line = String(Self.digits.prefix(90)), editing = "\u{1B}[?2004h"
+        let there = emulator(Self.wide, "above\r\n" + editing + line)
+        there.resize(Self.narrow)
+        _ = feed(there, "\r\u{1B}[J" + line)
+        #expect(there.snapshot() == emulator(Self.narrow, "above\r\n" + editing + line).snapshot())
+        there.resize(Self.wide)
+        _ = feed(there, "\u{1B}[A\r\u{1B}[J" + line)
+        #expect(there.snapshot() == emulator(Self.wide, "above\r\n" + editing + line).snapshot())
+    }
+
+    @Test func `a line longer than the whole history keeps its end`() {
+        let there = emulator(Self.wide, String(repeating: Self.digits, count: 1600) + "end")
+        there.resize(Self.narrow)
+        _ = feed(there, "!")
+        #expect(String(decoding: there.snapshot(), as: UTF8.self).contains(Self.digits + "end!"))
+    }
+
     @Test func `a snapshot taken in the middle of a sequence does not break what comes next`() {
         let output = Array("before \u{1B}[31mação\u{1B}]11;#123456\u{07} end".utf8)
         let (whole, _) = emulator()

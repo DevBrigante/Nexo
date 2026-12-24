@@ -27,7 +27,7 @@ public enum NexoApp {
         app.run()
     }
 
-    private static func menu() -> NSMenu {
+    static func menu() -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -35,6 +35,10 @@ public enum NexoApp {
             item.submenu = menu
             return item
         }
+        // Without Shift, the key of + is =.
+        let plusWithoutShift = NSMenuItem(title: "Aproximar", action: #selector(CanvasWindow.zoomCanvasIn), keyEquivalent: "=")
+        plusWithoutShift.isHidden = true
+        plusWithoutShift.allowsKeyEquivalentWhenHidden = true
         let menuBar = NSMenu()
         menuBar.addItem(submenu("Nexo", [
             NSMenuItem(title: "Ocultar Nexo", action: #selector(NSApplication.hide), keyEquivalent: "h"),
@@ -47,6 +51,13 @@ public enum NexoApp {
         menuBar.addItem(submenu("Editar", [
             NSMenuItem(title: "Copiar", action: #selector(TerminalScreenView.copy(_:)), keyEquivalent: "c"),
             NSMenuItem(title: "Colar", action: #selector(TerminalScreenView.paste(_:)), keyEquivalent: "v"),
+        ]))
+        menuBar.addItem(submenu("Visualizar", [
+            NSMenuItem(title: "Aproximar", action: #selector(CanvasWindow.zoomCanvasIn), keyEquivalent: "+"),
+            plusWithoutShift,
+            NSMenuItem(title: "Afastar", action: #selector(CanvasWindow.zoomCanvasOut), keyEquivalent: "-"),
+            NSMenuItem(title: "Tamanho real", action: #selector(CanvasWindow.showActualSize), keyEquivalent: "0"),
+            NSMenuItem(title: "Enquadrar tudo", action: #selector(CanvasWindow.fitAll), keyEquivalent: "9"),
         ]))
         return menuBar
     }

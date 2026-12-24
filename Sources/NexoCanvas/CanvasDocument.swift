@@ -43,10 +43,13 @@ public struct CanvasDocument: Codable, Equatable, Sendable {
     public var id: UUID
     /// This is the drawing order: the last one is in front.
     public var nodes: [CanvasNode]
+    /// `nil` until the camera moves or the window changes size.
+    public var camera: SavedCamera?
 
-    public init(id: UUID, nodes: [CanvasNode] = []) {
+    public init(id: UUID, nodes: [CanvasNode] = [], camera: SavedCamera? = nil) {
         version = Self.currentVersion
         self.id = id
         self.nodes = nodes
+        self.camera = camera
     }
 }

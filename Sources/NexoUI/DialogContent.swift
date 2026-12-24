@@ -103,8 +103,8 @@ extension DialogContent {
 
     static func otherVersion(_ service: HelloResponse, home: String, windowVersion: Int = protocolVersion) -> DialogContent {
         let running = service.runningPrograms
-        // Versions 1 and 2 kept no text.
-        let ending = if service.version < 3 {
+        // Versions 1 to 3 kept no text.
+        let ending = if service.version < 4 {
             "Essa versão não guardava o texto, e os terminais abertos não voltam."
         } else if service.version < windowVersion {
             "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."

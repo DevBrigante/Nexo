@@ -20,14 +20,17 @@ let package = Package(
         ),
         .target(name: "NexoStorage"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
+        .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
-            dependencies: ["CNexoPosix", "NexoStorage", "NexoProtocol", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: [
+                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ]
         ),
         .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoProtocol", "NexoCanvas", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoProtocol", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
@@ -41,7 +44,7 @@ let package = Package(
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
         .testTarget(
             name: "NexoUITests",
-            dependencies: ["NexoUI", "NexoService", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: ["NexoUI", "NexoService", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
     ],
     swiftLanguageModes: [.v6]

@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 
 /// Text at an exact position. The AppKit text field adds margins of its own.
 final class TextLabel: NSView {
@@ -132,14 +133,16 @@ class Clickable: NSView {
     }
 }
 
-/// The X, with a highlight under the pointer.
-final class CloseButton: Clickable {
+/// The X and the icon next to it, with a highlight under the pointer.
+final class IconButton: Clickable {
     var onHover: ((Bool) -> Void)?
-    private let icon: CGFloat
+    private let icon: Icon
+    private let size: CGFloat
     private var tokens: Tokens
 
-    init(label: String, icon: CGFloat, theme: Theme) {
+    init(_ icon: Icon, size: CGFloat, label: String, theme: Theme) {
         self.icon = icon
+        self.size = size
         tokens = .of(theme)
         super.init(label: label)
     }
@@ -156,14 +159,16 @@ final class CloseButton: Clickable {
             tokens.closeHighlight.ns.setFill()
             NSBezierPath(roundedRect: bounds, xRadius: Metrics.TerminalFrame.highlightRadius, yRadius: Metrics.TerminalFrame.highlightRadius).fill()
         }
-        let margin = (bounds.width - icon) / 2
-        Icon.close.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.frameIcons.ns)
+        let margin = (bounds.width - size) / 2
+        icon.draw(in: bounds.insetBy(dx: margin, dy: margin), color: tokens.frameIcons.ns)
     }
 }
 
 final class ActionButton: Clickable {
     enum Style {
         case normal, primary, destructive
+        /// Look like `normal` and `primary`, but on the canvas.
+        case canvas, canvasPrimary
         /// Only the blue text, as in the notices.
         case link
     }
@@ -191,8 +196,8 @@ final class ActionButton: Clickable {
 
     private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
         switch style {
-        case .normal: tokens.buttonText.ns
-        case .primary: tokens.primaryButtonText.ns
+        case .normal, .canvas: tokens.buttonText.ns
+        case .primary, .canvasPrimary: tokens.primaryButtonText.ns
         case .destructive: tokens.destructiveButtonText.ns
         case .link: tokens.blue.ns
         }
@@ -214,8 +219,8 @@ final class ActionButton: Clickable {
 
     // MARK: Keyboard
 
-    /// Only in the dialog. The action of a notice must not take the keyboard from the terminal.
-    override var acceptsFirstResponder: Bool { style != .link }
+    /// Only in the dialog. The buttons of the canvas must not take the keyboard from the terminal.
+    override var acceptsFirstResponder: Bool { [.normal, .primary, .destructive].contains(style) }
 
     /// What the ring says, to VoiceOver.
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
@@ -237,18 +242,16 @@ final class ActionButton: Clickable {
     // MARK: Drawing
 
     private func drawFace() {
-        guard style != .link else { return }
-        let background = switch style {
-        case .normal: tokens.buttonBackground
-        case .primary: tokens.primaryButtonBackground
-        case .destructive: tokens.destructiveButtonBackground
-        case .link: tokens.buttonBackground
+        switch style {
+        case .normal, .canvas: tokens.buttonBackground.ns.setFill()
+        case .primary, .canvasPrimary: tokens.primaryButtonBackground.ns.setFill()
+        case .destructive: tokens.destructiveButtonBackground.ns.setFill()
+        case .link: return
         }
-        background.ns.setFill()
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()
-        if style == .normal {
+        if style == .normal || style == .canvas {
             tokens.buttonBorder.ns.setStroke()
             outline.stroke()
         }
@@ -324,18 +327,19 @@ extension NSView {
         outline.stroke()
     }
 
-    func drawCanvasGrid(in dirtyRect: NSRect, tokens: Tokens) {
+    /// The background of the canvas, as this camera shows it.
+    func drawCanvasGrid(in dirtyRect: NSRect, camera: Camera, tokens: Tokens) {
         tokens.canvas.ns.setFill()
         dirtyRect.fill()
 
         tokens.gridLines.ns.setStroke()
         let lines = NSBezierPath()
         lines.lineWidth = Metrics.gridThickness
-        for x in stride(from: 0, through: bounds.width, by: Metrics.gridStep) {
+        for x in CanvasView.gridLines(from: camera.origin.x, scale: camera.scale, length: bounds.width) {
             lines.move(to: CGPoint(x: x, y: 0))
             lines.line(to: CGPoint(x: x, y: bounds.height))
         }
-        for y in stride(from: 0, through: bounds.height, by: Metrics.gridStep) {
+        for y in CanvasView.gridLines(from: camera.origin.y, scale: camera.scale, length: bounds.height) {
             lines.move(to: CGPoint(x: 0, y: y))
             lines.line(to: CGPoint(x: bounds.width, y: y))
         }

@@ -52,6 +52,8 @@ struct ContrastTests {
             ("loading title", t.text, t.canvas),
             ("loading subtitle", t.secondary, t.canvas),
             ("tip", t.tipText, t.tipBackground),
+            ("zoom percentage", t.text, t.toolbarBackground),
+            ("show items", t.primaryButtonText, t.primaryButtonBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
@@ -69,6 +71,7 @@ struct ContrastTests {
             ("dialog close", t.secondary, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
             ("loading progress", t.blue, t.canvas),
+            ("zoom controls", t.secondary, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

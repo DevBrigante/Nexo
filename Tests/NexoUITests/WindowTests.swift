@@ -619,7 +619,7 @@ struct CanvasTerminalTests {
         #expect(scene.clipboard.text == "copy this")
     }
 
-    @Test func `two fingers on the window never reach the terminal, and Page Up goes to the program`() async throws {
+    @Test func `only the focused terminal gets the wheel, and Page Up goes to the program`() async throws {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
@@ -627,12 +627,20 @@ struct CanvasTerminalTests {
         let wheel = try #require(CGEvent(
             scrollWheelEvent2Source: nil, units: .line, wheelCount: 1, wheel1: 3, wheel2: 0, wheel3: 0
         ).flatMap(NSEvent.init(cgEvent:)))
-        // With the mouse on, the library would tell the program.
         shell.emit("\u{1B}[?1000h\u{1B}[?1006hready")
         try #require(await waitUntil { frameView.text.contains("ready") })
-        screen.scrollWheel(with: wheel)
-        try #require(await waitUntil { shell.typed.hasPrefix("\u{1B}[<64;") })
-        // AppKit delivers nothing to a window that never appeared, so what counts is that this one keeps the event.
+        // The event comes with a place out of the terminal, and here only the one of the gesture counts.
+        let point = scene.center(screen), gesture = try #require(PointerGesture(wheel, at: point))
+        #expect(gesture.kind == .scroll(CGSize(width: 0, height: wheel.scrollingDeltaY * 19)))
+        scene.click(at: CGPoint(x: 20, y: 700))
+        #expect(!frameView.isFocused)
+        scene.canvas.navigate(gesture)
+        #expect(scene.canvas.camera.origin.y < 0)
+        scene.scroll(0, -wheel.scrollingDeltaY * 19)
+        scene.click(frameView.folder)
+        #expect(shell.typed.isEmpty)
+        scene.scroll(0, 19, at: point)
+        #expect(await waitUntil { shell.typed.hasPrefix("\u{1B}[<64;") })
         #expect(scene.window.keeps(wheel))
 
         shell.emit("\u{1B}[?1000l\u{1B}[H\u{1B}[2Joff")
@@ -974,55 +982,46 @@ struct WindowLayoutTests {
         #expect(reopened.canvas.notice == nil)
     }
 
-    @Test func `terminals placed in a larger window come back in view, and the saved place stays`() async throws {
+    @Test func `without a saved camera, terminals out of the window come back in view, and the saved place stays`() async throws {
         let (scene, frameView) = try await withTerminal()
         let other = try await scene.open()
         let document = CanvasDocument(id: Scene.project, nodes: [
             CanvasNode(terminal: other.id.value, frame: CGRect(x: 1400, y: 900, width: 540, height: 342)),
             CanvasNode(terminal: frameView.id.value, frame: CGRect(x: 1500, y: 950, width: 540, height: 342)),
         ])
-        try scene.layoutFile.write(document)
-        let reopened = await scene.reopen()
+        let reopened = try await scene.reopen(with: document)
         let shown = reopened.canvas.frameViews
         try #require(shown.map(\.id) == [other.id, frameView.id])
-        #expect(shown[0].frame != shown[1].frame)
-        #expect(shown.allSatisfy { reopened.canvas.bounds.contains($0.frame) })
-        #expect(reopened.controller.document == document)
-        #expect(reopened.layoutFile.read() == .current(document))
+        #expect(shown.map(\.frame) == document.nodes.map(\.frame))
+        #expect(shown.allSatisfy { reopened.canvas.bounds.contains(reopened.shownFrame($0)) })
+        #expect(reopened.controller.document.nodes == document.nodes)
     }
 
-    @Test func `a larger window gives the terminals their saved place back, and a smaller one keeps them in view`() async throws {
+    @Test func `resizing the window moves neither the terminals nor the camera`() async throws {
         let (scene, frameView) = try await withTerminal()
-        let other = try await scene.open()
-        let saved = [CGRect(x: 100, y: 1058, width: 540, height: 342), CGRect(x: 200, y: 150, width: 540, height: 342)]
-        let document = CanvasDocument(id: Scene.project, nodes: [
-            CanvasNode(terminal: other.id.value, frame: saved[0]), CanvasNode(terminal: frameView.id.value, frame: saved[1]),
-        ])
-        try scene.layoutFile.write(document)
-        let reopened = await scene.reopen()
-        // As when leaving and entering full screen.
-        for _ in 1...2 {
-            reopened.window.setContentSize(Metrics.window)
-            try #require(reopened.canvas.bounds.size == Metrics.window)
-            #expect(reopened.canvas.frameViews.allSatisfy { reopened.canvas.bounds.contains($0.frame) })
-            #expect(reopened.canvas.frameViews.last?.frame == saved[1])
-            reopened.window.setContentSize(CGSize(width: 2240, height: 1400))
-            try #require(reopened.canvas.bounds.height == 1400)
-            #expect(reopened.canvas.frameViews.map(\.frame) == saved)
+        let other = try await scene.open(at: 560, 400)
+        scene.scroll(-30, 40)
+        let camera = scene.canvas.camera, places = [frameView, other].map(scene.shownFrame)
+        for size in [CGSize(width: 800, height: 600), Metrics.minWindow, CGSize(width: 2240, height: 1400), Metrics.window] {
+            scene.window.setContentSize(size)
+            scene.window.layoutIfNeeded()
+            try #require(scene.canvas.bounds.size == size)
+            #expect(scene.canvas.camera == camera)
+            #expect([frameView, other].map(scene.shownFrame) == places)
+            #expect([frameView, other].map(\.frame) == [
+                CGRect(x: 200, y: 150, width: 540, height: 342), CGRect(x: 560, y: 400, width: 540, height: 342),
+            ])
         }
-        #expect(reopened.controller.document == document)
-        #expect(reopened.layoutFile.read() == .current(document))
     }
 
-    @Test func `the window grows to show a terminal, and goes no further than the screen`() {
-        let window = CanvasWindow()
+    @Test func `the window grows to the size it had, and goes no further than the screen`() {
+        let window = CanvasWindow(screenArea: CGRect(x: 0, y: 0, width: 1200, height: 800))
         window.grow(toShow: CGSize(width: 800, height: 600))
         #expect(window.canvasView.bounds.size == Metrics.window)
-        let screen = NSScreen.main?.visibleFrame.size ?? CGSize(width: 5000, height: 5000)
         window.grow(toShow: CGSize(width: 1130, height: 790))
-        #expect(window.canvasView.bounds.size == CGSize(
-            width: max(1120, min(1130, screen.width)), height: max(780, min(790, screen.height))
-        ))
+        #expect(window.canvasView.bounds.size == CGSize(width: 1130, height: 790))
+        window.grow(toShow: CGSize(width: 5000, height: 5000))
+        #expect(window.canvasView.bounds.size == CGSize(width: 1200, height: 800))
     }
 
     @Test func `nothing typed or printed goes to disk`() async throws {

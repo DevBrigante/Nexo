@@ -41,7 +41,7 @@ measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|heig
 
 while IFS= read -r file; do
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoStorage/* | Sources/NexoCanvas/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoStorage/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             check "$file" "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}"
             ;;
     esac

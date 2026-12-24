@@ -315,7 +315,8 @@ struct DamagedLayoutTests {
         let again = Scene(service: old.service, base: old.base)
         let restart = Task { await again.controller.start() }
         _ = try await again.dialog("Layout indisponível")
-        // Leaving with the question open touches neither the files nor the service.
+        // Leaving with the question open touches neither the files nor the service, also with another size.
+        again.window.setContentSize(CGSize(width: 900, height: 700))
         let connections = old.service.connections
         #expect(await again.controller.quit())
         again.controller.shutDown()
@@ -352,7 +353,10 @@ struct DamagedLayoutTests {
         _ = try await scene.notice("Não foi possível recuperar o lugar de 1 terminal.")
         #expect(scene.canvas.frameViews.count == 2)
         #expect(scene.canvas.frameView(TerminalID(broken.nodes[0].terminal))?.frame == Self.places[0])
-        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains($0.frame) })
+        let moved = try #require(scene.canvas.frameView(TerminalID(broken.nodes[1].terminal))).frame
+        #expect(!moved.intersects(Self.places[0]))
+        // With little room, the footer may stay out.
+        #expect(scene.canvas.bounds.insetBy(dx: 0, dy: -CanvasMetrics.footer).contains(moved))
         #expect(scene.layoutFile.read() == .current(scene.controller.document))
         #expect(try String(contentsOfFile: scene.json.path + ".corrupted", encoding: .utf8) == damaged)
     }
@@ -361,7 +365,7 @@ struct DamagedLayoutTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct OtherVersionTests {
-    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 and 2 do.
+    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 to 3 do.
     private actor Other {
         private(set) var requests: [Request] = []
         let version: Int
@@ -415,7 +419,7 @@ struct OtherVersionTests {
         .init(program: "npm", folder: "/tmp/api"),
     ]
 
-    @Test(arguments: [1, 2])
+    @Test(arguments: [1, 3])
     func `the list of what will stop is confirmed before ending anything`(version: Int) async throws {
         let other = Other(version: version, busy, next: TestService())
         let scene = Scene { try await other.connect() }

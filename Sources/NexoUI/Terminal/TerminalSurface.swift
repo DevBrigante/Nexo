@@ -20,7 +20,12 @@ final class SystemClipboard: Clipboard {
 /// margins around it. So the grid never depends on the size of the frame.
 final class TerminalSurface: NSView {
     let screen: TerminalScreenView
+    let historyBar: HistoryBar
     private var theme: Theme
+    /// What the current gesture does. `nil` when the rest of it is lost.
+    private var scrollKind: TerminalScroll?
+    /// Less than a line, waiting for the next event.
+    private var scrollRest: CGFloat = 0
 
     var onInput: ((Data) -> Void)? {
         get { screen.onInput }
@@ -43,10 +48,15 @@ final class TerminalSurface: NSView {
 
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)
+        historyBar = HistoryBar(color: Tokens.of(theme).frameIcons.ns)
         self.theme = theme
         super.init(frame: .zero)
+        // The frame may get smaller before the program does.
+        clipsToBounds = true
         screen.setFrameOrigin(CGPoint(x: Metrics.Terminal.margin, y: Metrics.Terminal.margin))
         addSubview(screen)
+        addSubview(historyBar)
+        screen.onHistoryChange = { [weak self] in self?.showHistory() }
     }
 
     @available(*, unavailable)
@@ -70,11 +80,39 @@ final class TerminalSurface: NSView {
     func apply(_ updated: Theme) {
         theme = updated
         screen.apply(updated)
+        historyBar.color = Tokens.of(updated).frameIcons.ns
         needsDisplay = true
     }
 
     func takeKeyboard() {
         window?.makeFirstResponder(screen)
+    }
+
+    func resize(to grid: Grid) { screen.resize(to: grid) }
+
+    // MARK: Scroll
+
+    func beginScroll() { scrollKind = screen.scrollKind }
+
+    /// `points` and `point`, where the pointer is, are of this view. Positive goes towards the older text.
+    func scroll(by points: CGFloat, at point: CGPoint) {
+        // Once the program that was there leaves, the rest is not for the next one: an arrow in the prompt would bring
+        // back an old command.
+        guard let kind = scrollKind, kind == screen.scrollKind else { return scrollKind = nil }
+        scrollRest += points
+        let exact = scrollRest / Metrics.Terminal.lineHeight, nearest = exact.rounded()
+        let lines = abs(exact - nearest) < Metrics.Terminal.lineSlack ? nearest : exact.rounded(.towardZero)
+        scrollRest -= lines * Metrics.Terminal.lineHeight
+        if lines != 0 { screen.scroll(kind, lines: Int(lines), at: convert(point, to: screen)) }
+    }
+
+    func scrollToEnd() { screen.scrollToEnd() }
+
+    private func showHistory() { historyBar.show(screen.history, in: bounds) }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        showHistory()
     }
 
     override var isFlipped: Bool { true }

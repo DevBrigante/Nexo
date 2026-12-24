@@ -1,5 +1,6 @@
 import Foundation
 import NexoProtocol
+import NexoTerminal
 import SwiftTerm
 
 /// The screenless terminal the service keeps for each shell. The only service file that knows SwiftTerm.
@@ -10,8 +11,6 @@ import SwiftTerm
 /// An engine shows only the screen in use. While a program works on the alternate screen, `main` stands still with the
 /// ordinary text, and a second engine follows the program. So both screens can always be read.
 final class TerminalEmulator {
-    static let historyLines = 5000
-
     private let main: SwiftTerm.Terminal
     /// Always on its own alternate screen. Created for the first program that uses it, and kept for the next ones.
     private var alternate: SwiftTerm.Terminal?
@@ -36,7 +35,7 @@ final class TerminalEmulator {
         self.onResponse = onResponse
         colors = palette.map(TerminalColors.init)
         self.grid = grid
-        main = Self.engine(grid, history: Self.historyLines, palette, responses)
+        main = Self.engine(grid, history: historyLines, palette, responses)
         responses.onSend = onResponse
     }
 
@@ -149,7 +148,10 @@ final class TerminalEmulator {
 
     func resize(_ grid: Grid) {
         self.grid = grid
-        if modes.screen == .main { settleMain() }
+        if modes.screen == .main {
+            main.wrapCursorLine(columns: grid.columns)
+            settleMain()
+        }
         alternate?.resize(cols: grid.columns, rows: grid.rows)
         textLimit.cursorMayHaveMoved()
     }
@@ -176,8 +178,7 @@ final class TerminalEmulator {
         guard let line = engine.getLine(row: row) else { return 0 }
         return CellTextLimit.cellSize(
             cursor: column, columns: line.count, isSecondHalf: { line[$0].width == 0 },
-            size: { engine.getText(for: line[$0]).unicodeScalars.count },
-            pendingWrap: { Self.flag("pendingWrap", of: engine.buffer) }
+            size: { engine.getText(for: line[$0]).unicodeScalars.count }, pendingWrap: { engine.pendingWrap }
         )
     }
 
@@ -389,7 +390,7 @@ final class TerminalEmulator {
         // Only at an edge can a wrap be pending. Without this information, the first letter after reopening would erase
         // the last one of the line.
         let isAtEdge = column == engine.cols - 1 || modes.hasMargins
-        return Cursor(column: column, row: row, pendingWrap: isAtEdge && Self.flag("pendingWrap", of: engine.buffer))
+        return Cursor(column: column, row: row, pendingWrap: isAtEdge && engine.pendingWrap)
     }
 
     /// Moves the cursor in a terminal that shows the same as this engine. Some states only come back by writing again what

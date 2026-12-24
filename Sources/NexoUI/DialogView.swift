@@ -10,7 +10,7 @@ final class DialogView: NSView {
     let secondary: TextLabel
     let note: TextLabel?
     let buttons: [ActionButton]
-    let closeButton: CloseButton
+    let closeButton: IconButton
     private let layoutStyle: DialogContent.Layout
     private let widths: [CGFloat]
     private var tokens: Tokens
@@ -36,7 +36,7 @@ final class DialogView: NSView {
             let fitted = button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2
             return max(content.width ?? Metrics.Dialog.minButtonWidth, fitted)
         }
-        closeButton = CloseButton(label: content.buttons[0].title, icon: Metrics.Dialog.close, theme: theme)
+        closeButton = IconButton(.close, size: Metrics.Dialog.close, label: content.buttons[0].title, theme: theme)
         super.init(frame: .zero)
         for view in [title, text, secondary] + [note].compactMap(\.self) + buttons + [closeButton] { card.addSubview(view) }
         addSubview(card)

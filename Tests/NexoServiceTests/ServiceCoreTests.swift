@@ -365,9 +365,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let raw = try connect(core())
         let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
-        channel.send(try Message.encode(.hello(version: 3), n: 2))
+        channel.send(try Message.encode(.hello(version: 4), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":4}},"n":2}"#.utf8))
         channel.close()
     }
 
@@ -376,7 +376,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let (good, _) = try window(core)
         let state = try await open(good)
         let (other, _) = try window(core)
-        #expect(try await other.request(.hello(version: 2), as: HelloResponse.self).terminals.count == 1)
+        #expect(try await other.request(.hello(version: 3), as: HelloResponse.self).terminals.count == 1)
         await #expect(throws: NexoError.versionMismatch) {
             try await other.request(.close(state.id, evenIfRunning: true), as: CloseResult.self)
         }

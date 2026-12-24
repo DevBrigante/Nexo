@@ -103,6 +103,11 @@ struct LoadingTests {
         #expect(reopened.canvas.frameViews.allSatisfy { !$0.isFocused })
         reopened.pickTool()
         #expect(!reopened.canvas.isToolActive)
+        // The canvas behind does not move either.
+        reopened.scroll(-40, 30)
+        reopened.pinch(to: 2, at: CGPoint(x: 300, y: 300))
+        reopened.window.zoomCanvasIn(nil)
+        #expect(reopened.canvas.camera == Camera())
 
         // Releasing the first snapshot advances the progress bar.
         await gate.releaseNext()
@@ -445,7 +450,7 @@ struct ScreenPolishTests {
             RunningProgram(id: first.canvas.frameViews[0].id, program: "claude", folder: "/tmp/filtros"),
             RunningProgram(id: first.canvas.frameViews[1].id, program: "npm", folder: "/tmp/api"),
         ]
-        let otherHello = HelloResponse(version: 3, terminals: [
+        let otherHello = HelloResponse(version: 4, terminals: [
             .init(program: "claude", folder: "/tmp/filtros"),
             .init(program: "npm", folder: "/tmp/api"),
         ])
@@ -455,7 +460,7 @@ struct ScreenPolishTests {
             ("quitFailed", .question(.layoutNotSaved, home: "/")),
             ("quitTextFailed", .question(.textNotSaved, home: "/")),
             ("quitSilent", .question(.silentService, home: "/")),
-            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 4)),
+            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 5)),
             ("closeBusy", .closing(first.canvas.frameViews[0].id, program: "npm", folder: "/tmp/api", home: "/")),
         ]
         for (name, content) in dialogs {

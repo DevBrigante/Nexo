@@ -1,6 +1,7 @@
 import Foundation
 import NexoProtocol
 @testable import NexoService
+import NexoTerminal
 @testable import NexoUI
 import SwiftTerm
 import Testing
@@ -157,11 +158,12 @@ private final class WindowEngine: TerminalDelegate {
             let pieces = (0..<Int.random(in: 1...25, using: &random)).map { _ in Self.vocabulary.randomElement(using: &random)! }
             let output = Array(pieces.joined().utf8), cut = Int.random(in: 0...output.count, using: &random)
             // Only with history do lines come back to a taller screen.
-            let history = resized == nil ? 0 : TerminalEmulator.historyLines
+            let history = resized == nil ? 0 : historyLines
             let live = WindowEngine(Self.small, history: history), service = service(Self.small)
             let start = service.feed(Data(output[..<cut]))
             if let resized {
                 live.feed(start)
+                live.terminal.wrapCursorLine(columns: resized.columns)
                 live.terminal.resize(cols: resized.columns, rows: resized.rows)
                 service.resize(resized)
             }

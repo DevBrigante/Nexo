@@ -1,0 +1,750 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+private let scales: [CGFloat] = [0.1, 0.42, 1, 1.55, 3]
+
+private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.01) -> Bool { abs(a - b) <= slack }
+
+private func terminal(_ x: CGFloat, _ y: CGFloat) -> CGRect { CGRect(x: x, y: y, width: 540, height: 342) }
+
+@MainActor
+private func wheel(_ x: Int32, _ y: Int32, _ unit: CGScrollEventUnit) throws -> NSEvent {
+    try #require(CGEvent(
+        scrollWheelEvent2Source: nil, units: unit, wheelCount: 2, wheel1: y, wheel2: x, wheel3: 0
+    ).flatMap(NSEvent.init(cgEvent:)))
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct CameraMovementTests {
+    @Test func `the pinch keeps what is under the pointer, also over the focused terminal, and asks nothing of the service`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 400, 300)
+        #expect(frameView.isFocused)
+        let pointer = CGPoint(x: 600, y: 400)
+        // The pointer starts at (200, 100) of the frame.
+        func underPointer() -> CGPoint { scene.canvas.convert(CGPoint(x: 200, y: 100), from: frameView) }
+        for scale in [0.42, 0.1, 1.55, 3] as [CGFloat] {
+            scene.pinch(to: scale, at: pointer)
+            #expect(isClose(scene.canvas.camera.scale, scale))
+            #expect(isClose(underPointer().x, 600, 1) && isClose(underPointer().y, 400, 1))
+            if scale == 0.42 {
+                #expect(isClose(scene.canvas.camera.origin.x, -828.6, 0.1) && isClose(scene.canvas.camera.origin.y, -552.4, 0.1))
+            }
+        }
+        for (asked, limit) in [(20, 3), (0.001, 0.1)] as [(CGFloat, CGFloat)] {
+            scene.pinch(to: asked, at: pointer)
+            #expect(scene.canvas.camera.scale == limit)
+        }
+
+        scene.pinch(to: 1, at: pointer)
+        let before = scene.shownFrame(frameView)
+        scene.scroll(120, 80)
+        let after = scene.shownFrame(frameView)
+        #expect(isClose(after.minX - before.minX, 120, 1) && isClose(after.minY - before.minY, 80, 1))
+        #expect(scene.canvas.camera.scale == 1)
+
+        #expect(frameView.frame == terminal(400, 300))
+        #expect(frameView.surface.screen.terminalDimensions.cols == 63 && frameView.surface.screen.terminalDimensions.rows == 13)
+        scene.key("a")
+        #expect(await waitUntil { scene.service.shells[0].typed == "a" })
+        #expect(scene.service.shells[0].resizes == 0)
+    }
+
+    @Test(.enabled(if: hasPTY)) func `a real shell goes on through zoom and movement, with the same size and variables`() async throws {
+        let scene = Scene(service: TestService(realShell: ()))
+        await scene.controller.start()
+        scene.drawArea(terminal(400, 300))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0], pid = frameView.state.pid
+        scene.key("TESTE=azul")
+        scene.key("\r", code: 36)
+        for scale in [0.42, 0.1, 1.55, 3, 0.42] as [CGFloat] { scene.pinch(to: scale, at: CGPoint(x: 600, y: 400)) }
+        scene.scroll(120, 80)
+        scene.key("echo \"<$(stty size) $TESTE $$>\"")
+        scene.key("\r", code: 36)
+        // Apart from the macro, which would write what the shell printed in the log.
+        let answered = await waitUntil(.seconds(20)) { frameView.text.contains("<13 63 azul \(pid)>") }
+        #expect(answered)
+    }
+
+    @Test func `the trackpad moves in points on both axes, and a wheel, in lines`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let trackpad = try wheel(-30, 40, .pixel), common = try wheel(0, -2, .line)
+        try #require(trackpad.hasPreciseScrollingDeltas && !common.hasPreciseScrollingDeltas)
+        #expect(scene.window.keeps(trackpad))
+        #expect(scene.canvas.camera.origin == CGPoint(x: 30, y: -40))
+        #expect(scene.window.keeps(common))
+        #expect(scene.canvas.camera.origin == CGPoint(x: 30, y: -40 - common.scrollingDeltaY * 19))
+        #expect(common.scrollingDeltaY < 0)
+    }
+
+    @Test func `the cursor follows what comes under a still pointer`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 150)
+        let text = scene.center(frameView.surface)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, text))
+        #expect(NSCursor.current == .iBeam)
+        scene.scroll(800, 0)
+        #expect(NSCursor.current == .arrow)
+        scene.scroll(-800, 0)
+        #expect(NSCursor.current == .iBeam)
+        // Each bar has the hand over what takes a click.
+        let zoom = scene.canvas.zoomControls
+        for button in [zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll] {
+            scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(button)))
+            #expect(NSCursor.current == .pointingHand)
+        }
+    }
+
+    @Test func `the tip goes with the X, and leaves when the X does`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let close = try await scene.open(at: 200, 150).closeButton
+        close.mouseEntered(with: scene.pointer(.mouseEntered, scene.center(close)))
+        let before = try #require(scene.canvas.tip).frame
+        scene.scroll(5, 0)
+        #expect(scene.canvas.tip?.frame == before.offsetBy(dx: 5, dy: 0))
+        scene.scroll(200, 0)
+        #expect(scene.canvas.tip == nil && !close.isHovered)
+    }
+
+    @Test func `twelve terminals follow 120 cameras in a row`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        for i in 0..<12 { try await scene.open(at: CGFloat(20 + i * 40), CGFloat(80 + i * 20)) }
+        for shell in scene.service.shells {
+            shell.emit((0..<12).map { "\r\n\u{1B}[3\($0 % 8)mline \($0) of text long enough to fill the row" }.joined() + "done")
+        }
+        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("done") } })
+        scene.canvas.frameViews.forEach { $0.surface.screen.publishFrame() }
+        let clock = ContinuousClock()
+        let movement = clock.measure { for _ in 0..<120 { scene.scroll(-3, -1) } } / 120
+        let pinch = clock.measure {
+            for i in 0..<120 { scene.pinch(to: 0.42 + CGFloat(i) * 0.005, at: CGPoint(x: 600, y: 400)) }
+        } / 120
+        func draw(_ layer: CALayer) {
+            layer.display()
+            layer.sublayers?.forEach(draw)
+        }
+        let drawing = clock.measure { for _ in 0..<5 { scene.canvas.frameViews.forEach { draw($0.layer!) } } } / 5
+        print("12 terminals: \(movement) per movement, \(pinch) per step of the pinch, \(drawing) to draw all of them again")
+        #expect(isClose(scene.canvas.camera.scale, 1.015))
+        #expect(scene.service.shells.allSatisfy { $0.resizes == 0 })
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ScaledContentTests {
+    /// A camera at this scale with this point of the document at this place on the screen.
+    private func camera(_ scale: CGFloat, _ document: CGPoint, at view: CGPoint) -> Camera {
+        Camera(origin: CGPoint(x: document.x - view.x / scale, y: document.y - view.y / scale), scale: scale)
+    }
+
+    /// `top` is where the frame starts on the screen: in the open, and under the title bar.
+    @Test(arguments: scales, [150, 10] as [CGFloat])
+    func `click, selection and X reach their target at any scale`(scale: CGFloat, top: CGFloat) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 100, 100)
+        scene.service.shells[0].emit("\u{1B}[H\u{1B}[2JIl1 O0 abc")
+        try #require(await waitUntil { frameView.text.contains("abc") })
+        scene.canvas.show(camera(scale, CGPoint(x: 100, y: 100), at: CGPoint(x: 150, y: top)))
+        scene.mouse(.leftMouseDown, 50, 700)
+        scene.mouse(.leftMouseUp, 50, 700)
+        #expect(!frameView.isFocused)
+
+        // A cell is 8 × 19, and the text starts at (15, 49) of the frame. "abc" goes from column 7 to 9, and the cell where
+        // a drag ends stays out of the selection.
+        func shown(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: 150 + x * scale, y: top + y * scale) }
+        let start = shown(15 + 7 * 8 + 1, 58), end = shown(15 + 10 * 8 + 1, 58)
+        scene.mouse(.leftMouseDown, start.x, start.y)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        scene.mouse(.leftMouseUp, end.x, end.y)
+        #expect(frameView.isFocused)
+        frameView.surface.screen.copy(self)
+        #expect(scene.clipboard.text == "abc")
+
+        scene.window.sendEvent(scene.pointer(.mouseMoved, start))
+        #expect(NSCursor.current == .iBeam)
+        let header = shown(200, 17)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, header))
+        #expect(NSCursor.current == .arrow)
+
+        // The X is at (519, 17) of the frame. Here the frame moves so that it shows also at 300%.
+        scene.canvas.show(camera(scale, CGPoint(x: 100 + 519, y: 100), at: CGPoint(x: 800, y: top)))
+        #expect(scene.window.actions.isEmpty)
+        let close = CGPoint(x: 800, y: top + 17 * scale)
+        scene.mouse(.leftMouseDown, close.x, close.y)
+        scene.mouse(.leftMouseUp, close.x, close.y)
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.service.shells[0].terminated)
+    }
+
+    @Test func `with a terminal under the title bar, the free part still moves the window, and the macOS buttons come first`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 10, 100)
+        scene.scroll(0, -90)
+        #expect(scene.shownFrame(frameView).minY == 10)
+        #expect(scene.window.zone(at: scene.canvas.convert(CGPoint(x: 26, y: 31), to: nil)) == .macButton)
+        // The header takes the double click that would zoom the window.
+        for clicks in 1...2 {
+            scene.mouse(.leftMouseDown, 200, 20, clicks: clicks)
+            scene.mouse(.leftMouseUp, 200, 20, clicks: clicks)
+        }
+        #expect(scene.window.actions.isEmpty)
+        scene.mouse(.leftMouseDown, 800, 20)
+        scene.mouse(.leftMouseDragged, 850, 20)
+        scene.mouse(.leftMouseUp, 850, 20)
+        #expect(scene.window.actions == [.move])
+    }
+
+    @Test(arguments: [0.42, 3] as [CGFloat])
+    func `the text is drawn with the pixels it takes on the screen`(scale: CGFloat) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let layer = try #require(try await scene.open(at: 100, 100).surface.screen.layer)
+        scene.canvas.show(Camera(scale: scale))
+        layer.display()
+        // Otherwise the screen would stretch an image made for 100%.
+        #expect(isClose(layer.contentsScale, scale * scene.window.backingScaleFactor))
+    }
+
+    /// Without the shadow, AppKit leaves the empty cells transparent in the image, and with it that depends on the machine.
+    @Test(arguments: [true, false])
+    func `at 42% the letters differ and the blocks have no gap`(hasShadow: Bool) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
+        if !hasShadow { frameView.layer?.shadowOpacity = 0 }
+        scene.canvas.show(Camera(scale: 0.42))
+        /// The pixels of the first cell, on a screen of 2 per point.
+        func firstCell(_ letter: String) async throws -> [Int] {
+            shell.emit("\u{1B}[H\u{1B}[2J\(letter)\r\n\(String(repeating: "█", count: 20))\r\n")
+            try #require(await waitUntil { frameView.text.hasPrefix(letter) })
+            let image = try scene.screenshot(pixelsPerPoint: 2)
+            // The text starts at (115, 149) of the document, and a cell is 8 × 19.
+            let pixel: CGFloat = 0.42 * 2, text = TerminalPalette.of(.light).text, background = TerminalPalette.of(.light).background
+            let cell = CGRect(x: 115 * pixel, y: 149 * pixel, width: 8 * pixel, height: 19 * pixel).integral
+            // The middle of the row of blocks, half a cell away from each end.
+            let row = Int(177.5 * pixel), first = Int(119 * pixel), last = Int(271 * pixel)
+            for x in first...last { #expect(image.color(x, row).isClose(text), "\(letter), \(x)") }
+            var pixels: [Int] = []
+            for y in Int(cell.minY)..<Int(cell.maxY) {
+                for x in Int(cell.minX)..<Int(cell.maxX) { pixels.append(image.red(x, y, over: background)) }
+            }
+            return pixels
+        }
+        let cells = [try await firstCell("I"), try await firstCell("l"), try await firstCell("1")]
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            // At least two pixels change by more than a quarter of the way from black to white.
+            let different = zip(cells[a], cells[b]).filter { abs($0 - $1) > 64 }.count
+            #expect(different >= 2, "\(a), \(b)")
+        }
+    }
+
+    @Test func `the grid goes with the camera, and its step doubles before it gets too tight`() async throws {
+        for (scale, step) in [(1, 20), (0.7, 14), (0.42, 16.8), (0.1, 16), (3, 60)] as [(CGFloat, CGFloat)] {
+            let lines = CanvasView.gridLines(from: 0, scale: scale, length: 1120)
+            #expect(lines.first == 0 && lines.count == Int(1120 / step) + 1)
+            #expect(zip(lines, lines.dropFirst()).allSatisfy { isClose($1 - $0, step) }, "\(scale)")
+        }
+        #expect(CanvasView.gridLines(from: 30, scale: 0.5, length: 100) == [5, 25, 45, 65, 85])
+
+        let scene = Scene()
+        await scene.controller.start()
+        let grid = Tokens.of(.light).gridLines
+        func column(_ x: Int) throws -> [Bool] {
+            let image = try scene.screenshot()
+            return (x..<x + 20).map { !image.color($0, 410).isClose(Tokens.of(.light).canvas) }
+        }
+        #expect(grid != Tokens.of(.light).canvas)
+        let before = try column(100)
+        scene.scroll(7, 0)
+        #expect(try column(107) == before)
+        #expect(try column(100) != before)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ZoomControlsTests {
+    private func press(_ scene: Scene, _ button: NSView) { scene.click(button) }
+
+    @Test(arguments: [(Metrics.window, CGPoint(x: 942, y: 726)), (Metrics.minWindow, CGPoint(x: 462, y: 426))])
+    func `each control works, whole, around the middle of the canvas`(window: CGSize, corner: CGPoint) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 100, 100)
+        scene.window.setContentSize(window)
+        scene.window.layoutIfNeeded()
+        let zoom = scene.canvas.zoomControls, middle = CGPoint(x: window.width / 2, y: window.height / 2)
+        #expect(zoom.frame == CGRect(origin: corner, size: CGSize(width: 162, height: 38)))
+        #expect(scene.canvas.bounds.contains(zoom.frame))
+        #expect(zoom.percentage.text == "100%")
+        for (button, text) in [
+            (zoom.zoomOut, "80%"), (zoom.zoomOut, "64%"), (zoom.percentage, "100%"), (zoom.zoomIn, "125%"), (zoom.percentage, "100%"),
+        ] {
+            press(scene, button)
+            #expect(zoom.percentage.text == text)
+            let center = scene.canvas.camera.toDocument(middle)
+            #expect(isClose(center.x, middle.x) && isClose(center.y, middle.y))
+        }
+        for (button, scale, text) in [(zoom.zoomOut, 0.1, "10%"), (zoom.zoomIn, 3, "300%")] as [(ZoomButton, CGFloat, String)] {
+            for _ in 0..<20 { press(scene, button) }
+            let camera = scene.canvas.camera
+            #expect(camera.scale == scale && zoom.percentage.text == text)
+            press(scene, button)
+            #expect(scene.canvas.camera == camera)
+        }
+        press(scene, zoom.fitAll)
+        #expect(zoom.percentage.text == "\(Int((scene.canvas.camera.scale * 100).rounded()))%")
+        #expect(scene.canvas.bounds.contains(scene.shownFrame(scene.canvas.frameViews[0])))
+        #expect(scene.canvas.frameViews[0].isFocused)
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `VoiceOver finds the four controls, and the scale`() {
+        let scene = Scene()
+        let zoom = scene.canvas.zoomControls
+        let buttons = [zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
+        #expect(buttons.allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
+        #expect(buttons.map { $0.accessibilityLabel() } == ["Afastar", "Tamanho real", "Aproximar", "Enquadrar tudo"])
+        #expect(zoom.percentage.accessibilityValue() as? String == "100%")
+        #expect(zoom.zoomOut.accessibilityPerformPress())
+        #expect(zoom.percentage.accessibilityValue() as? String == "80%")
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the bar has the colors of the theme`(theme: Theme) throws {
+        let scene = Scene()
+        // Changes while the bar is on the screen.
+        scene.window.appearance = NSAppearance(named: theme == .light ? .darkAqua : .aqua)
+        _ = try scene.screenshot()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let image = try scene.screenshot(pixelsPerPoint: 2), tokens = Tokens.of(theme), zoom = scene.canvas.zoomControls
+        func has(_ color: ColorValue, _ button: NSView) -> Bool {
+            let frame = scene.canvas.convert(button.bounds, from: button)
+            return image.has(color, in: CGRect(x: frame.minX * 2, y: frame.minY * 2, width: frame.width * 2, height: frame.height * 2))
+        }
+        #expect(image.color(1884 + 20, 1452 + 10).isClose(tokens.toolbarBackground))
+        for button in [zoom.zoomOut, zoom.zoomIn, zoom.fitAll] { #expect(has(tokens.secondary, button)) }
+        #expect(has(tokens.text, zoom.percentage))
+    }
+
+    @Test func `the menu does the same, with its shortcuts`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 100, 100)
+        let menu = try #require(NexoApp.menu().item(withTitle: "Visualizar")?.submenu)
+        #expect(menu.items.filter { !$0.isHidden }.map(\.title) == ["Aproximar", "Afastar", "Tamanho real", "Enquadrar tudo"])
+        #expect(menu.items.map(\.keyEquivalent) == ["+", "=", "-", "0", "9"])
+        #expect(menu.items.allSatisfy { $0.keyEquivalentModifierMask == .command && (!$0.isHidden || $0.allowsKeyEquivalentWhenHidden) })
+        for (index, text) in [(0, "125%"), (3, "100%"), (1, "125%"), (2, "100%"), (2, "80%"), (4, "100%")] {
+            let item = menu.items[index]
+            #expect(scene.window.validateMenuItem(item))
+            #expect(scene.window.tryToPerform(try #require(item.action), with: item))
+            #expect(scene.canvas.zoomControls.percentage.text == text)
+        }
+        // A shortcut the menu refuses gets to the window, and stops there.
+        for (key, plain) in [("+", "+"), ("=", "="), ("-", "-"), ("0", "0"), ("9", "9")] { scene.key(key, without: plain, .command) }
+        scene.key("a")
+        #expect(await waitUntil { scene.service.shells[0].typed == "a" })
+    }
+
+    private func everyCommand(_ scene: Scene) {
+        scene.scroll(100, 100)
+        scene.pinch(to: 2, at: CGPoint(x: 600, y: 400))
+        let zoom = scene.canvas.zoomControls
+        for button in [zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll] { _ = button.accessibilityPerformPress() }
+        for item in NexoApp.menu().item(withTitle: "Visualizar")!.submenu!.items {
+            #expect(!scene.window.validateMenuItem(item))
+            _ = scene.window.tryToPerform(item.action!, with: item)
+        }
+    }
+
+    @Test func `nothing moves the camera while drawing or behind the question`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        try await scene.open(at: 100, 100)
+        scene.scroll(10, 20)
+        let camera = scene.canvas.camera
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 300, 500)
+        everyCommand(scene)
+        scene.mouse(.leftMouseDragged, 600, 700)
+        everyCommand(scene)
+        #expect(scene.canvas.camera == camera && scene.canvas.preview != nil)
+        scene.esc()
+        scene.mouse(.leftMouseUp, 600, 700)
+
+        scene.service.shells[0].inForeground = .program("sleep")
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        everyCommand(scene)
+        let button = scene.center(scene.canvas.zoomControls.zoomOut)
+        scene.mouse(.leftMouseDown, button.x, button.y)
+        scene.mouse(.leftMouseUp, button.x, button.y)
+        #expect(scene.canvas.camera == camera)
+        scene.esc()
+        scene.scroll(1, 0)
+        #expect(scene.canvas.camera != camera)
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `with the tool on and nothing being drawn, the camera moves and the tool stays`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.pickTool()
+        scene.pinch(to: 0.5, at: CGPoint(x: 600, y: 400))
+        #expect(scene.canvas.camera.scale == 0.5)
+        press(scene, scene.canvas.zoomControls.percentage)
+        #expect(scene.canvas.camera.scale == 1)
+        #expect(scene.canvas.isToolActive && scene.canvas.preview == nil)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ShowAllTests {
+    /// The terminals of a layout, all alive.
+    private func scene(_ frames: [CGRect]) async throws -> Scene {
+        let first = Scene()
+        await first.controller.start()
+        for _ in frames { try await first.open() }
+        let ids = first.canvas.frameViews.map(\.id.value)
+        return try await first.reopen(with: CanvasDocument(
+            id: Scene.project, nodes: zip(ids, frames).map { CanvasNode(terminal: $0, frame: $1) },
+            camera: SavedCamera(camera: Camera(), viewport: Metrics.window)
+        ))
+    }
+
+    private func union(_ scene: Scene) -> CGRect {
+        scene.canvas.frameViews.map(scene.shownFrame).reduce(CGRect.null) { $0.union($1) }
+    }
+
+    @Test func `with everything out of view, a button brings it all back`() async throws {
+        let scene = try await scene([terminal(100, 100), terminal(900, 100), terminal(100, 900), terminal(2100, 1400)])
+        #expect(scene.canvas.showItems == nil)
+        scene.scroll(3000, 3000)
+        #expect(scene.canvas.showItems == nil)
+        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        let button = try #require(scene.canvas.showItems)
+        #expect(button.label.text == "Mostrar os 4 itens do canvas")
+        // As in the design, up to the width of the letters.
+        #expect(isClose(button.frame.midX, 560, 1) && isClose(button.frame.width, 246, 3))
+        #expect(button.frame.minY == 361 && button.frame.height == 32)
+        #expect(!button.acceptsFirstResponder)
+
+        // It leaves on its own with a frame in view, and comes back.
+        scene.scroll(-2500, -2500)
+        #expect(scene.canvas.showItems == nil)
+        scene.scroll(2500, 2500)
+        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+
+        scene.click(try #require(scene.canvas.showItems))
+        #expect(scene.canvas.showItems == nil)
+        let shown = union(scene)
+        #expect(isClose(shown.midX, 560, 1) && isClose(shown.midY, 390, 1))
+        #expect(CGRect(x: 19, y: 61, width: 1082, height: 658).contains(shown))
+        #expect(scene.canvas.zoomControls.percentage.text == "40%")
+    }
+
+    @Test func `with one terminal the button says so, and it shows at its real size`() async throws {
+        let scene = try await scene([terminal(100, 100)])
+        scene.scroll(-3000, 0)
+        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        #expect(scene.canvas.showItems?.label.text == "Mostrar o item do canvas")
+        scene.click(try #require(scene.canvas.showItems))
+        #expect(scene.canvas.camera.scale == 1)
+        #expect(isClose(union(scene).midX, 560, 1) && isClose(union(scene).midY, 390, 1))
+        // Without terminals there is nothing to bring back.
+        scene.scroll(-3000, 0)
+        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        scene.service.shells[0].exit()
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.showItems == nil)
+    }
+
+    @Test func `very far apart, the scale stops at 10%`() async throws {
+        let scene = try await scene([terminal(0, 100), terminal(20_000, 100)])
+        scene.click(scene.canvas.zoomControls.fitAll)
+        #expect(scene.canvas.camera.scale == 0.1)
+    }
+
+    @Test func `the empty canvas moves, and has nothing to show`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.pinch(to: 0.5, at: CGPoint(x: 600, y: 400))
+        scene.scroll(3000, 3000)
+        let camera = scene.canvas.camera
+        #expect(camera.scale == 0.5 && camera.origin.x < -5000)
+        scene.click(scene.canvas.zoomControls.fitAll)
+        #expect(scene.canvas.camera == camera)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(scene.canvas.showItems == nil)
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ScaledDrawingTests {
+    @Test(arguments: [
+        (CGPoint(x: 496, y: 434), CGRect(x: 714, y: 714, width: 467, height: 319)),
+        (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 339, height: 199)),
+    ])
+    func `at 42% the terminal is born under the drawing`(end: CGPoint, area: CGRect) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.canvas.show(Camera())
+        scene.pinch(to: 0.42, at: .zero)
+        let camera = scene.canvas.camera
+        #expect(camera.origin == .zero)
+        scene.pickTool()
+        // Three points on the screen are a click, although they are seven in the document.
+        scene.mouse(.leftMouseDown, 300, 300)
+        scene.mouse(.leftMouseDragged, 303, 300)
+        #expect(scene.canvas.preview == nil)
+        scene.mouse(.leftMouseUp, 303, 300)
+        #expect(scene.canvas.isToolActive)
+
+        scene.mouse(.leftMouseDown, 300, 300)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
+        #expect(isClose(shown.minX, 300, 1) && isClose(shown.minY, 300, 1))
+        if area.width > 339 { #expect(isClose(shown.maxX, end.x, 1) && isClose(shown.maxY, end.y, 1)) }
+        scene.mouse(.leftMouseUp, end.x, end.y)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [area] })
+        #expect(scene.canvas.camera == camera)
+        guard case .current(let saved) = scene.layoutFile.read() else {
+            Issue.record("no layout")
+            return
+        }
+        #expect(saved.nodes.map(\.frame) == [area])
+    }
+
+    @Test func `where the smallest one does not fit, it starts at the corner in view`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.pinch(to: 3, at: .zero)
+        scene.click(scene.canvas.toolbar.terminalButton)
+        #expect(scene.canvas.isToolActive)
+        scene.mouse(.leftMouseDown, 300, 300)
+        scene.mouse(.leftMouseDragged, 303, 300)
+        #expect(scene.canvas.preview == nil)
+        scene.mouse(.leftMouseUp, 303, 300)
+        scene.mouse(.leftMouseDown, 300, 300)
+        scene.mouse(.leftMouseDragged, 330, 330)
+        scene.mouse(.leftMouseUp, 330, 330)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 0, y: 21, width: 339, height: 199)] })
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct SavedCameraTests {
+    private static let frames = [terminal(100, 100), terminal(2200, 200)]
+    private static let saved = SavedCamera(camera: Camera(scale: 0.42), viewport: Metrics.window)
+
+    private func inode(_ scene: Scene) throws -> UInt64 {
+        try #require(try FileManager.default.attributesOfItem(atPath: scene.json.path)[.systemFileNumber] as? UInt64)
+    }
+
+    private func savedDocument(_ scene: Scene) throws -> CanvasDocument {
+        guard case .current(let document) = scene.layoutFile.read() else { throw CocoaError(.fileReadCorruptFile) }
+        return document
+    }
+
+    /// Two live terminals, and the layout that has them in these places.
+    private func layout(
+        _ frames: [CGRect] = frames, camera: SavedCamera? = saved, service: TestService = TestService()
+    ) async throws -> (Scene, CanvasDocument) {
+        let scene = Scene(service: service)
+        await scene.controller.start()
+        for _ in frames { try await scene.open() }
+        let ids = scene.canvas.frameViews.map(\.id.value)
+        return (scene, CanvasDocument(
+            id: Scene.project, nodes: zip(ids, frames).map { CanvasNode(terminal: $0, frame: $1) }, camera: camera
+        ))
+    }
+
+    @Test func `many movements are written once, after they stop, and reopening brings the camera back`() async throws {
+        let (first, document) = try await layout()
+        let scene = try await first.reopen(with: document)
+        #expect(scene.canvas.camera == Self.saved.camera)
+        #expect(scene.canvas.zoomControls.percentage.text == "42%")
+        let before = try inode(scene)
+        for i in 0..<20 { scene.scroll(i.isMultiple(of: 2) ? 10 : -10, 0) }
+        #expect(try inode(scene) == before)
+        try #require(await waitUntil(.seconds(5)) { (try? inode(scene)) != before })
+        let written = try inode(scene)
+        #expect(try savedDocument(scene).nodes == document.nodes)
+        let camera = try #require(try savedDocument(scene).camera)
+        #expect(isClose(camera.camera.origin.x, 0) && camera.camera.scale == 0.42 && camera.viewport == Metrics.window)
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(try inode(scene) == written)
+        #expect(try FileManager.default.attributesOfItem(atPath: scene.json.path)[.posixPermissions] as? Int == 0o600)
+
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.camera == camera.camera)
+        #expect(reopened.canvas.frameViews.map(\.frame) == Self.frames)
+    }
+
+    @Test func `leaving right after a movement keeps it, and leaving without one writes nothing`() async throws {
+        let (first, document) = try await layout()
+        let scene = try await first.reopen(with: document)
+        scene.scroll(-40, 30)
+        let camera = scene.canvas.camera
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.camera == camera)
+        let before = try inode(reopened)
+        reopened.controller.shutDown()
+        #expect(try inode(reopened) == before)
+    }
+
+    @Test func `the window grows to the size it had, and never shrinks`() async throws {
+        for (viewport, size) in [
+            (CGSize(width: 1300, height: 900), CGSize(width: 1300, height: 900)), (CGSize(width: 700, height: 500), Metrics.window),
+        ] {
+            let (first, document) = try await layout(camera: SavedCamera(camera: Camera(scale: 0.42), viewport: viewport))
+            let scene = try await first.reopen(with: document)
+            #expect(scene.canvas.bounds.size == size)
+            #expect(scene.canvas.camera.scale == 0.42)
+        }
+    }
+
+    @Test func `the size of the window is kept on the way out`() async throws {
+        let (scene, _) = try await layout([terminal(100, 100)], camera: nil)
+        scene.window.setContentSize(CGSize(width: 1300, height: 900))
+        let reopened = await scene.reopen()
+        #expect(reopened.canvas.bounds.size == CGSize(width: 1300, height: 900))
+    }
+
+    @Test func `on a smaller screen everything is shown, and the places in the file stay`() async throws {
+        let (first, document) = try await layout()
+        let scene = try await first.reopen(with: document, screen: CGRect(x: 0, y: 0, width: 800, height: 600))
+        #expect(scene.canvas.bounds.size == CGSize(width: 800, height: 600))
+        #expect(scene.canvas.zoomControls.percentage.text == "29%")
+        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
+        scene.controller.shutDown()
+        #expect(try savedDocument(scene).nodes == document.nodes)
+    }
+
+    @Test(arguments: ["", "\"scale\":0", "\"scale\":5", "\"scale\":\"abc\"", "\"x\":2000000", "\"width\":0"])
+    func `without a camera, or with a bad one, the canvas opens at its real size`(bad: String) async throws {
+        let frames = [terminal(100, 100), terminal(700, 100)]
+        let (first, document) = try await layout(frames, camera: nil)
+        first.controller.shutDown()
+        try first.layoutFile.write(document)
+        if !bad.isEmpty {
+            let text = try String(contentsOf: first.json, encoding: .utf8)
+            let good = ["\"x\":0", "\"y\":0", "\"scale\":1", "\"width\":1120", "\"height\":780"]
+                .filter { $0.split(separator: ":")[0] != bad.split(separator: ":")[0] }
+            let camera = "{\"camera\":{" + (good + [bad]).joined(separator: ",") + "},"
+            try Data((camera + text.dropFirst()).utf8).write(to: first.json)
+        }
+        let scene = await first.reopen()
+        #expect(scene.canvas.camera == Camera())
+        #expect(scene.canvas.frameViews.map(\.frame) == frames)
+        #expect(scene.canvas.notice == nil)
+        #expect(!FileManager.default.fileExists(atPath: scene.json.path + ".corrupted"))
+        scene.scroll(10, 0)
+        #expect(scene.canvas.camera.origin.x == -10)
+    }
+
+    @Test func `without a camera, a terminal far away makes everything show`() async throws {
+        let (first, document) = try await layout([terminal(100, 100), terminal(5000, 5000)], camera: nil)
+        let scene = try await first.reopen(with: document)
+        #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
+    }
+
+    @Test func `a folder that takes no writes shows the notice, and the camera stays where it went`() async throws {
+        let (first, document) = try await layout()
+        let scene = try await first.reopen(with: document)
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: scene.folder.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scene.folder.path) }
+        scene.scroll(-40, 30)
+        let camera = scene.canvas.camera
+        #expect(await waitUntil(.seconds(5)) { scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac." })
+        #expect(scene.canvas.camera == camera)
+        scene.scroll(-40, 30)
+        #expect(scene.canvas.camera != camera)
+    }
+
+    @Test func `with a layout of a newer version the canvas moves and the file stays the same`() async throws {
+        let (first, _) = try await layout()
+        first.controller.shutDown()
+        let newer = Data(#"{"version":99,"camera":{"zoom":2}}"#.utf8)
+        try newer.write(to: first.json)
+        let scene = await first.reopen()
+        scene.scroll(-40, 30)
+        #expect(scene.canvas.camera.origin == CGPoint(x: 40, y: -30))
+        try await Task.sleep(for: .milliseconds(700))
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: scene.json) == newer)
+    }
+
+    @Test func `while the service is down the camera moves, and goes to the file once the terminals are back`() async throws {
+        let service = RestartingService()
+        let (first, document) = try await layout(service: service.current)
+        first.controller.shutDown()
+        try first.layoutFile.write(document)
+        let scene = await first.reopen(connect: service.connect)
+        let before = try Data(contentsOf: scene.json), camera = scene.canvas.camera
+        service.isDown = true
+        service.current.crash()
+        _ = try await scene.notice("Reconectando…")
+        #expect(scene.canvas.camera == camera && scene.canvas.frameViews.map(\.frame) == Self.frames)
+        scene.scroll(-40, 30)
+        let moved = scene.canvas.camera
+        #expect(moved != camera)
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(try Data(contentsOf: scene.json) == before)
+
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.notice == nil })
+        #expect(scene.canvas.camera == moved)
+        #expect(try savedDocument(scene).camera?.camera == moved)
+        #expect(try savedDocument(scene).nodes == document.nodes)
+    }
+
+    @Test func `quitting right after a movement keeps it`() async throws {
+        let (first, document) = try await layout()
+        let scene = try await first.reopen(with: document)
+        scene.scroll(-40, 30)
+        #expect(await scene.controller.quit())
+        #expect(try savedDocument(scene).camera?.camera == scene.canvas.camera)
+    }
+
+    /// Only the first answer of the service tells that the session is of a newer version.
+    @Test func `a movement before the service answers does not reach a file that must stay`() async throws {
+        let service = RestartingService()
+        try FileManager.default.createDirectory(at: service.folder, withIntermediateDirectories: true)
+        try Data(#"{"version":99}"#.utf8).write(to: service.folder.appending(path: "terminals.json"))
+        service.isDown = true
+        let scene = Scene(connect: service.connect)
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: Self.frames[0])], camera: Self.saved
+        ))
+        let before = try Data(contentsOf: scene.json)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.camera == Self.saved.camera })
+        scene.scroll(-40, 30)
+        try await Task.sleep(for: .milliseconds(700))
+        service.isDown = false
+        await start.value
+        _ = try await scene.notice("Os terminais anteriores são de uma versão mais nova do Nexo.")
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: scene.json) == before)
+    }
+}

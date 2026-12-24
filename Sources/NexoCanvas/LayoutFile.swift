@@ -104,22 +104,27 @@ public struct LayoutFile: Sendable {
         }
 
         struct Header: Decodable { var version: Int }
-        struct Record: Decodable {
-            var node: CanvasNode?
-            init(from decoder: any Decoder) { node = try? CanvasNode(from: decoder) }
+        /// A bad place, or a bad camera, takes only itself away.
+        struct Lenient<Value: Decodable>: Decodable {
+            var value: Value?
+            init(from decoder: any Decoder) { value = try? Value(from: decoder) }
         }
         struct Body: Decodable {
             var id: UUID
-            var nodes: [Record]
+            var nodes: [Lenient<CanvasNode>]
+            var camera: Lenient<SavedCamera>?
         }
         let decoder = JSONDecoder()
+        // So that a NaN is a bad value like any other, and not the end of the file.
+        decoder.allowsJSON5 = true
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > CanvasDocument.currentVersion { return .newer }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
         var terminals: Set<UUID> = []
-        let nodes = body.nodes.compactMap(\.node).filter { isValid($0) && terminals.insert($0.terminal).inserted }
-        return .valid(CanvasDocument(id: id, nodes: nodes), data, lost: body.nodes.count - nodes.count)
+        let nodes = body.nodes.compactMap(\.value).filter { isValid($0) && terminals.insert($0.terminal).inserted }
+        let document = CanvasDocument(id: id, nodes: nodes, camera: body.camera?.value)
+        return .valid(document, data, lost: body.nodes.count - nodes.count)
     }
 
     private func isValid(_ d: CanvasDocument) -> Bool {

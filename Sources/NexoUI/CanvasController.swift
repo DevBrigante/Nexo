@@ -78,6 +78,11 @@ final class CanvasController {
     /// The service was asked to end, so the connection is going to close.
     private var isEnding = false
     private var onAnswer: ((Int?) -> Void)?
+    /// The camera in the layout file.
+    private var savedCamera: SavedCamera?
+    private var cameraSave: Task<Void, Never>?
+    /// The terminals of the first connection may ask for another camera. Later ones find the canvas as it is.
+    private var cameraSettled = false
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -94,7 +99,9 @@ final class CanvasController {
             Task { await self?.openTerminal(at: frame) }
         }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
-        canvasView.onResize = { [weak self] in self?.placeFrames() }
+        canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
+        canvasView.onResize = { [weak self] in self?.windowResized() }
+        canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
     }
 
     var document: CanvasDocument { model.document }
@@ -131,11 +138,22 @@ final class CanvasController {
     }
 
     private func load(_ document: CanvasDocument) {
-        for node in document.nodes { model.add(node.terminal, at: node.frame) }
+        if let saved = document.camera { (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport) }
+        // After the window: its new size must not take the place of the saved one.
+        model.load(document)
+        savedCamera = document.camera
+        canvasView.show(model.camera)
     }
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        if let frameView = canvasView.enlarged {
+            canvasView.show(enlarged: nil)
+            fitGrid(of: frameView)
+        }
+        cameraSave?.cancel()
+        // Without the service nobody knows yet whether the file may change, and `quit` already saved what it could.
+        if case .connected = connection { _ = saveLayout() }
         generation += 1
         finishLoading()
         if case .connected(let client) = connection { client.close() }
@@ -262,7 +280,7 @@ final class CanvasController {
         }
     }
 
-    /// Waits until it is gone: on their way out, versions 1 and 2 still take connections. `nil` when it does not answer.
+    /// Waits until it is gone: on their way out, versions 1 to 3 still take connections. `nil` when it does not answer.
     private func end(otherVersion client: NexoClient) async -> Result<Void, NexoError>? {
         await Self.race(environment.timeout) {
             do {
@@ -324,17 +342,24 @@ final class CanvasController {
         // That session stays on the disk as it is, and so do the places of its terminals.
         if session.previous == .newerVersion { keepsLayoutFile = true }
         canvasView.layoutSubtreeIfNeeded()
-        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.bounds)
-        // The window opens in its default size, and some terminal may have been placed in a larger one.
-        let extent = model.document.nodes.reduce(CGRect.zero) { $0.union($1.frame) }
-        (canvasView.window as? CanvasWindow)?.grow(toShow: CGSize(width: extent.maxX, height: extent.maxY))
-        let frames = framesInView()
+        // The frames are about to be replaced, and the canvas shows them all again.
+        canvasView.show(enlarged: nil)
+        let placed = Set(model.document.nodes.map(\.terminal))
+        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
+        let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         canvasView.frameViews = []
         loadingAfterList(alive.map(\.id))
         for state in alive {
-            if let frame = frames[state.id.value] { showFrameView(state, client, at: frame) }
+            guard let frame = frames[state.id.value] else { continue }
+            // The last window may have gone with this terminal enlarged. One without a saved place keeps the grid it has.
+            let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
+            showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         reorder()
+        if !cameraSettled {
+            cameraSettled = true
+            setCamera(model.reopeningCamera(in: canvasView.bounds.size))
+        }
         if changed || layoutPending { save() }
         if let front = canvasView.frameViews.last {
             // Behind a question, it waits for the end of it.
@@ -363,21 +388,6 @@ final class CanvasController {
         case .newerVersion: notify(.newerSession)
         case .unreadable: notify(.unreadableSession)
         case .ok: if lost > 0 { notify(.terminalsLost(lost)) }
-        }
-    }
-
-    private func framesInView() -> [UUID: CGRect] {
-        let current = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0.frame) })
-        let frames = model.framesInView(canvasView.bounds, showing: current)
-        return Dictionary(uniqueKeysWithValues: zip(model.document.nodes.map(\.terminal), frames))
-    }
-
-    /// In a larger window, as in full screen, each terminal goes back to its saved place. In a smaller one, none is left
-    /// out of reach.
-    private func placeFrames() {
-        let frames = framesInView()
-        for frameView in canvasView.frameViews {
-            if let frame = frames[frameView.id.value] { frameView.frame = frame }
         }
     }
 
@@ -414,6 +424,7 @@ final class CanvasController {
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     private func recover() {
         if canvasView.dialog?.terminal != nil { answer(nil) }
+        canvasView.show(enlarged: nil)
         if canvasView.frameViews.contains(where: \.isFocused) { canvasView.window?.makeFirstResponder(canvasView) }
         notices.removeAll {
             switch $0 {
@@ -448,8 +459,7 @@ final class CanvasController {
         guard let client = await connect() else { return }
         let sourceGeneration = generation
 
-        let surface = CGSize(width: frame.width, height: frame.height - Metrics.TerminalFrame.header - Metrics.TerminalFrame.footer)
-        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalSurface.grid(for: surface))
+        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalFrameView.grid(for: frame.size))
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
@@ -465,16 +475,22 @@ final class CanvasController {
         showFrameView(state, client, at: frame)
         reorder()
         save()
-        if canvasView.dialog == nil, let frameView = canvasView.frameView(state.id) { giveKeyboard(frameView) }
+        if canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(state.id) {
+            giveKeyboard(frameView)
+        }
     }
 
-    private func showFrameView(_ state: TerminalState, _ client: NexoClient, at frame: CGRect) {
+    private func showFrameView(
+        _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
+    ) {
         let id = state.id
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
+        frameView.onDoubleClick = { [weak self] in self?.toggleEnlarged(id) }
+        frameView.enlargeButton.onClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
         frameView.closeButton.onHover = { [weak self, weak frameView] hovering in
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
@@ -484,6 +500,7 @@ final class CanvasController {
             // The shell may have exited between the response and this request.
             do {
                 _ = try await client.request(.attach(id), as: Done.self)
+                if fittingGrid, let frameView = canvasView.frameView(id) { fitGrid(of: frameView) }
             } catch NexoError.unknownTerminal {
                 snapshotArrived(id)
                 removeTerminal(id)
@@ -604,11 +621,35 @@ final class CanvasController {
         canvasView.frameViews = model.document.nodes.compactMap { byID[$0.terminal] }
     }
 
+    // MARK: Enlarge
+
+    private func toggleEnlarged(_ id: TerminalID) {
+        if canvasView.enlarged != nil { return leaveEnlarged() }
+        focus(id)
+        canvasView.show(enlarged: id)
+        if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
+    }
+
+    private func leaveEnlarged() {
+        guard let frameView = canvasView.enlarged else { return }
+        canvasView.show(enlarged: nil)
+        fitGrid(of: frameView)
+        frameView.surface.scrollToEnd()
+        giveKeyboard(frameView)
+    }
+
+    /// Asks for the grid that fills the frame. The text changes when the service says the program has it. If it refuses,
+    /// the terminal goes on with the one it has.
+    private func fitGrid(of frameView: TerminalFrameView) {
+        guard case .connected(let client) = connection else { return }
+        client.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
+    }
+
     // MARK: Close
 
-    /// ⌘W. Without a focused terminal, does nothing.
+    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
     func closeFocused() {
-        if let frameView = canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
+        if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -692,7 +733,11 @@ final class CanvasController {
                 return answer.map { question.answers[$0] } ?? .cancel
             }
         )
-        return await flow.run()
+        guard await flow.run() else { return false }
+        // Saved, or left as it was because the person said so.
+        cameraSave?.cancel()
+        keepsLayoutFile = true
+        return true
     }
 
     /// The Dock can also ask the app to quit, with the window out of sight.
@@ -702,7 +747,7 @@ final class CanvasController {
     }
 
     private func saveLayout() -> Bool {
-        if layoutPending { save() }
+        if layoutPending || model.document.camera != savedCamera { save() }
         return !layoutPending || keepsLayoutFile
     }
 
@@ -744,10 +789,47 @@ final class CanvasController {
 
     private func removeTerminal(_ id: TerminalID) {
         snapshotArrived(id)
+        if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
         if canvasView.dialog?.terminal == id { answer(nil) }
         if model.remove(id.value) { save() }
         showSituations()
+    }
+
+    // MARK: Camera
+
+    private func moveCamera(_ change: CameraChange) {
+        let camera = model.camera, bounds = canvasView.bounds, middle = CGPoint(x: bounds.midX, y: bounds.midY)
+        switch change {
+        case .pan(let delta): setCamera(camera.panned(by: delta))
+        case .zoom(let factor, let point): setCamera(camera.zoomed(by: factor, at: point))
+        case .zoomIn: setCamera(camera.zoomed(by: Metrics.ZoomControls.step, at: middle))
+        case .zoomOut: setCamera(camera.zoomed(by: 1 / Metrics.ZoomControls.step, at: middle))
+        case .actualSize: setCamera(camera.zoomed(to: 1, at: middle))
+        case .fitAll: setCamera(model.cameraShowingAll(in: bounds.size) ?? camera)
+        }
+    }
+
+    private func setCamera(_ camera: Camera) {
+        guard camera != model.camera else { return }
+        model.setCamera(camera, viewport: canvasView.bounds.size)
+        canvasView.show(camera)
+        cameraSave?.cancel()
+        cameraSave = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            if !Task.isCancelled { self?.saveCamera() }
+        }
+    }
+
+    /// Until the service answers, a session of a newer version may still ask for the file to stay as it is.
+    private func saveCamera() {
+        if case .connected = connection { save() } else { layoutPending = true }
+    }
+
+    /// The size goes to the file with the next change, or on the way out.
+    private func windowResized() {
+        model.setCamera(model.camera, viewport: canvasView.bounds.size)
+        if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
 
     // MARK: Layout and notices
@@ -757,6 +839,7 @@ final class CanvasController {
         do {
             try environment.layoutFile.write(model.document)
             layoutPending = false
+            savedCamera = model.document.camera
             dismiss(.layoutNotSaved)
         } catch LayoutError.newerVersion {
             keepsLayoutFile = true

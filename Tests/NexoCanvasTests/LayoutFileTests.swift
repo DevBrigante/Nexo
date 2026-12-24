@@ -175,7 +175,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
 
     @Test(arguments: [
         node(x: "1e999"), node(x: "-1000001"), node(y: "1000001"), node(width: "-5"), node(height: "0"), node(height: "-1"),
-        node(width: "100001"), "{}", "7",
+        node(width: "100001"), node(x: "NaN"), "{}", "7",
         // Repeated: the first one stays.
         node(2, x: "9"),
     ])
@@ -197,6 +197,41 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(c.layoutFile.read() == .current(expected))
         #expect(try String(contentsOf: c.corrupted, encoding: .utf8) == text)
         #expect(!exists(c.previous))
+    }
+
+    @Test func theCameraComesBackWithFlatKeys() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        var d = c.document()
+        d.camera = SavedCamera(
+            camera: Camera(origin: CGPoint(x: -50.5, y: 30), scale: 0.42), viewport: CGSize(width: 1120, height: 780)
+        )
+        try c.layoutFile.write(d)
+        #expect(c.layoutFile.read() == .current(d))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
+        #expect(json["version"] as? Int == 1)
+        #expect(json["camera"] as? [String: Double] == ["x": -50.5, "y": 30, "scale": 0.42, "width": 1120, "height": 780])
+    }
+
+    @Test(arguments: [
+        "\"scale\":0", "\"scale\":5", "\"scale\":0.09", "\"scale\":\"abc\"", "\"scale\":NaN", "\"scale\":null", "\"scale\":1e999",
+        "\"x\":2000000", "\"y\":-1000001", "\"width\":0", "\"height\":-1", "\"width\":Infinity",
+    ])
+    func aBadCameraLeavesTheTerminals(bad: String) throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let key = try #require(bad.split(separator: ":").first)
+        let good = ["\"x\":0", "\"y\":0", "\"scale\":1", "\"width\":1120", "\"height\":780"].filter { !$0.hasPrefix(key + ":") }
+        let camera = "{" + (good + [bad]).joined(separator: ",") + "}"
+        for camera in [camera, "7", "{}"] {
+            try c.write(String(c.json(nodes: [node()]).dropLast()) + ",\"camera\":" + camera + "}")
+            guard case .current(let read) = c.layoutFile.read() else {
+                Issue.record("the layout was lost")
+                return
+            }
+            #expect(read.camera == nil)
+            #expect(read.nodes.map(\.frame) == [CGRect(x: 0, y: 62, width: 540, height: 342)])
+        }
     }
 
     @Test func symbolicLinkIsNotFollowed() throws {

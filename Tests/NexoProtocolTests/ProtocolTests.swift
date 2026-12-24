@@ -13,16 +13,16 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 3)
-        #expect(try Message.encode(.hello(version: 3), n: 1).encoded
-            == bytes(#"{"body":{"hello":{"version":3}},"n":1}"#))
+        #expect(protocolVersion == 4)
+        #expect(try Message.encode(.hello(version: 4), n: 1).encoded
+            == bytes(#"{"body":{"hello":{"version":4}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
             == bytes(#"{"body":{"shutdownService":{}},"n":2}"#))
-        let response = HelloResponse(version: 3, terminals: [
+        let response = HelloResponse(version: 4, terminals: [
             .init(program: "claude", folder: "/tmp/api"), .init(program: nil, folder: "/tmp"),
         ])
         #expect(try Message.encode(.success(response), n: 1).encoded == bytes(
-            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":3}},"n":1}"#
+            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":4}},"n":1}"#
         ))
     }
 

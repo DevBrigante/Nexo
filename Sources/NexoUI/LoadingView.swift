@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 
 /// Covers the canvas while saved terminals are still coming back.
 final class LoadingView: NSView {
@@ -62,7 +63,7 @@ final class LoadingView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        drawCanvasGrid(in: dirtyRect, tokens: tokens)
+        drawCanvasGrid(in: dirtyRect, camera: Camera(), tokens: tokens)
     }
 }
 
