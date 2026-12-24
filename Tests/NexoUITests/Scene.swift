@@ -344,6 +344,15 @@ extension NSBitmapImageRep {
         return ColorValue(r: UInt8(values[0]), g: UInt8(values[1]), b: UInt8(values[2]))
     }
 
+    /// The red of a pixel with this color behind it. A screenshot leaves the empty cells of a terminal
+    /// transparent, or with what is under the frame, and that depends on how AppKit draws the shadow.
+    func red(_ x: Int, _ y: Int, over background: ColorValue) -> Int {
+        var values = [Int](repeating: 0, count: 4)
+        getPixel(&values, atX: x, y: y)
+        // The colors are already multiplied by the alpha.
+        return values[0] + Int(background.r) * (255 - values[3]) / 255
+    }
+
     func has(_ color: ColorValue, in area: CGRect) -> Bool {
         (Int(area.minY)..<Int(area.maxY)).contains { y in
             (Int(area.minX)..<Int(area.maxX)).contains { x in self.color(x, y).isClose(color) }

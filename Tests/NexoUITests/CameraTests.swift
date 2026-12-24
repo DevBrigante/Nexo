@@ -227,10 +227,13 @@ struct ScaledContentTests {
         #expect(isClose(layer.contentsScale, scale * scene.window.backingScaleFactor))
     }
 
-    @Test func `at 42% the letters differ and the blocks have no gap`() async throws {
+    /// Without the shadow, AppKit leaves the empty cells transparent in the image, and with it that depends on the machine.
+    @Test(arguments: [true, false])
+    func `at 42% the letters differ and the blocks have no gap`(hasShadow: Bool) async throws {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open(at: 100, 100), shell = scene.service.shells[0]
+        if !hasShadow { frameView.layer?.shadowOpacity = 0 }
         scene.canvas.show(Camera(scale: 0.42))
         /// The pixels of the first cell, on a screen of 2 per point.
         func firstCell(_ letter: String) async throws -> [Int] {
@@ -238,14 +241,14 @@ struct ScaledContentTests {
             try #require(await waitUntil { frameView.text.hasPrefix(letter) })
             let image = try scene.screenshot(pixelsPerPoint: 2)
             // The text starts at (115, 149) of the document, and a cell is 8 × 19.
-            let pixel: CGFloat = 0.42 * 2, text = TerminalPalette.of(.light).text
+            let pixel: CGFloat = 0.42 * 2, text = TerminalPalette.of(.light).text, background = TerminalPalette.of(.light).background
             let cell = CGRect(x: 115 * pixel, y: 149 * pixel, width: 8 * pixel, height: 19 * pixel).integral
             // The middle of the row of blocks, half a cell away from each end.
             let row = Int(177.5 * pixel), first = Int(119 * pixel), last = Int(271 * pixel)
             for x in first...last { #expect(image.color(x, row).isClose(text), "\(letter), \(x)") }
             var pixels: [Int] = []
             for y in Int(cell.minY)..<Int(cell.maxY) {
-                for x in Int(cell.minX)..<Int(cell.maxX) { pixels.append(Int(image.color(x, y).r)) }
+                for x in Int(cell.minX)..<Int(cell.maxX) { pixels.append(image.red(x, y, over: background)) }
             }
             return pixels
         }
