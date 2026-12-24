@@ -172,11 +172,14 @@ final class CanvasView: NSView {
         enlarged == nil ? camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) : Camera()
     }
 
-    /// Neither while drawing an area, which would slip from under the pointer, nor behind the question or the loading
-    /// screen.
+    /// Behind the question, the loading screen or the folder panel. The menu still works then, and nothing it does may reach
+    /// the canvas.
+    var isCovered: Bool { dialog != nil || loading != nil || window?.attachedSheet != nil }
+
+    /// Neither while drawing an area, which would slip from under the pointer, nor while covered.
     private var takesGestures: Bool {
         if case .drawing = press { return false }
-        return dialog == nil && loading == nil
+        return !isCovered
     }
 
     var canMoveCamera: Bool { takesGestures && enlarged == nil }

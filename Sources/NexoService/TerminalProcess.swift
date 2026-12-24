@@ -18,7 +18,8 @@ protocol TerminalProcess: AnyObject {
     func resize(_ grid: Grid)
     func foreground() -> Foreground
     func currentFolder() -> String?
-    /// Whether anything the shell started is alive, also in the background or suspended. True when the system does not tell.
+    /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
+    /// the system does not tell.
     func hasPrograms() -> Bool
     /// The shell and everything it started have exited.
     var isGone: Bool { get }
@@ -33,6 +34,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     private static let killDelay = DispatchTimeInterval.seconds(2)
 
     let pid: pid_t
+    private let shellName: String
     private let master: Int32
     private let queue: DispatchQueue
     private var readSource: (any DispatchSourceRead)?
@@ -59,6 +61,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         )
         guard master >= 0 else { throw .shellFailedToOpen }
         self.pid = pid
+        shellName = shell.name
         self.master = master
         self.queue = queue
     }
@@ -150,12 +153,13 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
 
     func foreground() -> Foreground {
         let group = nexo_foreground_group(master)
-        guard group > 0, group != pid else { return .shell }
-        let process = nexo_process_in_group(group)
+        let process = group > 0 && group != pid ? nexo_process_in_group(group) : 0
         // The program may have just exited, and the shell has not taken the terminal back yet.
-        guard process > 0 else { return .shell }
-        return .program(ProgramName.read(process))
+        return process > 0 ? .program(ProgramName.read(process)) : occupant()
     }
+
+    /// The shell, or the program that took its place.
+    private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }
 
     func currentFolder() -> String? {
         var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
@@ -163,7 +167,8 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
 
-    func hasPrograms() -> Bool { nexo_shell_has_programs(pid) != 0 }
+    /// Once the shell exits, its number may belong to another process.
+    func hasPrograms() -> Bool { nexo_shell_has_programs(pid) != 0 || (!exited && occupant() != .shell) }
 
     var isGone: Bool { exited && !hasPrograms() }
 

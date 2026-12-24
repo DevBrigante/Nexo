@@ -189,7 +189,10 @@ final class FakeClipboard: Clipboard {
 final class TestWindow: CanvasWindow {
     enum Action { case move, zoom, minimize }
     var actions: [Action] = []
+    /// Stands for the folder panel, which only opens over a window that is on a screen.
+    var folderPanel: NSWindow?
 
+    override var attachedSheet: NSWindow? { folderPanel }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }

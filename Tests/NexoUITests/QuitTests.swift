@@ -385,6 +385,45 @@ struct QuitTests {
         #expect(scene.canvas.frameViews.count == 3)
     }
 
+    enum Cover: CaseIterable { case question, loading, folderPanel }
+
+    @Test(arguments: Cover.allCases)
+    func `⌘W does not reach the enlarged terminal while something covers it`(cover: Cover) async throws {
+        let (scene, _, shells) = try await busyScene()
+        let idle = scene.canvas.frameViews[2], id = idle.id
+        scene.click(idle.enlargeButton)
+        try #require(scene.canvas.enlarged === idle)
+        let item = try #require(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.items.first)
+        #expect(scene.window.validateMenuItem(item))
+
+        var quitting: Task<Bool, Never>?
+        switch cover {
+        case .question:
+            quitting = scene.startQuitting()
+            _ = try await scene.dialog("Encerrar o Nexo?")
+        case .loading: scene.canvas.show(loading: LoadingView(progress: 0, theme: .light))
+        case .folderPanel: scene.window.folderPanel = NSPanel()
+        }
+        #expect(!scene.window.validateMenuItem(item))
+        scene.window.closeTerminal(nil)
+        // Time for a request that should not exist to arrive.
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!shells[2].terminated)
+        #expect(scene.canvas.enlarged === idle && scene.canvas.frameViews.count == 3)
+
+        switch cover {
+        case .question:
+            scene.canvas.dialog.map { scene.click($0.buttons[0]) }
+            #expect(await quitting?.value == false)
+        case .loading: scene.canvas.show(loading: nil)
+        case .folderPanel: scene.window.folderPanel = nil
+        }
+        #expect(scene.window.validateMenuItem(item))
+        scene.window.closeTerminal(nil)
+        #expect(await waitUntil { shells[2].terminated && scene.canvas.frameView(id) == nil })
+        #expect(!shells[0].terminated && !shells[1].terminated)
+    }
+
     // MARK: Ways to leave
 
     @Test func `the red button asks to leave, and the window stays`() {

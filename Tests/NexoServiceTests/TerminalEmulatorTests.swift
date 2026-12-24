@@ -1,3 +1,4 @@
+import CNexoPosix
 import Foundation
 import NexoProtocol
 @testable import NexoService
@@ -578,6 +579,46 @@ let dark = Palette(
     @Test func `without any name none is made up`() {
         #expect(ProgramName.choose(invocation: [], systemName: nil) == nil)
         #expect(ProgramName.choose(invocation: ["\u{07}"], systemName: "") == nil)
+    }
+
+    @Test(arguments: [
+        ["-zsh"], ["-zsh", "-f"], ["zsh", "-il"], ["/opt/homebrew/bin/fish"], ["fish", "-l", "-C", "set -g x 1"],
+        ["fish", "--init-command", "set -g x 1"], ["bash", "--rcfile", "/tmp/rc", "-i"], ["zsh", "-o", "nomatch"],
+        ["nu", "--config", "/tmp/config.nu"], ["tcsh"], ["python3", "/opt/homebrew/bin/xonsh"], ["-my-shell"],
+        ["/bin/sh", "/usr/local/bin/my-shell"],
+    ])
+    func `a shell in the place of the shell is still a shell`(invocation: [String]) {
+        #expect(ProgramName.isShell(invocation: invocation, openedAs: "my-shell"))
+    }
+
+    @Test(arguments: [
+        ["sleep", "7200"], ["-sleep"], ["node", "/x/codex.js"], ["python3"], ["claude"], ["tmux"], ["zsh", "/tmp/task.sh"],
+        ["bash", "-c", "fake-argument"], ["zsh", "-ic", "fake-argument"], ["fish", "/tmp/build.fish"],
+        ["fish", "--command", "fake-argument"], ["other-shell"], [""], [],
+    ])
+    func `a program in the place of the shell is not a shell, nor is a shell that runs a script`(invocation: [String]) {
+        #expect(!ProgramName.isShell(invocation: invocation, openedAs: "my-shell"))
+    }
+
+    /// The process is the one that opened, before and after the `exec`.
+    @Test func `what replaces a real shell is found by its process`() async throws {
+        func spawn(_ command: String...) throws -> pid_t {
+            var arguments = command.map { strdup($0) } + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil]
+            defer { arguments.forEach { free($0) } }
+            var pid: pid_t = 0
+            try #require(nexo_spawn_detached(command[0], &arguments, &environment, nil, 0, &pid) == 0)
+            return pid
+        }
+        let replaced = try spawn("/bin/zsh", "-fc", "exec /bin/sleep 60"), exited = try spawn("/usr/bin/true")
+        defer {
+            kill(replaced, SIGKILL)
+            for pid in [replaced, exited] { waitpid(pid, nil, 0) }
+        }
+        #expect(await waitUntil { ProgramName.occupant(of: replaced, openedAs: "zsh") == .program("sleep") })
+        // Nobody else is in the session, so the process itself is all there is to see.
+        #expect(nexo_shell_has_programs(replaced) == 0)
+        // It has exited and still waits to be collected.
+        #expect(await waitUntil { ProgramName.occupant(of: exited, openedAs: "zsh") == .shell })
     }
 
     private func block(_ path: String, _ arguments: [String]) -> [UInt8] {

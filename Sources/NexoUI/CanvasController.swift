@@ -647,8 +647,9 @@ final class CanvasController {
 
     // MARK: Close
 
-    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
+    /// ⌘W. Does nothing without an enlarged or a focused terminal, behind a question, or on the way out: Q is next to W.
     func closeFocused() {
+        guard !canvasView.isCovered, !isQuitting else { return }
         if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
     }
 

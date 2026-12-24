@@ -284,6 +284,56 @@ struct RealServiceTests {
         withExtendedLifetime(service) {}
     }
 
+    @Test func `a program that takes the place of the shell counts as running, and another shell does not`() async throws {
+        let (service, window, _) = try service()
+        let replaced = try await open(window), other = try await open(window)
+        try await makeBusy(window, replaced.id, "cd /private/tmp; exec sleep 300", with: "sleep")
+        #expect(try await close(window, replaced.id, evenIfRunning: false) == .busy(program: "sleep", folder: "/private/tmp"))
+
+        // A variable that is not exported does not survive the `exec`. What is typed while one shell takes the place of the
+        // other may be lost, so it asks again.
+        window.sendInput(other.id, "MARK=before; exec /bin/zsh -f\n")
+        var isAnotherShell = false
+        for _ in 0..<20 where !isAnotherShell {
+            window.sendInput(other.id, "echo \"mark<$MARK>\"\n")
+            isAnotherShell = await waitUntil(.seconds(1)) { await window.text(other.id).contains("mark<>") }
+        }
+        try #require(isAnotherShell)
+        let running = RunningProgram(id: replaced.id, program: "sleep", folder: "/private/tmp")
+        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .busy([running]))
+        #expect(isAlive(replaced.pid) && isAlive(other.pid))
+        #expect(try await close(window, other.id, evenIfRunning: false) == .closed)
+        #expect(try await close(window, replaced.id, evenIfRunning: true) == .closed)
+        #expect(await waitUntil { !isAlive(replaced.pid) })
+        withExtendedLifetime(service) {}
+    }
+
+    @Test func `alone in the place of the shell, a program keeps the service from ending by itself`() async throws {
+        let (ended, notify) = AsyncStream.makeStream(of: Void.self)
+        let hasEnded = Mutex(false)
+        let core = ServiceCore(
+            shell: {
+                var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
+                shell.options = ["-f"]
+                return shell
+            },
+            timing: .init(quietLimit: .milliseconds(500), quietCheck: .milliseconds(50)),
+            onFinish: { hasEnded.withLock { $0 = true }; notify.yield() }, power: FakePower()
+        )
+        let window = Connection(try connect(core))
+        let replaced = try await open(window), brief = try await open(window), idle = try await open(window)
+        try await makeBusy(window, replaced.id, "exec sleep 300", with: "sleep")
+        try await makeBusy(window, brief.id, "sleep 2", with: "sleep")
+        window.client.close()
+        // The brief one is over after 2 s, and the limit after 500 ms more.
+        try await Task.sleep(for: .seconds(4))
+        #expect(!hasEnded.withLock { $0 } && isAlive(replaced.pid) && isAlive(idle.pid))
+
+        kill(replaced.pid, SIGKILL)
+        for await _ in ended { break }
+        #expect(await waitUntil { !isAlive(idle.pid) })
+    }
+
     @Test func `changing the theme changes the responses without touching the process`() async throws {
         let (service, window, second) = try service()
         _ = try await window.client.request(.appearance(light), as: Done.self)

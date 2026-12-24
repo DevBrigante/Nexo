@@ -153,6 +153,7 @@ class CanvasWindow: NSWindow {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
             canvasView.canMoveCamera
+        case #selector(closeTerminal): !canvasView.isCovered
         default: super.validateMenuItem(menuItem)
         }
     }
