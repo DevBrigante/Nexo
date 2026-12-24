@@ -347,6 +347,9 @@ struct RealServiceTests {
         let docs = try repositories.create("docs"), worktree = repositories.folder + "/nexo-fix"
         try repositories.git(nexo, "worktree", "add", "--quiet", "-b", "fix/timeout", worktree)
         let id = try await open(window).id
+        // The shell opens with a clean environment, so what isolates Git in the tests has to be typed.
+        let isolation = TestRepositories.isolation.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        window.sendInput(id, "export \(isolation)\n")
 
         let steps: [(command: String, folder: String, branch: String?)] = [
             ("cd \(nexo)", nexo, "main"), ("git switch -c feature/login", nexo, "feature/login"), ("cd src", inside, "feature/login"),

@@ -5,6 +5,9 @@ import Testing
 
 /// A folder with repositories made by the test, with a made up author.
 final class TestRepositories {
+    /// Keeps Git away from the configuration of this Mac: a test must not depend on it, and a sandbox may refuse to read it.
+    static let isolation = ["GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"]
+
     let folder: String
 
     init() throws { folder = try temporaryFolder() }
@@ -37,9 +40,7 @@ final class TestRepositories {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(filePath: "/usr/bin/git")
         process.arguments = ["-C", path, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
-        process.environment = ProcessInfo.processInfo.environment.merging([
-            "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1",
-        ]) { $1 }
+        process.environment = ProcessInfo.processInfo.environment.merging(Self.isolation) { $1 }
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         try process.run()
