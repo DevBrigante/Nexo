@@ -205,7 +205,8 @@ final class CanvasController {
     }
 
     private func showOtherVersionDialog(client: NexoClient, terminals: [HelloResponse.Summary], generation sourceGeneration: Int) {
-        var shownText = DialogView.describeOtherVersion(terminals, home: environment.home)
+        // The list itself and not its text, which leaves out idle shells, long names and what comes after the third program.
+        var shown = terminals
         var checking = false
         let dialog = DialogView.otherVersion(
             terminals: terminals, home: environment.home, theme: canvasView.theme,
@@ -235,13 +236,10 @@ final class CanvasController {
                         _ = await self.connect()
                         return
                     }
-                    if !latest.terminals.isEmpty {
-                        let latestText = DialogView.describeOtherVersion(latest.terminals, home: self.environment.home)
-                        if latestText != shownText {
-                            shownText = latestText
-                            self.canvasView.dialog?.update(text: latestText)
-                            return
-                        }
+                    if !latest.terminals.isEmpty, latest.terminals != shown {
+                        shown = latest.terminals
+                        self.canvasView.dialog?.update(text: DialogView.describeOtherVersion(shown, home: self.environment.home))
+                        return
                     }
                     if await self.replaceOtherVersion(client, generation: sourceGeneration) {
                         _ = await self.connect()

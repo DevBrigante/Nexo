@@ -41,6 +41,7 @@ struct ContrastTests {
             ("footer", t.frameFooterText, t.frameFooter),
             ("notice", t.text, t.toolbarBackground),
             ("error notice", t.error, t.toolbarBackground),
+            ("warning notice", t.warning, t.toolbarBackground),
             ("notice action", t.blue, t.toolbarBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),

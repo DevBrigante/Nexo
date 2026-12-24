@@ -289,7 +289,10 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         private let stuck: Set<String>
         private let gate = DispatchSemaphore(value: 0)
         private let _readings = Mutex(0)
+        private let _finished = Mutex<Set<String>>([])
         var readings: Int { _readings.withLock { $0 } }
+        /// The folders with a reading that already ended.
+        var finished: Set<String> { _finished.withLock { $0 } }
 
         init(_ branches: [String: String], stuck: Set<String> = []) {
             self.branches = Mutex(branches)
@@ -305,6 +308,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             LocalGit(timeout: timeout) { [self] folder in
                 _readings.withLock { $0 += 1 }
                 if stuck.contains(folder) { gate.wait() }
+                defer { _finished.withLock { _ = $0.insert(folder) } }
                 return branches.withLock { $0[folder] }
             }
         }
@@ -369,7 +373,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
 
     @Test func `the branch of a folder is never told next to another folder`() async throws {
         let branches = FakeBranches(["/private/tmp": "main", "/private/var": "fix/timeout"], stuck: ["/private/etc"])
-        let (client, inbox) = try window(core(git: branches.git(timeout: .milliseconds(200))))
+        let (client, inbox) = try window(core(git: branches.git()))
         let id = try await open(client).id
         for folder in ["/private/var", "/private/etc", "/private/tmp", "/private/var"] {
             factory.created[0].folder = folder
@@ -379,9 +383,14 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         // Even the one that got stuck, if it ends after the person has left.
         branches.set("/private/etc", "late")
         branches.release()
-        try await Task.sleep(for: .milliseconds(200))
-        let expected = ["/private/tmp": "main", "/private/var": "fix/timeout"]
-        for state in await inbox.states(id) where state.branch != nil { #expect(state.branch == expected[state.folder]) }
+        try #require(await waitUntil { branches.finished.contains("/private/etc") })
+        // A reading that starts now ends after that one, and tells its answer after whatever that one had to tell.
+        branches.set("/private/var", "after")
+        try #require(await waitUntil { await inbox.states(id).last?.branch == "after" })
+        let expected: [String: Set<String>] = ["/private/tmp": ["main"], "/private/var": ["fix/timeout", "after"]]
+        for state in await inbox.states(id) {
+            if let branch = state.branch { #expect(expected[state.folder]?.contains(branch) == true) }
+        }
     }
 
     @Test func `a stuck reading does not hold the other terminals`() async throws {
@@ -440,14 +449,28 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
 
     @Test func `the same id asked twice during the reading opens one shell`() async throws {
         let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"])
-        let (client, _) = try window(core(git: branches.git()))
+        let channel = Channel(descriptor: try connect(core(git: branches.git())), inputLimit: Frame.serviceToWindowLimit)
+        defer { channel.close() }
+        func answer() async throws -> (n: Int, body: Data) {
+            let body = try #require(try await channel.next()).body
+            return (try Message.readNumber(body), body)
+        }
         let request = Request.open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
-        let answers = (0..<2).map { _ in Task { try await client.request(request, as: TerminalState.self) } }
-        // Both are already waiting when this one, sent after them, is answered.
-        try await Task.sleep(for: .milliseconds(100))
-        _ = try await client.request(.list, as: [TerminalState].self)
+        for n in 1...2 { channel.send(try Message.encode(request, n: n)) }
+        // The service takes the requests of a window in order and does one thing at a time. Two answers to what was sent
+        // after these, one after the other, and none to these mean that both are already waiting for the reading.
+        for n in 3...4 {
+            channel.send(try Message.encode(.list, n: n))
+            #expect(try await answer().n == n)
+        }
+        try #require(await waitUntil { branches.readings == 1 })
+        #expect(factory.created.isEmpty)
+
         branches.release()
-        #expect(try await answers[0].value.pid == answers[1].value.pid)
+        let answers = [try await answer(), try await answer()]
+        #expect(Set(answers.map(\.n)) == [1, 2])
+        let states = try answers.map { try Message.readResponse($0.body, as: TerminalState.self) }
+        #expect(states[0].pid == states[1].pid)
         #expect(factory.created.count == 1)
     }
 

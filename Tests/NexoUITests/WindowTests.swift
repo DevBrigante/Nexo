@@ -909,9 +909,14 @@ struct ConnectionTests {
         #expect(dialog.title.text == "Os terminais abertos são de outra versão do Nexo")
         #expect(dialog.text.text == "Nenhum programa está rodando.")
         scene.drawArea()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: protocolVersion)])
+        // Whatever the drawing asked for would arrive before the check that this click starts.
+        scene.click(dialog.confirmButton)
+        try #require(await waitUntil { await other.requests.count >= 2 })
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await other.requests.prefix(2) == [hello, hello])
+        #expect(scene.canvas.frameViews.isEmpty)
         #expect(try Data(contentsOf: scene.json) == before)
+        scene.controller.shutDown()
     }
 
     /// Accepts the connection and never answers.

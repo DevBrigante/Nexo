@@ -81,6 +81,7 @@ private actor FakeOtherVersionService {
 
 private actor AttachRaceService {
     let changedBeforeAttach: Bool
+    private(set) var attachesAnswered = 0
 
     init(changedBeforeAttach: Bool) {
         self.changedBeforeAttach = changedBeforeAttach
@@ -112,12 +113,12 @@ private actor AttachRaceService {
                         var fresh = state
                         fresh.branch = "fresh"
                         if let event = try? Message.encode(Event.changed(fresh)) { serviceSide.send(event) }
-                        try? await Task.sleep(for: .milliseconds(40))
                         state.branch = "stale"
                     } else {
                         state.branch = "from-attach"
                     }
                     if let f = try? Message.encode(Result<TerminalState, NexoError>.success(state), n: call.n) { serviceSide.send(f) }
+                    attachesAnswered += 1
                 default:
                     if let f = try? Message.encode(Result<Done, NexoError>.success(Done()), n: call.n) { serviceSide.send(f) }
                 }
@@ -458,11 +459,12 @@ struct FrameContentTests {
             let frameView = try #require(scene.canvas.frameViews.first)
             let expected = changedBeforeAttach ? "fresh" : "from-attach"
             #expect(await waitUntil { frameView.branch.text == expected })
-            // Wait a moment to make sure the delayed `attach` response does not revert `fresh`.
-            if changedBeforeAttach {
-                try await Task.sleep(for: .milliseconds(80))
-                #expect(frameView.branch.text == "fresh")
-            }
+            // The service answers in order: once a request sent after the first `attach` was answered shows on the canvas,
+            // the response to that `attach` has been handled too.
+            try #require(await waitUntil { await service.attachesAnswered == 1 })
+            scene.drawArea(CGRect(x: 100, y: 100, width: 200, height: 150))
+            try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+            #expect(frameView.branch.text == expected)
         }
     }
 
@@ -586,14 +588,20 @@ struct DestinationNoticeCloseTests {
         #expect(sceneA.canvas.notice?.button?.label.text == "Voltar")
         #expect(sceneA.canvas.frameViews.isEmpty)
         #expect(sceneA.service.shells.isEmpty)
+        // Something to do again, not a failure: amber as in the design, and red only for what failed.
+        #expect(sceneA.canvas.notice?.text.color == ColorValue(0x9D4A00).ns)
+        sceneA.window.appearance = NSAppearance(named: .darkAqua)
+        #expect(await waitUntil { sceneA.canvas.notice?.text.color == ColorValue(0xFFBD81).ns })
+        sceneA.canvas.show(notice: .shellFailedToOpen)
+        #expect(sceneA.canvas.notice?.text.color == Tokens.of(.dark).error.ns)
 
         // (b) Branch changes while tool is active, BEFORE the stroke starts -> opens without notice, footer shows `outra`.
         try Data("ref: refs/heads/main\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         let sceneB = Scene(home: repo.path)
         await sceneB.controller.start()
         sceneB.pickTool()
-        // Wait for initial tool inspect to finish reading `main`.
-        try await Task.sleep(for: .milliseconds(50))
+        // The window already has the answer of the first inspection, and it says `main`.
+        try #require(await waitUntil { sceneB.canvas.previewBranch == "main" })
         try Data("ref: refs/heads/outra\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         sceneB.mouse(.leftMouseDown, 200, 200)
         sceneB.mouse(.leftMouseDragged, 600, 500)
@@ -669,13 +677,13 @@ struct DestinationNoticeCloseTests {
             let scene = Scene()
             await scene.controller.start()
             let api = try await scene.open(at: 80, 100)
-            let filtros = try await scene.open(at: 520, 100)
+            let filters = try await scene.open(at: 520, 100)
             scene.service.shells[0].emit("\r\napi-kept")
             try #require(await waitUntil { api.text.contains("api-kept") })
             let apiPID = api.state.pid, apiFrame = api.frame
 
             switch method {
-            case "x": scene.click(filtros.closeButton)
+            case "x": scene.click(filters.closeButton)
             case "cmdW": scene.window.closeTerminal(nil)
             default: scene.service.shells[1].exit()
             }
@@ -693,23 +701,23 @@ struct DestinationNoticeCloseTests {
             let scene = Scene()
             await scene.controller.start()
             let api = try await scene.open(at: 80, 100)
-            let filtros = try await scene.open(at: 520, 100)
+            let filters = try await scene.open(at: 520, 100)
             scene.service.shells[0].folder = Scene.home + "/projects/api"
             scene.service.shells[0].inForeground = .unknown
             scene.service.shells[1].folder = Scene.home + "/projects/filtros"
             scene.service.shells[1].inForeground = .program(name: "Claude Code", agent: .claudeCode)
             scene.service.shells[0].emit(" ")
             scene.service.shells[1].emit(" ")
-            try #require(await waitUntil { filtros.name.text == "Claude Code" && api.name.text == "zsh" })
+            try #require(await waitUntil { filters.name.text == "Claude Code" && api.name.text == "zsh" })
 
             // Close filtros (agent).
-            if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(filtros.closeButton) }
+            if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(filters.closeButton) }
             try #require(await waitUntil { scene.canvas.dialog != nil })
             #expect(scene.canvas.dialog?.text.text == "Claude Code está em execução em filtros.")
             scene.click(try #require(scene.canvas.dialog?.cancelButton))
             #expect(scene.canvas.dialog == nil && !scene.service.shells[1].terminated)
 
-            if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(filtros.closeButton) }
+            if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(filters.closeButton) }
             try #require(await waitUntil { scene.canvas.dialog != nil })
             scene.click(try #require(scene.canvas.dialog?.confirmButton))
             try #require(await waitUntil { scene.canvas.frameViews.map(\.id) == [api.id] })
@@ -788,6 +796,46 @@ struct OtherVersionTests {
         #expect(await waitUntil { scene.canvas.dialog == nil && fresh.connections == 1 })
         #expect(scene.canvas.frameViews.isEmpty)
         #expect((await old.requests).contains(.shutdownService))
+    }
+
+    /// The text names three programs, cuts long names and skips idle shells: in each case it stays the same, and the list
+    /// does not.
+    @Test(arguments: [
+        (3, .init(program: "vim", folder: "/tmp/four")),
+        (4, .init(program: nil, folder: "/tmp/five")),
+        (0, .init(program: "npm", folder: "/tmp/other/api")),
+        (1, .init(program: "abcdefghi-changed-qrstuvwx", folder: "/tmp/web")),
+    ] as [(Int, HelloResponse.Summary)])
+    func `S11 a list that changed asks again even when the text is the same`(index: Int, change: HelloResponse.Summary) async throws {
+        var terminals: [HelloResponse.Summary] = [
+            .init(program: "npm", folder: "/tmp/api"),
+            .init(program: "abcdefghijklmnopqrstuvwx", folder: "/tmp/web"),
+            .init(program: "top", folder: "/tmp/worker"),
+            .init(program: "sleep", folder: "/tmp/four"),
+        ]
+        let old = FakeOtherVersionService(terminals: terminals)
+        let fresh = TestService()
+        let useOld = Mutex(true)
+        let scene = Scene(service: fresh) {
+            let oldNow = useOld.withLock { $0 }
+            return oldNow ? try await old.connect() : try fresh.connect()
+        }
+        await scene.controller.start()
+        let dialog = try #require(scene.canvas.dialog)
+        let shown = "Encerrar vai parar: npm em api, abcdefghi…qrstuvwx em web, top em worker e mais 1."
+        #expect(dialog.text.text == shown)
+
+        if index < terminals.count { terminals[index] = change } else { terminals.append(change) }
+        #expect(DialogView.describeOtherVersion(terminals, home: Scene.home) == shown)
+        await old.setTerminals(terminals)
+        useOld.withLock { $0 = false }
+        // A click during a check does nothing, so the requests tell how many checks came before the shutdown.
+        #expect(await waitUntil {
+            if scene.canvas.dialog === dialog { scene.click(dialog.confirmButton) }
+            return fresh.connections == 1
+        })
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await old.requests == [hello, hello, hello, .shutdownService])
     }
 
     @Test func `S11 extra emptying the list before confirm proceeds without a second click`() async throws {
@@ -930,12 +978,14 @@ struct OtherVersionTests {
 
         // Try drawing while the old service is still shutting down.
         scene2.drawArea(CGRect(x: 200, y: 200, width: 400, height: 300))
-        try await Task.sleep(for: .milliseconds(80))
-        #expect(scene2.canvas.frameViews.isEmpty)
-        #expect(fresh2.shells.isEmpty)
-
         await old2.releaseShutdown()
-        #expect(await waitUntil { fresh2.connections == 1 })
+        try #require(await waitUntil { fresh2.connections == 1 })
         #expect(scene2.canvas.frameViews.isEmpty)
+        // An area drawn after the switch opens, and no other ever asked for a terminal.
+        let opened = try await scene2.open(at: 100, 100)
+        #expect(scene2.canvas.frameViews.map(\.id) == [opened.id])
+        #expect(fresh2.shells.count == 1)
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await old2.requests == [hello, hello, .shutdownService])
     }
 }

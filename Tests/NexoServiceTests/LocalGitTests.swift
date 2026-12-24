@@ -35,12 +35,16 @@ final class TestRepositories {
         return path
     }
 
+    /// Inside a hook or a rebase, Git leaves variables such as `GIT_DIR`, which count more than `-C` and would send the
+    /// commands of a test to the repository of the user. None of them goes through.
     @discardableResult
-    func git(_ path: String, _ arguments: String...) throws -> String {
+    func git(
+        _ path: String, _ arguments: String..., inheriting inherited: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> String {
         let process = Process(), pipe = Pipe()
         process.executableURL = URL(filePath: "/usr/bin/git")
         process.arguments = ["-C", path, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
-        process.environment = ProcessInfo.processInfo.environment.merging(Self.isolation) { $1 }
+        process.environment = inherited.filter { !$0.key.hasPrefix("GIT_") }.merging(Self.isolation) { $1 }
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         try process.run()
@@ -80,6 +84,27 @@ final class TestRepositories {
         let empty = try repositories.create("empty")
         try repositories.git(empty, "init", "--quiet", "--initial-branch=start")
         #expect(await git.head(of: empty) == "start")
+    }
+
+    @Test func `the commands of a test stay in its repository, whatever Git left in the environment`() throws {
+        let repositories = try TestRepositories()
+        let outside = try repositories.repository("outside"), inside = try repositories.repository("inside")
+        try Data("staged".utf8).write(to: URL(filePath: outside + "/file"))
+        try repositories.git(outside, "add", "file")
+        func state() throws -> [String] {
+            [try repositories.git(outside, "log", "--format=%H %D"), try repositories.git(outside, "status", "--porcelain")]
+        }
+        let before = try state()
+        #expect(before[1] == "A  file")
+
+        let left = ["GIT_DIR": outside + "/.git", "GIT_WORK_TREE": outside, "GIT_INDEX_FILE": outside + "/.git/index"]
+        let inherited = ProcessInfo.processInfo.environment.merging(left) { $1 }
+        try repositories.git(inside, "commit", "--quiet", "--allow-empty", "--message=second", inheriting: inherited)
+        try repositories.git(inside, "switch", "--quiet", "--create", "other", inheriting: inherited)
+        #expect(try state() == before)
+        #expect(try String(contentsOfFile: outside + "/file", encoding: .utf8) == "staged")
+        #expect(try repositories.git(inside, "log", "--format=%s") == "second\nfirst")
+        #expect(LocalGit.readHead(of: inside) == "other")
     }
 
     @Test func `outside Git there is no branch`() async throws {

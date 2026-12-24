@@ -128,7 +128,7 @@ final class CanvasView: NSView {
 
     private var press = Press.none
     private var previewFolder = "~"
-    private var previewBranch: String?
+    private(set) var previewBranch: String?
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
         didSet {
