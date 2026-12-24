@@ -104,6 +104,19 @@ private func permissions(_ url: URL) throws -> Int {
         if damage != "missing" { #expect(try Data(contentsOf: folder.corrupted) == data) }
     }
 
+    /// Opened after the copy was made, so only its text is left on the disk.
+    @Test func `a terminal the copy does not know yet is counted as lost`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        let c = entry("/private/tmp/c")
+        try TerminalStore(folder: folder.url).saveAll([a, b, c], texts: [c.id: Data("text".utf8)])
+        try Data("{".utf8).write(to: folder.list)
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b], lost: 1))
+        // Its text is not deleted in the same opening that lost it.
+        #expect(folder.text(c.id) == "text")
+    }
+
     @Test(arguments: ["repeated", "relative", "null", "grid", "notARecord"])
     func `a damaged record comes from the copy, and without one only it is lost`(damage: String) throws {
         let folder = StoreFolder()

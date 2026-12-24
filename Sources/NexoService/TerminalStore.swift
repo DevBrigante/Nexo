@@ -25,7 +25,7 @@ final class TerminalStore: Sendable {
     struct Loaded: Equatable, Sendable {
         var entries: [Entry] = []
         var previous = Session.Previous.ok
-        /// Damaged records that the previous copy did not have either.
+        /// Terminals that were open and that neither the list nor the previous copy brought back.
         var lost = 0
     }
 
@@ -83,7 +83,9 @@ final class TerminalStore: Sendable {
             let stored = Set(texts.names())
             var recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
             guard case .records(let records, _) = current else {
-                return Loaded(entries: recovered, previous: recovered.isEmpty ? .unreadable : .ok)
+                if recovered.isEmpty { return Loaded(previous: .unreadable) }
+                // The copy is older than the list: a text it does not know is of a terminal opened later.
+                return Loaded(entries: recovered, lost: stored.count { $0.hasSuffix(Self.textSuffix) } - recovered.count)
             }
             let intact = Set(records.compactMap { $0?.id })
             recovered.removeAll { intact.contains($0.id) }
