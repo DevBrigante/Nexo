@@ -159,9 +159,13 @@ final class TerminalScreenView: TerminalView {
                 pending += Self.reset
                 textLimit.cursorMayHaveMoved()
                 colorsChanged = true
-            case .other(let sequence), .csi(let sequence):
+            case .other(let sequence):
                 pending += sequence
                 textLimit.cursorMayHaveMoved()
+            case .csi(let sequence):
+                pending += sequence
+                // Colors leave the cursor where it is. To measure the cell again after each one would cost more than all the rest.
+                if sequence.last != UInt8(ascii: "m") { textLimit.cursorMayHaveMoved() }
             case .osc(let content, _):
                 // Only colors matter. The title, the clipboard, links, progress and notifications never reach the library.
                 _ = colors.interpret(osc: content)
