@@ -45,7 +45,9 @@ enum FolderProblem: Equatable {
             return content("A pasta não existe mais", ["As posições continuam salvas.", path], "Localizar pasta…")
         case .volumeMissing:
             return content("Disco desconectado", [
-                "O projeto \(project) está em um volume externo.", "Conecte o disco ou localize a pasta em outro lugar.",
+                // A long name would push what comes after it out of the last line.
+                "O projeto \(truncateMiddle(project, to: Metrics.Dialog.nameLetters)) está em um volume externo.",
+                "Conecte o disco ou localize a pasta em outro lugar.",
             ], "Localizar pasta…")
         case .denied:
             return content("Sem acesso à pasta", [

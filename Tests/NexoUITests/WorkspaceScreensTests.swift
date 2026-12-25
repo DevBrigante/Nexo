@@ -402,6 +402,192 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.workspacePanel == nil && scene.controller.document.id == sao.id)
     }
 
+    // MARK: The keyboard, and the words of a row
+
+    @Test func `however the panel ends without a switch, the terminal in use gets the keyboard back`() async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), moved = makeProject(disk.base + "/site-pessoal")
+        let slow = try disk.folder("lento")
+        let scene = makeScene(projects: [app, moved], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100)
+
+        func openPanel() throws -> WorkspacePanelModel {
+            scene.window.switchProject(nil)
+            let panel = try #require(scene.canvas.workspacePanel)
+            panel.focusFilter()
+            #expect(!frameView.isFocused)
+            return panel.model
+        }
+
+        // Return on the project that is already on the screen. Holding it down does not reach the program.
+        _ = try openPanel()
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.workspacePanel == nil && frameView.isFocused)
+        scene.key("\r", code: 36, isRepeat: true)
+        scene.type("echo ok")
+        #expect(await waitUntil { scene.service.shells[0].typed.hasSuffix("echo ok\r") })
+        #expect(scene.service.shells[0].typed == "echo ok\r")
+
+        // A project whose folder is gone.
+        try openPanel().onSelect(moved.id)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(frameView.isOutlined)
+        scene.esc()
+        #expect(scene.canvas.dialog == nil && frameView.isFocused)
+
+        // Another folder: given up, the one already open, and one that is not there.
+        try openPanel().onOpenFolder()
+        #expect(await waitUntil { scene.picker.questions.count == 1 })
+        #expect(frameView.isFocused)
+        scene.picker.answers = [app.folder]
+        try openPanel().onOpenFolder()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .alreadyOpen("app-pedidos") })
+        #expect(frameView.isFocused)
+        scene.picker.answers = [disk.base + "/gone"]
+        try openPanel().onOpenFolder()
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.esc()
+        #expect(frameView.isFocused)
+
+        // With the panel still open, a question or a slow reading takes its place.
+        _ = try openPanel()
+        scene.picker.answers = [disk.base + "/gone"]
+        await scene.controller.chooseFolder()
+        try #require(scene.canvas.dialog != nil && scene.canvas.workspacePanel == nil)
+        #expect(frameView.isOutlined)
+        scene.esc()
+        #expect(frameView.isFocused)
+
+        _ = try openPanel()
+        disk.hold(slow)
+        scene.picker.answers = [slow]
+        let choosing = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(scene.canvas.workspacePanel == nil)
+        scene.esc()
+        disk.release(slow)
+        await choosing.value
+        #expect(frameView.isFocused)
+
+        // Without a terminal in use, none gets it.
+        scene.click(at: CGPoint(x: 700, y: 700))
+        _ = try openPanel()
+        scene.key("\r", code: 36)
+        #expect(!frameView.isFocused && scene.window.firstResponder === scene.canvas)
+    }
+
+    /// The columns of the second line of a row that have something written, in a picture of the panel.
+    private struct Subtitle {
+        let image: NSBitmapImageRep
+        let area: CGRect
+
+        private func column(_ x: Int) -> [ColorValue] { (Int(area.minY)..<Int(area.maxY)).map { image.color(x, $0) } }
+
+        private var written: [Int] {
+            let background = image.color(Int(area.minX), Int(area.maxY) - 1)
+            return (Int(area.minX)..<Int(area.maxX)).filter { x in !column(x).allSatisfy { $0.isClose(background) } }
+        }
+
+        @MainActor private static func columns(of text: String) -> Int {
+            Int((text as NSString).size(withAttributes: [.font: Fonts.rowSubtitle]).width) - 2
+        }
+
+        @MainActor func start(_ text: String) throws -> [ColorValue] {
+            let first = try #require(written.first)
+            return (first..<first + Self.columns(of: text)).flatMap(column)
+        }
+
+        @MainActor func end(_ text: String) throws -> [ColorValue] {
+            let last = try #require(written.last)
+            return (last - Self.columns(of: text) + 1...last).flatMap(column)
+        }
+    }
+
+    /// The rows of a panel with 12 terminals in each project, but none in the last one.
+    private func subtitles(
+        _ projects: [Workspace], width: CGFloat, query: String = "", badge: FolderBadge? = nil
+    ) throws -> [Subtitle] {
+        typealias P = Metrics.WorkspacePanel
+        let model = WorkspacePanelModel(
+            theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/home",
+            onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+        )
+        for project in projects.dropLast() { model.terminalCounts[project.id] = 12 }
+        for project in projects.suffix(2) { model.folderBadges[project.id] = badge }
+        if !query.isEmpty { model.query = query }
+        try #require(model.results == projects)
+        let scene = Scene(), host = WorkspacePanelHostView(model: model)
+        scene.canvas.addSubview(host)
+        host.place(in: scene.canvas.bounds)
+        host.setFrameSize(CGSize(width: width, height: P.height))
+        host.layoutSubtreeIfNeeded()
+        let image = try scene.screenshot(host)
+        let list = host.bounds.height - P.footerPadding - Metrics.Dialog.buttonHeight - P.footerTop
+        let label = Fonts.fieldLabel, labelHeight = (label.ascender - label.descender + label.leading).rounded(.up)
+        let top = P.header + Metrics.border + P.contentPadding + labelHeight + P.fieldSpacing + P.fieldHeight + P.footerTop
+        try #require(top < list)
+        let left = P.listHorizontalPadding + P.rowLeading + P.rowIcon + P.rowIconGap
+        let right = width - P.listHorizontalPadding - P.rowTrailing - P.rowArrow
+        return projects.indices.map { index in
+            let row = top + P.rowSpacing + CGFloat(index) * (P.rowHeight + P.rowSpacing)
+            return Subtitle(image: image, area: CGRect(x: left, y: row + P.rowHeight / 2 + 3, width: right - left, height: 18))
+        }
+    }
+
+    @Test(arguments: [Metrics.WorkspacePanel.width, Metrics.WorkspacePanel.wideWidth])
+    func `whatever comes before it, the number of terminals shows whole in its row`(width: CGFloat) throws {
+        defer { disk.cleanUp() }
+        func same(_ a: [ColorValue], _ b: [ColorValue]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { $0.isClose($1) } }
+        func project(_ folder: String, _ branch: String) -> Workspace {
+            var workspace = makeProject(folder)
+            workspace.usesGit = true
+            workspace.branch = branch
+            return workspace
+        }
+        let long = String(repeating: "nome-comprido/", count: 6)
+
+        // The first one is selected, and has other colors.
+        let rows = try subtitles([
+            project("/a/first", "main"), project("/a/short", "x"), project("/a/common", "feature/PROJ-123-nova-tela-de-pedidos"),
+            project("/a/long", long), project("/a/lost", "main"), project("/a/empty", "main"),
+        ], width: width, badge: .volumeMissing)
+        let count = try rows[1].end("12 terminais")
+        for index in 2...4 { #expect(same(try rows[index].end("12 terminais"), count), "\(index)") }
+        // What takes the place of the branch is said whole too.
+        #expect(same(try rows[4].start("Disco desconectado"), try rows[5].start("Disco desconectado")))
+
+        // Filtering shows the path.
+        let filtered = try subtitles([
+            project("/a/first", "main"), project("/a/b", "main"), project("/a/" + long + "app", "main"), project("/a/last", "main"),
+        ], width: width, query: "a")
+        #expect(same(try filtered[2].end("12 terminais"), try filtered[1].end("12 terminais")))
+    }
+
+    @Test(arguments: [Metrics.minWindow, Metrics.window], ["projeto-", "W", "um nome "])
+    func `a long name does not hide what a notice or a dialog says after it`(window: CGSize, part: String) throws {
+        defer { disk.cleanUp() }
+        let name = String(String(repeating: part, count: 80).prefix(80)), scene = Scene()
+        scene.window.setContentSize(window)
+        for (notice, ending) in [
+            (CanvasNotice.alreadyOpen(name), " já está aberto."), (.otherLayoutNotSaved(makeProject("/a/" + name)), " neste Mac."),
+        ] {
+            scene.canvas.show(notice: notice)
+            scene.window.layoutIfNeeded()
+            let view = try #require(scene.canvas.notice)
+            #expect(view.text.naturalWidth <= view.text.frame.width && view.text.text.hasSuffix(ending))
+        }
+        let content = FolderProblem.volumeMissing.dialog(project: name, folder: "/Volumes/a/" + name, home: "/")
+        let dialog = DialogView(content, theme: .light, onCancel: {}, onConfirm: {})
+        dialog.frame = CGRect(origin: .zero, size: window)
+        dialog.layout()
+        let whole = (dialog.text.text as NSString).boundingRect(
+            with: CGSize(width: dialog.text.frame.width, height: .greatestFiniteMagnitude), options: .usesLineFragmentOrigin,
+            attributes: [.font: dialog.text.font]
+        )
+        #expect(whole.height.rounded(.up) <= dialog.text.frame.height)
+    }
+
     // MARK: S7 · Folder problem badges in panel and menu disabled during dialog
 
     @Test func `panel distinguishes moved, unavailable, disconnected volume, and denied folders, and menu disables during dialog`() async throws {

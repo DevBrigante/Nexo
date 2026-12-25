@@ -46,7 +46,6 @@ final class WorkspaceController {
     private var saidDenied: Set<UUID> = []
     private var panelModel: WorkspacePanelModel?
     private var panelTask: Task<Void, Never>?
-    private weak var focusedBeforePanel: TerminalFrameView?
     private var openingTask: Task<Void, Never>?
 
     init(canvasView: CanvasView, environment: Environment) {
@@ -221,18 +220,18 @@ final class WorkspaceController {
 
     func openPanel() {
         guard canvasView.canSwitchProject, !list.workspaces.isEmpty else { return }
-        focusedBeforePanel = canvasView.frameViews.first(where: \.isFocused)
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
             activeID: activeWorkspaceID,
             home: environment.home,
             onSelect: { [weak self] id in
-                self?.closePanel(restoreFocus: false)
+                // The switch may not happen, and the terminal in use has the keyboard until it does.
+                self?.closePanel()
                 Task { await self?.enter(id) }
             },
             onOpenFolder: { [weak self] in
-                self?.closePanel(restoreFocus: false)
+                self?.closePanel()
                 Task { await self?.chooseFolder() }
             },
             onClose: { [weak self] in
@@ -264,20 +263,11 @@ final class WorkspaceController {
         }
     }
 
-    func closePanel(restoreFocus: Bool = true) {
+    func closePanel() {
         panelTask?.cancel()
         panelTask = nil
         panelModel = nil
-        let previous = focusedBeforePanel
-        focusedBeforePanel = nil
-        guard canvasView.workspacePanel != nil else { return }
         canvasView.show(panel: nil)
-        guard restoreFocus, canvasView.dialog == nil else { return }
-        if let previous, previous.window != nil {
-            previous.surface.takeKeyboard()
-        } else {
-            canvasView.window?.makeFirstResponder(canvasView)
-        }
     }
 
     private func toolActivated() {

@@ -19,19 +19,23 @@ enum CanvasNotice: Equatable, Sendable {
     case alreadyOpen(String)
     case folderLocated(path: String, restored: Bool)
 
-    var text: String {
-        switch self {
+    var text: String { text(nameLetters: .max) }
+
+    /// With no more than this many letters of the name of the project, which may be long and has words after it.
+    func text(nameLetters: Int) -> String {
+        func short(_ name: String) -> String { truncateMiddle(CleanName.clean(name), to: nameLetters) }
+        return switch self {
         case .shellFailedToOpen: "O Mac não conseguiu abrir o shell configurado."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
         case .serviceStopped: "O serviço parou e os terminais foram encerrados."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
         case .otherLayoutNotSaved(let project):
-            "Não foi possível salvar o layout de \(CleanName.clean(project.name)) neste Mac."
+            "Não foi possível salvar o layout de \(short(project.name)) neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
         case .listNotSaved: "Não foi possível salvar a lista de projetos neste Mac."
         case .newerList: "Esta lista de projetos é de uma versão mais nova do Nexo."
-        case .alreadyOpen(let name): "\(CleanName.clean(name)) já está aberto."
+        case .alreadyOpen(let name): "\(short(name)) já está aberto."
         case .folderLocated(_, let restored): restored ? "Pasta localizada. Layout restaurado." : "Pasta localizada."
         }
     }
@@ -172,7 +176,7 @@ final class NoticeView: NSView {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
-            ? text.naturalWidth + A.margin * 2 : CGFloat(text.text.count) * A.textLetter + actionWidth + A.slack
+            ? text.naturalWidth + A.margin * 2 : CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack
         let width = min(max(wanted, A.minWidth), A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - A.bottomInset - A.height,
@@ -189,6 +193,13 @@ final class NoticeView: NSView {
         button?.frame = CGRect(x: bounds.width - buttonWidth, y: 0, width: buttonWidth, height: bounds.height)
         let end = button?.frame.minX ?? bounds.width - margin
         text.place(x: margin, midY: bounds.midY, width: end - margin)
+        // The name gives way, and not the words after it.
+        text.text = notice.text
+        var letters = text.text.count
+        while text.naturalWidth > text.frame.width, letters > 1 {
+            letters -= 1
+            text.text = notice.text(nameLetters: letters)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

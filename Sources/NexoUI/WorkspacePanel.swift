@@ -96,21 +96,24 @@ final class WorkspacePanelModel {
         return workspace.branch.map(CleanName.clean) ?? "HEAD destacado"
     }
 
-    func subtitle(of workspace: Workspace) -> String {
+    /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.
+    /// The first may have any length, and gives way to the second.
+    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
         let count = terminalCount(of: workspace.id)
         let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
-        if let badge = folderBadges[workspace.id] {
-            return count > 0 ? "\(badge.text)  ·  \(countText)" : badge.text
-        }
-        let descriptor: String?
+        if let badge = folderBadges[workspace.id] { return (badge.text, count > 0 ? countText : nil) }
         if isFiltering || isDuplicateName(workspace) {
-            let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
-            descriptor = truncateMiddle(abbreviated, to: Metrics.WorkspacePanel.pathLetters)
-        } else {
-            descriptor = Self.branchLabel(of: workspace)
+            return (CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home)), countText)
         }
-        if let descriptor { return "\(descriptor)  ·  \(countText)" }
-        return countText
+        return (Self.branchLabel(of: workspace), countText)
+    }
+
+    static let subtitleSeparator = "  ·  "
+
+    /// The whole line, as VoiceOver reads it.
+    func subtitle(of workspace: Workspace) -> String {
+        let parts = subtitleParts(of: workspace)
+        return [parts.descriptor, parts.count].compactMap { $0 }.joined(separator: Self.subtitleSeparator)
     }
 
     func moveSelection(delta: Int) {
@@ -328,10 +331,11 @@ private struct WorkspacePanelView: View {
         let isSelected = model.selectedID == workspace.id
         let isRunning = model.hasRunning(workspace.id)
         let title = model.displayName(of: workspace)
-        let subtitle = model.subtitle(of: workspace)
+        let subtitle = model.subtitle(of: workspace), parts = model.subtitleParts(of: workspace)
         return Button(action: { model.onSelect(workspace.id) }) {
-            HStack(spacing: P.rowIconGap) {
+            HStack(spacing: P.dotGap) {
                 SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
+                    .padding(.trailing, P.rowIconGap - P.dotGap)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
                     HStack(spacing: P.dotGap) {
                         Text(title)
@@ -343,13 +347,22 @@ private struct WorkspacePanelView: View {
                             RunningDot(tokens: tokens)
                         }
                     }
-                    Text(subtitle)
-                        .font(Fonts.rowSubtitle.swiftUI)
-                        .foregroundStyle(tokens.secondary.swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
+                    HStack(spacing: 0) {
+                        if let descriptor = parts.descriptor {
+                            // The end of a path is the name of the folder.
+                            Text(descriptor)
+                                .truncationMode(.middle)
+                        }
+                        if let count = parts.count {
+                            Text(parts.descriptor == nil ? count : WorkspacePanelModel.subtitleSeparator + count)
+                                .fixedSize()
+                        }
+                    }
+                    .font(Fonts.rowSubtitle.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
                 }
-                Spacer(minLength: P.dotGap)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
             .padding(.leading, P.rowLeading)

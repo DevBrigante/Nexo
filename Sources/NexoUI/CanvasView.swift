@@ -138,6 +138,7 @@ final class CanvasView: NSView {
     /// Takes away everything that belongs to a project, and what the person was in the middle of doing in it. Not even
     /// the rest of a scroll, or a key, gets to the next one.
     func clear() {
+        inUseBeforePanel = nil
         window?.makeFirstResponder(self)
         show(panel: nil)
         show(dialog: nil)
@@ -321,11 +322,24 @@ final class CanvasView: NSView {
 
     // MARK: Panels, welcome, notice and dialog
 
+    private weak var inUseBeforePanel: TerminalFrameView?
+
+    /// The terminal the person is typing in, even while the panel has the keyboard.
+    var terminalInUse: TerminalFrameView? {
+        frameViews.first(where: \.isFocused) ?? frameViews.first { $0 === inUseBeforePanel }
+    }
+
+    /// However the panel leaves, the keyboard goes back to the terminal in use, if it is still open.
     func show(panel replacement: WorkspacePanelHostView?) {
         defer { contentChanged() }
+        let inUse = terminalInUse, hadPanel = workspacePanel != nil
         workspacePanel?.removeFromSuperview()
         workspacePanel = replacement
-        guard let replacement else { return }
+        inUseBeforePanel = replacement == nil ? nil : inUse
+        guard let replacement else {
+            if hadPanel { giveKeyboard(to: inUse) }
+            return
+        }
         deactivateTool()
         overlayLayer.addSubview(replacement, positioned: .below, relativeTo: notice ?? dialog)
         replacement.place(in: bounds)
@@ -472,10 +486,13 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled):
             break
         case (.keyDown, _):
-            if let panel = workspacePanel, dialog == nil, takesPanelKey(event, in: panel) { return true }
+            if let panel = workspacePanel, dialog == nil, takesPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
             // Holding the key down does not reach the program after the first one did its job here.
-            if !event.isARepeat || !tookEsc { tookEsc = takesEsc(event) }
-            return tookEsc
+            if !event.isARepeat || !tookKey { tookKey = takesEsc(event) }
+            return tookKey
         default:
             return false
         }
@@ -485,7 +502,7 @@ final class CanvasView: NSView {
     /// The first click of a double one enlarged a terminal or brought the canvas back. The second would land on whatever
     /// came under the pointer.
     private var changedMode = false
-    private var tookEsc = false
+    private var tookKey = false
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
@@ -697,6 +714,15 @@ final class CanvasView: NSView {
     // MARK: Focus
 
     override var acceptsFirstResponder: Bool { true }
+
+    /// Without a terminal, or with one that is gone, the canvas keeps it.
+    func giveKeyboard(to frameView: TerminalFrameView?) {
+        if let frameView, frameView.window != nil {
+            frameView.surface.takeKeyboard()
+        } else {
+            window?.makeFirstResponder(self)
+        }
+    }
 
     /// Clicking the empty canvas takes the keyboard away from the terminal.
     override func mouseDown(with event: NSEvent) {

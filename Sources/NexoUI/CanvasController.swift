@@ -312,7 +312,7 @@ final class CanvasController {
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
-        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
+        inUseBeforeDialog = canvasView.terminalInUse ?? frameView
         canvasView.show(dialog: DialogView(
             terminal: id, program: program, folder: folder, home: home, theme: canvasView.theme,
             onCancel: { [weak self] in self?.dismissDialog() },
@@ -325,7 +325,7 @@ final class CanvasController {
 
     /// Something about a folder, over whatever is on the canvas. It takes the place of another question.
     func ask(_ content: DialogContent, onConfirm: @escaping () -> Void) {
-        if canvasView.dialog == nil { inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) }
+        if canvasView.dialog == nil { inUseBeforeDialog = canvasView.terminalInUse }
         canvasView.show(dialog: DialogView(
             content, theme: canvasView.theme,
             onCancel: { [weak self] in self?.dismissDialog() },
@@ -339,11 +339,7 @@ final class CanvasController {
     /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
     private func dismissDialog() {
         canvasView.show(dialog: nil)
-        if let frameView = inUseBeforeDialog, frameView.window != nil {
-            giveKeyboard(frameView)
-        } else {
-            canvasView.window?.makeFirstResponder(canvasView)
-        }
+        canvasView.giveKeyboard(to: inUseBeforeDialog)
         inUseBeforeDialog = nil
     }
 

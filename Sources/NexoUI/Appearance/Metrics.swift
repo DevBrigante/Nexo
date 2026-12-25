@@ -145,6 +145,8 @@ enum Metrics {
         static let textSpacing: CGFloat = 6
         /// Of a path, so that it fits in the lines above.
         static let pathLetters = 90
+        /// Of the name of a project with words after it, for the same reason.
+        static let nameLetters = 40
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
@@ -235,7 +237,6 @@ enum Metrics {
         static let footerPadding: CGFloat = 19
         static let footerTop: CGFloat = 12
         static let shadow: CGFloat = 30
-        static let pathLetters = 46
     }
 
     enum Welcome {
