@@ -51,6 +51,7 @@ jobs:
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .build
-          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+          # build-app.sh chooses the folder inside .build, and a saved cache is never updated.
+          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
       - name: Build the app
         run: bash scripts/build-app.sh
