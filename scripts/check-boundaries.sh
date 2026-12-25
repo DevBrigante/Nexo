@@ -7,17 +7,24 @@ cd "$(dirname "$0")/.."
 
 violations=0
 
-# check <file> <reason> <expression>
+comment='^[[:space:]]*//'
+
+# search <grep arguments>
+# An unreadable file or a grep that cannot run becomes a line of the result, so it is never taken for "nothing found".
+search() {
+    grep "$@" < /dev/null || [ $? -eq 1 ] || echo "grep failed"
+}
+
+# check <reason> <expression> <files...>
 check() {
-    local numbers number
-    # Almost every file is clean, and one process is enough to tell. The tests run many copies of this script at once, and
-    # with the whole pipeline for each rule and file they took the processor from all the others.
-    grep -qE -e "$3" "$1" || return 0
-    numbers=$({ grep -nE -e "$3" "$1" || true; } | { grep -vE '^[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1)
-    for number in $numbers; do
-        printf '%s:%s: %s\n' "$1" "$number" "$2"
+    local reason=$1 expression=$2 file number line
+    shift 2
+    while IFS=: read -r file number line; do
+        if [[ $line =~ $comment ]]; then continue; fi
+        # There is no number when grep reports a binary file or fails.
+        printf '%s%s: %s\n' "$file" "${number:+:$number}" "$reason"
         violations=1
-    done
+    done < <(search -HnE -e "$expression" -- "$@")
 }
 
 import='(^|;)[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|internal|package|private|fileprivate)[[:space:]]+)?import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?'
@@ -42,47 +49,48 @@ implicitFont="${implicit}[a-z][A-Za-z]*Font[[:space:]]*[(]|[fF]ont[?]?[[:space:]
 measure="${before}[0-9]+\\.[0-9]+${after}|${before}(x|y|dx|dy|width|height|[xy]Radius|size|lineWidth)[[:space:]]*[:=][[:space:]]*[1-9]"
 measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|height|size|[a-z]+[XY])[[:space:]]*([-+][[:space:]]*[1-9]|[*/][[:space:]]*[13-9])"
 
+sources=() headless=() withoutSwiftTerm=() interface=() window=() outsideAppearance=() swiftUI=() tools=()
+
 while IFS= read -r file; do
+    sources+=("$file")
     case "$file" in
         Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoStorage/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
-            check "$file" "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}"
+            headless+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/* | Sources/NexoStorage/*)
-            check "$file" "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}"
-            ;;
-    esac
-    check "$file" "TCP or network" "$tcp"
-    check "$file" "force option" '--force'
-    case "$file" in
-        Sources/NexoUI/Appearance/*) ;;
-        Sources/NexoUI/*) check "$file" "measure outside Appearance" "$measure" ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/* | Sources/NexoStorage/*) withoutSwiftTerm+=("$file") ;;
     esac
     case "$file" in
-        Sources/NexoUI/Appearance/*) ;;
-        Sources/NexoUI/* | Sources/Nexo/*)
-            check "$file" "color outside Appearance" "$implicitColor"
-            check "$file" "font outside Appearance" "$implicitFont"
-            ;;
+        Sources/NexoUI/Appearance/*) continue ;;
+        Sources/NexoUI/*) interface+=("$file") window+=("$file") ;;
+        Sources/Nexo/*) window+=("$file") ;;
     esac
-    case "$file" in
-        Sources/NexoUI/Appearance/*) ;;
-        *)
-            check "$file" "color outside Appearance" "$color"
-            check "$file" "font outside Appearance" "$font"
-            # `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
-            if grep -qE -e "${import}SwiftUI${end}" "$file"; then
-                check "$file" "SwiftUI color outside Appearance" "$swiftUIColor"
-            fi
-            ;;
-    esac
+    outsideAppearance+=("$file")
 done < <(find Sources \( -type f -o -type l \) \( -name '*.swift' -o -name '*.c' -o -name '*.h' -o -name '*.m' \))
 
 while IFS= read -r file; do
-    check "$file" "force option" '--force'
+    tools+=("$file")
 done < <(find scripts Package.swift \( -type f -o -type l \) ! -name check-boundaries.sh)
+
+# In bash 3.2 an empty list counts as an unset variable, hence `${list[@]+...}`.
+check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}" ${headless[@]+"${headless[@]}"}
+check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" ${withoutSwiftTerm[@]+"${withoutSwiftTerm[@]}"}
+check "TCP or network" "$tcp" ${sources[@]+"${sources[@]}"}
+check "force option" '--force' ${sources[@]+"${sources[@]}"} ${tools[@]+"${tools[@]}"}
+check "measure outside Appearance" "$measure" ${interface[@]+"${interface[@]}"}
+check "color outside Appearance" "$implicitColor" ${window[@]+"${window[@]}"}
+check "font outside Appearance" "$implicitFont" ${window[@]+"${window[@]}"}
+check "color outside Appearance" "$color" ${outsideAppearance[@]+"${outsideAppearance[@]}"}
+check "font outside Appearance" "$font" ${outsideAppearance[@]+"${outsideAppearance[@]}"}
+
+# `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
+# If this search fails, its "grep failed" line is not a file, so the check below fails too.
+while IFS= read -r file; do
+    swiftUI+=("$file")
+done < <(search -lE -e "${import}SwiftUI${end}" -- ${outsideAppearance[@]+"${outsideAppearance[@]}"})
+check "SwiftUI color outside Appearance" "$swiftUIColor" ${swiftUI[@]+"${swiftUI[@]}"}
 
 if [ "$violations" -ne 0 ]; then
     exit 1
