@@ -55,37 +55,67 @@ final class TerminalEmulator {
     /// notifications or what Nexo does not do, and always with whole sequences.
     func feed(_ bytes: Data) -> Data {
         var forWindows = Data()
+        // Each delivery to the engine has a fixed cost, and colored output is made of tiny pieces.
+        var pending: [UInt8] = []
+        func deliverPending() {
+            if pending.isEmpty { return }
+            engine.feed(buffer: pending[...])
+            forWindows.append(contentsOf: pending)
+            pending.removeAll(keepingCapacity: true)
+        }
         splitter.split(bytes) { piece in
             switch piece {
             case .text(let text):
-                textLimit.pass(text, cellSize: { cellSize }) { fitting in
-                    for piece in fitting.piecesForEngine { engine.feed(buffer: piece) }
-                    forWindows.append(contentsOf: fitting)
+                textLimit.pass(text, cellSize: {
+                    deliverPending()
+                    return cellSize
+                }) { fitting in
+                    for (index, piece) in fitting.piecesForEngine.enumerated() {
+                        // The last byte of a character still goes in another delivery.
+                        if index > 0 { deliverPending() }
+                        pending += piece
+                    }
                 }
                 modes.observe(text: text)
             case .other(let sequence):
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
+                    deliverPending()
                     settleMain()
                     alternate = nil
                     stoppedModes = ModeTracker()
                     main.feed(text: Self.fullReset)
+                    forWindows.append(contentsOf: sequence)
                 } else {
-                    engine.feed(buffer: sequence)
+                    pending += sequence
                 }
                 modes.observe(sequence)
-                forWindows.append(contentsOf: sequence)
                 textLimit.cursorMayHaveMoved()
             case .csi(let sequence):
                 if Self.isExtendedKeyboard(sequence) || (colors == nil && Self.asksThemePreference(sequence)) { return }
+                if sequence.last == UInt8(ascii: "m") {
+                    // Colors change no mode and leave the cursor where it is, so what is known of its cell stays true.
+                    pending += sequence
+                    return
+                }
                 for step in modes.steps(of: sequence) {
-                    follow(step)
-                    forWindows.append(contentsOf: step)
+                    if let change = modes.screenChange(step) {
+                        // What came before belongs to the engine of the screen that is left.
+                        deliverPending()
+                        follow(change, step)
+                        forWindows.append(contentsOf: step)
+                    } else {
+                        pending += step
+                        modes.observe(step)
+                    }
                 }
                 textLimit.cursorMayHaveMoved()
             case .osc(let content, let terminator):
+                // The engine has queries to answer too, and the order of the answers is the order of the queries.
+                deliverPending()
                 interpret(content, terminator, &forWindows)
             }
         }
+        deliverPending()
         return forWindows
     }
 
@@ -94,8 +124,8 @@ final class TerminalEmulator {
 
     // MARK: The two screens
 
-    private func follow(_ sequence: ArraySlice<UInt8>) {
-        switch modes.screenChange(sequence) {
+    private func follow(_ change: ModeTracker.ScreenChange, _ sequence: ArraySlice<UInt8>) {
+        switch change {
         case .enter(let savesCursor):
             if savesCursor { main.feed(text: "\u{1B}7") }
             handOver(from: main, to: alternate ?? newAlternate(), .alternate, placingCursor: true)
@@ -107,9 +137,6 @@ final class TerminalEmulator {
             handOver(from: left, to: main, .main, placingCursor: !restoresCursor)
             if restoresCursor { main.feed(text: "\u{1B}8") }
             if clears { left.feed(text: "\u{1B}[?1047l\u{1B}[?47h") }
-            modes.observe(sequence)
-        case nil:
-            engine.feed(buffer: sequence)
             modes.observe(sequence)
         }
     }

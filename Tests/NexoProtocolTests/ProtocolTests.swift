@@ -320,6 +320,13 @@ import Testing
         }
     }
 
+    /// What is discarded for being too long is the same whether the sequence comes whole or not.
+    @Test(arguments: 4090...4100)
+    func `the size limit of a sequence does not depend on the chunks`(size: Int) {
+        let output = Array(("\u{1B}[" + String(repeating: "1", count: size) + "mend").utf8)
+        #expect(pieces([output]) == pieces(output.map { [$0] }))
+    }
+
     @Test func `one sequence interrupts another`() {
         #expect(pieces([Array("\u{1B}]0;x\u{1B}[mend".utf8)]) == ["c:\u{1B}[m", "t:end"])
         #expect(pieces([Array("\u{1B}[3\u{18}end".utf8)]) == ["t:end"])
