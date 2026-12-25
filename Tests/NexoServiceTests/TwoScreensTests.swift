@@ -136,6 +136,33 @@ private final class Service {
         #expect(service.answers == "\(esc)[?997;2n")
     }
 
+    /// Only the window knows which terminal has the focus, and there may be no window.
+    @Test func `a program that asks for the focus and then for the cursor hears only about the cursor`() {
+        let output = [
+            "one\r\ntwo\r\nthree\r\n\(esc)[31mprompt% \(esc)7",
+            "\(esc)[?47h\(esc)[5;5Hin\(esc)[?47l\(esc)[?1047h\(esc)[6;6Hin\(esc)[?1047l\(esc)8\(esc)[?1049h",
+            "\(esc)[3;10r\(esc)[?6h\(esc)[35m\(esc)7\(esc)[?7l\(esc)[4h\(esc)=\(esc)[?1h\(esc)[?2004h\(esc)[?1002;1006h\(esc)[?1004h",
+            "\(esc)(0lqk\(esc))0\u{0E}qqq\u{0F}\(esc)(Bç🐈",
+            "\(esc)[?1049l\(esc)[?1004l\(esc)[?1004;2004h\(esc)[6n",
+        ].joined()
+        let service = Service()
+        let pieces = Data(output.utf8).map { service.emulator.feed(Data([$0])) }
+        #expect(service.answers == "\(esc)[4;9R")
+        // The mode is on all the same.
+        service.answers = ""
+        service.feed("\(esc)[?1004$p")
+        #expect(service.answers == "\(esc)[?1004;1$y")
+
+        // Also in a terminal that opens after any byte, but the last, which already asks.
+        let following = Service()
+        for (cut, byte) in output.utf8.enumerated() {
+            let copy = following.reopened()
+            _ = copy.emulator.feed(Data(pieces[cut...].joined()))
+            #expect(copy.answers == "\(esc)[4;9R", "\(cut)")
+            _ = following.emulator.feed(Data([byte]))
+        }
+    }
+
     // MARK: New size
 
     @Test func `both screens take a new size`() {

@@ -544,6 +544,13 @@ private final class Responses: TerminalDelegate {
     var isMuted = false
 
     func send(source: SwiftTerm.Terminal, data: ArraySlice<UInt8>) {
-        if !isMuted { onSend?(Data(data)) }
+        if !isMuted, !Self.isFocusReport(data) { onSend?(Data(data)) }
+    }
+
+    /// `CSI I` and `CSI O`. The engine says it has the focus as soon as a program asks to know, but only the window can
+    /// tell, and reports each change by itself.
+    private static func isFocusReport(_ data: ArraySlice<UInt8>) -> Bool {
+        // The introducer takes one byte or two.
+        data.count <= 3 && [UInt8(ascii: "I"), UInt8(ascii: "O")].contains(data.last)
     }
 }
