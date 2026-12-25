@@ -172,14 +172,14 @@ final class NoticeView: NSView {
         button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
     }
 
-    func place(in area: CGRect) {
+    func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
             ? text.naturalWidth + A.margin * 2 : CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack
         let width = min(max(wanted, A.minWidth), A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
-            x: (area.midX - width / 2).rounded(), y: area.maxY - A.bottomInset - A.height,
+            x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
             width: width, height: A.height
         )
     }

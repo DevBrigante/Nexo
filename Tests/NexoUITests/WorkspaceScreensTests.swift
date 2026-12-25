@@ -365,7 +365,7 @@ struct WorkspaceScreensTests {
         #expect(reopenedPanel.model.results.map(\.id) == [app.id, sao.id, apiX.id, apiY.id])
         #expect(reopenedPanel.model.selectedID == app.id)
 
-        // Scrolling over the panel does not move the canvas camera, and cursor returns nil.
+        // Scrolling over the panel does not move the canvas camera.
         let cameraBefore = scene.canvas.camera
         let overPanel = scene.center(reopenedPanel)
         scene.scroll(0, -120, at: overPanel)
@@ -695,6 +695,316 @@ struct WorkspaceScreensTests {
         #expect(await waitUntil { scene.canvas.notice == nil })
     }
 
+    // MARK: What is on top of what
+
+    /// What a click here would reach.
+    private func hit(_ scene: Scene, _ point: CGPoint) -> NSView? {
+        scene.window.layoutIfNeeded()
+        return scene.canvas.hitTest(scene.canvas.convert(point, to: scene.canvas.superview))
+    }
+
+    private func reaches(_ view: NSView?, _ scene: Scene, _ point: CGPoint) -> Bool {
+        guard let view else { return false }
+        return hit(scene, point)?.isDescendant(of: view) == true
+    }
+
+    private func middle(_ area: CGRect) -> CGPoint { CGPoint(x: area.midX, y: area.midY) }
+
+    private func openingCard() -> OpeningHostView {
+        OpeningHostView(model: OpeningModel(projectName: "lento", theme: .light) {})
+    }
+
+    @Test func `the panel covers the button that brings the terminals back`() async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
+        await scene.controller.start()
+        try await scene.open()
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.scroll(-3000, 0)
+        try #require(await waitUntil { scene.canvas.showItems != nil })
+        scene.window.switchProject(nil)
+        scene.window.layoutIfNeeded()
+        let panel = try #require(scene.canvas.workspacePanel), button = try #require(scene.canvas.showItems)
+        let shared = button.frame.intersection(panel.frame)
+        try #require(!shared.isEmpty)
+        #expect(reaches(panel, scene, middle(shared)))
+        scene.esc()
+        #expect(reaches(button, scene, middle(shared)))
+    }
+
+    @Test func `without the service on the first launch, the notice and its button stay in reach`() async throws {
+        defer { disk.cleanUp() }
+        let scene = Scene(timeout: .milliseconds(200), projects: nil, connect: { throw NexoError.channelClosed })
+        scene.window.setContentSize(Metrics.minWindow)
+        await scene.controller.start()
+        try #require(scene.canvas.welcomeView?.model.mode == .firstLaunch)
+        let notice = try #require(scene.canvas.notice)
+        #expect(notice.notice == .noService)
+        #expect(reaches(notice.button, scene, scene.center(try #require(notice.button))))
+        #expect(scene.canvas.bounds.contains(notice.frame))
+    }
+
+    @Test(arguments: [true, false])
+    func `a notice does not cover Abrir pasta in a small window`(noticeFirst: Bool) async throws {
+        defer { disk.cleanUp() }
+        let site = makeProject(disk.base + "/site-pessoal"), other = makeProject(try disk.folder("other"))
+        let scene = makeScene(projects: [site, other])
+        scene.window.setContentSize(Metrics.minWindow)
+        await scene.controller.start()
+        scene.esc()
+        scene.canvas.show(notice: .newerList)
+        if noticeFirst {
+            let model = try #require(scene.canvas.welcomeView?.model)
+            scene.canvas.show(welcome: nil)
+            scene.canvas.show(welcome: WelcomeHostView(model: model))
+        }
+        let welcome = try #require(scene.canvas.welcomeView), notice = try #require(scene.canvas.notice)
+        try #require(welcome.model.mode == .recentOnly([site, other]))
+        for _ in 0..<2 {
+            #expect(notice.frame.minY >= welcome.frame.maxY - Metrics.Welcome.recentPadding)
+            #expect(scene.canvas.bounds.contains(notice.frame))
+            scene.canvas.needsLayout = true
+            scene.window.layoutIfNeeded()
+        }
+
+        // Where it does not cover the card, it is in its usual place.
+        let usual = Metrics.Notice.bottomInset
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        #expect(notice.frame.maxY == scene.canvas.bounds.maxY - usual)
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(notice.frame.maxY > scene.canvas.bounds.maxY - usual)
+        scene.canvas.show(welcome: nil)
+        #expect(notice.frame.maxY == scene.canvas.bounds.maxY - usual)
+    }
+
+    @Test(arguments: [false, true], [Metrics.minWindow, Metrics.window])
+    func `a slow reading shows over the welcome screen, with Cancelar in reach`(hasRecents: Bool, window: CGSize) async throws {
+        defer { disk.cleanUp() }
+        let slow = try disk.folder("lento"), missing = makeProject(disk.base + "/site-pessoal")
+        let scene = makeScene(projects: hasRecents ? [missing] : nil, openingDelay: .milliseconds(20))
+        scene.window.setContentSize(window)
+        await scene.controller.start()
+        if hasRecents { scene.esc() }
+        try #require(scene.canvas.welcomeView != nil && scene.canvas.dialog == nil)
+
+        disk.hold(slow)
+        scene.picker.answers = [slow]
+        let choosing = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        let opening = try #require(scene.canvas.openingView)
+        scene.window.layoutIfNeeded()
+        typealias O = Metrics.Opening
+        let cancel = CGPoint(
+            x: opening.frame.maxX - O.padding - O.cancelWidth / 2,
+            y: opening.frame.maxY - O.padding - Metrics.Dialog.buttonHeight / 2
+        )
+        for point in [middle(opening.frame), cancel] { #expect(reaches(opening, scene, point)) }
+        scene.esc()
+        disk.release(slow)
+        await choosing.value
+        #expect(scene.canvas.openingView == nil && scene.canvas.welcomeView != nil)
+    }
+
+    @Test(arguments: [true, false])
+    func `whichever comes first, the reading is over the notice, and a question over everything`(noticeFirst: Bool) throws {
+        defer { disk.cleanUp() }
+        let scene = Scene(), opening = openingCard()
+        scene.window.setContentSize(Metrics.minWindow)
+        if noticeFirst { scene.canvas.show(notice: .noService) }
+        scene.canvas.show(opening: opening)
+        if !noticeFirst { scene.canvas.show(notice: .noService) }
+        scene.window.layoutIfNeeded()
+        let notice = try #require(scene.canvas.notice), shared = notice.frame.intersection(opening.frame)
+        try #require(!shared.isEmpty)
+        #expect(reaches(opening, scene, middle(shared)))
+
+        let content = FolderProblem.moved.dialog(project: "a", folder: "/a", home: "/")
+        let dialog = DialogView(content, theme: .light, onCancel: {}, onConfirm: {})
+        scene.canvas.show(dialog: dialog)
+        // What comes later does not get over it either.
+        scene.canvas.show(notice: .newerList)
+        scene.canvas.show(opening: openingCard())
+        scene.window.layoutIfNeeded()
+        let covered: [NSView?] = [scene.canvas.notice, scene.canvas.openingView, scene.canvas.toolbar]
+        for view in covered { #expect(reaches(dialog, scene, scene.center(try #require(view)))) }
+    }
+
+    // MARK: The pointer over a card
+
+    enum Cover: CaseIterable { case panel, panelOverEnlarged, reading }
+
+    @Test(arguments: Cover.allCases)
+    func `a program does not hear of the pointer over what covers it`(cover: Cover) async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100), screen = frameView.surface.screen, shell = scene.service.shells[0]
+        shell.emit("\u{1B}[?1003h\u{1B}[?1006hready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        if cover == .panelOverEnlarged {
+            scene.click(frameView.enlargeButton)
+            try #require(await waitUntil { frameView.columns == 125 })
+        }
+        /// The library hands each movement to every terminal of the window, and then the window tells the canvas. AppKit
+        /// would also hand it to the one with the keyboard, for a second time. No `await` comes between it and the
+        /// cursors, because the one of the process also changes in other tests.
+        func move(to point: CGPoint) async -> [NSCursor] {
+            NSCursor.iBeam.set()
+            let event = scene.pointer(.mouseMoved, point)
+            scene.canvas.frameViews.forEach { $0.surface.screen.mouseMoved(with: event) }
+            scene.canvas.pointerMoved(event)
+            let cursors = [NSCursor.current, screen.pointerCursor(modifiers: [])]
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+            return cursors
+        }
+
+        if cover == .reading { scene.canvas.show(opening: openingCard()) } else { scene.window.switchProject(nil) }
+        scene.window.layoutIfNeeded()
+        let card = try #require(scene.canvas.workspacePanel ?? scene.canvas.openingView)
+        let shared = scene.canvas.convert(screen.bounds, from: screen).intersection(card.frame)
+        try #require(!shared.isEmpty)
+        for y in [0.3, 0.5, 0.7] {
+            let cursors = await move(to: CGPoint(x: shared.midX, y: shared.minY + shared.height * y))
+            #expect(cursors == [.arrow, .arrow])
+        }
+        /// Whatever was sent before this has arrived.
+        func arrive() async throws { _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self) }
+        try await arrive()
+        #expect(shell.typed.isEmpty)
+
+        // The same place, with nothing over it.
+        if cover == .reading { scene.canvas.show(opening: nil) } else { scene.esc() }
+        _ = await move(to: middle(shared))
+        try await arrive()
+        #expect(shell.typed.components(separatedBy: "\u{1B}[").count == 2)
+    }
+
+    @Test func `the panel changes the cursor under a pointer that does not move, and its field has the I-beam`() async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100)
+        let text = CGPoint(x: 200, y: 300)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, text))
+        #expect(NSCursor.current == .iBeam)
+        scene.window.switchProject(nil)
+        #expect(NSCursor.current == .arrow && frameView.surface.screen.pointerCursor(modifiers: []) == .arrow)
+
+        let panel = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel.filterField != nil })
+        let field = scene.center(try #require(panel.filterField))
+        NSCursor.arrow.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, field))
+        #expect(NSCursor.current == .iBeam)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, CGPoint(x: panel.frame.midX, y: panel.frame.minY + 20)))
+        #expect(NSCursor.current == .arrow)
+    }
+
+    // MARK: Every way to the panel
+
+    private func switchItem() throws -> NSMenuItem {
+        try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Trocar de projeto…"))
+    }
+
+    private func press(_ arrow: Int, _ scene: Scene) {
+        scene.key(String(UnicodeScalar(arrow)!), [.function, .numericPad], code: arrow == NSDownArrowFunctionKey ? 125 : 126)
+    }
+
+    @Test func `with a terminal enlarged, the shortcut and Ver projetos open the panel, and a switch gives the grid back`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
+        let scene = makeScene(projects: [a, b])
+        await scene.controller.start()
+        let opened = try await scene.open(at: 60, 100), id = opened.id, pid = opened.state.pid, frame = opened.frame
+        scene.click(opened.enlargeButton)
+        try #require(await waitUntil { opened.columns == 125 && opened.rows == 29 })
+
+        #expect(scene.window.validateMenuItem(try switchItem()))
+        scene.window.switchProject(nil)
+        #expect(scene.canvas.workspacePanel != nil && scene.canvas.enlarged === opened)
+        scene.esc()
+        #expect(scene.canvas.workspacePanel == nil && scene.canvas.enlarged === opened && opened.isFocused)
+
+        // The folder already open, from the same place.
+        scene.picker.answers = [a.folder]
+        await scene.controller.chooseFolder()
+        try #require(scene.canvas.notice?.notice == .alreadyOpen("app-pedidos"))
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(scene.canvas.workspacePanel != nil && scene.canvas.notice == nil && scene.canvas.enlarged === opened)
+
+        press(NSDownArrowFunctionKey, scene)
+        scene.key("\r", code: 36)
+        try #require(await waitUntil { scene.controller.document.id == b.id })
+        #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews.isEmpty)
+        scene.window.switchProject(nil)
+        press(NSDownArrowFunctionKey, scene)
+        scene.key("\r", code: 36)
+        try #require(await waitUntil { scene.controller.document.id == a.id })
+        let back = try #require(scene.canvas.frameView(id))
+        #expect(scene.canvas.enlarged == nil && back.state.pid == pid && back.frame == frame)
+        #expect(await waitUntil { back.columns == 63 && back.rows == 13 })
+        #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test func `Ver projetos keeps its notice while the panel cannot open`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("app-pedidos")), scene = makeScene(projects: [a])
+        await scene.controller.start()
+        scene.picker.answers = [a.folder]
+        await scene.controller.chooseFolder()
+        let button = try #require(scene.canvas.notice?.button)
+        scene.canvas.show(opening: openingCard())
+        #expect(button.accessibilityPerformPress())
+        #expect(scene.canvas.workspacePanel == nil && scene.canvas.notice?.notice == .alreadyOpen("app-pedidos"))
+        scene.canvas.show(opening: nil)
+        #expect(button.accessibilityPerformPress())
+        #expect(scene.canvas.workspacePanel != nil && scene.canvas.notice == nil)
+    }
+
+    @Test func `with a list of a newer version, the panel over the welcome screen leads to what is alive`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("app-pedidos")), first = makeScene(projects: [a])
+        await first.controller.start()
+        let id = try await first.open().id
+        first.controller.shutDown()
+        try Data(#"{"version":99,"groups":[]}"#.utf8).write(to: first.base.appending(path: "workspaces.json"))
+        let scene = await first.reopen()
+        try #require(scene.canvas.welcomeView?.model.mode == .firstLaunch && scene.canvas.frameViews.isEmpty)
+
+        #expect(scene.window.validateMenuItem(try switchItem()))
+        scene.window.switchProject(nil)
+        scene.window.layoutIfNeeded()
+        let panel = try #require(scene.canvas.workspacePanel), welcome = try #require(scene.canvas.welcomeView)
+        #expect(panel.model.results.map(\.id) == [a.id])
+        // In the small window the two overlap.
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        let shared = panel.frame.intersection(welcome.frame)
+        try #require(!shared.isEmpty)
+        #expect(reaches(panel, scene, middle(shared)))
+        scene.click(at: CGPoint(x: panel.frame.maxX + 100, y: panel.frame.midY))
+        #expect(scene.canvas.workspacePanel == nil && scene.canvas.welcomeView != nil)
+
+        scene.window.switchProject(nil)
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.id) == [id] })
+        #expect(scene.canvas.welcomeView == nil && scene.controller.document.id == a.id)
+    }
+
+    @Test func `without projects there is nothing to switch to`() async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: nil)
+        await scene.controller.start()
+        #expect(!scene.window.validateMenuItem(try switchItem()))
+        scene.window.switchProject(nil)
+        #expect(scene.canvas.workspacePanel == nil)
+        scene.picker.answers = [try disk.folder("app-pedidos")]
+        await scene.controller.chooseFolder()
+        #expect(scene.window.validateMenuItem(try switchItem()))
+    }
+
     // MARK: Appearance, cursor, and 640×480 fit in both themes
 
     @Test(arguments: Theme.allCases)
@@ -716,7 +1026,7 @@ struct WorkspaceScreensTests {
         let dotRect = scene.canvas.convert(bar.runningDot.bounds, from: bar.runningDot)
         #expect(shot.has(tokens.blue, in: dotRect))
 
-        // Hovering the workspace bar shows the pointing hand cursor; hovering the panel leaves cursor management to the panel.
+        // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))
         #expect(NSCursor.current == .pointingHand)
 
@@ -725,7 +1035,7 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         NSCursor.iBeam.set()
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(panel)))
-        #expect(NSCursor.current == .iBeam)
+        #expect(NSCursor.current == .arrow)
         scene.esc()
 
         // New notices fit in the smallest window (640×480) without clipping.

@@ -218,8 +218,10 @@ final class WorkspaceController {
         if canvasView.workspacePanel != nil { closePanel() } else { openPanel() }
     }
 
-    func openPanel() {
-        guard canvasView.canSwitchProject, !list.workspaces.isEmpty else { return }
+    /// Returns whether it opened. It does not while there is a question or a folder being read, or without projects.
+    @discardableResult
+    func openPanel() -> Bool {
+        guard canvasView.canSwitchProject else { return false }
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
@@ -261,6 +263,7 @@ final class WorkspaceController {
                 }
             }
         }
+        return true
     }
 
     func closePanel() {
@@ -276,6 +279,7 @@ final class WorkspaceController {
     }
 
     private func syncWorkspaceUI() {
+        canvasView.hasProjects = !list.workspaces.isEmpty
         let activeID = activeWorkspaceID
         if let activeID, let workspace = list.workspace(activeID) {
             canvasView.workspaceBar.projectName = workspace.name
@@ -557,8 +561,7 @@ final class WorkspaceController {
         case .otherLayoutNotSaved(let project): canvases[project.id]?.savePending()
         case .listNotSaved: saveList()
         case .alreadyOpen:
-            notices.dismiss(notice)
-            openPanel()
+            if openPanel() { notices.dismiss(notice) }
         case .folderLocated(let path, _):
             notices.dismiss(notice)
             environment.revealFolder(path)

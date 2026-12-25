@@ -35,6 +35,8 @@ final class TerminalScreenView: TerminalView {
     }
     /// The cursor to show while something else is on top of the text under the pointer. `nil` when nothing is.
     var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
+    /// Whether the pointer gets to the text here, with nothing on top.
+    var pointerReaches: ((TerminalScreenView) -> Bool)?
 
     private(set) var colors: TerminalColors
     private let clipboard: any Clipboard
@@ -316,7 +318,7 @@ final class TerminalScreenView: TerminalView {
     }
 
     /// The library hands each movement to all the terminals of the window, also to one that is hidden or behind another.
-    private var isUnderPointer: Bool { !isHiddenOrHasHiddenAncestor && cursorAbove?(self) == nil }
+    private var isUnderPointer: Bool { !isHiddenOrHasHiddenAncestor && pointerReaches?(self) != false }
 
     /// Whether this tells a program that the mouse moved with no button down. A drag may go on outside the text.
     private static func isHover(_ bytes: Data) -> Bool {

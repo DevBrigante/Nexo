@@ -54,6 +54,12 @@ final class CanvasView: NSView {
     private let framesLayer = WorldView()
     private let previewLayer = WorldView()
     private let overlayLayer = LayerView()
+    // What may cover the rest has a level of its own, so that it does not matter which one comes first.
+    private let welcomeLayer = LayerView()
+    private let noticeLayer = LayerView()
+    private let panelLayer = LayerView()
+    private let openingLayer = LayerView()
+    private let dialogLayer = LayerView()
 
     init(theme: Theme) {
         self.theme = theme
@@ -65,7 +71,10 @@ final class CanvasView: NSView {
         emptyCanvasView.frame = bounds
         emptyCanvasView.autoresizingMask = [.width, .height]
         addSubview(emptyCanvasView)
-        for layerView in [framesLayer, previewLayer, overlayLayer] {
+        // From the bottom to the top.
+        for layerView in [
+            framesLayer, previewLayer, overlayLayer, welcomeLayer, noticeLayer, panelLayer, openingLayer, dialogLayer,
+        ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
             addSubview(layerView)
@@ -225,7 +234,9 @@ final class CanvasView: NSView {
     }
 
     var canMoveCamera: Bool { takesGestures && enlarged == nil }
-    var canSwitchProject: Bool { welcomeView == nil && enlarged == nil && dialog == nil && openingView == nil }
+    /// Whether there is a project to go to.
+    var hasProjects = false
+    var canSwitchProject: Bool { hasProjects && dialog == nil && openingView == nil }
 
     /// Scroll and pinch gestures over a SwiftUI card belong to it and never move the canvas.
     func keepsScrollInOverlay(at point: CGPoint) -> Bool {
@@ -341,7 +352,7 @@ final class CanvasView: NSView {
             return
         }
         deactivateTool()
-        overlayLayer.addSubview(replacement, positioned: .below, relativeTo: notice ?? dialog)
+        panelLayer.addSubview(replacement)
         replacement.place(in: bounds)
         replacement.focusFilter()
     }
@@ -353,9 +364,10 @@ final class CanvasView: NSView {
         if let replacement {
             deactivateTool()
             show(panel: nil)
-            overlayLayer.addSubview(replacement, positioned: .below, relativeTo: openingView ?? notice ?? dialog)
+            welcomeLayer.addSubview(replacement)
             replacement.place(in: bounds)
         }
+        placeNotice()
         updateChromeVisibility()
         updateShowItems()
     }
@@ -367,7 +379,7 @@ final class CanvasView: NSView {
         guard let replacement else { return }
         deactivateTool()
         show(panel: nil)
-        overlayLayer.addSubview(replacement, positioned: .below, relativeTo: dialog)
+        openingLayer.addSubview(replacement)
         replacement.place(in: bounds)
     }
 
@@ -376,10 +388,19 @@ final class CanvasView: NSView {
         notice?.removeFromSuperview()
         notice = replacement.map { NoticeView($0, theme: theme, onAction: onAction) }
         if let notice {
-            overlayLayer.addSubview(notice, positioned: .below, relativeTo: dialog)
-            notice.place(in: bounds)
+            noticeLayer.addSubview(notice)
+            placeNotice()
         }
         contentChanged()
+    }
+
+    /// Lower than usual where it would cover the buttons of the welcome card. The zoom controls are not there then.
+    private func placeNotice() {
+        guard let notice else { return }
+        notice.place(in: bounds)
+        if let welcomeView, notice.frame.intersects(welcomeView.frame) {
+            notice.place(in: bounds, bottomInset: Metrics.Welcome.margin)
+        }
     }
 
     func show(dialog replacement: DialogView?) {
@@ -391,7 +412,7 @@ final class CanvasView: NSView {
         show(panel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
-        overlayLayer.addSubview(replacement)
+        dialogLayer.addSubview(replacement)
         replacement.takeKeyboard()
     }
 
@@ -444,13 +465,13 @@ final class CanvasView: NSView {
             if let openingView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
-            if welcomeView != nil { return false }
             if let workspacePanel {
                 if workspacePanel.frame.contains(point) { return false }
                 press = .cancelled
                 onDismissPanel?()
                 return true
             }
+            if welcomeView != nil { return false }
             if event.clickCount < 2 { changedMode = false }
             if changedMode {
                 press = .cancelled
@@ -592,19 +613,34 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
-        if dialog == nil, keepsScrollInOverlay(at: point) { return nil }
         if isToolActive, !isControl(point) { return .crosshair }
-        switch view(at: point) {
+        let found = view(at: point)
+        switch found {
         case is Clickable: return .pointingHand
         case let screen as TerminalScreenView: return screen.textCursor
-        default: return .arrow
+        default: return isFilterField(found, at: point) ? .iBeam : .arrow
         }
+    }
+
+    /// The field where the person types in the panel. `found` is what a click at `point` reaches.
+    private func isFilterField(_ found: NSView?, at point: CGPoint) -> Bool {
+        guard let workspacePanel, let field = workspacePanel.filterField, found?.isDescendant(of: workspacePanel) == true else {
+            return false
+        }
+        return convert(field.bounds, from: field).contains(point)
+    }
+
+    /// Whether the pointer gets to the text of this terminal, with nothing on top.
+    func pointerReaches(_ screen: TerminalScreenView) -> Bool {
+        guard let pointer else { return true }
+        return !isToolActive && view(at: pointer) === screen
     }
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
-        guard let pointer, isToolActive || view(at: pointer) !== screen else { return nil }
-        return cursor(at: pointer)
+        guard let pointer, !pointerReaches(screen) else { return nil }
+        // At the edges it is the one macOS already shows.
+        return cursor(at: pointer) ?? .current
     }
 
     /// What a click here would reach.
@@ -681,7 +717,7 @@ final class CanvasView: NSView {
         workspacePanel?.place(in: bounds)
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
-        notice?.place(in: bounds)
+        placeNotice()
     }
 
     override func draw(_ dirtyRect: NSRect) {

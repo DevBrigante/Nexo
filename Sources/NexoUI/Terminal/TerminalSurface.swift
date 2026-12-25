@@ -45,6 +45,11 @@ final class TerminalSurface: NSView {
         get { screen.cursorAbove }
         set { screen.cursorAbove = newValue }
     }
+    /// See `TerminalScreenView.pointerReaches`.
+    var pointerReaches: ((TerminalScreenView) -> Bool)? {
+        get { screen.pointerReaches }
+        set { screen.pointerReaches = newValue }
+    }
 
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)
