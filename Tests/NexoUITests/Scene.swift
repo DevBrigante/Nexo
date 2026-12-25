@@ -92,7 +92,9 @@ final class TestService: @unchecked Sendable {
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    init(git: LocalGit = LocalGit()) {
+    /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
+    /// answer that there is no branch, which the preview does not ask again during a stroke.
+    init(git: LocalGit = LocalGit(timeout: .seconds(30))) {
         core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, git: git, power: BatteryPower()) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
