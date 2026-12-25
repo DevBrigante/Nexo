@@ -38,16 +38,23 @@ final class TerminalEmulator {
     /// notifications or what Nexo does not do, and always with whole sequences.
     func feed(_ bytes: Data) -> Data {
         var forWindows = Data()
+        // Each delivery to the engine has a fixed cost, and colored output is made of tiny pieces.
+        var pending: [UInt8] = []
+        func deliverPending() {
+            if pending.isEmpty { return }
+            terminal.feed(buffer: pending[...])
+            forWindows.append(contentsOf: pending)
+            pending.removeAll(keepingCapacity: true)
+        }
         splitter.split(bytes) { piece in
             switch piece {
             case .text(let text):
-                textLimit.pass(text, cellSize: { cellSize }) { fitting in
-                    terminal.feed(buffer: fitting)
-                    forWindows.append(contentsOf: fitting)
-                }
+                textLimit.pass(text, cellSize: {
+                    deliverPending()
+                    return cellSize
+                }) { pending += $0 }
             case .other(let sequence):
-                terminal.feed(buffer: sequence)
-                forWindows.append(contentsOf: sequence)
+                pending += sequence
                 textLimit.cursorMayHaveMoved()
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
                     pen = Pen()
@@ -55,15 +62,18 @@ final class TerminalEmulator {
                 }
             case .csi(let sequence):
                 if Self.isExtendedKeyboard(sequence) || (colors == nil && Self.asksThemePreference(sequence)) { return }
-                terminal.feed(buffer: sequence)
-                forWindows.append(contentsOf: sequence)
-                textLimit.cursorMayHaveMoved()
+                pending += sequence
+                // Colors leave the cursor where it is, and what is known of its cell stays true.
+                if sequence.last != UInt8(ascii: "m") { textLimit.cursorMayHaveMoved() }
                 pen.observe(sequence)
                 cursor.observe(sequence)
             case .osc(let content, let terminator):
+                // The engine has queries to answer too, and the order of the answers is the order of the queries.
+                deliverPending()
                 interpret(content, terminator, &forWindows)
             }
         }
+        deliverPending()
         return forWindows
     }
 
@@ -300,20 +310,24 @@ private struct Pen {
 
     mutating func observe(_ csi: ArraySlice<UInt8>) {
         guard csi.last == UInt8(ascii: "m") else { return }
-        let body = String(decoding: csi.dropFirst(2).dropLast(), as: UTF8.self)
+        let body = csi.dropFirst(2).dropLast()
         // "CSI > ... m" configures the keyboard and has nothing to do with colors.
-        guard body.allSatisfy({ $0.isNumber || $0 == ";" || $0 == ":" }) else { return }
+        guard body.allSatisfy({ (UInt8(ascii: "0")...UInt8(ascii: ";")).contains($0) }) else { return }
 
-        var parts = body.split(separator: ";", omittingEmptySubsequences: false).map(String.init)[...]
-        while let part = parts.popFirst() {
-            let code = Int(part.prefix { $0 != ":" }) ?? 0
-            var whole = part
-            if [38, 48, 58].contains(code), !part.contains(":") {
-                let extra = parts.first == "5" ? 2 : parts.first == "2" ? 4 : 0
-                whole = ([part] + parts.prefix(extra)).joined(separator: ";")
-                parts = parts.dropFirst(extra)
+        // By bytes and in place: to separate it as text costs more than what the engine does with the colors.
+        func endOfPart(_ start: Int) -> Int { body[start...].firstIndex(of: UInt8(ascii: ";")) ?? body.endIndex }
+        var start = body.startIndex
+        while start <= body.endIndex {
+            var end = endOfPart(start)
+            let digits = body[start..<end].prefix { $0 != UInt8(ascii: ":") }
+            let code = Int(String(decoding: digits, as: UTF8.self)) ?? 0
+            if code == 38 || code == 48 || code == 58, digits.endIndex == end, end < body.endIndex {
+                let kind = body[(end + 1)..<endOfPart(end + 1)]
+                let extra = kind.elementsEqual("5".utf8) ? 2 : kind.elementsEqual("2".utf8) ? 4 : 0
+                for _ in 0..<extra where end < body.endIndex { end = endOfPart(end + 1) }
             }
-            record(code, whole)
+            record(code, String(decoding: body[start..<end], as: UTF8.self))
+            start = end + 1
         }
     }
 
@@ -321,7 +335,7 @@ private struct Pen {
         let group: Int
         var turnsOff = false
         switch code {
-        case 0: values = []; return
+        case 0: values.removeAll(keepingCapacity: true); return
         case 1, 2: group = code
         case 22:
             values.removeAll { $0.group == 1 || $0.group == 2 }
@@ -344,7 +358,7 @@ private struct Pen {
 
 /// Cursor shape and visibility, which the program may change.
 private struct Cursor {
-    private var shape: ArraySlice<UInt8> = []
+    private var shape: [UInt8] = []
     private var hidden = false
 
     var sequence: Data {
@@ -352,8 +366,11 @@ private struct Cursor {
     }
 
     mutating func observe(_ csi: ArraySlice<UInt8>) {
+        // Most sequences are colors.
+        if csi.last == UInt8(ascii: "m") { return }
         if csi.suffix(2).elementsEqual(" q".utf8) {
-            shape = csi
+            // A copy: the slice would keep the whole output it came in.
+            shape = Array(csi)
         } else if csi.dropFirst(2).elementsEqual("?25l".utf8) {
             hidden = true
         } else if csi.dropFirst(2).elementsEqual("?25h".utf8) {

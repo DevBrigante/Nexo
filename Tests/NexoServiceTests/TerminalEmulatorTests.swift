@@ -302,6 +302,71 @@ let dark = Palette(
         #expect(String(decoding: whole.snapshot(), as: UTF8.self).unicodeScalars.starts(with: text))
     }
 
+    // MARK: Output in any chunks
+
+    /// Always the same numbers, so that a failure repeats.
+    private struct FixedRandom: RandomNumberGenerator {
+        private var state: UInt64 = 0x2545_F491_4F6C_DD1D
+
+        mutating func next() -> UInt64 {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return state
+        }
+    }
+
+    /// Without emoji joined into one, such as a family: the engine itself draws them differently when they arrive in parts.
+    private static let fragments: [String] = [
+        // Text, controls and marks, up to a full cell and past it.
+        "word ", "a", "\r\n", "\r", "\u{08}", "\t", "ação", "🐈", "日本", "│─", "\u{301}", "\u{200D}", "\u{600}", "\u{1100}",
+        accents, accents + "\u{1B}[1m\u{301}", accents + "\u{1B}[C\u{1B}[D\u{301}",
+        // Colors.
+        "\u{1B}[m", "\u{1B}[1;31m", "\u{1B}[22;39m", "\u{1B}[38;5;200m", "\u{1B}[48;2;1;2;3m", "\u{1B}[4:3;58:2::1:2:3m",
+        "\u{1B}[38;5m", "\u{1B}[>4;2m",
+        // Cursor, modes, screens and resets, with the modes that change the number of columns.
+        "\u{1B}[H", "\u{1B}[3;60H", "\u{1B}[A", "\u{1B}[K", "\u{1B}[2J", "\u{1B}[2 q", "\u{1B}[?25l",
+        "\u{1B}[?25h", "\u{1B}[?2004h", "\u{1B}[?1049h", "\u{1B}[?1049l",
+        "\u{1B}[?3h", "\u{1B}[?40;25l", "\u{1B}[?7l", "\u{1B}[?7h", "\u{1B}7", "\u{1B}8",
+        "\u{1B}M", "\u{1B}(0", "\u{1B}(B", "\u{1B}c", "\u{1B}[!p",
+        // Queries, colors redefined, and strings that do not pass.
+        "\u{1B}[c", "\u{1B}[6n", "\u{1B}[?996n", "\u{1B}[?u", "\u{1B}]11;?\u{07}",
+        "\u{1B}]11;#123456\u{1B}\\", "\u{1B}]111\u{07}", "\u{1B}]0;title\u{07}",
+        "\u{1B}P$qm\u{1B}\\", "\u{1B}Pq!9~\u{1B}\\", "\u{1B}_Gx\u{1B}\\",
+        // Broken, interrupted and without an end.
+        "\u{1B}", "\u{1B}[", "\u{1B}[3", "\u{1B}[3\u{18}", "\u{1B}[3\r1m", "\u{1B}[3\u{7F}1m",
+        "\u{1B}[3é", "\u{1B}]0;", "\u{1B}P", "\u{07}",
+    ]
+    private static let strayBytes: [[UInt8]] = [
+        [0x9D], [0x9B], [0x90], [0x1B, 0x9D], [0x1B, 0x5B, 0x9F], [0xE2], [0xE2, 0x94], [0xF0, 0x9F], [0x80], [0xFF],
+    ]
+
+    /// What reaches the engine together depends on the chunks. Nothing else may.
+    @Test func `how the output is cut changes nothing`() {
+        let fragments = Self.fragments.map { Array($0.utf8) } + Self.strayBytes
+        var random = FixedRandom()
+        for round in 0..<100 {
+            let output = (0..<150).flatMap { _ in fragments.randomElement(using: &random) ?? [] }
+            var chunks: [[UInt8]] = [], rest = output[...]
+            while !rest.isEmpty {
+                let chunk = rest.prefix(Int.random(in: 1...(round.isMultiple(of: 2) ? 8 : 400), using: &random))
+                chunks.append(Array(chunk))
+                rest = rest.dropFirst(chunk.count)
+            }
+            // Without a theme some queries take another way.
+            let palette = round.isMultiple(of: 5) ? nil : light
+            let (whole, answers) = emulator(palette)
+            let forWindows = whole.feed(Data(output)), snapshot = whole.snapshot()
+            for cut in [chunks, output.map { [$0] }] {
+                let (split, splitAnswers) = emulator(palette)
+                let splitForWindows = cut.reduce(into: Data()) { $0 += split.feed(Data($1)) }
+                #expect(splitForWindows == forWindows, "round \(round)")
+                #expect(splitAnswers.text == answers.text, "round \(round)")
+                #expect(split.snapshot() == snapshot, "round \(round)")
+            }
+        }
+    }
+
     // MARK: Snapshot
 
     /// Feeds a new emulator with the first one's snapshot and compares the snapshots of both.
@@ -332,6 +397,20 @@ let dark = Palette(
         #expect(snapshot.hasSuffix("\u{1B}[1;32m\u{1B}[4 q\u{1B}[?25l"))
         #expect(!checkSnapshot("\u{1B}[1;32mgreen\u{1B}[0m").hasSuffix("m"))
         #expect(checkSnapshot("\u{1B}[1;38;5;200;4mx\u{1B}[22;24m").hasSuffix("\u{1B}[38;5;200m"))
+    }
+
+    /// The colors in use, as the snapshot leaves them for what comes next.
+    @Test(arguments: [
+        ("1;31", "1;31"), ("31;1;32", "1;32"), ("38;5;200;1", "38;5;200;1"), ("48;2;1;2;3;4", "48;2;1;2;3;4"),
+        ("38:2::1:2:3;4:3", "38:2::1:2:3;4:3"), ("038;5;1", "038;5;1"), ("38;5;1;38;2;4;5;6", "38;2;4;5;6"), ("1;;4", "4"),
+        ("38;;1", "1"), ("38;5", "38;5"), ("38", "38"), ("1;2;22;3", "3"), ("6;25;7", "7"), ("21;58;5;9", "21;58;5;9"),
+        ("", nil), ("1;", nil), ("0", nil), ("31;91;39", nil), ("58;5;1;59", nil), (">4;2", nil),
+    ] as [(String, String?)])
+    func `the snapshot ends with the colors in use`(colors: String, inUse: String?) {
+        let (emulator, _) = emulator()
+        _ = feed(emulator, "\u{1B}[\(colors)m")
+        let end = "\u{1B}[1;1H" + (inUse.map { "\u{1B}[\($0)m" } ?? "")
+        #expect(String(decoding: emulator.snapshot(), as: UTF8.self).hasSuffix(end))
     }
 
     @Test func `a full line and a pending wrap stay the same`() {
