@@ -23,6 +23,25 @@ func fitDestination(folder: String, branch: String?, columns: Int) -> (folder: S
     return (truncateMiddle(folder, to: columns), nil)
 }
 
+/// Places on one line what `fitDestination` returned. The branch starts `branchInset` from the right edge, or earlier to end
+/// before the margin, or later to stay clear of the folder.
+///
+/// The labels measure themselves in whole points, and together may ask for up to 2 more than there is. That comes out of
+/// the space between them, never out of the branch.
+@MainActor
+func placeDestination(
+    folder: TextLabel, branch: TextLabel, charWidth: CGFloat, midY: CGFloat, from start: CGFloat, to end: CGFloat,
+    branchX preferredX: CGFloat
+) {
+    guard !branch.isHidden else { return folder.place(x: start, midY: midY, width: max(0, end - start)) }
+    let branchWidth = min(branch.naturalWidth, max(0, end - start))
+    let branchX = min(max(start + folder.naturalWidth + charWidth, preferredX), end - branchWidth)
+    // Only a folder with letters wider than the others reaches this limit.
+    let folderWidth = min(folder.naturalWidth, max(0, branchX - charWidth / 2 - start))
+    folder.place(x: start, midY: midY, width: folderWidth)
+    branch.place(x: branchX, midY: midY, width: branchWidth)
+}
+
 /// The bottom strip of a terminal frame: folder icon, folder path and optional Git branch.
 final class FrameFooter: NSView {
     let folder: TextLabel
@@ -87,22 +106,12 @@ final class FrameFooter: NSView {
         }
         folder.isHidden = false
         folder.text = fitted.folder
-        if let fittedBranch = fitted.branch {
-            branch.isHidden = false
-            branch.text = fittedBranch
-            let folderWidth = min(folder.naturalWidth, max(0, available))
-            let branchWidth = min(branch.naturalWidth, max(0, available))
-            let minBranchX = F.textX + folderWidth + charWidth
-            let preferredBranchX = min(bounds.width - F.branchInset, bounds.width - F.rightMargin - branchWidth)
-            let branchX = max(minBranchX, preferredBranchX)
-            let maxBranchWidth = max(0, bounds.width - F.rightMargin - branchX)
-            folder.place(x: F.textX, midY: bounds.midY, width: folderWidth)
-            branch.place(x: branchX, midY: bounds.midY, width: min(branchWidth, maxBranchWidth))
-        } else {
-            branch.isHidden = true
-            branch.text = ""
-            folder.place(x: F.textX, midY: bounds.midY, width: max(0, available))
-        }
+        branch.isHidden = fitted.branch == nil
+        branch.text = fitted.branch ?? ""
+        placeDestination(
+            folder: folder, branch: branch, charWidth: charWidth, midY: bounds.midY,
+            from: F.textX, to: bounds.width - F.rightMargin, branchX: bounds.width - F.branchInset
+        )
     }
 
     override var isFlipped: Bool { true }

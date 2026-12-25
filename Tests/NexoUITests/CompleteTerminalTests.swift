@@ -11,6 +11,10 @@ private actor FakeOtherVersionService {
     var terminals: [HelloResponse.Summary]
     var closeOnShutdown = true
     var holdShutdown = false
+    /// Receives everything and answers nothing, with the channel open.
+    var isSilent = false
+    /// The same, only for the request to exit.
+    var ignoresShutdown = false
     private(set) var requests: [Request] = []
     private var channels: [Channel] = []
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
@@ -29,6 +33,14 @@ private actor FakeOtherVersionService {
 
     func setHoldShutdown(_ value: Bool) {
         holdShutdown = value
+    }
+
+    func setSilent(_ value: Bool) {
+        isSilent = value
+    }
+
+    func setIgnoresShutdown(_ value: Bool) {
+        ignoresShutdown = value
     }
 
     func releaseShutdown() {
@@ -50,6 +62,7 @@ private actor FakeOtherVersionService {
             while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
                 if let request = call.request {
                     requests.append(request)
+                    if isSilent || (ignoresShutdown && request == .shutdownService) { continue }
                     switch request {
                     case .hello:
                         let response = Result<HelloResponse, NexoError>.success(
@@ -484,6 +497,48 @@ struct FrameContentTests {
         check("~", "main", 5, ("~", nil))
         check("~", nil, 1, ("~", nil))
         check("~", nil, 0, nil)
+    }
+
+    /// What a label draws at its width is what it would draw with room to spare: nothing cut at the end.
+    private func drawsWhole(_ label: TextLabel) throws -> Bool {
+        func image(_ width: CGFloat) throws -> Data {
+            let copy = TextLabel(label.text, font: label.font, color: .black)
+            copy.frame = CGRect(x: 0, y: 0, width: width, height: label.frame.height)
+            let rep = try #require(NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: 450, pixelsHigh: 20, bitsPerSample: 8, samplesPerPixel: 4,
+                hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 1800, bitsPerPixel: 32
+            ))
+            let context = try #require(NSGraphicsContext(bitmapImageRep: rep))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = context
+            copy.draw(copy.bounds)
+            context.flushGraphics()
+            return Data(bytes: try #require(rep.bitmapData), count: 1800 * 20)
+        }
+        return try image(label.frame.width) == image(label.frame.width + 40)
+    }
+
+    @Test(arguments: ["main", "fix/timeout", "feature/login", "feature/a-branch-longer-than-any-frame-shows"])
+    func `S7 a shortened folder or branch never loses its end, at any width`(branch: String) throws {
+        let footer = FrameFooter(folder: Scene.home + "/Projects/nexo", branch: branch, home: Scene.home, theme: .light)
+        let preview = TerminalPreviewView(theme: .light, folder: "~/Projects/nexo", branch: branch)
+        for width in 120...400 {
+            footer.frame = CGRect(x: 0, y: 0, width: width, height: 26)
+            footer.layout()
+            preview.frame = CGRect(x: 0, y: 0, width: width, height: 110)
+            preview.layout()
+            for (place, folderLabel, branchLabel, margin) in [
+                ("footer", footer.folder, footer.branch, Metrics.Footer.rightMargin),
+                ("preview", preview.folder, preview.branch, Metrics.TerminalPreview.rightMargin),
+            ] {
+                #expect(try drawsWhole(folderLabel), "\(place), \(width): \(folderLabel.text)")
+                guard !branchLabel.isHidden else { continue }
+                #expect(try drawsWhole(branchLabel), "\(place), \(width): \(branchLabel.text)")
+                #expect(folderLabel.frame.maxX < branchLabel.frame.minX, "\(place), \(width)")
+                #expect(branchLabel.frame.maxX <= CGFloat(width) - margin, "\(place), \(width)")
+            }
+        }
     }
 
     @Test func `S7 narrow frames and previews truncate cleanly, never cover X, and keep full tooltip and accessibility`() async throws {
@@ -950,6 +1005,57 @@ struct OtherVersionTests {
         scene.click(try #require(scene.canvas.notice?.button))
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.notice == nil)
+    }
+
+    @Test func `S12e an old service that stops answering the second check turns into the retryable notice`() async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        let scene = Scene(versionSwitchTimeout: .milliseconds(150)) { try await old.connect() }
+        await scene.controller.start()
+        let dialog = try #require(scene.canvas.dialog)
+
+        await old.setSilent(true)
+        scene.click(dialog.confirmButton)
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        // Nothing was asked to exit, because nobody knows what is running now.
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await old.requests == [hello, hello])
+
+        await old.setSilent(false)
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.canvas.notice == nil)
+    }
+
+    /// With a terminal the person confirms in the dialog. Without one the switch starts by itself.
+    @Test(arguments: [true, false])
+    func `S12e an old service that ignores the request to exit turns into the retryable notice`(hasTerminal: Bool) async throws {
+        let old = FakeOtherVersionService(terminals: hasTerminal ? [.init(program: "npm", folder: "/tmp/api")] : [])
+        await old.setIgnoresShutdown(true)
+        let fresh = TestService()
+        let useOld = Mutex(true)
+        let scene = Scene(service: fresh, versionSwitchTimeout: .seconds(1)) {
+            let oldNow = useOld.withLock { $0 }
+            return oldNow ? try await old.connect() : try fresh.connect()
+        }
+        let start = Task { await scene.controller.start() }
+        if hasTerminal {
+            await start.value
+            scene.click(try #require(scene.canvas.dialog?.confirmButton))
+        }
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        #expect(await old.requests.last == .shutdownService)
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+
+        useOld.withLock { $0 = false }
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { fresh.connections == 1 })
+        try await scene.open()
+        #expect(scene.canvas.notice == nil)
+        #expect(fresh.shells.count == 1)
     }
 
     @Test func `S12f and S12g old service crashing reconnects automatically, and drawing during switch creates nothing`() async throws {

@@ -48,8 +48,9 @@ final class CanvasController {
     /// Inspection state for the dashed preview and `expectedBranch`.
     private var inspectGeneration = 0
     private var drawingBranch: String?
-    /// Signalled when an old-version service closes the connection during replacement.
+    /// The old-version service closed the connection during replacement.
     private var replacingDisconnected = false
+    /// Ends the wait for that, also when the time is over or the window closes.
     private var onReplacingDisconnect: (() -> Void)?
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
@@ -127,9 +128,7 @@ final class CanvasController {
             break
         }
         connection = .disconnected
-        let wake = onReplacingDisconnect
-        onReplacingDisconnect = nil
-        wake?()
+        wakeReplacement()
     }
 
     // MARK: Connection
@@ -188,7 +187,8 @@ final class CanvasController {
                 return client
             case .otherVersion(let hello):
                 if hello.terminals.isEmpty {
-                    guard await replaceOtherVersion(client, generation: sourceGeneration) else { return nil }
+                    let deadline = versionSwitchDeadline(client, generation: sourceGeneration)
+                    guard await replaceOtherVersion(client, generation: sourceGeneration, deadline) else { return nil }
                     continue
                 }
                 connection = .otherVersion(client)
@@ -233,19 +233,14 @@ final class CanvasController {
                 Task { @MainActor in
                     defer { checking = false }
                     guard sourceGeneration == self.generation, case .otherVersion = self.connection else { return }
-                    let latest: HelloResponse
-                    do {
-                        latest = try await client.hello()
-                    } catch {
-                        guard sourceGeneration == self.generation, case .otherVersion = self.connection else { return }
-                        self.canvasView.show(dialog: nil)
-                        client.close()
-                        self.connection = .disconnected
-                        _ = await self.connect()
-                        return
-                    }
-                    guard sourceGeneration == self.generation, case .otherVersion = self.connection else { return }
-                    if latest.version == protocolVersion {
+                    let deadline = self.versionSwitchDeadline(client, generation: sourceGeneration)
+                    defer { deadline.cancel() }
+                    let latest = try? await client.hello()
+                    guard sourceGeneration == self.generation else { return }
+                    if case .otherVersionFailed = self.connection { return self.versionSwitchFailed() }
+                    guard case .otherVersion = self.connection else { return }
+                    guard let latest, latest.version != protocolVersion else {
+                        deadline.cancel()
                         self.canvasView.show(dialog: nil)
                         client.close()
                         self.connection = .disconnected
@@ -257,7 +252,7 @@ final class CanvasController {
                         self.canvasView.dialog?.update(text: DialogView.describeOtherVersion(shown, home: self.environment.home))
                         return
                     }
-                    if await self.replaceOtherVersion(client, generation: sourceGeneration) {
+                    if await self.replaceOtherVersion(client, generation: sourceGeneration, deadline) {
                         _ = await self.connect()
                     }
                 }
@@ -266,47 +261,56 @@ final class CanvasController {
         canvasView.show(dialog: dialog)
     }
 
-    /// Asks the old-version service to exit and waits for its channel to close. Returns `true` when ready to reconnect.
-    private func replaceOtherVersion(_ client: NexoClient, generation sourceGeneration: Int) async -> Bool {
+    /// Limits everything the switch asks of the old service. When it runs out, the channel closes, which ends any request
+    /// still waiting. Whoever asked then sees `.otherVersionFailed` and tells the person.
+    private func versionSwitchDeadline(_ client: NexoClient, generation sourceGeneration: Int) -> Task<Void, Never> {
+        Task { [timeout = environment.versionSwitchTimeout] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, sourceGeneration == generation else { return }
+            switch connection {
+            case .otherVersion, .replacingVersion:
+                // Before closing: a channel that closes by itself in these states means that the old service left.
+                connection = .otherVersionFailed
+                client.close()
+                wakeReplacement()
+            case .disconnected, .connected, .noService, .otherVersionFailed: break
+            }
+        }
+    }
+
+    private func versionSwitchFailed() {
+        canvasView.show(dialog: nil)
+        notify(.otherVersion)
+    }
+
+    private func wakeReplacement() {
+        let wake = onReplacingDisconnect
+        onReplacingDisconnect = nil
+        wake?()
+    }
+
+    /// Asks the old-version service to exit and waits for its channel to close, until the deadline. Returns `true` when ready
+    /// to reconnect.
+    private func replaceOtherVersion(
+        _ client: NexoClient, generation sourceGeneration: Int, _ deadline: Task<Void, Never>
+    ) async -> Bool {
+        defer { deadline.cancel() }
         connection = .replacingVersion(client)
         canvasView.show(dialog: nil)
         replacingDisconnected = false
         _ = try? await client.request(.shutdownService, as: Done.self)
-        guard sourceGeneration == generation else {
-            client.close()
-            return false
-        }
-        if !replacingDisconnected {
-            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-                if replacingDisconnected || sourceGeneration != generation {
-                    continuation.resume()
-                    return
-                }
-                var resumed = false
-                @MainActor func finish() {
-                    guard !resumed else { return }
-                    resumed = true
-                    self.onReplacingDisconnect = nil
-                    continuation.resume()
-                }
-                onReplacingDisconnect = finish
-                Task { @MainActor [timeout = environment.versionSwitchTimeout] in
-                    try? await Task.sleep(for: timeout)
-                    finish()
-                }
+        if sourceGeneration == generation, case .replacingVersion = connection, !replacingDisconnected {
+            await withCheckedContinuation { continuation in
+                onReplacingDisconnect = { continuation.resume() }
             }
         }
-        guard sourceGeneration == generation else {
-            client.close()
-            return false
-        }
         client.close()
+        guard sourceGeneration == generation else { return false }
         if replacingDisconnected {
             connection = .disconnected
             return true
         }
-        connection = .otherVersionFailed
-        notify(.otherVersion)
+        versionSwitchFailed()
         return false
     }
 
@@ -346,9 +350,7 @@ final class CanvasController {
                 Task { _ = await self.connect() }
             case .replacingVersion:
                 replacingDisconnected = true
-                let wake = onReplacingDisconnect
-                onReplacingDisconnect = nil
-                wake?()
+                wakeReplacement()
             case .disconnected, .noService, .otherVersionFailed:
                 break
             }

@@ -142,22 +142,12 @@ final class TerminalPreviewView: NSView {
         }
         folder.isHidden = false
         folder.text = fitted.folder
-        if let fittedBranch = fitted.branch {
-            branch.isHidden = false
-            branch.text = fittedBranch
-            let folderWidth = min(folder.naturalWidth, max(0, available))
-            let branchWidth = min(branch.naturalWidth, max(0, available))
-            let minBranchX = P.textX + folderWidth + charWidth
-            let preferredBranchX = min(bounds.width - P.branchInset, bounds.width - P.rightMargin - branchWidth)
-            let branchX = max(minBranchX, preferredBranchX)
-            let maxBranchWidth = max(0, bounds.width - P.rightMargin - branchX)
-            folder.place(x: P.textX, midY: folderLineY, width: folderWidth)
-            branch.place(x: branchX, midY: folderLineY, width: min(branchWidth, maxBranchWidth))
-        } else {
-            branch.isHidden = true
-            branch.text = ""
-            folder.place(x: P.textX, midY: folderLineY, width: max(0, available))
-        }
+        branch.isHidden = fitted.branch == nil
+        branch.text = fitted.branch ?? ""
+        placeDestination(
+            folder: folder, branch: branch, charWidth: charWidth, midY: folderLineY,
+            from: P.textX, to: bounds.width - P.rightMargin, branchX: bounds.width - P.branchInset
+        )
     }
 
     private func hideDestination() {
