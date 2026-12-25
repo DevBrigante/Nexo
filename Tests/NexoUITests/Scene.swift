@@ -463,3 +463,11 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool
     }
     return await condition()
 }
+
+/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
+func processorTime(_ work: () -> Void) -> Duration {
+    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    let start = now()
+    work()
+    return .nanoseconds(Int64(now() - start))
+}

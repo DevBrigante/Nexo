@@ -354,7 +354,7 @@ struct ResizeTests {
         // Apart from the macros, which would write what the shell printed in the log.
         func answers(_ size: String, _ mark: String) async -> Bool {
             scene.type("echo \"\(mark)<$(stty size) $$>\"")
-            return await waitUntil(.seconds(20)) { a.text.contains("\(mark)<\(size) \(pid)>") }
+            return await waitUntil { a.text.contains("\(mark)<\(size) \(pid)>") }
         }
         let before = await answers("13 63", "a")
         #expect(before)
@@ -695,7 +695,7 @@ struct LayoutMessageTests {
         let start = ContinuousClock.now
         scene.dragAndDrop(scene.header(a), by: 20, 20)
         #expect(scene.notice != nil)
-        #expect(await waitUntil(.seconds(30)) { scene.notice == nil })
+        #expect(await waitUntil { scene.notice == nil })
         #expect(ContinuousClock.now - start >= .seconds(4.9))
 
         for isDrawing in [false, true] {
