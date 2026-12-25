@@ -99,7 +99,8 @@ public struct ServiceLauncher: Sendable {
     /// Keeps trying until it works or until whoever controls the timeout cancels the task.
     public func connect() async throws -> Channel {
         try address.prepareFolder()
-        var attempt = 0
+        let start = ContinuousClock.now
+        var nextLaunch = start
         while true {
             if let descriptor = try? address.connect() {
                 guard ServiceAddress.isSameUser(descriptor) else {
@@ -109,9 +110,13 @@ public struct ServiceLauncher: Sendable {
                 return Channel(descriptor: descriptor, inputLimit: Frame.serviceToWindowLimit)
             }
             // A service that was exiting may still hold the lock, and the new one gives up. Try another one every second.
-            if attempt % 20 == 0 { try launch() }
-            attempt += 1
-            try await Task.sleep(for: .milliseconds(50))
+            let now = ContinuousClock.now
+            if now >= nextLaunch {
+                try launch()
+                nextLaunch = now + .seconds(1)
+            }
+            // It usually listens within 20 ms, and the person is looking at an empty window.
+            try await Task.sleep(for: .milliseconds(now - start < .milliseconds(200) ? 4 : 50))
         }
     }
 
