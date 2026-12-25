@@ -594,12 +594,13 @@ final class CanvasController {
         await reopenShells(in: chosen) { $0.situation == .folderMissing && $0.folder == folder }
     }
 
-    /// Without `folder`, each one in its own. The ones that fail stay as they are, and so does the notice.
+    /// Without `folder`, each one in its own. The ones that fail stay as they are, and so does the notice. The new state comes
+    /// as an event, in order: the response may be read after the shell has exited again.
     private func reopenShells(in folder: String? = nil, where isIncluded: (TerminalState) -> Bool) async {
         guard case .connected(let client) = connection else { return }
         for state in canvasView.frameViews.map(\.state).filter(isIncluded) {
             let request = Request.reopen(state.id, folder: folder ?? state.folder)
-            if let updated = try? await client.request(request, as: TerminalState.self) { update(updated) }
+            _ = try? await client.request(request, as: TerminalState.self)
         }
     }
 

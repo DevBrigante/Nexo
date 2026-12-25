@@ -65,7 +65,7 @@ final class RealService {
     /// and it outlives this service.
     init(
         executable: URL? = RealService.executable, channels: [Int32] = [], store: URL? = nil, options: [String] = [],
-        environment: [String: String] = [:]
+        environment: [String: String] = [:], shell: [String] = ["/bin/zsh", "-f"]
     ) throws {
         ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
@@ -75,7 +75,7 @@ final class RealService {
         if !channels.isEmpty {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
             if store != nil { arguments.append("--store") }
-            arguments += options + ["--shell", "/bin/zsh", "-f"]
+            arguments += options + ["--shell"] + shell
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         environment["NEXO_HOME"] = base.path
@@ -408,9 +408,9 @@ struct RealServiceTests {
         try? FileManager.default.removeItem(at: base)
     }
 
-    private func start() throws -> (RealService, Connection) {
+    private func start(shell: [String] = ["/bin/zsh", "-f"]) throws -> (RealService, Connection) {
         let (windowSide, serviceSide) = try socketPair()
-        return (try RealService(channels: [serviceSide], store: base), Connection(windowSide))
+        return (try RealService(channels: [serviceSide], store: base, shell: shell), Connection(windowSide))
     }
 
     private func open(_ window: Connection) async throws -> TerminalState {
@@ -507,6 +507,34 @@ struct RealServiceTests {
             service.hasExited() && [closed.pid, stays.pid, stubborn].allSatisfy { !isAlive($0) }
         })
         #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `a real shell that opens and exits at once keeps the session, and one that works finds it`() async throws {
+        let id = TerminalID()
+        try FileManager.default.createDirectory(at: folder.appending(path: "text"), withIntermediateDirectories: true)
+        let list = #"{"version":1,"terminals":[{"id":"\#(id.value)","folder":"\#(work.path)","grid":{"columns":62,"rows":13}}]}"#
+        try Data(list.utf8).write(to: folder.appending(path: "terminals.json"))
+        try Data("from before\n".utf8).write(to: folder.appending(path: "text/\(id.value.uuidString.lowercased()).txt"))
+
+        let (first, window) = try start(shell: ["/usr/bin/false"])
+        #expect(try await window.client.request(.list, as: Session.self).terminals.map(\.id) == [id])
+        try await window.attach(id)
+        #expect(await waitUntil {
+            (try? await window.client.request(.list, as: Session.self).terminals.first?.situation) == .shellFailed
+        })
+        // An `exit` leaves the disk after 3 s.
+        try await Task.sleep(for: .seconds(4))
+        check(await window.text(id).contains("from before"), "text-in-the-window")
+        check(savedText(id).hasPrefix("from before"), "saved-text")
+        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        #expect(await waitUntil(.seconds(3)) { first.hasExited() })
+
+        let (second, again) = try start()
+        #expect(try await again.client.request(.list, as: Session.self).terminals.map(\.situation) == [.live])
+        try await again.attach(id)
+        #expect(await again.saw(id, "from before"))
+        withExtendedLifetime(second) {}
     }
 
     /// Needs no PTY: the folder of the only terminal is missing, so no shell opens.

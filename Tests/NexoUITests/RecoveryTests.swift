@@ -223,6 +223,36 @@ struct LastSessionTests {
         #expect(await waitUntil { frames[1].text.contains(/text 1\s+── Sessão restaurada/) })
     }
 
+    @Test func `a shell that exits by itself leaves the text and the place, and trying again opens it`() async throws {
+        let first = try await open(["/tmp", "/tmp"], in: service)
+        let places = first.controller.document
+        #expect(await first.controller.quit())
+        service.crash()
+        service.current.exitsAtOnce = true
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        let frames = scene.canvas.frameViews
+        try #require(frames.count == 2)
+        #expect(await waitUntil { frames.map(\.state.situation) == [.shellFailed, .shellFailed] })
+        var notice = try await scene.notice("O Mac não conseguiu abrir o shell configurado.")
+        #expect(notice.button?.label.text == "Tentar de novo")
+        #expect(await waitUntil { frames[0].text.contains("text 0") && frames[1].text.contains("text 1") })
+
+        // It exits again, and that is told again.
+        scene.click(try #require(notice.button))
+        #expect(await waitUntil { service.current.shells.count == 4 })
+        #expect(await waitUntil { frames.map(\.state.situation) == [.shellFailed, .shellFailed] })
+        notice = try await scene.notice("O Mac não conseguiu abrir o shell configurado.")
+        #expect(scene.canvas.frameViews == frames)
+        #expect(scene.layoutFile.read() == .current(places))
+
+        service.current.exitsAtOnce = false
+        scene.click(try #require(notice.button))
+        #expect(await waitUntil { frames.map(\.state.situation) == [.live, .live] && scene.canvas.notice == nil })
+        #expect(await scene.controller.quit())
+        #expect(service.listed.count == 2)
+    }
+
     @Test(arguments: [
         ("garbage", "Não foi possível recuperar os terminais anteriores."),
         ("record", "Não foi possível recuperar 1 terminal anterior."),

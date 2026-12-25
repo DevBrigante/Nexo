@@ -89,6 +89,7 @@ final class TestService: @unchecked Sendable {
     private var _shells: [FakeProcess] = []
     private var _channels: [Channel] = []
     private var _refusesToOpen = false
+    private var _exitsAtOnce = false
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
     private var _holdsOpening = false
@@ -106,6 +107,7 @@ final class TestService: @unchecked Sendable {
             return lock.withLock {
                 let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                 _shells.append(shell)
+                if _exitsAtOnce { shell.exit() }
                 return shell
             }
         }
@@ -125,6 +127,11 @@ final class TestService: @unchecked Sendable {
     var refusesToOpen: Bool {
         get { lock.withLock { _refusesToOpen } }
         set { lock.withLock { _refusesToOpen = newValue } }
+    }
+    /// The shell opens and exits before anyone can type.
+    var exitsAtOnce: Bool {
+        get { lock.withLock { _exitsAtOnce } }
+        set { lock.withLock { _exitsAtOnce = newValue } }
     }
     var holdsOpening: Bool {
         get { lock.withLock { _holdsOpening } }

@@ -131,7 +131,10 @@ public actor ServiceCore {
                 guard let call = try? Message.readCall(frame.body) else { break }
                 respond(call, window)
             } else if frame.kind == .input, let (id, bytes) = frame.terminal {
-                if !window.versionMismatch { terminals[id]?.process?.send(bytes) }
+                if !window.versionMismatch, let terminal = terminals[id], let process = terminal.process {
+                    if !Self.isFocusReport(bytes) { terminal.isUntouched = false }
+                    process.send(bytes)
+                }
             } else {
                 break
             }
@@ -183,11 +186,13 @@ public actor ServiceCore {
         case .open(let id, let folder, let grid):
             send(open(id, folder, grid), call.n, window)
         case .attach(let id):
-            guard terminals[id] != nil else {
+            guard let terminal = terminals[id] else {
                 return send(Result<Done, NexoError>.failure(.unknownTerminal), call.n, window)
             }
             send(.success(Done()), call.n, window)
             window.attached.insert(id)
+            // The shell may have exited since the list, and only the windows already attached were told.
+            if terminal.process == nil { send(.changed(terminal.state), window) }
             sendSnapshots(of: [id], window)
         case .resize(let id, let grid):
             send(resize(id, grid), call.n, window)
@@ -238,6 +243,8 @@ public actor ServiceCore {
         private(set) var emulator: TerminalEmulator!
         var state: TerminalState
         var checkScheduled = false
+        /// The shell is over the text of the last one, and nobody has typed in it.
+        var isUntouched = false
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -249,6 +256,10 @@ public actor ServiceCore {
         init(order: Int, state: TerminalState, palette: Palette?) {
             self.order = order
             self.state = state
+            resetEmulator(palette)
+        }
+
+        func resetEmulator(_ palette: Palette?) {
             emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
         }
 
@@ -315,7 +326,7 @@ public actor ServiceCore {
         prepare()
         process.monitor(
             onOutput: { bytes in self.assumeIsolated { $0.didOutput(bytes, from: id) } },
-            onFinish: { self.assumeIsolated { $0.remove(id, terminating: false) } }
+            onFinish: { self.assumeIsolated { $0.shellExited(id) } }
         )
     }
 
@@ -335,11 +346,16 @@ public actor ServiceCore {
         for entry in loaded.entries {
             let terminal = add(entry.id, entry.folder, entry.grid)
             terminals[entry.id] = terminal
-            if let text = store.text(entry.id) { _ = terminal.emulator.showPrevious(text) }
-            _ = terminal.emulator.feed(Self.hideCursor)
+            showAlone(store.text(entry.id), in: terminal)
             startShell(terminal)
         }
         saveList()
+    }
+
+    /// The text of a shell that ended, with no other below it.
+    private func showAlone(_ text: Data?, in terminal: LiveTerminal) {
+        if let text { _ = terminal.emulator.showPrevious(text) }
+        _ = terminal.emulator.feed(Self.hideCursor)
     }
 
     /// Below the text of the shell that ended. Without its folder, or without a shell, the text stays alone: no other folder
@@ -353,6 +369,7 @@ public actor ServiceCore {
                     send(output: mark, of: id)
                     textChanged(terminal)
                 }
+                terminal.isUntouched = true
             } catch {
                 terminal.state.situation = .shellFailed
             }
@@ -360,6 +377,31 @@ public actor ServiceCore {
             terminal.state.situation = .folderMissing
         }
         if terminal.state != before { notify(.changed(terminal.state), about: id) }
+    }
+
+    /// With an `exit`, the person closed the terminal. A shell that exits before anyone types did not stay open, as when its
+    /// configuration fails, and must not take the last session away. Nothing it left on, as the alternate screen or the
+    /// mouse, goes to the next shell.
+    private func shellExited(_ id: TerminalID) {
+        guard let terminal = terminals[id] else { return }
+        guard terminal.isUntouched else { return remove(id, terminating: false) }
+        terminal.isUntouched = false
+        terminal.process = nil
+        terminal.state.pid = 0
+        terminal.state.program = nil
+        terminal.state.situation = .shellFailed
+        let text = terminal.emulator.savedText(limit: TerminalStore.textLimit)
+        terminal.resetEmulator(palette)
+        showAlone(text, in: terminal)
+        updatePower()
+        notify(.changed(terminal.state), about: id)
+        for window in windows.values { sendSnapshots(of: [id], window) }
+        checkIdle()
+    }
+
+    /// The window sends these by itself when the keyboard comes or goes, if the program asked for them.
+    private static func isFocusReport(_ input: Data) -> Bool {
+        input.elementsEqual("\u{1B}[I".utf8) || input.elementsEqual("\u{1B}[O".utf8)
     }
 
     private static let hideCursor = Data("\u{1B}[?25l".utf8)
