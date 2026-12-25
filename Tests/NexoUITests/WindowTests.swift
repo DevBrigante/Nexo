@@ -645,9 +645,10 @@ struct CanvasTerminalTests {
 
         shell.emit("\u{1B}[?1000l\u{1B}[H\u{1B}[2Joff")
         try #require(await waitUntil { frameView.text.contains("off") })
-        let typed = shell.typed
+        // The last wheel is of the terminal too, and what it sent may still be on the way. The letter goes after it.
+        scene.key("x")
         scene.key(String(UnicodeScalar(NSPageUpFunctionKey)!), .function, code: 116)
-        #expect(await waitUntil { shell.typed == typed + "\u{1B}[5~" })
+        #expect(await waitUntil { shell.typed.hasSuffix("x\u{1B}[5~") })
     }
 
     @Test func `the margins belong to the text, and a closed terminal is let go`() async throws {
