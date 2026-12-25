@@ -342,14 +342,14 @@ struct ScrollTests {
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
         scene.type("seq 1 6000; echo \"<$(stty size)>\"")
-        let printed = await waitUntil(.seconds(20)) { frameView.text.contains("<13 63>") }
+        let printed = await waitUntil { frameView.text.contains("<13 63>") }
         #expect(printed)
         scene.scroll(0, 200_000, at: scene.center(frameView.surface))
         let first = try #require(frameView.firstLine)
         #expect((980...1000).contains(first))
         #expect(!frameView.surface.historyBar.isHidden)
         scene.type("echo \"[$(stty size)]\"")
-        let same = await waitUntil(.seconds(20)) { frameView.text.contains("[13 63]") }
+        let same = await waitUntil { frameView.text.contains("[13 63]") }
         #expect(same)
     }
 }

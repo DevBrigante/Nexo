@@ -69,7 +69,7 @@ struct CameraMovementTests {
         scene.key("echo \"<$(stty size) $TESTE $$>\"")
         scene.key("\r", code: 36)
         // Apart from the macro, which would write what the shell printed in the log.
-        let answered = await waitUntil(.seconds(20)) { frameView.text.contains("<13 63 azul \(pid)>") }
+        let answered = await waitUntil { frameView.text.contains("<13 63 azul \(pid)>") }
         #expect(answered)
     }
 
