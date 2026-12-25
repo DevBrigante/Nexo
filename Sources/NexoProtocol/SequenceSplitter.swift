@@ -38,7 +38,7 @@ public struct SequenceSplitter: Sendable {
     public init() {}
 
     public mutating func split(_ bytes: some Collection<UInt8>, _ deliver: (Piece) -> Void) {
-        let input = ContiguousArray(bytes)
+        let input = Array(bytes)
         var textStart = 0
         var i = 0
 
@@ -47,9 +47,14 @@ public struct SequenceSplitter: Sendable {
                 while i < input.count, input[i] != Self.esc { i += 1 }
                 deliverText(input[textStart..<i], atEnd: i == input.count, deliver)
                 guard i < input.count else { return }
-                held = [Self.esc]
-                state = .escape
-                i += 1
+                if let end = Self.endOfPlainCSI(in: input, from: i) {
+                    deliver(.csi(input[i..<end]))
+                    i = end
+                } else {
+                    held = [Self.esc]
+                    state = .escape
+                    i += 1
+                }
             } else {
                 // What interrupts a sequence is read again: an ESC starts another one, a byte outside ASCII is text.
                 if consume(input[i], deliver) { i += 1 }
@@ -59,20 +64,32 @@ public struct SequenceSplitter: Sendable {
     }
 
     private mutating func deliverText(_ fragment: ArraySlice<UInt8>, atEnd: Bool, _ deliver: (Piece) -> Void) {
-        var text = held + fragment
+        var text = held.isEmpty ? fragment : (held + fragment)[...]
         held = []
         if atEnd {
             let incomplete = Self.incompleteTail(text)
             held = Array(text.suffix(incomplete))
-            text.removeLast(incomplete)
+            text = text.dropLast(incomplete)
         }
-        if !text.isEmpty { deliver(.text(text[...])) }
+        if !text.isEmpty { deliver(.text(text)) }
+    }
+
+    /// Where the CSI that starts here ends, when it is whole and `consume` would deliver it as it is. Colored output is
+    /// made of these. Anything else, such as a control in the middle or a mode to remove, gives `nil` and goes byte by byte.
+    private static func endOfPlainCSI(in input: [UInt8], from start: Int) -> Int? {
+        let body = start + 2
+        guard body < input.count, input[start + 1] == UInt8(ascii: "[") else { return nil }
+        var i = body
+        while i < input.count, (0x20...0x3F).contains(input[i]) { i += 1 }
+        guard i < input.count, (0x40...0x7E).contains(input[i]), i - start <= limit else { return nil }
+        let setsMode = input[i] == UInt8(ascii: "h") || input[i] == UInt8(ascii: "l")
+        return setsMode && input[body] == UInt8(ascii: "?") ? nil : i + 1
     }
 
     /// How many bytes at the end are the start of a UTF-8 character still incomplete.
-    private static func incompleteTail(_ text: [UInt8]) -> Int {
+    private static func incompleteTail(_ text: ArraySlice<UInt8>) -> Int {
         for distance in 1...3 where distance <= text.count {
-            let byte = text[text.count - distance]
+            let byte = text[text.endIndex - distance]
             if byte & 0xC0 == 0x80 { continue }
             let size = byte >= 0xF0 ? 4 : byte >= 0xE0 ? 3 : byte >= 0xC0 ? 2 : 1
             return size > distance ? distance : 0
