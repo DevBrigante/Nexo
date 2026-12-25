@@ -15,7 +15,12 @@ public actor NexoClient {
     private let channel: Channel
     private let receive: @Sendable (ServiceNotice) async -> Void
     private var lastNumber = 0
-    private var waiters: [Int: CheckedContinuation<Data, any Error>] = [:]
+    private struct Waiter {
+        let continuation: CheckedContinuation<Data, any Error>
+        let onAnswer: (@Sendable () async -> Void)?
+    }
+
+    private var waiters: [Int: Waiter] = [:]
     private var disconnected = false
 
     /// The channel reads the next frame only after `receive` returns. That is what holds back a service faster than the screen.
@@ -26,13 +31,17 @@ public actor NexoClient {
         Task { await self.readLoop() }
     }
 
-    public func request<R: Decodable & Sendable>(_ request: Request, as type: R.Type) async throws -> R {
+    /// `onAnswer` runs when the answer arrives, before anything the service sent after it is received. What comes after
+    /// `request` returns has no such order. Like `receive`, it must not wait for a `request`.
+    public func request<R: Decodable & Sendable>(
+        _ request: Request, as type: R.Type, onAnswer: (@Sendable () async -> Void)? = nil
+    ) async throws -> R {
         guard !disconnected else { throw NexoError.channelClosed }
         lastNumber += 1
         let n = lastNumber
         let frame = try Message.encode(request, n: n)
         let body = try await withCheckedThrowingContinuation { continuation in
-            waiters[n] = continuation
+            waiters[n] = Waiter(continuation: continuation, onAnswer: onAnswer)
             channel.send(frame)
         }
         return try Message.readResponse(body, as: type)
@@ -77,7 +86,7 @@ public actor NexoClient {
         }
         channel.close()
         disconnected = true
-        for waiter in waiters.values { waiter.resume(throwing: NexoError.channelClosed) }
+        for waiter in waiters.values { waiter.continuation.resume(throwing: NexoError.channelClosed) }
         waiters = [:]
         await receive(.disconnected)
     }
@@ -85,7 +94,8 @@ public actor NexoClient {
     private func handleControl(_ body: Data) async {
         guard let n = try? Message.readNumber(body) else { return }
         if let waiter = waiters.removeValue(forKey: n) {
-            waiter.resume(returning: body)
+            await waiter.onAnswer?()
+            waiter.continuation.resume(returning: body)
         } else if let event = try? Message.readEvent(body) {
             await receive(.event(event))
         }

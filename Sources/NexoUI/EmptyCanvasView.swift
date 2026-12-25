@@ -45,6 +45,7 @@ final class EmptyCanvasView: NSView {
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home))
         path.text = truncateMiddle(abbreviated, to: Metrics.EmptyCanvas.pathLetters)
         footnote.text = gitHint.text
+        footnote.font = gitHint == .noCommits ? Fonts.emptyHint : Fonts.emptyFootnote
         footnote.isHidden = gitHint == .none
         needsLayout = true
         needsDisplay = true
@@ -72,12 +73,8 @@ final class EmptyCanvasView: NSView {
         let pathHeight = path.height(forWidth: contentWidth)
         let hintTextWidth = min(hint.naturalWidth, max(0, contentWidth - E.hintIcon - E.hintIconGap))
         let hintHeight = max(E.hintIcon, hint.height(forWidth: hintTextWidth))
-        let footnoteHeight = footnote.isHidden ? 0 : footnote.height(forWidth: contentWidth)
-
-        var totalHeight = E.icon + E.titleGap + titleHeight + E.pathGap + pathHeight + E.hintGap + hintHeight
-        if !footnote.isHidden { totalHeight += E.footnoteGap + footnoteHeight }
-
-        var y = ((bounds.height - totalHeight) / 2).rounded()
+        // Always in the same place: what Git says comes later, and must not move the rest.
+        var y = (bounds.midY - E.aboveMiddle).rounded()
         folderIconRect = CGRect(x: ((bounds.width - E.icon) / 2).rounded(), y: y, width: E.icon, height: E.icon)
         y += E.icon + E.titleGap
 
@@ -96,7 +93,7 @@ final class EmptyCanvasView: NSView {
 
         if !footnote.isHidden {
             y += E.footnoteGap
-            footnote.frame = CGRect(x: contentX, y: y, width: contentWidth, height: footnoteHeight)
+            footnote.frame = CGRect(x: contentX, y: y, width: contentWidth, height: footnote.height(forWidth: contentWidth))
         }
         needsDisplay = true
     }

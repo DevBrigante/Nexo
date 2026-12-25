@@ -33,6 +33,9 @@ final class CanvasController {
     private var cameraSettled = false
     /// The grids are checked against the frames only once, because of what the last window may have left.
     private var gridsChecked = false
+    /// Counts the visits to this project and the terminals the person clicked in it. Whoever takes long to come gets the
+    /// keyboard only if it is the same as when it was asked for.
+    private var keyboardChoice = 0
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
     private var opening: Set<TerminalID> = []
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
@@ -63,6 +66,7 @@ final class CanvasController {
 
     /// Shows this project, with the camera it had. The terminals come with `showTerminals`.
     func activate(growingWindow: Bool = false) {
+        keyboardChoice += 1
         if !layoutRead { readLayout(growingWindow: growingWindow) }
         takeCanvas()
         cameraSettled = false
@@ -163,12 +167,18 @@ final class CanvasController {
     /// Only for the project on the screen. What is about the others finds nothing here.
     func receive(_ notice: ServiceNotice) {
         switch notice {
-        case .snapshot(let id, let bytes): canvasView.frameView(id)?.surface.show(snapshot: bytes)
-        case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
+        case .snapshot(let id, let bytes): attachedSurface(id)?.show(snapshot: bytes)
+        case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
         case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
         case .event(.ended(let id)): removeTerminal(id)
         case .disconnected: serviceStopped()
         }
+    }
+
+    /// The terminal has the same id in every visit, and what the service sent for the last one may still be on its way. The
+    /// text of this one comes after the answer to its `attach`.
+    private func attachedSurface(_ id: TerminalID) -> TerminalSurface? {
+        canvasView.frameView(id).flatMap { $0.isAttached ? $0.surface : nil }
     }
 
     private func serviceStopped() {
@@ -184,6 +194,7 @@ final class CanvasController {
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(at frame: CGRect) async {
+        let choice = keyboardChoice
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect() else { return }
 
@@ -213,7 +224,7 @@ final class CanvasController {
             reorder()
         }
         save()
-        if isActive, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
+        if isActive, choice == keyboardChoice, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
             canvasView.offerKeyboard(to: frameView)
         }
     }
@@ -234,10 +245,12 @@ final class CanvasController {
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
         }
         canvasView.frameViews.append(frameView)
-        Task {
+        Task { [weak frameView] in
             // The shell may have exited between the response and this request.
             do {
-                _ = try await client.request(.attach(id), as: Done.self)
+                _ = try await client.request(.attach(id), as: Done.self) { @MainActor [weak frameView] in
+                    frameView?.isAttached = true
+                }
                 // The project may have left the screen before this request went out.
                 if canvasView.frameView(id) == nil { client.post(.detach(id)) }
             } catch NexoError.unknownTerminal {
@@ -250,6 +263,7 @@ final class CanvasController {
     // MARK: Focus and order
 
     private func focus(_ id: TerminalID) {
+        keyboardChoice += 1
         if model.bringToFront(id.value) {
             reorder()
             save()

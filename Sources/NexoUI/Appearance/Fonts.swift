@@ -29,6 +29,8 @@ enum Fonts {
     }
     static var dialogTitle: NSFont { inter(18, weight: 630) }
     static var dialogText: NSFont { inter(15, weight: 550) }
+    static var folderText: NSFont { inter(14, weight: 500) }
+    static var locateText: NSFont { inter(14, weight: 550) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
     static var button: NSFont { inter(13, weight: 550) }
     static var notice: NSFont { inter(13, weight: 500) }
@@ -41,7 +43,7 @@ enum Fonts {
     static var fieldText: NSFont { inter(14, weight: 450) }
     static var rowTitle: NSFont { inter(14, weight: 560) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
-    static var sectionHeader: NSFont { inter(13, weight: 550) }
+    static var sectionHeader: NSFont { inter(13, weight: 600) }
     static var recentHeader: NSFont { inter(14, weight: 550) }
     static var firstLaunchTitle: NSFont { inter(31, weight: 650) }
     static var welcomeTitle: NSFont { inter(32, weight: 650) }

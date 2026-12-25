@@ -1,3 +1,4 @@
+import AppKit
 import NexoCanvas
 import NexoProtocol
 
@@ -33,14 +34,20 @@ enum FolderProblem: Equatable {
         let path = truncateMiddle(
             CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home)), to: Metrics.Dialog.pathLetters
         )
-        func content(_ title: String, _ lines: [String], _ confirm: String, _ shape: Metrics.Dialog.Shape = .folder) -> DialogContent {
-            DialogContent(title: title, lines: lines, cancel: "Voltar", confirm: confirm, confirmStyle: .confirm, shape: shape)
+        func content(
+            _ title: String, _ lines: [String], _ confirm: String, _ shape: Metrics.Dialog.Shape = .folder,
+            _ textFont: NSFont = Fonts.folderText
+        ) -> DialogContent {
+            DialogContent(
+                title: title, lines: lines, cancel: "Voltar", confirm: confirm, confirmStyle: .confirm, shape: shape,
+                textFont: textFont
+            )
         }
         switch self {
         case .moved:
             return content("Localizar \(project)", [
                 path, "A pasta mudou de lugar ou está indisponível.", "O layout salvo ficará intacto.",
-            ], "Localizar pasta…", .locate)
+            ], "Localizar pasta…", .locate, Fonts.locateText)
         case .gone:
             return content("A pasta não existe mais", ["As posições continuam salvas.", path], "Localizar pasta…")
         case .volumeMissing:

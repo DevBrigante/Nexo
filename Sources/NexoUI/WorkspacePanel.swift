@@ -222,7 +222,7 @@ private struct WorkspacePanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            PanelDivider(color: tokens.dialogBorder)
+            PanelDivider(color: tokens.frameBorder)
             filterSection
             listSection
             footer
@@ -268,7 +268,7 @@ private struct WorkspacePanelView: View {
             .frame(height: P.fieldHeight)
             .padding(.horizontal, P.fieldHorizontalPadding)
             .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
-            .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).stroke(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
+            .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
         }
         .padding(.horizontal, P.contentPadding)
         .padding(.top, P.fieldTop)
@@ -297,7 +297,8 @@ private struct WorkspacePanelView: View {
                             .font(Fonts.sectionHeader.swiftUI)
                             .foregroundStyle(tokens.secondary.swiftUI)
                             .padding(.horizontal, P.listHorizontalPadding)
-                            .padding(.top, P.sectionBottom)
+                            .padding(.top, P.sectionTitleTop)
+                            .padding(.bottom, P.sectionTitleBottom)
                         ForEach(background) { workspace in
                             workspaceRow(workspace)
                                 .id(workspace.id)
@@ -324,7 +325,9 @@ private struct WorkspacePanelView: View {
                 onClearFocus()
             }
         }
-        .padding(.horizontal, P.listHorizontalPadding)
+        // Otherwise the list, with nothing as wide as itself, puts it in the middle.
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.leading, P.emptyLeading)
         .padding(.top, P.emptyTop)
     }
 
@@ -337,6 +340,7 @@ private struct WorkspacePanelView: View {
             HStack(spacing: P.dotGap) {
                 SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
                     .padding(.trailing, P.rowIconGap - P.dotGap)
+                    .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
                     HStack(spacing: P.dotGap) {
                         Text(title)
@@ -363,7 +367,7 @@ private struct WorkspacePanelView: View {
                     .foregroundStyle(tokens.secondary.swiftUI)
                     .lineLimit(1)
                 }
-                .padding(.bottom, P.rowTextLift * 2)
+                .padding(.bottom, P.rowLift * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
@@ -381,14 +385,16 @@ private struct WorkspacePanelView: View {
     }
 
     private var footer: some View {
-        VStack(spacing: 0) {
-            SwiftUIButton(title: "Abrir outra pasta…", style: .normal, tokens: tokens) {
-                model.onOpenFolder()
-            }
-            .padding(.horizontal, P.footerPadding)
-            .padding(.top, P.footerTop)
-            .padding(.bottom, P.footerBottom)
+        SwiftUIButton(
+            title: "Abrir outra pasta…", style: .normal, tokens: tokens,
+            width: model.hasDuplicateNames ? P.wideButtonWidth : nil
+        ) {
+            model.onOpenFolder()
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, P.footerPadding)
+        .padding(.top, P.footerTop)
+        .padding(.bottom, P.footerBottom)
     }
 }
 

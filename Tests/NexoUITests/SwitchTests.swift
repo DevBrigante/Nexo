@@ -10,6 +10,8 @@ import Testing
 /// without it there is no switch.
 private actor Relay {
     private(set) var texts: [TerminalID: Int] = [:]
+    /// What came from the window: how many times something was typed, and the list was asked for.
+    private(set) var inputs = 0, lists = 0
     private var holdsOpen = false
     private var holdsAll = false
     private var asked: Set<Int> = []
@@ -21,6 +23,16 @@ private actor Relay {
     func hold() { holdsOpen = true }
     func holdAll() { holdsAll = true }
     func isHolding(_ kind: Frame.Kind) -> Bool { held.contains { $0.kind == kind } }
+
+    func snapshots(of id: TerminalID) -> Int { held.count { $0.kind == .snapshot && $0.terminal?.id == id } }
+
+    /// Whether the news that this is the folder of a terminal is here.
+    func isHolding(folder: String) -> Bool {
+        held.contains { frame in
+            guard frame.kind == .control, case .changed(let state)? = try? Message.readEvent(frame.body) else { return false }
+            return state.folder == folder
+        }
+    }
 
     func release() {
         holdsOpen = false
@@ -36,6 +48,13 @@ private actor Relay {
         held.removeFirst(before.count)
     }
 
+    /// Everything the service sent before the last snapshot of this terminal. The rest stays here.
+    func releaseUntilLastSnapshot(of id: TerminalID) {
+        guard let last = held.lastIndex(where: { $0.kind == .snapshot && $0.terminal?.id == id }) else { return }
+        held[..<last].forEach { near?.send($0) }
+        held.removeFirst(last)
+    }
+
     func forgetTexts() { texts = [:] }
 
     func connect(to service: TestService) throws -> Channel {
@@ -44,10 +63,12 @@ private actor Relay {
         self.near = near
         Task {
             while let frame = try? await near.next() {
+                if frame.kind == .input { inputs += 1 }
                 if frame.kind == .control, let call = try? Message.readCall(frame.body) {
                     switch call.request {
                     case .open: asked.insert(call.n)
                     case .inspectFolder: askedOfFolders.insert(call.n)
+                    case .list: lists += 1
                     default: break
                     }
                 }
@@ -339,9 +360,8 @@ struct SwitchTests {
         let relay = Relay()
         let (scene, a, b) = try await twoProjects(relay: relay)
         let shell = scene.service.shells[0], id = scene.canvas.frameViews[0].id
-        // From both: the first snapshot of any of them, if still on its way, would be taken for one of this visit.
-        for shell in scene.service.shells { shell.emit("before") }
-        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before") } })
+        shell.emit("before")
+        try #require(await waitUntil { scene.canvas.frameView(id)?.text.contains("before") == true })
         await relay.holdAll()
         shell.folder = "/private/tmp"
         shell.emit(" late")
@@ -358,6 +378,41 @@ struct SwitchTests {
         #expect(scene.canvas.frameView(id)?.text.contains("late") == false)
         await relay.release()
         #expect(await waitUntil { scene.canvas.frameView(id)?.text.contains("before late") == true })
+    }
+
+    @Test func `a snapshot still on its way from the last visit does not let a paste out in the wrong form`() async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        let shell = scene.service.shells[0], id = scene.canvas.frameViews[0].id
+        await scene.enter(b)
+        // The answer comes after everything of the first visit.
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        await relay.holdAll()
+        await scene.enter(a)
+        try #require(await waitUntil { await relay.snapshots(of: id) == 1 })
+        // Only now the shell asks for the pastes to come marked.
+        shell.folder = "/private/tmp"
+        shell.emit("\u{1B}[?2004hmarked")
+        try #require(await waitUntil { await relay.isHolding(folder: "/private/tmp") })
+        await scene.enter(b)
+        await scene.enter(a)
+        try #require(await waitUntil { await relay.snapshots(of: id) == 2 })
+
+        let back = try #require(scene.canvas.frameView(id))
+        scene.clipboard.text = "one\ntwo"
+        back.surface.screen.paste(self)
+        await relay.releaseUntilLastSnapshot(of: id)
+        // The window takes everything in order, and the relay too: by then, what the old snapshot let out has gone by.
+        try #require(await waitUntil { scene.controller.connection.terminals.first { $0.id == id }?.folder == "/private/tmp" })
+        let lists = await relay.lists
+        scene.controller.connection.client?.post(.list)
+        try #require(await waitUntil { await relay.lists > lists })
+        #expect(await relay.inputs == 0)
+
+        await relay.release()
+        #expect(await waitUntil { !shell.typed.isEmpty && back.text.contains("marked") })
+        #expect(shell.typed == "\u{1B}[200~one\rtwo\u{1B}[201~")
     }
 
     @Test func `with many switches in a row the last one counts, and only its terminals send text`() async throws {
@@ -452,10 +507,43 @@ struct SwitchTests {
         try #require(await waitUntil { await relay.isHolding })
         await scene.enter(b)
         await scene.enter(a)
+        let inUse = try #require(scene.focused)
         await relay.release()
         try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
         #expect(scene.canvas.frameViews.last?.frame == frame(700, 80, 400, 260))
-        #expect(scene.focused == scene.canvas.frameViews.last?.id)
+        // It was asked for in another visit, and the keyboard already has an owner in this one.
+        #expect(scene.focused == inUse && scene.canvas.frameViews.last?.id != inUse)
+    }
+
+    @Test(arguments: [true, false])
+    func `a terminal that takes long to open leaves the keyboard with the one clicked meanwhile`(leaving: Bool) async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, a, b) = try await twoProjects(relay: relay)
+        let chosen = scene.canvas.frameViews[0].id
+        await relay.hold()
+        scene.drawArea(frame(700, 80, 400, 260))
+        try #require(await waitUntil { await relay.isHolding })
+        if leaving {
+            await scene.enter(b)
+            await scene.enter(a)
+        }
+        // On its header.
+        scene.click(at: CGPoint(x: 150, y: 117))
+        try #require(scene.focused == chosen)
+        scene.key("a")
+        await relay.release()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        // The keyboard goes in the same turn as the frame.
+        scene.key("b")
+        #expect(scene.focused == chosen)
+        #expect(await waitUntil { scene.service.shells[0].typed == "ab" })
+        // Typed text waits for the snapshot, which comes before this.
+        scene.service.shells.forEach { $0.emit("ready") }
+        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("ready") } })
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(scene.service.shells.map(\.typed) == ["ab", "", ""])
+        #expect(scene.canvas.frameViews.last?.frame == frame(700, 80, 400, 260))
     }
 
     @Test func `the tool, the question and the rest of a scroll do not go to the next project`() async throws {

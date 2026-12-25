@@ -18,6 +18,8 @@ final class TerminalFrameView: NSView {
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     private(set) var state: TerminalState
+    /// Whether the text the service sends now is for this view, and not for the one of an earlier visit to the project.
+    var isAttached = false
 
     init(state: TerminalState, theme: Theme, home: String, clipboard: any Clipboard) {
         id = state.id

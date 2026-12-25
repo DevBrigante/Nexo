@@ -77,16 +77,18 @@ private struct WelcomeCardView: View {
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
-        Group {
-            switch model.mode {
-            case .firstLaunch:
-                firstLaunchContent
-            case .recentOnly(let projects):
-                recentOnlyContent(projects)
-            }
+        switch model.mode {
+        case .firstLaunch:
+            card(firstLaunchContent, radius: W.firstLaunchRadius, shadow: W.firstLaunchShadow)
+        case .recentOnly(let projects):
+            card(recentOnlyContent(projects), radius: W.recentRadius, shadow: W.recentShadow)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .cardChrome(radius: W.radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: W.shadow, tokens: tokens)
+    }
+
+    private func card(_ content: some View, radius: CGFloat, shadow: CGFloat) -> some View {
+        content
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .cardChrome(radius: radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: shadow, tokens: tokens)
     }
 
     private var firstLaunchContent: some View {
@@ -137,7 +139,7 @@ private struct WelcomeCardView: View {
             .frame(width: W.recentButtonWidth, alignment: .leading)
             .padding(.leading, W.recentPadding)
             .padding(.trailing, W.recentLeftTrailing)
-            .padding(.top, W.recentPadding)
+            .padding(.top, W.recentTop)
             .padding(.bottom, W.recentButtonBottom)
 
             PanelDivider(color: tokens.frameBorder, vertical: true)
@@ -173,6 +175,7 @@ private struct WelcomeCardView: View {
         return Button(action: { model.onSelectProject(workspace.id) }) {
             HStack(spacing: P.rowIconGap) {
                 SwiftUIIcon(icon: .folder, size: P.rowIcon, color: tokens.secondary)
+                    .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
                     Text(name)
                         .font(Fonts.rowTitle.swiftUI)
@@ -185,7 +188,7 @@ private struct WelcomeCardView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                .padding(.bottom, P.rowTextLift * 2)
+                .padding(.bottom, P.rowLift * 2)
                 Spacer(minLength: P.dotGap)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
@@ -278,7 +281,8 @@ private struct OpeningCardView: View {
                 }
             }
         }
-        .padding(.horizontal, O.padding)
+        .padding(.leading, O.padding)
+        .padding(.trailing, O.trailing)
         .padding(.vertical, O.verticalPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: O.radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: O.shadow, tokens: tokens)

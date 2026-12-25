@@ -9,6 +9,8 @@ struct DialogContent {
     let confirm: String
     let confirmStyle: ActionButton.Style
     let shape: Metrics.Dialog.Shape
+    /// Of the first line.
+    let textFont: NSFont
 }
 
 /// A question with two answers. Covers the whole canvas, and nothing behind it gets clicks or keys.
@@ -42,7 +44,7 @@ final class DialogView: NSView {
         title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
         lines = content.lines.enumerated().map { index, line in
             index == 0
-                ? TextLabel(line, font: Fonts.dialogText, color: tokens.text.ns, lines: Metrics.Dialog.textLines)
+                ? TextLabel(line, font: content.textFont, color: tokens.text.ns, lines: Metrics.Dialog.textLines)
                 : TextLabel(line, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.secondaryLines)
         }
         cancelButton = ActionButton(content.cancel, style: .normal, theme: theme)
@@ -71,7 +73,8 @@ final class DialogView: NSView {
         let content = DialogContent(
             title: "Fechar este terminal?",
             lines: [Self.describe(program: program, folder: folder, home: home), "Fechar interrompe a tarefa."],
-            cancel: "Cancelar", confirm: "Fechar terminal", confirmStyle: .destructive, shape: .closeTerminal
+            cancel: "Cancelar", confirm: "Fechar terminal", confirmStyle: .destructive, shape: .closeTerminal,
+            textFont: Fonts.dialogText
         )
         self.init(content, about: terminal, theme: theme, onCancel: onCancel, onConfirm: onConfirm)
     }
@@ -117,18 +120,18 @@ final class DialogView: NSView {
             width: highlight.width, height: highlight.height
         )
         title.frame = CGRect(
-            x: D.margin, y: D.titleY, width: closeButton.frame.minX - D.margin, height: title.height(forWidth: width)
+            x: shape.titleX, y: D.titleY, width: closeButton.frame.minX - shape.titleX, height: title.height(forWidth: width)
         )
         var y = shape.textY
         for (index, line) in lines.enumerated() {
             // A long name takes more lines and pushes the text below.
             if index == 1 { y = max(y, shape.secondaryY) }
             line.frame = CGRect(x: D.margin, y: y, width: width, height: line.height(forWidth: width))
-            y = line.frame.maxY + D.textSpacing
+            y = line.frame.maxY + shape.lineSpacing
         }
         let buttonsTop = size.height - shape.buttonsBottom - D.buttonHeight
         confirmButton.frame = CGRect(
-            x: size.width - D.margin - shape.confirmWidth, y: buttonsTop,
+            x: size.width - shape.buttonsRight - shape.confirmWidth, y: buttonsTop,
             width: shape.confirmWidth, height: D.buttonHeight
         )
         cancelButton.frame = CGRect(

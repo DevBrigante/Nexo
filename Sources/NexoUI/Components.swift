@@ -4,7 +4,7 @@ import AppKit
 final class TextLabel: NSView {
     var text: String { didSet { textChanged() } }
     var color: NSColor { didSet { needsDisplay = true } }
-    let font: NSFont
+    var font: NSFont { didSet { needsDisplay = true } }
     private let lines: Int
     private let centered: Bool
 

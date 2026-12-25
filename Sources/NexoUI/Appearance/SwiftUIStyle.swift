@@ -92,7 +92,7 @@ struct SwiftUIButton: View {
                 .overlay {
                     if style == .normal {
                         RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                            .stroke(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
+                            .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
                     }
                 }
         }
@@ -112,14 +112,14 @@ struct IndeterminateBar: View {
             let segment = width * Metrics.Opening.barSegmentRatio
             ZStack(alignment: .leading) {
                 Capsule()
-                    .fill(tokens.progressTrack.swiftUI)
+                    .fill(tokens.frameBorder.swiftUI)
                 Capsule()
                     .fill(tokens.blue.swiftUI)
                     .frame(width: segment)
                     .offset(x: phase * (width - segment))
             }
         }
-        .frame(height: Metrics.Opening.barHeight)
+        .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
         .onAppear {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 phase = 1
@@ -166,7 +166,7 @@ struct CardChrome: ViewModifier {
     func body(content: Content) -> some View {
         content
             .background(RoundedRectangle(cornerRadius: radius).fill(background.swiftUI))
-            .overlay(RoundedRectangle(cornerRadius: radius).stroke(border.swiftUI, lineWidth: Metrics.border))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
             .clipShape(RoundedRectangle(cornerRadius: radius))
             .shadow(
                 color: tokens.shadow.swiftUI,
