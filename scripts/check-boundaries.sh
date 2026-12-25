@@ -7,14 +7,18 @@ cd "$(dirname "$0")/.."
 
 violations=0
 
-# check <file> <reason> <expression>
+# check <reason> <expression> <file>...
+# One search for all the files: the tests run many copies of this at the same time, and a search per file would take the
+# processor from the ones that have a deadline.
 check() {
-    local numbers number
-    numbers=$({ grep -nE -e "$3" "$1" || true; } | { grep -vE '^[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1)
-    for number in $numbers; do
-        printf '%s:%s: %s\n' "$1" "$number" "$2"
-        violations=1
-    done
+    local reason="$1" expression="$2" places place
+    shift 2
+    places=$({ grep -nHE -e "$expression" -- "$@" || true; } | { grep -vE '^[^:]*:[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1,2)
+    [ -n "$places" ] || return 0
+    violations=1
+    while IFS= read -r place; do
+        printf '%s: %s\n' "$place" "$reason"
+    done <<< "$places"
 }
 
 import='(^|;)[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|internal|package|private|fileprivate)[[:space:]]+)?import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?'
@@ -41,51 +45,55 @@ measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|heig
 
 process="${before}(Process|NSTask)([[:space:]]*[(]|[.](init|run|launchedProcess))"
 
+# The files each rule looks at. With one of these empty, the script stops with an error.
+all=() outsideWindow=() outsideEmulator=() outsideGit=() window=() interface=() outsideAppearance=() swiftUI=() package=()
+
 while IFS= read -r file; do
+    all+=("$file")
     case "$file" in
         Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
-            check "$file" "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}"
+            outsideWindow+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/*)
-            check "$file" "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}"
-            ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/*) outsideEmulator+=("$file") ;;
     esac
     case "$file" in
         Sources/NexoService/LocalGit.swift) ;;
-        *) check "$file" "process outside LocalGit.swift" "$process" ;;
-    esac
-    check "$file" "TCP or network" "$tcp"
-    check "$file" "force option" '--force'
-    case "$file" in
-        Sources/NexoUI/Appearance/*) ;;
-        Sources/NexoUI/*) check "$file" "measure outside Appearance" "$measure" ;;
+        *) outsideGit+=("$file") ;;
     esac
     case "$file" in
         Sources/NexoUI/Appearance/*) ;;
-        Sources/NexoUI/* | Sources/Nexo/*)
-            check "$file" "color outside Appearance" "$implicitColor"
-            check "$file" "font outside Appearance" "$implicitFont"
-            ;;
+        *) outsideAppearance+=("$file") ;;
     esac
     case "$file" in
         Sources/NexoUI/Appearance/*) ;;
-        *)
-            check "$file" "color outside Appearance" "$color"
-            check "$file" "font outside Appearance" "$font"
-            # `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
-            if grep -qE -e "${import}SwiftUI${end}" "$file"; then
-                check "$file" "SwiftUI color outside Appearance" "$swiftUIColor"
-            fi
-            ;;
+        Sources/NexoUI/*) window+=("$file") interface+=("$file") ;;
+        Sources/Nexo/*) interface+=("$file") ;;
     esac
 done < <(find Sources \( -type f -o -type l \) \( -name '*.swift' -o -name '*.c' -o -name '*.h' -o -name '*.m' \))
 
+# `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
 while IFS= read -r file; do
-    check "$file" "force option" '--force'
+    swiftUI+=("$file")
+done < <(grep -lE -e "${import}SwiftUI${end}" -- "${outsideAppearance[@]}")
+
+while IFS= read -r file; do
+    package+=("$file")
 done < <(find scripts Package.swift \( -type f -o -type l \) ! -name check-boundaries.sh)
+
+check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}" "${outsideWindow[@]}"
+check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" "${outsideEmulator[@]}"
+check "process outside LocalGit.swift" "$process" "${outsideGit[@]}"
+check "TCP or network" "$tcp" "${all[@]}"
+check "force option" '--force' "${all[@]}" "${package[@]}"
+check "measure outside Appearance" "$measure" "${window[@]}"
+check "color outside Appearance" "$implicitColor" "${interface[@]}"
+check "font outside Appearance" "$implicitFont" "${interface[@]}"
+check "color outside Appearance" "$color" "${outsideAppearance[@]}"
+check "font outside Appearance" "$font" "${outsideAppearance[@]}"
+check "SwiftUI color outside Appearance" "$swiftUIColor" "${swiftUI[@]}"
 
 if [ "$violations" -ne 0 ]; then
     exit 1

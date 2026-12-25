@@ -51,25 +51,15 @@ private final class ScreenDisk: @unchecked Sendable {
     func close(_ folder: String) throws { try #require(chmod(folder, 0) == 0) }
 
     @discardableResult
-    func run(_ folder: String, _ arguments: String...) throws -> String {
-        let process = Process(), output = Pipe()
-        process.executableURL = URL(filePath: git.executable)
-        process.arguments = ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
-        process.environment = ["HOME": base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        try #require(process.terminationStatus == 0, "git \(arguments.first ?? "")")
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+    func run(_ folder: String, _ arguments: String...) async throws -> String {
+        try await runGit(git, home: base, in: folder, arguments)
     }
 
-    func repository(_ name: String, branch: String = "main") throws -> (folder: String, commit: String) {
+    func repository(_ name: String, branch: String = "main") async throws -> (folder: String, commit: String) {
         let path = try folder(name)
-        try run(path, "init", "-b", branch)
-        try run(path, "commit", "--allow-empty", "-m", name)
-        return (path, try run(path, "rev-parse", "HEAD"))
+        try await run(path, "init", "-b", branch)
+        try await run(path, "commit", "--allow-empty", "-m", name)
+        return (path, try await run(path, "rev-parse", "HEAD"))
     }
 
     func cleanUp() {
@@ -152,7 +142,7 @@ struct WorkspaceScreensTests {
         scene.picker.answers = [appFolder]
         await scene.controller.chooseFolder()
         #expect(scene.canvas.notice?.notice == .alreadyOpen("app-pedidos"))
-        #expect(await waitUntil(.seconds(2)) { scene.canvas.notice == nil })
+        #expect(await waitUntil { scene.canvas.notice == nil })
 
         // Activating the tool hides the empty canvas hint; cancelling brings it back.
         scene.window.setContentSize(Metrics.window)
@@ -176,11 +166,11 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let plain = try disk.folder("plain")
         let empty = try disk.folder("empty")
-        try disk.run(empty, "init", "-b", "main")
-        let (detached, _) = try disk.repository("detached")
-        try disk.run(detached, "checkout", "--detach")
-        let (feature, _) = try disk.repository("feature", branch: "feature/filtros")
-        let broken = try disk.repository("broken").folder
+        try await disk.run(empty, "init", "-b", "main")
+        let (detached, _) = try await disk.repository("detached")
+        try await disk.run(detached, "checkout", "--detach")
+        let (feature, _) = try await disk.repository("feature", branch: "feature/filtros")
+        let broken = try await disk.repository("broken").folder
         try "garbage".write(toFile: broken + "/.git/HEAD", atomically: true, encoding: .utf8)
 
         let scene = makeScene(projects: nil)
@@ -219,12 +209,12 @@ struct WorkspaceScreensTests {
         // Switching branch in the active repository is picked up when activating the tool.
         scene.picker.answers = [feature]
         await scene.controller.chooseFolder()
-        try disk.run(feature, "checkout", "-b", "fix/busca")
+        try await disk.run(feature, "checkout", "-b", "fix/busca")
         scene.pickTool()
         #expect(await waitUntil { scene.canvas.newTerminalBranch == "fix/busca" })
         // A branch that does not fit next to the folder hides the branch and keeps only the folder.
         let longBranch = String(repeating: "very-long-branch-", count: 4)
-        try disk.run(feature, "checkout", "-b", longBranch)
+        try await disk.run(feature, "checkout", "-b", longBranch)
         scene.esc()
         scene.pickTool()
         #expect(await waitUntil { scene.canvas.newTerminalBranch == longBranch })
@@ -251,7 +241,7 @@ struct WorkspaceScreensTests {
         let task = Task { await scene.controller.chooseFolder() }
         try #require(await waitUntil { disk.wasAsked(slow) })
         // Not yet shown before the delay finishes, then appears.
-        #expect(await waitUntil(.seconds(2)) { scene.canvas.openingView != nil })
+        #expect(await waitUntil { scene.canvas.openingView != nil })
         let opening = try #require(scene.canvas.openingView)
         #expect(opening.model.projectName == "projeto-lento")
         scene.window.setContentSize(Metrics.minWindow)
@@ -275,7 +265,7 @@ struct WorkspaceScreensTests {
 
     @Test func `panel filters, navigates with keyboard, shows running dots, blocks canvas scroll, and fits in 640x480`() async throws {
         defer { disk.cleanUp() }
-        let (appFolder, _) = try disk.repository("app-pedidos", branch: "main")
+        let (appFolder, _) = try await disk.repository("app-pedidos", branch: "main")
         let saoFolder = try disk.folder("São João")
         let apiXFolder = try disk.folder("x/api")
         let apiYFolder = try disk.folder("y/api")
@@ -312,8 +302,9 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.workspaceBar.frame.maxX < scene.canvas.toolbar.frame.minX)
         #expect(scene.canvas.isTitleBar(CGPoint(x: scene.canvas.toolbar.frame.maxX + 40, y: 20)))
 
-        // Blue dot on workspace bar with required accessibility label.
-        #expect(await waitUntil(.seconds(3)) { scene.canvas.workspaceBar.hasOtherRunning })
+        // Blue dot on workspace bar with required accessibility label. That the service tells it within 3 seconds is in
+        // `ServiceCoreTests`.
+        #expect(await waitUntil { scene.canvas.workspaceBar.hasOtherRunning })
         #expect(!scene.canvas.workspaceBar.runningDot.isHidden)
         #expect(scene.canvas.workspaceBar.runningDot.accessibilityLabel() == "programas rodando em outro projeto")
         #expect(scene.canvas.workspaceBar.accessibilityLabel()?.contains("programas rodando em outro projeto") == true)
@@ -480,7 +471,7 @@ struct WorkspaceScreensTests {
     @Test(arguments: Theme.allCases)
     func `locating a folder shows green notice with Layout restaurado only when terminals are alive`(theme: Theme) async throws {
         defer { disk.cleanUp() }
-        let (appFolder, appCommit) = try disk.repository("app-pedidos")
+        let (appFolder, appCommit) = try await disk.repository("app-pedidos")
         let draftFolder = try disk.folder("rascunho")
         let app = makeProject(appFolder, commit: appCommit)
         let draft = makeProject(draftFolder)
@@ -510,7 +501,7 @@ struct WorkspaceScreensTests {
         let emptyNotice = try #require(scene.canvas.notice)
         #expect(emptyNotice.text.text == "Pasta localizada.")
         #expect(emptyNotice.button?.label.text == "Ver pasta")
-        #expect(await waitUntil(.seconds(2)) { scene.canvas.notice == nil })
+        #expect(await waitUntil { scene.canvas.notice == nil })
     }
 
     // MARK: Appearance, cursor, and 640×480 fit in both themes

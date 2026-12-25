@@ -55,26 +55,16 @@ private final class Disk: @unchecked Sendable {
     func close(_ folder: String) throws { try #require(chmod(folder, 0) == 0) }
 
     @discardableResult
-    func run(_ folder: String, _ arguments: String...) throws -> String {
-        let process = Process(), output = Pipe()
-        process.executableURL = URL(filePath: git.executable)
-        process.arguments = ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
-        process.environment = ["HOME": base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let data = try output.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        try #require(process.terminationStatus == 0, "git \(arguments.first ?? "")")
-        return String(decoding: data, as: UTF8.self).trimmingCharacters(in: .newlines)
+    func run(_ folder: String, _ arguments: String...) async throws -> String {
+        try await runGit(git, home: base, in: folder, arguments)
     }
 
     /// With one commit, unlike that of any other.
-    func repository(_ name: String, branch: String = "main") throws -> (folder: String, commit: String) {
+    func repository(_ name: String, branch: String = "main") async throws -> (folder: String, commit: String) {
         let path = try folder(name)
-        try run(path, "init", "-b", branch)
-        try run(path, "commit", "--allow-empty", "-m", name)
-        return (path, try run(path, "rev-parse", "HEAD"))
+        try await run(path, "init", "-b", branch)
+        try await run(path, "commit", "--allow-empty", "-m", name)
+        return (path, try await run(path, "rev-parse", "HEAD"))
     }
 
     func cleanUp() {
@@ -214,11 +204,11 @@ struct OpenFolderTests {
         defer { disk.cleanUp() }
         let scene = await start([project(try disk.folder("first"))])
         let plain = try disk.folder("plain"), empty = try disk.folder("empty")
-        try disk.run(empty, "init", "-b", "main")
-        let (work, commit) = try disk.repository("work", branch: "feature/filtros")
-        let (detached, other) = try disk.repository("detached")
-        try disk.run(detached, "checkout", "--detach")
-        let broken = try disk.repository("broken").folder
+        try await disk.run(empty, "init", "-b", "main")
+        let (work, commit) = try await disk.repository("work", branch: "feature/filtros")
+        let (detached, other) = try await disk.repository("detached")
+        try await disk.run(detached, "checkout", "--detach")
+        let broken = try await disk.repository("broken").folder
         try "garbage".write(toFile: broken + "/.git/HEAD", atomically: true, encoding: .utf8)
 
         let expected: [(folder: String, usesGit: Bool?, branch: String?, commit: String?)] = [
@@ -239,13 +229,13 @@ struct OpenFolderTests {
 
     @Test func `entering a project reads the branch again, and never changes the commit it is known by`() async throws {
         defer { disk.cleanUp() }
-        let (folder, commit) = try disk.repository("work"), old = String(repeating: "0a", count: 20)
+        let (folder, commit) = try await disk.repository("work"), old = String(repeating: "0a", count: 20)
         let first = project(try disk.folder("first")), known = project(folder, commit: old), scene = await start([first, known])
         await scene.controller.enter(known.id)
         #expect(await waitUntil { scene.controller.list.workspace(known.id)?.branch == "main" })
         #expect(scene.controller.list.workspace(known.id)?.firstCommit == old && commit != old)
         await scene.controller.enter(first.id)
-        try disk.run(folder, "checkout", "-b", "fix")
+        try await disk.run(folder, "checkout", "-b", "fix")
         await scene.controller.enter(known.id)
         #expect(await waitUntil { scene.controller.list.workspace(known.id)?.branch == "fix" })
     }
@@ -427,7 +417,7 @@ struct FolderProblemTests {
 
     @Test func `a folder macOS closes opens without a branch, and says so once`() async throws {
         defer { disk.cleanUp() }
-        let current = project(try disk.folder("a")), denied = project(try disk.repository("negado").folder)
+        let current = project(try disk.folder("a")), denied = project(try await disk.repository("negado").folder)
         try disk.close(denied.folder)
         let scene = scene([current, denied])
         await scene.controller.start()
@@ -449,13 +439,13 @@ struct FolderProblemTests {
 
     @Test func `a folder that is not of the project is refused, and nothing changes`() async throws {
         defer { disk.cleanUp() }
-        let (folder, commit) = try disk.repository("app-pedidos"), site = project(try disk.repository("site-pessoal").folder)
+        let (folder, commit) = try await disk.repository("app-pedidos"), site = project(try await disk.repository("site-pessoal").folder)
         let moved = project(folder, commit: commit), scene = scene([site, moved])
         _ = try disk.move(folder, to: "renamed")
         await scene.controller.start()
         try scene.writeLayout(moved)
-        let before = try scene.bytes(moved), stranger = try disk.repository("stranger").folder
-        let broken = try disk.repository("broken").folder, plain = try disk.folder("plain"), closed = try disk.folder("closed")
+        let before = try scene.bytes(moved), stranger = try await disk.repository("stranger").folder
+        let broken = try await disk.repository("broken").folder, plain = try disk.folder("plain"), closed = try disk.folder("closed")
         try "garbage".write(toFile: broken + "/.git/HEAD", atomically: true, encoding: .utf8)
         try disk.close(closed)
 
@@ -488,7 +478,7 @@ struct FolderProblemTests {
 
     @Test func `the right folder keeps the project, its camera and its terminals`() async throws {
         defer { disk.cleanUp() }
-        let (folder, commit) = try disk.repository("app-pedidos"), (siteFolder, siteCommit) = try disk.repository("site-pessoal")
+        let (folder, commit) = try await disk.repository("app-pedidos"), (siteFolder, siteCommit) = try await disk.repository("site-pessoal")
         let app = project(folder, commit: commit), site = project(siteFolder, commit: siteCommit), draft = project(try disk.folder("rascunho"))
         let scene = scene([app, site, draft])
         await scene.controller.start()

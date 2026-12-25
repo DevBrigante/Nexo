@@ -118,6 +118,18 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
+/// The wait for many megabytes, or for three snapshots of more than 3 MB. They take several seconds of processor in a debug
+/// build, and many times that on a busy machine.
+let heavyTimeout: Duration = .seconds(180)
+
+/// How long `work` keeps the processor. On a busy machine the clock on the wall also counts the wait for it, which says
+/// nothing about the work.
+func processorTime(_ work: () -> Void) -> Duration {
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    work()
+    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+}
+
 /// The disk has more time to answer than in the app, for the same reason.
 func inspector(_ git: LocalGit?, gitTimeout: Duration = .seconds(30)) -> FolderInspector {
     FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
@@ -164,7 +176,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
     return state
 }
 
-@Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
+@Suite(.timeLimit(.minutes(5))) struct ServiceCoreTests {
     private let factory = Factory()
 
     private func core(idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}) -> ServiceCore {
@@ -430,9 +442,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         // The rest comes only after the queue was discarded: a service that took the stalled window for a recovered one
         // would already have sent the snapshot, without the end.
         factory.created[0].emit("20MIB")
-        #expect(await waitUntil { await otherInbox.ends(state.id, with: "20MIB") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(state.id, with: "20MIB") })
         factory.created[0].emit("\r\nEND-20MIB")
-        #expect(await waitUntil { await otherInbox.ends(state.id, with: "END-20MIB") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(state.id, with: "END-20MIB") })
 
         let slow = Channel(descriptor: stalled, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await slow.next()?.kind == .control)
@@ -507,10 +519,10 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         let block = String(repeating: String(repeating: "x", count: 1022) + "\r\n", count: 64)
         for _ in 0..<32 { factory.created[0].emit(block) }
         factory.created[0].exit()
-        #expect(await waitUntil { await otherInbox.events.contains(.ended(a)) })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.events.contains(.ended(a)) })
         for _ in 0..<128 { factory.created[1].emit(block) }
         factory.created[1].emit("END-B")
-        #expect(await waitUntil { await otherInbox.ends(b, with: "END-B") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(b, with: "END-B") })
 
         let inbox = Inbox()
         Task {
@@ -520,7 +532,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
             }
         }
         slow.send(try Message.encode(.attach(c), n: 2))
-        try #require(await waitUntil { await inbox.snapshots == [b: 1, c: 1] })
+        try #require(await waitUntil(heavyTimeout) { await inbox.snapshots == [b: 1, c: 1] })
         #expect(await inbox.text[b]?.contains("END-B") == true)
         for index in [1, 2] { factory.created[index].emit("afterwards") }
         for id in [b, c] { #expect(await waitUntil { await inbox.text[id]?.hasSuffix("afterwards") == true }) }

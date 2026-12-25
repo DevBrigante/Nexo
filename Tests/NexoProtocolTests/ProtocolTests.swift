@@ -127,11 +127,12 @@ import Testing
         let response = try Message.encode(.success(Done()), n: 9)
         channel.send(response)
         #expect(channel.queuedBytes > 8 << 20)
+        // Before the discard: what is left may go out at once, and that is told only once.
+        let (drained, notify) = AsyncStream.makeStream(of: Void.self)
+        channel.whenDrained { notify.yield() }
         #expect(channel.discardOutput() == [id])
         #expect(channel.queuedBytes < 100 << 10)
 
-        let (drained, notify) = AsyncStream.makeStream(of: Void.self)
-        channel.whenDrained { notify.yield() }
         var received: [Frame] = []
         while received.last != response { received.append(try #require(try await reader.next())) }
         #expect(received.count < 200)

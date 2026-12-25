@@ -162,24 +162,27 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
 
     @Test func `a Git that never answers is stopped`() async throws {
         let disk = try Disk(), (folder, _) = try disk.repository("a")
-        let started = try await withStuckGit(disk) { inspector in
-            #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .ready(path: folder, git: .unreadable))
-        }
+        let (started, reports) = try await askStuckGit(disk) { [await $0.inspect(folder, .git(knownCommit: nil))] }
+        #expect(reports == [.ready(path: folder, git: .unreadable)])
         let pid = try #require(started.first)
         #expect(await waitUntil { kill(pid, 0) != 0 })
     }
 
-    /// `work` asks a Git that never answers, and this returns the processes it took. On a busy machine the limit may pass
-    /// before Git even starts, which proves nothing: then it is done again, with more time.
-    private func withStuckGit(_ disk: Disk, _ work: (FolderInspector) async -> Void) async throws -> [pid_t] {
-        for limit in [2, 8, 32] {
+    /// `ask` goes to a Git that never answers, and this returns the processes it took and what it said. On a busy machine
+    /// the limit may pass before Git even starts, or before the folder opens, which proves nothing: then it is done again,
+    /// with more time.
+    private func askStuckGit(
+        _ disk: Disk, _ ask: (FolderInspector) async -> [FolderReport]
+    ) async throws -> (started: [pid_t], reports: [FolderReport]) {
+        var started: [pid_t] = [], reports: [FolderReport] = []
+        for limit in [2, 8, 32] where started.isEmpty || reports.contains(.notResponding) {
             let note = disk.base + "/started-\(limit)"
             let script = try disk.script("git-\(limit)", "echo $$ >> '\(note)'\nexec /bin/sleep 600")
-            await work(inspector(LocalGit(executable: script, home: disk.base), gitTimeout: .seconds(limit)))
-            let started = (try? String(contentsOfFile: note, encoding: .utf8)) ?? ""
-            if !started.isEmpty { return started.split(separator: "\n").compactMap { pid_t($0) } }
+            reports = await ask(inspector(LocalGit(executable: script, home: disk.base), gitTimeout: .seconds(limit)))
+            let pids = (try? String(contentsOfFile: note, encoding: .utf8)) ?? ""
+            started = pids.split(separator: "\n").compactMap { pid_t($0) }
         }
-        return []
+        return (started, reports)
     }
 
     // MARK: Folders with a problem
@@ -211,13 +214,13 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
 
     @Test func `many requests for a stuck folder hold a single process, and all of them get an answer`() async throws {
         let disk = try Disk(), (folder, _) = try disk.repository("a")
-        let started = try await withStuckGit(disk) { inspector in
-            let reports = await withTaskGroup(of: FolderReport.self) { group in
+        let (started, reports) = try await askStuckGit(disk) { inspector in
+            await withTaskGroup(of: FolderReport.self) { group in
                 for _ in 0..<20 { group.addTask { await inspector.inspect(folder, .git(knownCommit: nil)) } }
                 return await group.reduce(into: []) { $0.append($1) }
             }
-            #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
         }
+        #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
         #expect(started.count == 1)
     }
 

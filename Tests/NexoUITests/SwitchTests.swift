@@ -164,7 +164,7 @@ struct SwitchTests {
         if fake == nil {
             // Without the prompt, which has the name of this Mac, the command fits in a line.
             scene.type("PS1=")
-            scene.type("i=0; while true; do echo $((++i)); sleep 0.1; done")
+            scene.type("i=0; while true; do echo $((++i)); sleep 0.2; done")
         }
         fake?.emit("1\r\n2\r\n3\r\n")
         scene.click(at: CGPoint(x: 700, y: 317))
@@ -197,7 +197,9 @@ struct SwitchTests {
         #expect(scene.canvas.frameViews.map(\.frame) == frames)
         #expect(scene.focused == ids.last)
         let back = try #require(scene.canvas.frameView(counting.id))
-        try #require(await waitUntil { back.lastLine != nil })
+        // The snapshot comes after the lines printed before the switch, and each one waits for a turn of the main thread,
+        // which here all the tests share.
+        try #require(await waitUntil(.seconds(120)) { back.lastLine != nil })
         // It went on with nobody looking, and did not start over: the numbers on the screen follow each other.
         let numbers = back.text.split(separator: "\n").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
         #expect(try #require(numbers.last) >= last + 5)
@@ -236,7 +238,7 @@ struct SwitchTests {
         let scene = Scene(service: first.service, base: first.base)
         await scene.controller.start()
         await scene.enter(b)
-        #expect(await waitUntil(.seconds(10)) {
+        #expect(await waitUntil {
             scene.controller.connection.terminals.first { $0.id == id }?.grid == Grid(columns: 63, rows: 13)
         })
         await scene.enter(a)

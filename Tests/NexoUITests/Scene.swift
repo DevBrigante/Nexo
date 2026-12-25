@@ -151,6 +151,29 @@ final class TestService: @unchecked Sendable {
     func crash() { lock.withLock { _channels }.forEach { $0.close() } }
 }
 
+/// Git for the repositories of a test, which does not know the settings of whoever runs it. Waits outside the main thread,
+/// which every test of the window needs.
+func runGit(_ git: LocalGit, home: String, in folder: String, _ arguments: [String]) async throws -> String {
+    let (code, output) = try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(with: Result {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(filePath: git.executable)
+                process.arguments = ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
+                process.environment = ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                process.waitUntilExit()
+                return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+            })
+        }
+    }
+    try #require(code == 0, "git \(arguments.first ?? "")")
+    return output.trimmingCharacters(in: .newlines)
+}
+
 /// Stands between a window and the service, and keeps the first snapshot until it is released.
 actor SnapshotHolder {
     private(set) var isHolding = false
@@ -470,6 +493,14 @@ extension TerminalScreenView {
         suspendsRenderingWhenNotVisible = false
         viewDidUnhide()
     }
+}
+
+/// How long `work` keeps the processor. On a busy machine the clock on the wall also counts the wait for it, which says
+/// nothing about the work.
+func processorTime(_ work: () -> Void) -> Duration {
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    work()
+    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
 }
 
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a

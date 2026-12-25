@@ -293,7 +293,7 @@ struct RealServiceTests {
         try await attachWithoutReading(window2, state.id)
 
         active.sendInput(state.id, "yes 0123456789012345678901234567890 | head -c 20971520; echo; echo END''-20MIB\n")
-        try #require(await waitUntil(.seconds(60)) { await active.text(state.id).suffix(400).contains("END-20MIB") })
+        try #require(await waitUntil(heavyTimeout) { await active.text(state.id).suffix(400).contains("END-20MIB") })
 
         let stalled = Channel(descriptor: window2, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await stalled.next()?.kind == .control)
