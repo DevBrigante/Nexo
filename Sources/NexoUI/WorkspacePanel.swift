@@ -80,6 +80,8 @@ final class WorkspacePanelModel {
         Set(list.workspaces.map(\.name)).count < list.workspaces.count
     }
 
+    var shape: Metrics.WorkspacePanel.Shape { hasDuplicateNames ? .wide : .regular }
+
     func isDuplicateName(_ workspace: Workspace) -> Bool {
         list.workspaces.filter { $0.name == workspace.name }.count > 1
     }
@@ -200,10 +202,10 @@ final class WorkspacePanelHostView: NSView {
     /// Places the panel below the workspace bar, shrinking to fit inside narrow or short windows.
     func place(in area: CGRect) {
         typealias P = Metrics.WorkspacePanel
-        let desiredWidth = model.hasDuplicateNames ? P.wideWidth : P.width
-        let width = min(desiredWidth, max(0, area.width - P.x * 2))
-        let height = min(P.height, max(0, area.height - P.y - P.margin))
-        frame = CGRect(x: P.x, y: P.y, width: width, height: height)
+        let desired = model.shape.frame
+        let width = min(desired.width, max(0, area.width - desired.minX * 2))
+        let height = min(desired.height, max(0, area.height - desired.minY - P.margin))
+        frame = CGRect(origin: desired.origin, size: CGSize(width: width, height: height))
         hosting.frame = bounds
     }
 
@@ -218,6 +220,7 @@ private struct WorkspacePanelView: View {
     let onClearFocus: () -> Void
 
     private var tokens: Tokens { Tokens.of(model.theme) }
+    private var shape: P.Shape { model.shape }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -270,9 +273,10 @@ private struct WorkspacePanelView: View {
             .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
             .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
         }
-        .padding(.horizontal, P.contentPadding)
-        .padding(.top, P.fieldTop)
-        .padding(.bottom, P.fieldBottom)
+        .padding(.leading, shape.fieldLeading)
+        .padding(.trailing, shape.fieldTrailing)
+        .padding(.top, shape.fieldTop)
+        .padding(.bottom, shape.fieldBottom)
     }
 
     private var listSection: some View {
@@ -291,21 +295,25 @@ private struct WorkspacePanelView: View {
                     }
                     if !background.isEmpty {
                         PanelDivider(color: tokens.frameBorder)
-                            .padding(.horizontal, P.listHorizontalPadding)
+                            .padding(.leading, shape.sectionLeading)
+                            .padding(.trailing, shape.sectionTrailing)
                             .padding(.top, P.sectionTop)
                         Text("Em segundo plano")
                             .font(Fonts.sectionHeader.swiftUI)
                             .foregroundStyle(tokens.secondary.swiftUI)
-                            .padding(.horizontal, P.listHorizontalPadding)
+                            .padding(.leading, shape.sectionLeading)
+                            .padding(.trailing, shape.sectionTrailing)
                             .padding(.top, P.sectionTitleTop)
                             .padding(.bottom, P.sectionTitleBottom)
                         ForEach(background) { workspace in
                             workspaceRow(workspace)
+                                .padding(.trailing, shape.sectionRowTrailing)
                                 .id(workspace.id)
                         }
                     }
                 }
-                .padding(.horizontal, P.listHorizontalPadding)
+                .padding(.leading, shape.listLeading)
+                .padding(.trailing, shape.listTrailing)
                 .padding(.vertical, P.rowSpacing)
             }
             .onChange(of: model.selectedID) { _, id in
@@ -387,14 +395,14 @@ private struct WorkspacePanelView: View {
     private var footer: some View {
         SwiftUIButton(
             title: "Abrir outra pasta…", style: .normal, tokens: tokens,
-            width: model.hasDuplicateNames ? P.wideButtonWidth : nil
+            width: shape.buttonWidth
         ) {
             model.onOpenFolder()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, P.footerPadding)
+        .padding(.horizontal, shape.footerPadding)
         .padding(.top, P.footerTop)
-        .padding(.bottom, P.footerBottom)
+        .padding(.bottom, shape.footerBottom)
     }
 }
 

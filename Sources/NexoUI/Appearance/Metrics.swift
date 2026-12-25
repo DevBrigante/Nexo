@@ -204,11 +204,31 @@ enum Metrics {
     }
 
     enum WorkspacePanel {
-        static let x: CGFloat = 15
-        static let y: CGFloat = 62
-        static let width: CGFloat = 310
-        static let wideWidth: CGFloat = 429
-        static let height: CGFloat = 652
+        /// What changes when two projects have the same name, and the panel is wider to show their paths.
+        struct Shape {
+            let frame: CGRect
+            let fieldTop, fieldBottom, fieldLeading, fieldTrailing: CGFloat
+            let listLeading, listTrailing: CGFloat
+            /// Of the projects in the background, inside the list: their title and divider, and their rows.
+            let sectionLeading, sectionTrailing, sectionRowTrailing: CGFloat
+            let footerPadding, footerBottom: CGFloat
+            /// Without one the button goes from side to side.
+            let buttonWidth: CGFloat?
+
+            static let regular = Shape(
+                frame: CGRect(x: 15, y: 62, width: 310, height: 652),
+                fieldTop: 18, fieldBottom: 11, fieldLeading: 19, fieldTrailing: 20, listLeading: 11, listTrailing: 11,
+                sectionLeading: 11, sectionTrailing: 11, sectionRowTrailing: 0,
+                footerPadding: 19, footerBottom: 26, buttonWidth: nil
+            )
+            static let wide = Shape(
+                frame: CGRect(x: 16, y: 61, width: 429, height: 626),
+                fieldTop: 22, fieldBottom: 18, fieldLeading: 22, fieldTrailing: 26, listLeading: 13, listTrailing: 15,
+                sectionLeading: 9, sectionTrailing: 12, sectionRowTrailing: 7,
+                footerPadding: 23, footerBottom: 35, buttonWidth: 196
+            )
+        }
+
         static let margin: CGFloat = 16
         static let radius: CGFloat = 17
         static let header: CGFloat = 56
@@ -218,11 +238,7 @@ enum Metrics {
         static let closeSize: CGFloat = 18
         static let closeHit: CGFloat = 32
         static let closeTrailing: CGFloat = 13
-        static let contentPadding: CGFloat = 19
-        static let listHorizontalPadding: CGFloat = 11
-        static let fieldTop: CGFloat = 18
         static let fieldSpacing: CGFloat = 7
-        static let fieldBottom: CGFloat = 11
         static let fieldHeight: CGFloat = 34
         static let fieldRadius: CGFloat = 7
         static let fieldHorizontalPadding: CGFloat = 11
@@ -247,11 +263,7 @@ enum Metrics {
         static let emptyTop: CGFloat = 40
         static let emptyButtonGap: CGFloat = 30
         static let clearButtonWidth: CGFloat = 140
-        static let footerPadding: CGFloat = 19
-        /// Of the button of the wide panel. In the other one it goes from side to side.
-        static let wideButtonWidth: CGFloat = 196
         static let footerTop: CGFloat = 12
-        static let footerBottom: CGFloat = 26
         static let shadow: CGFloat = 30
     }
 
@@ -327,7 +339,9 @@ enum Metrics {
         static let hintGap: CGFloat = 47
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
-        static let footnoteGap: CGFloat = 27
+        /// From the middle of the hint to the middle of what the canvas says about Git.
+        static let noGitGap: CGFloat = 106
+        static let noCommitsGap: CGFloat = 90
         static let pathLetters = 68
     }
 }

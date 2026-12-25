@@ -21,6 +21,7 @@ final class EmptyCanvasView: NSView {
     let path: TextLabel
     let hint: TextLabel
     let footnote: TextLabel
+    private var gitHint = GitHint.none
     private var tokens: Tokens
     private var folderIconRect = CGRect.zero
     private var hintIconRect = CGRect.zero
@@ -44,6 +45,7 @@ final class EmptyCanvasView: NSView {
         title.text = CleanName.clean(name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home))
         path.text = truncateMiddle(abbreviated, to: Metrics.EmptyCanvas.pathLetters)
+        self.gitHint = gitHint
         footnote.text = gitHint.text
         footnote.font = gitHint == .noCommits ? Fonts.emptyHint : Fonts.emptyFootnote
         footnote.isHidden = gitHint == .none
@@ -89,11 +91,10 @@ final class EmptyCanvasView: NSView {
         let hintMidY = y + hintHeight / 2
         hintIconRect = CGRect(x: hintRowX, y: (hintMidY - E.hintIcon / 2).rounded(), width: E.hintIcon, height: E.hintIcon)
         hint.place(x: hintRowX + E.hintIcon + E.hintIconGap, midY: hintMidY, width: hintTextWidth)
-        y += hintHeight
 
         if !footnote.isHidden {
-            y += E.footnoteGap
-            footnote.frame = CGRect(x: contentX, y: y, width: contentWidth, height: footnote.height(forWidth: contentWidth))
+            let height = footnote.height(forWidth: contentWidth), gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
+            footnote.frame = CGRect(x: contentX, y: (hintMidY + gap - height / 2).rounded(), width: contentWidth, height: height)
         }
         needsDisplay = true
     }

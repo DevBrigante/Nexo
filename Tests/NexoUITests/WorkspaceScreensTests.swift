@@ -319,7 +319,7 @@ struct WorkspaceScreensTests {
         let panel = try #require(scene.canvas.workspacePanel)
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.bounds.contains(panel.frame))
-        #expect(panel.frame.width == Metrics.WorkspacePanel.wideWidth)
+        #expect(panel.frame.width == 429)
         #expect(panel.model.selectedID == app.id)
         #expect(panel.model.hasRunning(sao.id))
         #expect(!panel.model.hasRunning(app.id))
@@ -520,19 +520,19 @@ struct WorkspaceScreensTests {
         for project in projects.suffix(2) { model.folderBadges[project.id] = badge }
         if !query.isEmpty { model.query = query }
         try #require(model.results == projects)
-        let scene = Scene(), host = WorkspacePanelHostView(model: model)
+        let scene = Scene(), host = WorkspacePanelHostView(model: model), shape = model.shape
         scene.window.scale = CGFloat(scale)
         scene.canvas.addSubview(host)
         host.place(in: scene.canvas.bounds)
-        host.setFrameSize(CGSize(width: width, height: P.height))
+        host.setFrameSize(CGSize(width: width, height: shape.frame.height))
         host.layoutSubtreeIfNeeded()
         let image = try scene.screenshot(host, pixelsPerPoint: scale)
-        let list = host.bounds.height - P.footerBottom - Metrics.Dialog.buttonHeight - P.footerTop
+        let list = host.bounds.height - shape.footerBottom - Metrics.Dialog.buttonHeight - P.footerTop
         let label = Fonts.fieldLabel, labelHeight = (label.ascender - label.descender + label.leading).rounded(.up)
-        let top = P.header + Metrics.border + P.fieldTop + labelHeight + P.fieldSpacing + P.fieldHeight + P.fieldBottom
+        let top = P.header + Metrics.border + shape.fieldTop + labelHeight + P.fieldSpacing + P.fieldHeight + shape.fieldBottom
         try #require(top < list)
-        let left = P.listHorizontalPadding + P.rowLeading + P.rowIcon + P.rowIconGap
-        let right = width - P.listHorizontalPadding - P.rowTrailing - P.rowArrow
+        let left = shape.listLeading + P.rowLeading + P.rowIcon + P.rowIconGap
+        let right = width - shape.listTrailing - P.rowTrailing - P.rowArrow
         return projects.indices.map { index in
             let row = top + P.rowSpacing + CGFloat(index) * (P.rowHeight + P.rowSpacing)
             let area = CGRect(x: left, y: row + P.rowHeight / 2 + 3, width: right - left, height: 18)
@@ -540,7 +540,7 @@ struct WorkspaceScreensTests {
         }
     }
 
-    @Test(arguments: [Metrics.WorkspacePanel.width, Metrics.WorkspacePanel.wideWidth], [1, 2])
+    @Test(arguments: [310, 429] as [CGFloat], [1, 2])
     func `whatever comes before it, the number of terminals shows whole in its row`(width: CGFloat, scale: Int) throws {
         defer { disk.cleanUp() }
         func same(_ a: [ColorValue], _ b: [ColorValue]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { $0.isClose($1) } }
@@ -1146,6 +1146,8 @@ struct WorkspaceScreensTests {
             #expect(abs(view.title.frame.midY - 362.5) <= 1 && abs(view.path.frame.midY - 403.5) <= 1)
             #expect(abs(view.hint.frame.midY - 469) <= 1)
             #expect(view.footnote.font.pointSize == (hint == .noCommits ? 14 : 13))
+            // At 565 without Git and at 549 without commits.
+            if hint != .none { #expect(abs(view.footnote.frame.midY - (hint == .noGit ? 575 : 559.5)) <= 1) }
             view.frame.size = Metrics.minWindow
             view.layout()
             #expect(view.bounds.contains(view.title.frame) && view.bounds.contains(view.footnote.frame))
@@ -1169,6 +1171,8 @@ struct WorkspaceScreensTests {
         #expect(panel.frame == CGRect(x: 15, y: 62, width: 310, height: 652))
         var image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, 211, 288, 57))
+        #expect(isAt(try place(of: tokens.fieldBorder, in: CGRect(x: 25, y: 150, width: 290, height: 50), image), 34, 160, 271, 34))
+        #expect(isAt(try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 640, width: 290, height: 60), image), 34, 656, 272, 32))
         let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 100, width: 100, height: 30), image)
         #expect(header.minY == 118 && header.height == 1)
         let close = try place(of: tokens.secondary, in: CGRect(x: 270, y: 70, width: 50, height: 40), image)
@@ -1187,27 +1191,39 @@ struct WorkspaceScreensTests {
         #expect(isAt(clear, 39, 300, 140, 32))
     }
 
-    /// Below the rows that match, as far from them as in the design, which has three.
-    @Test func `the projects in the background and the button of a wide panel are where the design has them`() throws {
+    /// With two projects of the same name. The numbers are the ones of the design, for a canvas of 1120 × 780.
+    @Test func `the wide panel is where the design has it`() throws {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light), scene = Scene()
-        let projects = [makeProject("/tmp/x/api"), makeProject("/tmp/y/api"), makeProject("/tmp/other")]
+        let projects = [makeProject("/tmp/x/api"), makeProject("/tmp/y/api"), makeProject("/tmp/z/api"), makeProject("/tmp/other")]
         let panel = showPanel(projects, in: scene)
-        panel.model.terminalCounts[projects[2].id] = 1
+        #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 626))
+        panel.model.terminalCounts[projects[3].id] = 1
         panel.model.query = "api"
-        panel.model.selectedID = projects[2].id
         scene.window.layoutIfNeeded()
-        #expect(panel.frame.width == 429)
-        let image = try scene.screenshot(pixelsPerPoint: 2), end: CGFloat = 211 + 63 + 57
-        let line = try place(of: tokens.frameBorder, in: CGRect(x: 20, y: end, width: 400, height: 40), image)
-        #expect(line.minY == end + 21 && line.height == 1)
+        var image = try scene.screenshot(pixelsPerPoint: 2)
+        let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 100, width: 100, height: 30), image)
+        #expect(header.minY == 117 && header.height == 1)
+        let close = try place(of: tokens.secondary, in: CGRect(x: 390, y: 70, width: 50, height: 40), image)
+        #expect(abs(close.midX - 416) <= 0.5 && abs(close.midY - 90) <= 0.5)
+        #expect(isAt(try place(of: tokens.fieldBorder, in: CGRect(x: 25, y: 155, width: 410, height: 50), image), 38, 163, 381, 34))
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 29, 221, 401, 57))
+        let line = try place(of: tokens.frameBorder, in: CGRect(x: 20, y: 404, width: 420, height: 40), image)
+        #expect(isAt(line, 38, 425, 380, 1))
         // The capital letters start 3 points below the line of the text.
-        let text = try place(in: CGRect(x: 25, y: line.maxY + 1, width: 200, height: 45), image) { !$0.isClose(tokens.dialogBackground) }
-        #expect(abs(text.minY - (line.minY + 27 + 3)) <= 1)
-        let row = try place(of: tokens.selectedRowBackground, in: CGRect(x: 20, y: line.maxY, width: 420, height: 120), image)
-        #expect(abs(row.minY - (line.minY + 58)) <= 1 && abs(row.height - 57) <= 1)
-        let button = try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 640, width: 410, height: 60), image)
-        #expect(isAt(button, 34, 656, 196, 32))
+        let text = try place(in: CGRect(x: 25, y: 430, width: 200, height: 40), image) { !$0.isClose(tokens.dialogBackground) }
+        #expect(abs(text.minX - 38) <= 1.5 && abs(text.minY - 455) <= 1)
+        #expect(isAt(try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 600, width: 410, height: 70), image), 39, 620, 196, 32))
+
+        // The ones in the background are a little narrower.
+        panel.model.selectedID = projects[3].id
+        scene.window.layoutIfNeeded()
+        image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 29, 483, 394, 57))
+
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 403))
     }
 
     @Test func `what the new screens share with the design is the same in the tokens`() {
