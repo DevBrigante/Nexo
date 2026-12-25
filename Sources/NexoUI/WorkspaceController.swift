@@ -496,7 +496,7 @@ final class WorkspaceController {
         }
     }
 
-    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
+    /// ⌘W. See `CanvasView.terminalToClose`.
     func closeFocused() { active.closeFocused() }
 
     private func canvas(of workspace: Workspace) -> CanvasController {

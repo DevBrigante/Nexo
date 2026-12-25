@@ -225,7 +225,10 @@ final class TestWindow: CanvasWindow {
     var actions: [Action] = []
     /// The pixels per point of its screen, when the test does not leave it to the machine.
     var scale: CGFloat?
+    /// Stands for the folder picker of the Mac, which hangs from the window.
+    var pickerSheet: NSWindow?
 
+    override var attachedSheet: NSWindow? { pickerSheet ?? super.attachedSheet }
     override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }

@@ -50,6 +50,11 @@ final class TerminalSurface: NSView {
         get { screen.pointerReaches }
         set { screen.pointerReaches = newValue }
     }
+    /// See `TerminalScreenView.isCovered`.
+    var isCovered: (() -> Bool)? {
+        get { screen.isCovered }
+        set { screen.isCovered = newValue }
+    }
 
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)

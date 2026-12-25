@@ -143,7 +143,7 @@ class CanvasWindow: NSWindow {
             return true
         }
         guard event.type == .keyDown else { return false }
-        return isZoomShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
+        return isMenuShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
     }
 
     // MARK: Zoom
@@ -161,14 +161,16 @@ class CanvasWindow: NSWindow {
             canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
         case #selector(switchProject):
             canvasView.dialog == nil && attachedSheet == nil && canvasView.canSwitchProject
+        case #selector(closeTerminal):
+            canvasView.terminalToClose != nil
         default: super.validateMenuItem(menuItem)
         }
     }
 
     /// The menu takes these first. One that gets here was refused by it, and is still not for the program.
-    private func isZoomShortcut(_ event: NSEvent) -> Bool {
+    private func isMenuShortcut(_ event: NSEvent) -> Bool {
         event.modifierFlags.intersection([.command, .option, .control]) == .command
-            && ["+", "=", "-", "0", "9"].contains(event.charactersIgnoringModifiers)
+            && ["+", "=", "-", "0", "9", "w", "v", "o"].contains(event.charactersIgnoringModifiers?.lowercased())
     }
 
     // MARK: Title bar

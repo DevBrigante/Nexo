@@ -333,6 +333,16 @@ final class CanvasView: NSView {
 
     // MARK: Panels, welcome, notice and dialog
 
+    /// Whether something the person has to leave first is over the terminals. A shortcut then is not meant for them.
+    var coversTerminals: Bool {
+        dialog != nil || workspacePanel != nil || openingView != nil || welcomeView != nil || window?.attachedSheet != nil
+    }
+
+    /// The one ⌘W closes.
+    var terminalToClose: TerminalFrameView? {
+        coversTerminals ? nil : enlarged ?? frameViews.first(where: \.isFocused)
+    }
+
     private weak var inUseBeforePanel: TerminalFrameView?
 
     /// The terminal the person is typing in, even while the panel has the keyboard.

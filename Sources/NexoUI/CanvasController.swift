@@ -226,6 +226,7 @@ final class CanvasController {
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
+        frameView.surface.isCovered = { [weak canvasView] in canvasView?.coversTerminals ?? false }
         frameView.onDoubleClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.enlargeButton.onClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
@@ -290,9 +291,9 @@ final class CanvasController {
 
     // MARK: Close
 
-    /// ⌘W. Without an enlarged or a focused terminal, does nothing.
+    /// ⌘W. Without an enlarged or a focused terminal, or with something over it, does nothing.
     func closeFocused() {
-        if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
+        if let frameView = canvasView.terminalToClose { requestClose(frameView.id) }
     }
 
     private func requestClose(_ id: TerminalID) {

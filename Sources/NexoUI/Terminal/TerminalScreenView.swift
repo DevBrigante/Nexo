@@ -37,6 +37,8 @@ final class TerminalScreenView: TerminalView {
     var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
     /// Whether the pointer gets to the text here, with nothing on top.
     var pointerReaches: ((TerminalScreenView) -> Bool)?
+    /// Whether something over the terminals takes the shortcuts away from them. See `CanvasView.coversTerminals`.
+    var isCovered: (() -> Bool)?
 
     private(set) var colors: TerminalColors
     private let clipboard: any Clipboard
@@ -450,9 +452,16 @@ final class TerminalScreenView: TerminalView {
         if let text = getSelection(), !text.isEmpty { clipboard.text = text }
     }
 
+    /// Pasted lines run, and this view may keep the keyboard behind a card. macOS also looks for who takes the menu here
+    /// when nothing in the folder picker does.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isCovered?() == true { return false }
+        return super.validateUserInterfaceItem(item)
+    }
+
     /// The library lets some control characters through, and any of them may be a shortcut of the program.
     override func paste(_ sender: Any) {
-        guard let text = clipboard.text, !text.isEmpty else { return }
+        guard isCovered?() != true, let text = clipboard.text, !text.isEmpty else { return }
         guard held != nil else { return sendPasted(text) }
         held?.append(.paste(text))
         wasUsed = true

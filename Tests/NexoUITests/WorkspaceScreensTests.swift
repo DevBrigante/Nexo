@@ -902,6 +902,68 @@ struct WorkspaceScreensTests {
         #expect(NSCursor.current == .arrow)
     }
 
+    // MARK: Shortcuts behind a card
+
+    enum Above: CaseIterable { case panel, reading, folderProblem, picker }
+
+    @Test(arguments: Above.allCases, [true, false])
+    func `no shortcut gets to a terminal behind something else`(above: Above, enlarged: Bool) async throws {
+        defer { disk.cleanUp() }
+        let moved = makeProject(disk.base + "/site-pessoal")
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos")), moved])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        // With these keys on, a program also hears of the ones with Command.
+        shell.emit("\u{1B}[>1uready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        if enlarged {
+            scene.click(frameView.enlargeButton)
+            try #require(await waitUntil { frameView.columns == 125 })
+        }
+        let menu = NexoApp.menu()
+        let close = try #require(menu.item(withTitle: "Terminal")?.submenu?.item(withTitle: "Fechar terminal"))
+        let paste = try #require(menu.item(withTitle: "Editar")?.submenu?.item(withTitle: "Colar"))
+        let screen = frameView.surface.screen
+        #expect(scene.window.validateMenuItem(close) && screen.validateUserInterfaceItem(paste))
+
+        switch above {
+        case .panel: scene.window.switchProject(nil)
+        case .reading: scene.canvas.show(opening: openingCard())
+        case .folderProblem:
+            await scene.controller.enter(moved.id)
+            try #require(scene.canvas.dialog?.title.text == "Localizar site-pessoal")
+        case .picker: scene.window.pickerSheet = NSWindow()
+        }
+        #expect(!scene.window.validateMenuItem(close) && !screen.validateUserInterfaceItem(paste))
+        scene.clipboard.text = "ls\n"
+        scene.window.closeTerminal(nil)
+        screen.paste(self)
+        // What the menu refuses gets to the window, and stops there.
+        for key in ["w", "v", "o"] { scene.key(key, .command) }
+        scene.key("O", [.command, .shift])
+        /// Whatever was asked before this has been done.
+        func arrive() async throws {
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+            _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        }
+        try await arrive()
+        #expect(!shell.terminated && shell.typed.isEmpty)
+        #expect(scene.canvas.frameViews == [frameView] && (scene.canvas.enlarged === frameView) == enlarged)
+
+        // With nothing over it, both work again.
+        switch above {
+        case .panel, .folderProblem: scene.esc()
+        case .reading: scene.canvas.show(opening: nil)
+        case .picker: scene.window.pickerSheet = nil
+        }
+        #expect(scene.window.validateMenuItem(close) && screen.validateUserInterfaceItem(paste))
+        screen.paste(self)
+        #expect(await waitUntil { shell.typed == "ls\r" })
+        scene.window.closeTerminal(nil)
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+        #expect(shell.terminated && !scene.window.validateMenuItem(close))
+    }
+
     // MARK: Every way to the panel
 
     private func switchItem() throws -> NSMenuItem {
