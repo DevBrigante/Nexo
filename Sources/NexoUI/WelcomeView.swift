@@ -50,15 +50,15 @@ final class WelcomeHostView: NSView {
 
     func place(in area: CGRect) {
         typealias W = Metrics.Welcome
-        let target: CGSize = switch model.mode {
-        case .firstLaunch: W.firstLaunchSize
-        case .recentOnly: W.recentSize
+        let (target, aboveMiddle) = switch model.mode {
+        case .firstLaunch: (W.firstLaunchSize, W.firstLaunchAboveMiddle)
+        case .recentOnly: (W.recentSize, W.recentAboveMiddle)
         }
         let width = min(target.width, max(0, area.width - W.margin * 2))
         let height = min(target.height, max(0, area.height - W.margin * 2))
         frame = CGRect(
             x: ((area.width - width) / 2).rounded(),
-            y: ((area.height - height) / 2).rounded(),
+            y: max(W.margin, ((area.height - height) / 2 - aboveMiddle).rounded()),
             width: width,
             height: height
         )
@@ -94,14 +94,16 @@ private struct WelcomeCardView: View {
             BrandMarkView(tokens: tokens)
                 .padding(.top, W.firstLaunchTop)
             Text("Nexo")
-                .font(Fonts.welcomeTitle.swiftUI)
+                .font(Fonts.firstLaunchTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
-                .padding(.top, W.titleTop)
+                .frame(height: W.firstLaunchTitleHeight)
+                .padding(.top, W.firstLaunchTitleTop)
             Text("Abra uma pasta para começar.")
                 .font(Fonts.welcomeSubtitle.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .multilineTextAlignment(.center)
-                .padding(.top, W.subtitleTop)
+                .frame(height: W.firstLaunchSubtitleHeight)
+                .padding(.top, W.firstLaunchSubtitleTop)
                 .padding(.horizontal, W.margin)
             SwiftUIButton(title: "Abrir pasta…", style: .primary, tokens: tokens, width: W.firstLaunchButtonWidth) {
                 model.onOpenFolder()
@@ -118,22 +120,29 @@ private struct WelcomeCardView: View {
                 Text("Nexo")
                     .font(Fonts.welcomeTitle.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
-                    .padding(.top, W.titleTop)
+                    .frame(height: W.recentTitleHeight)
+                    .padding(.top, W.recentTitleTop)
                 Text("Abra outra pasta ou retome um projeto recente.")
                     .font(Fonts.welcomeSubtitle.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineSpacing(W.recentSubtitleLineSpacing)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, W.subtitleTop)
+                    .padding(.top, W.recentSubtitleTop)
                 Spacer(minLength: W.margin)
                 SwiftUIButton(title: "Abrir pasta…", style: .primary, tokens: tokens, width: W.recentButtonWidth) {
                     model.onOpenFolder()
                 }
             }
-            .padding(W.recentPadding)
-            .frame(width: W.recentLeftWidth, alignment: .leading)
+            // The button is the widest, and the text wraps where it ends.
+            .frame(width: W.recentButtonWidth, alignment: .leading)
+            .padding(.leading, W.recentPadding)
+            .padding(.trailing, W.recentLeftTrailing)
+            .padding(.top, W.recentPadding)
+            .padding(.bottom, W.recentButtonBottom)
 
             PanelDivider(color: tokens.frameBorder, vertical: true)
-                .padding(.vertical, W.recentDividerInset)
+                .padding(.top, W.recentPadding)
+                .padding(.bottom, W.recentDividerBottom)
 
             VStack(alignment: .leading, spacing: 0) {
                 Text("Projetos recentes")
@@ -176,6 +185,7 @@ private struct WelcomeCardView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
+                .padding(.bottom, P.rowTextLift * 2)
                 Spacer(minLength: P.dotGap)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
@@ -227,7 +237,7 @@ final class OpeningHostView: NSView {
         let height = min(O.size.height, max(0, area.height - O.margin * 2))
         frame = CGRect(
             x: ((area.width - width) / 2).rounded(),
-            y: ((area.height - height) / 2).rounded(),
+            y: max(O.margin, ((area.height - height) / 2 - O.aboveMiddle).rounded()),
             width: width,
             height: height
         )
@@ -267,9 +277,9 @@ private struct OpeningCardView: View {
                     model.onCancel()
                 }
             }
-            .padding(.top, O.buttonTop)
         }
-        .padding(O.padding)
+        .padding(.horizontal, O.padding)
+        .padding(.vertical, O.verticalPadding)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: O.radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: O.shadow, tokens: tokens)
     }

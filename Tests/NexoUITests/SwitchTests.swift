@@ -87,6 +87,14 @@ private actor Watcher {
     }
 }
 
+/// Keeps whoever comes until it opens.
+private actor Gate {
+    private var isOpen = false
+
+    func open() { isOpen = true }
+    func pass() async { while !isOpen { try? await Task.sleep(for: .milliseconds(10)) } }
+}
+
 /// Real folders with the names of the examples.
 private struct Folders {
     let base = FileManager.default.temporaryDirectory.appending(path: "nexo-projects-\(UUID())", directoryHint: .isDirectory)
@@ -478,6 +486,108 @@ struct SwitchTests {
         await scene.enter(a)
         #expect(scene.canvas.frameViews.allSatisfy { $0.isOutlined == $0.isFocused })
         #expect(scene.service.shells.allSatisfy { !$0.typed.contains("x") && !$0.terminated })
+    }
+
+    // MARK: The keyboard behind something else
+
+    enum Above: CaseIterable { case panel, reading, question }
+
+    private func openingCard() -> OpeningHostView {
+        OpeningHostView(model: OpeningModel(projectName: "lento", theme: .light) {})
+    }
+
+    /// Opens the panel, with the cursor in its field.
+    private func openPanel(_ scene: Scene) async throws -> WorkspacePanelHostView {
+        scene.window.switchProject(nil)
+        let panel = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel.filterField != nil })
+        panel.focusFilter()
+        return panel
+    }
+
+    @Test(arguments: Above.allCases)
+    func `a terminal that arrives behind something else leaves the keyboard where it is, and gets it afterwards`(
+        above: Above
+    ) async throws {
+        defer { folders.cleanUp() }
+        let relay = Relay()
+        let (scene, _, _) = try await twoProjects(relay: relay)
+        // Nobody has the keyboard, so that what is typed has nowhere else to go.
+        scene.click(at: CGPoint(x: 1050, y: 690))
+        try #require(scene.focused == nil)
+        await relay.hold()
+        scene.drawArea(frame(700, 80, 400, 200))
+        try #require(await waitUntil { await relay.isHolding })
+        var panel: WorkspacePanelHostView?
+        switch above {
+        case .panel: panel = try await openPanel(scene)
+        case .reading: scene.canvas.show(opening: openingCard())
+        case .question:
+            scene.picker.answers = [folders.base.path + "/gone"]
+            await scene.controller.chooseFolder()
+            try #require(scene.canvas.dialog != nil)
+        }
+        let responder = scene.window.firstResponder
+        for letter in ["a", "b"] { scene.key(letter) }
+
+        await relay.release()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        let late = try #require(scene.canvas.frameViews.last)
+        for letter in ["c", "d"] { scene.key(letter) }
+        #expect(scene.focused == nil && scene.window.firstResponder === responder)
+        if let panel { #expect(panel.model.query == "abcd") }
+        // Typed text waits for the snapshot, which comes before this.
+        scene.service.shells.forEach { $0.emit("ready") }
+        try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("ready") } })
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(scene.service.shells.allSatisfy { $0.typed.isEmpty })
+
+        if above == .reading { scene.canvas.show(opening: nil) } else { scene.esc() }
+        #expect(!scene.canvas.coversTerminals && scene.focused == late.id)
+        scene.key("x")
+        #expect(await waitUntil { scene.service.shells[2].typed == "x" })
+    }
+
+    @Test func `when the app starts, the panel already open keeps the keyboard`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), service = TestService(), gate = Gate()
+        let other = NexoClient(channel: try service.connect()) { _ in }
+        defer { other.close() }
+        _ = try await other.request(
+            .open(id: TerminalID(), project: a.id, folder: a.folder, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+        )
+        let scene = Scene(service: service, projects: [a]) {
+            await gate.pass()
+            return try service.connect()
+        }
+        let starting = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.canSwitchProject })
+        let panel = try await openPanel(scene)
+        for letter in ["a", "b"] { scene.key(letter) }
+        await gate.open()
+        await starting.value
+        try #require(scene.canvas.frameViews.count == 1)
+        for letter in ["c", "d"] { scene.key(letter) }
+        #expect(panel.model.query == "abcd" && scene.focused == nil)
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        #expect(service.shells[0].typed.isEmpty)
+        scene.esc()
+        #expect(scene.focused == scene.canvas.frameViews[0].id)
+    }
+
+    @Test func `a slow reading that takes the place of the panel does not send the filter to a terminal`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, _, _) = try await twoProjects()
+        let inUse = try #require(scene.focused)
+        _ = try await openPanel(scene)
+        scene.key("a")
+        scene.canvas.show(opening: openingCard())
+        #expect(scene.canvas.workspacePanel == nil && scene.focused == nil)
+        scene.key("b")
+        scene.canvas.show(opening: nil)
+        #expect(scene.focused == inUse)
+        scene.key("x")
+        #expect(await waitUntil { scene.service.shells[1].typed == "x" })
     }
 
     // MARK: Out of view

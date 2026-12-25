@@ -527,9 +527,9 @@ struct WorkspaceScreensTests {
         host.setFrameSize(CGSize(width: width, height: P.height))
         host.layoutSubtreeIfNeeded()
         let image = try scene.screenshot(host, pixelsPerPoint: scale)
-        let list = host.bounds.height - P.footerPadding - Metrics.Dialog.buttonHeight - P.footerTop
+        let list = host.bounds.height - P.footerBottom - Metrics.Dialog.buttonHeight - P.footerTop
         let label = Fonts.fieldLabel, labelHeight = (label.ascender - label.descender + label.leading).rounded(.up)
-        let top = P.header + Metrics.border + P.contentPadding + labelHeight + P.fieldSpacing + P.fieldHeight + P.footerTop
+        let top = P.header + Metrics.border + P.fieldTop + labelHeight + P.fieldSpacing + P.fieldHeight + P.fieldBottom
         try #require(top < list)
         let left = P.listHorizontalPadding + P.rowLeading + P.rowIcon + P.rowIconGap
         let right = width - P.listHorizontalPadding - P.rowTrailing - P.rowArrow
@@ -1065,6 +1065,86 @@ struct WorkspaceScreensTests {
         scene.picker.answers = [try disk.folder("app-pedidos")]
         await scene.controller.chooseFolder()
         #expect(scene.window.validateMenuItem(try switchItem()))
+    }
+
+    // MARK: Where the design has each thing
+
+    /// The smallest rectangle with everything of this color in `area`, in canvas points.
+    private func place(of color: ColorValue, in area: CGRect, _ image: NSBitmapImageRep) throws -> CGRect {
+        let scale = CGFloat(image.pixelsWide) / image.size.width
+        var found = CGRect.null
+        for y in Int(area.minY * scale)..<Int(area.maxY * scale) {
+            for x in Int(area.minX * scale)..<Int(area.maxX * scale) where image.color(x, y).isClose(color) {
+                found = found.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: 1 / scale, height: 1 / scale))
+            }
+        }
+        try #require(!found.isNull)
+        return found
+    }
+
+    /// The rounded corners and the edges between two pixels are off by less than this.
+    private func isAt(_ found: CGRect, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> Bool {
+        zip([found.minX, found.minY, found.width, found.height], [x, y, width, height]).allSatisfy { abs($0 - $1) <= 1 }
+    }
+
+    private func welcomeCard(_ mode: WelcomeMode) -> WelcomeHostView {
+        WelcomeHostView(model: WelcomeModel(
+            mode: mode, theme: .light, home: "/home", onOpenFolder: {}, onSelectProject: { _ in }
+        ))
+    }
+
+    /// The numbers are the ones of the design, for a canvas of 1120 × 780.
+    @Test func `the welcome cards and the reading are where the design has them`() throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(.light), first = Scene(), firstCard = welcomeCard(.firstLaunch)
+        first.canvas.show(welcome: firstCard)
+        first.window.layoutIfNeeded()
+        #expect(firstCard.frame == CGRect(x: 365, y: 193, width: 390, height: 376))
+        var button = try place(of: tokens.primaryButtonBackground, in: firstCard.frame, first.screenshot(pixelsPerPoint: 2))
+        #expect(isAt(button, 451, 469, 218, 32))
+
+        let recent = Scene(), recentCard = welcomeCard(.recentOnly([makeProject("/home/a"), makeProject("/home/b")]))
+        recent.canvas.show(welcome: recentCard)
+        recent.window.layoutIfNeeded()
+        #expect(recentCard.frame == CGRect(x: 247, y: 186, width: 626, height: 401))
+        let image = try recent.screenshot(pixelsPerPoint: 2)
+        button = try place(of: tokens.primaryButtonBackground, in: recentCard.frame, image)
+        #expect(isAt(button, 285, 502, 206, 32))
+        let divider = try place(of: tokens.frameBorder, in: CGRect(x: 495, y: 190, width: 60, height: 390), image)
+        #expect(isAt(divider, 535, 224, 1, 320))
+        // Rows start at 555 and at 276 and 339, with a folder of 17 × 14 points in each one, 14 and 21 points inside.
+        for y in [276, 339] as [CGFloat] {
+            let icon = try place(of: tokens.secondary, in: CGRect(x: 545, y: y, width: 48, height: 57), image)
+            #expect(isAt(icon, 569, y + 21, 17, 14))
+        }
+
+        let reading = Scene(), card = openingCard()
+        reading.canvas.show(opening: card)
+        reading.window.layoutIfNeeded()
+        #expect(card.frame == CGRect(x: 318, y: 266, width: 484, height: 240))
+        let bar = try place(of: tokens.blue, in: CGRect(x: 330, y: 360, width: 460, height: 60), reading.screenshot(pixelsPerPoint: 2))
+        #expect(abs(bar.minY - 393) <= 1 && abs(bar.minX - 345) <= 1)
+    }
+
+    @Test func `the panel and the questions about a folder are where the design has them`() throws {
+        defer { disk.cleanUp() }
+        let projects = [makeProject("/home/a"), makeProject("/home/b")], scene = Scene()
+        let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
+            theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/home",
+            onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+        ))
+        scene.canvas.show(panel: panel)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 15, y: 62, width: 310, height: 652))
+        let row = try place(of: Tokens.of(.light).selectedRowBackground, in: panel.frame, scene.screenshot(pixelsPerPoint: 2))
+        #expect(isAt(row, 26, 211, 288, 57))
+
+        for (problem, x, y) in [(FolderProblem.moved, 341, 253), (.volumeMissing, 315, 251)] as [(FolderProblem, CGFloat, CGFloat)] {
+            let dialog = DialogView(problem.dialog(project: "a", folder: "/a", home: "/"), theme: .light, onCancel: {}, onConfirm: {})
+            scene.canvas.show(dialog: dialog)
+            scene.window.layoutIfNeeded()
+            #expect(dialog.card.frame.origin == CGPoint(x: x, y: y))
+        }
     }
 
     // MARK: Appearance, cursor, and 640×480 fit in both themes

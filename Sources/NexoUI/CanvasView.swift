@@ -147,7 +147,7 @@ final class CanvasView: NSView {
     /// Takes away everything that belongs to a project, and what the person was in the middle of doing in it. Not even
     /// the rest of a scroll, or a key, gets to the next one.
     func clear() {
-        inUseBeforePanel = nil
+        nextInUse = nil
         window?.makeFirstResponder(self)
         show(panel: nil)
         show(dialog: nil)
@@ -334,33 +334,46 @@ final class CanvasView: NSView {
     // MARK: Panels, welcome, notice and dialog
 
     /// Whether something the person has to leave first is over the terminals. A shortcut then is not meant for them.
-    var coversTerminals: Bool {
-        dialog != nil || workspacePanel != nil || openingView != nil || welcomeView != nil || window?.attachedSheet != nil
-    }
+    var coversTerminals: Bool { hasCard || window?.attachedSheet != nil }
+
+    /// The same, only with what is in the canvas. A sheet is another window, with a keyboard of its own.
+    private var hasCard: Bool { dialog != nil || workspacePanel != nil || openingView != nil || welcomeView != nil }
 
     /// The one ⌘W closes.
     var terminalToClose: TerminalFrameView? {
         coversTerminals ? nil : enlarged ?? frameViews.first(where: \.isFocused)
     }
 
-    private weak var inUseBeforePanel: TerminalFrameView?
+    /// Waits for the keyboard until nothing is over the terminals: it had it before, or came meanwhile.
+    private weak var nextInUse: TerminalFrameView?
+    private var waitingTerminal: TerminalFrameView? { frameViews.first { $0 === nextInUse } }
 
-    /// The terminal the person is typing in, even while the panel has the keyboard.
-    var terminalInUse: TerminalFrameView? {
-        frameViews.first(where: \.isFocused) ?? frameViews.first { $0 === inUseBeforePanel }
+    /// The terminal the person is typing in, even while something over it has the keyboard.
+    var terminalInUse: TerminalFrameView? { waitingTerminal ?? frameViews.first(where: \.isFocused) }
+
+    /// Every keyboard given without a click on the terminal comes through here: what the person types in something over
+    /// the terminals is not for them. Without a terminal, the canvas has it.
+    func offerKeyboard(to frameView: TerminalFrameView?) {
+        nextInUse = hasCard ? frameView : nil
+        if !hasCard {
+            giveKeyboard(to: frameView)
+        } else if window?.firstResponder === window {
+            // Whoever had it left. Until something takes it, a key has nowhere to go.
+            window?.makeFirstResponder(self)
+        }
     }
 
     /// However the panel leaves, the keyboard goes back to the terminal in use, if it is still open.
     func show(panel replacement: WorkspacePanelHostView?) {
         defer { contentChanged() }
-        let inUse = terminalInUse, hadPanel = workspacePanel != nil
+        guard replacement != nil || workspacePanel != nil else { return }
+        let inUse = terminalInUse
         workspacePanel?.removeFromSuperview()
         workspacePanel = replacement
-        inUseBeforePanel = replacement == nil ? nil : inUse
-        guard let replacement else {
-            if hadPanel { giveKeyboard(to: inUse) }
-            return
-        }
+        offerKeyboard(to: inUse)
+        guard let replacement else { return }
+        // The field may take a moment to come, and what is typed until then is not for the terminal either.
+        window?.makeFirstResponder(self)
         deactivateTool()
         panelLayer.addSubview(replacement)
         replacement.place(in: bounds)
@@ -386,7 +399,10 @@ final class CanvasView: NSView {
         defer { contentChanged() }
         openingView?.removeFromSuperview()
         openingView = replacement
-        guard let replacement else { return }
+        guard let replacement else {
+            if let waitingTerminal { offerKeyboard(to: waitingTerminal) }
+            return
+        }
         deactivateTool()
         show(panel: nil)
         openingLayer.addSubview(replacement)
@@ -762,7 +778,7 @@ final class CanvasView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     /// Without a terminal, or with one that is gone, the canvas keeps it.
-    func giveKeyboard(to frameView: TerminalFrameView?) {
+    private func giveKeyboard(to frameView: TerminalFrameView?) {
         if let frameView, frameView.window != nil {
             frameView.surface.takeKeyboard()
         } else {

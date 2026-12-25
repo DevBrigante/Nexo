@@ -248,6 +248,7 @@ private struct WorkspacePanelView: View {
         }
         .padding(.leading, P.headerLeading)
         .padding(.trailing, P.closeTrailing)
+        .padding(.top, P.headerDrop * 2)
         .frame(height: P.header)
     }
 
@@ -270,8 +271,8 @@ private struct WorkspacePanelView: View {
             .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).stroke(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
         }
         .padding(.horizontal, P.contentPadding)
-        .padding(.top, P.contentPadding)
-        .padding(.bottom, P.footerTop)
+        .padding(.top, P.fieldTop)
+        .padding(.bottom, P.fieldBottom)
     }
 
     private var listSection: some View {
@@ -362,6 +363,7 @@ private struct WorkspacePanelView: View {
                     .foregroundStyle(tokens.secondary.swiftUI)
                     .lineLimit(1)
                 }
+                .padding(.bottom, P.rowTextLift * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
@@ -385,7 +387,7 @@ private struct WorkspacePanelView: View {
             }
             .padding(.horizontal, P.footerPadding)
             .padding(.top, P.footerTop)
-            .padding(.bottom, P.footerPadding)
+            .padding(.bottom, P.footerBottom)
         }
     }
 }

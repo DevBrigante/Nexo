@@ -157,7 +157,7 @@ final class CanvasController {
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
         }
         if changed { save() }
-        if let front = canvasView.frameViews.last { giveKeyboard(front) }
+        if let front = canvasView.frameViews.last { canvasView.offerKeyboard(to: front) }
     }
 
     /// Only for the project on the screen. What is about the others finds nothing here.
@@ -213,8 +213,8 @@ final class CanvasController {
             reorder()
         }
         save()
-        if isActive, canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
-            giveKeyboard(frameView)
+        if isActive, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
+            canvasView.offerKeyboard(to: frameView)
         }
     }
 
@@ -257,6 +257,7 @@ final class CanvasController {
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
+    /// Only for what the person does on the terminal itself. See `CanvasView.offerKeyboard`.
     private func giveKeyboard(_ frameView: TerminalFrameView) {
         frameView.surface.takeKeyboard()
     }
@@ -341,7 +342,7 @@ final class CanvasController {
     /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
     private func dismissDialog() {
         canvasView.show(dialog: nil)
-        canvasView.giveKeyboard(to: inUseBeforeDialog)
+        canvasView.offerKeyboard(to: inUseBeforeDialog ?? canvasView.terminalInUse)
         inUseBeforeDialog = nil
     }
 

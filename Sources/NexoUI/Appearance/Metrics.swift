@@ -117,6 +117,8 @@ enum Metrics {
             /// The first line, and the ones below it.
             let textY, secondaryY: CGFloat
             let cancelWidth, confirmWidth, buttonSpacing, buttonsBottom: CGFloat
+            /// From its middle to the middle of the canvas.
+            var aboveMiddle: CGFloat = 0
 
             static let closeTerminal = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, cancelWidth: 111, confirmWidth: 157,
@@ -124,11 +126,11 @@ enum Metrics {
             )
             static let folder = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, cancelWidth: 110, confirmWidth: 204,
-                buttonSpacing: 12, buttonsBottom: 33
+                buttonSpacing: 12, buttonsBottom: 33, aboveMiddle: 10
             )
             static let locate = Shape(
                 size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, cancelWidth: 94, confirmWidth: 171,
-                buttonSpacing: 8, buttonsBottom: 26
+                buttonSpacing: 8, buttonsBottom: 26, aboveMiddle: 7
             )
         }
 
@@ -209,22 +211,28 @@ enum Metrics {
         static let radius: CGFloat = 17
         static let header: CGFloat = 56
         static let headerLeading: CGFloat = 22
+        /// The title and the X are this much below the middle of the header.
+        static let headerDrop: CGFloat = 1
         static let closeSize: CGFloat = 18
         static let closeHit: CGFloat = 32
         static let closeTrailing: CGFloat = 14
         static let contentPadding: CGFloat = 19
         static let listHorizontalPadding: CGFloat = 11
-        static let fieldSpacing: CGFloat = 8
+        static let fieldTop: CGFloat = 18
+        static let fieldSpacing: CGFloat = 7
+        static let fieldBottom: CGFloat = 11
         static let fieldHeight: CGFloat = 34
         static let fieldRadius: CGFloat = 7
         static let fieldHorizontalPadding: CGFloat = 11
         static let rowHeight: CGFloat = 57
         static let rowRadius: CGFloat = 8
         static let rowLeading: CGFloat = 12
-        static let rowTrailing: CGFloat = 12
+        static let rowTrailing: CGFloat = 15
         static let rowIcon: CGFloat = 21
         static let rowIconGap: CGFloat = 13
-        static let rowTextGap: CGFloat = 3
+        static let rowTextGap: CGFloat = 5
+        /// The two lines are this much above the middle of the row.
+        static let rowTextLift: CGFloat = 1
         static let rowArrow: CGFloat = 16
         static let rowSpacing: CGFloat = 6
         static let dot: CGFloat = 6
@@ -236,6 +244,7 @@ enum Metrics {
         static let clearButtonWidth: CGFloat = 140
         static let footerPadding: CGFloat = 19
         static let footerTop: CGFloat = 12
+        static let footerBottom: CGFloat = 26
         static let shadow: CGFloat = 30
     }
 
@@ -250,19 +259,30 @@ enum Metrics {
         static let brandStroke: CGFloat = 4
         static let brandDot: CGFloat = 9
         static let brandDotRadius: CGFloat = 4.5
+        /// From the middle of each card to the middle of the canvas.
+        static let firstLaunchAboveMiddle: CGFloat = 9
+        static let recentAboveMiddle: CGFloat = 4
         static let firstLaunchTop: CGFloat = 51
-        static let titleTop: CGFloat = 17
-        static let subtitleTop: CGFloat = 14
-        static let firstLaunchButtonTop: CGFloat = 44
+        static let firstLaunchTitleTop: CGFloat = 17
+        static let firstLaunchTitleHeight: CGFloat = 47
+        static let firstLaunchSubtitleTop: CGFloat = 20
+        static let firstLaunchSubtitleHeight: CGFloat = 23
+        static let firstLaunchButtonTop: CGFloat = 53
         static let firstLaunchButtonWidth: CGFloat = 218
         static let recentPadding: CGFloat = 38
-        static let recentLeftWidth: CGFloat = 250
+        static let recentTitleTop: CGFloat = 18
+        static let recentTitleHeight: CGFloat = 40
+        static let recentSubtitleTop: CGFloat = 14
+        static let recentSubtitleLineSpacing: CGFloat = 3
         static let recentButtonWidth: CGFloat = 206
-        static let recentDividerInset: CGFloat = 38
-        static let recentRightLeading: CGFloat = 20
+        static let recentButtonBottom: CGFloat = 53
+        /// From the button to the divider.
+        static let recentLeftTrailing: CGFloat = 44
+        static let recentDividerBottom: CGFloat = 43
+        static let recentRightLeading: CGFloat = 19
         static let recentRightTrailing: CGFloat = 24
         static let recentHeaderTop: CGFloat = 48
-        static let recentListTop: CGFloat = 18
+        static let recentListTop: CGFloat = 25
         static let recentRowSpacing: CGFloat = 6
         static let pathLetters = 38
     }
@@ -272,15 +292,17 @@ enum Metrics {
         static let margin: CGFloat = 16
         static let radius: CGFloat = 16
         static let shadow: CGFloat = 20
+        /// From its middle to the middle of the canvas.
+        static let aboveMiddle: CGFloat = 4
         static let padding: CGFloat = 27
+        static let verticalPadding: CGFloat = 33
         static let icon: CGFloat = 25
         static let titleGap: CGFloat = 13
-        static let statusTop: CGFloat = 24
-        static let barTop: CGFloat = 18
+        static let statusTop: CGFloat = 33
+        static let barTop: CGFloat = 19
         static let barHeight: CGFloat = 5
         static let barRadius: CGFloat = 2.5
         static let barSegmentRatio: CGFloat = 0.35
-        static let buttonTop: CGFloat = 28
         static let cancelWidth: CGFloat = 118
     }
 
@@ -288,12 +310,12 @@ enum Metrics {
         static let margin: CGFloat = 20
         static let maxWidth: CGFloat = 580
         static let icon: CGFloat = 46
-        static let titleGap: CGFloat = 18
-        static let pathGap: CGFloat = 10
-        static let hintGap: CGFloat = 32
+        static let titleGap: CGFloat = 28
+        static let pathGap: CGFloat = 15
+        static let hintGap: CGFloat = 47
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
-        static let footnoteGap: CGFloat = 24
+        static let footnoteGap: CGFloat = 27
         static let pathLetters = 68
     }
 }

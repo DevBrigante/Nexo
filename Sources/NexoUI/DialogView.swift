@@ -103,7 +103,8 @@ final class DialogView: NSView {
         typealias D = Metrics.Dialog
         let size = shape.size
         card.frame = CGRect(
-            x: ((bounds.width - size.width) / 2).rounded(), y: ((bounds.height - size.height) / 2).rounded(),
+            x: ((bounds.width - size.width) / 2).rounded(),
+            y: ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded(),
             width: size.width, height: size.height
         )
         let width = size.width - D.margin * 2
