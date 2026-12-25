@@ -328,6 +328,101 @@ struct RealServiceTests {
     }
 }
 
+/// What one PTY delivered, seen on the queue that reads it.
+private final class PTYOutput: @unchecked Sendable {
+    let queue = DispatchQueue(label: "nexo.test.pty")
+    let process: PTYProcess
+    private var bytes = Data()
+    private var chunks = 0
+    private var arrivedAt = ContinuousClock.now
+    private var finished = false
+
+    /// Runs one program instead of the shell.
+    init(_ path: String, _ options: [String] = []) throws {
+        var shell = UserShell(path: path, environment: ["PATH": "/usr/bin:/bin"])
+        shell.options = options
+        process = try PTYProcess(shell: shell, folder: "/", grid: defaultGrid, queue: queue)
+        queue.sync {
+            process.monitor(
+                onOutput: { [weak self] in self?.receive($0) },
+                onFinish: { [weak self] in self?.finished = true }
+            )
+        }
+    }
+
+    /// What comes after the end is lost, as it is in the service.
+    private func receive(_ chunk: Data) {
+        guard !finished else { return }
+        bytes += chunk
+        chunks += 1
+        arrivedAt = .now
+    }
+
+    var state: (bytes: Data, chunks: Int, arrivedAt: ContinuousClock.Instant, finished: Bool) {
+        queue.sync { (bytes, chunks, arrivedAt, finished) }
+    }
+
+    /// Only inside a block of `queue`.
+    var countOnQueue: Int { chunks }
+
+    /// Closes and waits for the program to exit. How many chunks there were when closing.
+    func close() async throws -> Int {
+        let atClose = queue.sync {
+            process.terminate()
+            return chunks
+        }
+        try #require(await waitUntil { state.finished })
+        return atClose
+    }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(2)), .enabled(if: hasPTY, "the system refused to open a PTY"))
+struct PTYOutputTests {
+    /// The program exits right after the last line, which is then still waiting to go out.
+    /// Without `onlcr`, because macOS itself repeats the `\r` of some lines when the reader falls behind.
+    @Test func `output in small pieces arrives whole, in order and before the end, in few chunks`() async throws {
+        let startedAt = ContinuousClock.now
+        let output = try PTYOutput("/bin/zsh", ["-f", "-c", "stty -onlcr; for i in {1..20000}; do echo $i; done"])
+        try #require(await waitUntil { output.state.finished })
+        let state = output.state
+        let isWhole = state.bytes == Data((1...20000).map { "\($0)\n" }.joined().utf8)
+        check(isWhole, "whole-output")
+        // One for each 2 ms and each 4 KB, or 32 after 8 ms of quiet. By the clock, because a busy Mac takes longer.
+        let bursts = (state.arrivedAt - startedAt) / .milliseconds(8) + 1
+        #expect(Double(state.chunks) < bursts * 32 + Double(state.bytes.count >> 12))
+        #expect(state.chunks < 20_000 / 4)
+    }
+
+    /// A key that waited for the others would take the 2 ms every time. A busy Mac only takes longer at times.
+    @Test func `the echo of a key does not wait`() async throws {
+        let output = try PTYOutput("/bin/cat")
+        let wasImmediate = await waitUntil {
+            let before = output.state.chunks
+            let typedAt = ContinuousClock.now
+            output.queue.sync { output.process.send(Data("a".utf8)) }
+            guard await waitUntil(.seconds(5), { output.state.chunks > before }) else { return false }
+            return output.state.arrivedAt - typedAt < .microseconds(1500)
+        }
+        #expect(wasImmediate)
+        _ = try await output.close()
+    }
+
+    @Test func `what was read before a resize goes out before it, and nothing goes out after closing`() async throws {
+        let output = try PTYOutput("/usr/bin/yes")
+        // There may be nothing waiting at one moment, but not at all of them.
+        let wentOutBefore = await waitUntil {
+            output.queue.sync {
+                let before = output.countOnQueue
+                output.process.resize(defaultGrid)
+                return output.countOnQueue > before
+            }
+        }
+        #expect(wentOutBefore)
+        let atClose = try await output.close()
+        #expect(output.state.chunks == atClose)
+    }
+}
+
 @Suite struct DiagnosticsTests {
     @Test func `output without its markers is nothing, and not everything the shell printed`() {
         #expect(output(in: "start-1\r\none\r\ntwo\r\nend-1\r\n", from: "start-1\r\n", to: "end-1") == "one\ntwo")
