@@ -118,6 +118,29 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
+/// Runs a program to its end and returns what it said. Waits outside the threads the async tests share. There are as many
+/// as processors, and tests that block all of them stop every other one, even one that has nothing to do with them.
+func runToEnd(
+    _ executable: String, _ arguments: [String], environment: [String: String]? = nil, withErrors: Bool = false
+) async throws -> (code: Int32, output: String) {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue.global().async {
+            continuation.resume(with: Result {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(filePath: executable)
+                process.arguments = arguments
+                if let environment { process.environment = environment }
+                process.standardOutput = output
+                process.standardError = withErrors ? output : FileHandle.nullDevice
+                try process.run()
+                let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                process.waitUntilExit()
+                return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+            })
+        }
+    }
+}
+
 /// The wait for many megabytes, or for three snapshots of more than 3 MB. They take several seconds of processor in a debug
 /// build, and many times that on a busy machine.
 let heavyTimeout: Duration = .seconds(180)
@@ -176,7 +199,8 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
     return state
 }
 
-@Suite(.timeLimit(.minutes(5))) struct ServiceCoreTests {
+/// One at a time: some move many megabytes, and the time limit of a test also counts its wait for the others.
+@Suite(.serialized, .timeLimit(.minutes(5))) struct ServiceCoreTests {
     private let factory = Factory()
 
     private func core(idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}) -> ServiceCore {
@@ -401,7 +425,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         defer { close(bad) }
         #expect(write(bad, bytes, bytes.count) == bytes.count)
         var byte: UInt8 = 0
-        #expect(read(bad, &byte, 1) == 0)
+        #expect(await waitUntil { recv(bad, &byte, 1, MSG_DONTWAIT) == 0 })
         #expect(try await good.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
     }
 
