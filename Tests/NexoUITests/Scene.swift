@@ -189,6 +189,24 @@ final class TestWindow: CanvasWindow {
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
 }
 
+private let rootPrefix = "nexo-ui-tests-"
+private let root = FileManager.default.temporaryDirectory.appending(path: "\(rootPrefix)\(getpid())", directoryHint: .isDirectory)
+
+/// Holds the folders of every scene, because `reopen` shares one between two of them. Removed when the tests exit, and a
+/// run that was killed has its own removed by the next one.
+private let sceneFolders: URL = {
+    let parent = root.deletingLastPathComponent().path
+    for name in (try? FileManager.default.contentsOfDirectory(atPath: parent)) ?? [] where name.hasPrefix(rootPrefix) {
+        guard let pid = pid_t(name.dropFirst(rootPrefix.count)), pid > 0, name == "\(rootPrefix)\(pid)" else { continue }
+        // What already has the number of this process is from an older one. Any error but ESRCH may be a live process.
+        guard pid == getpid() || (kill(pid, 0) != 0 && errno == ESRCH) else { continue }
+        // Of a link, only the link goes.
+        try? FileManager.default.removeItem(atPath: "\(parent)/\(name)")
+    }
+    atexit { try? FileManager.default.removeItem(at: root) }
+    return root
+}()
+
 /// A window that never appears, a service and a temporary folder.
 @MainActor
 final class Scene {
@@ -214,7 +232,7 @@ final class Scene {
     ) {
         Fonts.register()
         self.service = service
-        self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        self.base = base ?? sceneFolders.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
