@@ -480,7 +480,9 @@ struct WorkspaceScreensTests {
     /// The columns of the second line of a row that have something written, in a picture of the panel.
     private struct Subtitle {
         let image: NSBitmapImageRep
+        /// In pixels, as the columns.
         let area: CGRect
+        let scale: Int
 
         private func column(_ x: Int) -> [ColorValue] { (Int(area.minY)..<Int(area.maxY)).map { image.color(x, $0) } }
 
@@ -489,24 +491,25 @@ struct WorkspaceScreensTests {
             return (Int(area.minX)..<Int(area.maxX)).filter { x in !column(x).allSatisfy { $0.isClose(background) } }
         }
 
-        @MainActor private static func columns(of text: String) -> Int {
-            Int((text as NSString).size(withAttributes: [.font: Fonts.rowSubtitle]).width) - 2
+        @MainActor private func columns(of text: String) -> Int {
+            (Int((text as NSString).size(withAttributes: [.font: Fonts.rowSubtitle]).width) - 2) * scale
         }
 
         @MainActor func start(_ text: String) throws -> [ColorValue] {
             let first = try #require(written.first)
-            return (first..<first + Self.columns(of: text)).flatMap(column)
+            return (first..<first + columns(of: text)).flatMap(column)
         }
 
         @MainActor func end(_ text: String) throws -> [ColorValue] {
             let last = try #require(written.last)
-            return (last - Self.columns(of: text) + 1...last).flatMap(column)
+            return (last - columns(of: text) + 1...last).flatMap(column)
         }
     }
 
     /// The rows of a panel with 12 terminals in each project, but none in the last one.
+    /// On a screen of 2 pixels per point a text may start at half a point, and only a picture with the same pixels has it sharp.
     private func subtitles(
-        _ projects: [Workspace], width: CGFloat, query: String = "", badge: FolderBadge? = nil
+        _ projects: [Workspace], width: CGFloat, scale: Int, query: String = "", badge: FolderBadge? = nil
     ) throws -> [Subtitle] {
         typealias P = Metrics.WorkspacePanel
         let model = WorkspacePanelModel(
@@ -518,11 +521,12 @@ struct WorkspaceScreensTests {
         if !query.isEmpty { model.query = query }
         try #require(model.results == projects)
         let scene = Scene(), host = WorkspacePanelHostView(model: model)
+        scene.window.scale = CGFloat(scale)
         scene.canvas.addSubview(host)
         host.place(in: scene.canvas.bounds)
         host.setFrameSize(CGSize(width: width, height: P.height))
         host.layoutSubtreeIfNeeded()
-        let image = try scene.screenshot(host)
+        let image = try scene.screenshot(host, pixelsPerPoint: scale)
         let list = host.bounds.height - P.footerPadding - Metrics.Dialog.buttonHeight - P.footerTop
         let label = Fonts.fieldLabel, labelHeight = (label.ascender - label.descender + label.leading).rounded(.up)
         let top = P.header + Metrics.border + P.contentPadding + labelHeight + P.fieldSpacing + P.fieldHeight + P.footerTop
@@ -531,12 +535,13 @@ struct WorkspaceScreensTests {
         let right = width - P.listHorizontalPadding - P.rowTrailing - P.rowArrow
         return projects.indices.map { index in
             let row = top + P.rowSpacing + CGFloat(index) * (P.rowHeight + P.rowSpacing)
-            return Subtitle(image: image, area: CGRect(x: left, y: row + P.rowHeight / 2 + 3, width: right - left, height: 18))
+            let area = CGRect(x: left, y: row + P.rowHeight / 2 + 3, width: right - left, height: 18)
+            return Subtitle(image: image, area: area.applying(CGAffineTransform(scaleX: CGFloat(scale), y: CGFloat(scale))), scale: scale)
         }
     }
 
-    @Test(arguments: [Metrics.WorkspacePanel.width, Metrics.WorkspacePanel.wideWidth])
-    func `whatever comes before it, the number of terminals shows whole in its row`(width: CGFloat) throws {
+    @Test(arguments: [Metrics.WorkspacePanel.width, Metrics.WorkspacePanel.wideWidth], [1, 2])
+    func `whatever comes before it, the number of terminals shows whole in its row`(width: CGFloat, scale: Int) throws {
         defer { disk.cleanUp() }
         func same(_ a: [ColorValue], _ b: [ColorValue]) -> Bool { a.count == b.count && zip(a, b).allSatisfy { $0.isClose($1) } }
         func project(_ folder: String, _ branch: String) -> Workspace {
@@ -551,7 +556,7 @@ struct WorkspaceScreensTests {
         let rows = try subtitles([
             project("/a/first", "main"), project("/a/short", "x"), project("/a/common", "feature/PROJ-123-nova-tela-de-pedidos"),
             project("/a/long", long), project("/a/lost", "main"), project("/a/empty", "main"),
-        ], width: width, badge: .volumeMissing)
+        ], width: width, scale: scale, badge: .volumeMissing)
         let count = try rows[1].end("12 terminais")
         for index in 2...4 { #expect(same(try rows[index].end("12 terminais"), count), "\(index)") }
         // What takes the place of the branch is said whole too.
@@ -560,7 +565,7 @@ struct WorkspaceScreensTests {
         // Filtering shows the path.
         let filtered = try subtitles([
             project("/a/first", "main"), project("/a/b", "main"), project("/a/" + long + "app", "main"), project("/a/last", "main"),
-        ], width: width, query: "a")
+        ], width: width, scale: scale, query: "a")
         #expect(same(try filtered[2].end("12 terminais"), try filtered[1].end("12 terminais")))
     }
 

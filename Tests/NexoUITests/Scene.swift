@@ -223,7 +223,10 @@ final class FakeFolderPicker: FolderPicker {
 final class TestWindow: CanvasWindow {
     enum Action { case move, zoom, minimize }
     var actions: [Action] = []
+    /// The pixels per point of its screen, when the test does not leave it to the machine.
+    var scale: CGFloat?
 
+    override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
