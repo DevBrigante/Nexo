@@ -7,19 +7,25 @@ cd "$(dirname "$0")/.."
 
 violations=0
 
+comment='^[[:space:]]*//'
+
+# search <grep arguments>
+# An unreadable file or a grep that cannot run becomes a line of the result, so it is never taken for "nothing found".
+search() {
+    grep "$@" < /dev/null || [ $? -eq 1 ] || echo "grep failed"
+}
+
 # check <reason> <expression> <file>...
-# One search for all the files: the tests run many copies of this at the same time, and a search per file would take the
-# processor from the ones that have a deadline.
+# One search for all the files: a search per file takes the processor from the tests that have a deadline.
 check() {
-    local reason="$1" expression="$2" places place
+    local reason=$1 expression=$2 file number line
     shift 2
-    [ "$#" -gt 0 ] || return 0
-    places=$({ grep -nHE -e "$expression" -- "$@" || true; } | { grep -vE '^[^:]*:[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1,2)
-    [ -n "$places" ] || return 0
-    violations=1
-    while IFS= read -r place; do
-        printf '%s: %s\n' "$place" "$reason"
-    done <<< "$places"
+    while IFS=: read -r file number line; do
+        if [[ $line =~ $comment ]]; then continue; fi
+        # There is no number when grep reports a binary file or fails.
+        printf '%s%s: %s\n' "$file" "${number:+:$number}" "$reason"
+        violations=1
+    done < <(search -HnE -e "$expression" -- "$@")
 }
 
 import='(^|;)[[:space:]]*(@[A-Za-z_]+(\([^)]*\))?[[:space:]]+)*((public|internal|package|private|fileprivate)[[:space:]]+)?import[[:space:]]+((class|struct|enum|protocol|func|var|let|typealias)[[:space:]]+)?'
@@ -76,14 +82,16 @@ while IFS= read -r file; do
 done < <(find Sources \( -type f -o -type l \) \( -name '*.swift' -o -name '*.c' -o -name '*.h' -o -name '*.m' \))
 
 # `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
+# If this search fails, its "grep failed" line is not a file, so the check of these files fails too.
 while IFS= read -r file; do
     swiftUI+=("$file")
-done < <(grep -lE -e "${import}SwiftUI${end}" -- ${outsideAppearance[@]+"${outsideAppearance[@]}"} /dev/null)
+done < <(search -lE -e "${import}SwiftUI${end}" -- ${outsideAppearance[@]+"${outsideAppearance[@]}"})
 
 while IFS= read -r file; do
     package+=("$file")
 done < <(find scripts Package.swift \( -type f -o -type l \) ! -name check-boundaries.sh)
 
+# In bash 3.2 an empty list counts as an unset variable, hence `${list[@]+...}`.
 check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}" ${outsideWindow[@]+"${outsideWindow[@]}"}
 check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" ${outsideEmulator[@]+"${outsideEmulator[@]}"}
 check "process outside GitCommand.swift" "$process" ${outsideGit[@]+"${outsideGit[@]}"}
