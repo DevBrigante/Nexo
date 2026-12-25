@@ -9,8 +9,10 @@ fail() {
     exit 1
 }
 
-swift build --disable-sandbox -c release
-BIN=$(swift build --disable-sandbox -c release --show-bin-path)
+# The release has its own folder: sharing one with the debug build recompiles SwiftTerm at every switch.
+release=".build/app"
+swift build --disable-sandbox --scratch-path "$release" -c release
+BIN=$(swift build --disable-sandbox --scratch-path "$release" -c release --show-bin-path)
 
 license="Vendor/SwiftTerm/LICENSE"
 [ -f "$license" ] || fail "SwiftTerm license not found at $license"
