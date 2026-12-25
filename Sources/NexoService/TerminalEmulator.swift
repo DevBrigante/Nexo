@@ -131,15 +131,19 @@ final class TerminalEmulator {
         // Bottom up: if not everything fits, the oldest history is what stays out.
         var parts: [[UInt8]] = []
         var next: BufferLine?
+        var sequences: [Attribute: [UInt8]] = [:]
         for line in allLines().reversed() {
-            var bytes = draw(line)
+            var bytes = draw(line, &sequences)
             if let next { bytes += lineBreak(from: line, to: next) }
             available -= bytes.count
             if available < 0 { break }
             parts.append(bytes)
             next = line
         }
-        return opening + Data(parts.reversed().joined()) + closing
+        var snapshot = opening
+        for part in parts.reversed() { snapshot.append(contentsOf: part) }
+        snapshot.append(closing)
+        return snapshot
     }
 
     private func allLines() -> [BufferLine] {
@@ -200,12 +204,25 @@ final class TerminalEmulator {
         cell.width == 0 || cell.getCharacter() != "\0"
     }
 
+    /// No text and the default colors.
+    private static func isBlank(_ line: BufferLine, _ column: Int) -> Bool {
+        if line.getWidth(index: column) == 0 { return false }
+        // Most of a history is blank, and this does not build the cell.
+        if !line.hasContent(index: column) { return true }
+        let cell = line[column]
+        return !hasText(cell) && cell.attribute.isDefault
+    }
+
     /// Each line starts and ends with the default colors, so it stands on its own when those above are cut.
-    private func draw(_ line: BufferLine) -> [UInt8] {
+    ///
+    /// It goes through every cell of the history, up to 2.5 million, while the other terminals wait. So it builds each cell
+    /// once, and the sequence of each color once for all lines.
+    private func draw(_ line: BufferLine, _ sequences: inout [Attribute: [UInt8]]) -> [UInt8] {
         var end = line.count
-        while end > 0, !Self.hasText(line[end - 1]), line[end - 1].attribute.isDefault { end -= 1 }
+        while end > 0, Self.isBlank(line, end - 1) { end -= 1 }
 
         var bytes: [UInt8] = []
+        bytes.reserveCapacity(end)
         var current: Attribute?
         for column in 0..<end {
             let cell = line[column]
@@ -213,12 +230,26 @@ final class TerminalEmulator {
             if cell.width == 0 { continue }
             if cell.attribute != current, current != nil || !cell.attribute.isDefault {
                 current = cell.attribute
-                bytes += Self.sgr(cell.attribute)
+                bytes += Self.sgr(cell.attribute, &sequences)
             }
-            bytes += Self.hasText(cell) ? Array(String(terminal.getCharacter(for: cell)).utf8) : [0x20]
+            // A single scalar is already a whole character. Only the others need to be split into characters.
+            let text = cell.isSimpleRune ? cell.getText() : String(terminal.getCharacter(for: cell))
+            let start = bytes.count
+            // Every cell writes something, or those after it would move to the left. One with no text holds a NUL.
+            bytes.append(contentsOf: text.isEmpty ? " ".utf8 : text.utf8)
+            if bytes[start] == 0 { bytes[start] = 0x20 }
         }
         if current?.isDefault == false { bytes += Array("\u{1B}[m".utf8) }
         return bytes
+    }
+
+    private static func sgr(_ attribute: Attribute, _ known: inout [Attribute: [UInt8]]) -> [UInt8] {
+        if let sequence = known[attribute] { return sequence }
+        // A program can give each cell another color.
+        if known.count == 4096 { known = [:] }
+        let sequence = sgr(attribute)
+        known[attribute] = sequence
+        return sequence
     }
 
     private static func sgr(_ attribute: Attribute) -> [UInt8] {
