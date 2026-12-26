@@ -197,6 +197,31 @@ struct CursorResizeTests {
     ])
     func `the blank row of the saved position stays in a narrower terminal`(test: Case) throws { try check(test) }
 
+    /// The saved position decides which blank rows go away, so a window that starts over from a snapshot has to know it.
+    @Test(arguments: [
+        (rows("top", "AB", "abcdefghijklm", "fim", save) + move(2, 3), [], [10]),
+        (rows("h", "top", "AB", "abcdefghijklm", "fim", save) + move(2, 3), [], [10]),
+        (rows("h", "top", "AB", "abcdefghijklm", "fim", save) + move(3, 12), [], [10]),
+        // Below the screen, because only the cursor fits.
+        (rows("AB", first, second, save) + move(1, 3), [10], [13, 10]),
+        // Above the screen.
+        (rows("AB" + save, first, second, "fim") + move(4, 1), [10], [13, 10]),
+        // The next character is about to wrap after a blank column, and the snapshot takes another way to tell it.
+        (rows("bbbbb", "bbbbbbbbbbbbbb", "cccccccccccccccc", "cc" + save, "") + move(3, 10), [11], [7]),
+    ] as [(String, [Int], [Int])], [false, true])
+    func `a window that got a snapshot stays equal to the service`(test: (output: String, before: [Int], after: [Int]), isEditing: Bool) throws {
+        let both = BothSides(13, 5, (isEditing ? editing : "") + test.output)
+        for columns in test.before { both.resize(columns, 5) }
+        both.window.show(snapshot: both.service.snapshot())
+        _ = try both.contents()
+        for columns in test.after {
+            both.resize(columns, 5)
+            _ = try both.contents("\(columns) columns")
+        }
+        both.print(move(1, 1) + "Z")
+        _ = try both.contents()
+    }
+
     /// Like text, a painted row goes up instead of being dropped, whether or not the line of the cursor wraps.
     @Test(arguments: [("", 2), (save, 2), ("", 3)], [false, true])
     func `a row with only a background is not dropped`(last: (save: String, cursorRow: Int), isEditing: Bool) throws {

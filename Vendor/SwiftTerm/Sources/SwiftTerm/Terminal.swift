@@ -5858,6 +5858,8 @@ open class Terminal {
         buffer.savedOriginMode = originMode
         buffer.savedMarginMode = marginMode
         buffer.savedCharacterProtection = characterProtection
+        // Nexo: from here on, a resize keeps its row.
+        buffer.hasSavedPosition = true
     }
 
     //

@@ -125,7 +125,7 @@ final class TerminalEmulator {
     /// Palette colors go by index, so the history also changes with the theme.
     func snapshot(limit: Int = Frame.serviceToWindowLimit - Frame.idSize) -> Data {
         let opening = colors?.overrideSequences ?? Data()
-        let closing = cursorPosition() + pen.sequence + cursor.sequence + inputModes()
+        let closing = cursorPosition() + pen.sequence + cursor.sequence + inputModes() + terminal.savedPosition
         var available = limit - opening.count - closing.count
 
         // Bottom up: if not everything fits, the oldest history is what stays out.

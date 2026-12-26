@@ -1,6 +1,24 @@
 --- a/Sources/SwiftTerm/Buffer.swift
 +++ b/Sources/SwiftTerm/Buffer.swift
-@@ -1064,7 +1064,12 @@
+@@ -222,6 +222,8 @@
+     /// The pending-wrap flag saved by DECSC (xterm `wrap_flag`). This field
+     /// uses padding after the previous one, so no other field moves.
+     var savedPendingWrap: Bool = false
++    // Nexo: whether a program saved the position. A resize moves it even when none did, and then its row means nothing.
++    public var hasSavedPosition: Bool = false
+ 
+     /**
+      * The left margin, 0-indexed, used when marginMode is turned on
+@@ -1029,6 +1031,8 @@
+         savedMarginMode = false
+         savedCharacterProtection = false
+         savedPendingWrap = false
++        // Nexo: back to none.
++        hasSavedPosition = false
+     }
+     
+     public var isCursorInViewPort : Bool {
+@@ -1064,7 +1068,12 @@
          // is cancelled; if not, the cursor stays on the last column and the
          // wrap stays pending, as in xterm and Ghostty.
          let cursorColumns = columnsBeforeCursor
@@ -14,7 +32,7 @@
          marginLeft = 0
          marginRight = newCols - 1
          let newMaxLength = getCorrectBufferLength(newRows)
-@@ -1072,6 +1077,10 @@
+@@ -1072,6 +1081,10 @@
              lines.maxLength = newMaxLength
          }
          if lines.count > 0 {
@@ -25,7 +43,7 @@
              // Deal with columns increasing (reducing needs to happen after reflow)
              
              if cols < newCols {
-@@ -1144,6 +1153,11 @@
+@@ -1144,6 +1157,11 @@
              if addToY != 0 {
                  y += addToY
              }
@@ -37,7 +55,7 @@
  
              scrollTop = 0
          }
-@@ -1158,7 +1172,7 @@
+@@ -1158,7 +1176,7 @@
          }
          
          if isReflowEnabled {
@@ -46,7 +64,7 @@
              // Trim the end of the line off if cols shrunk
              if cols > newCols {
                  // lines.count, not lines.maxLength (see the widen loop above).
-@@ -1169,6 +1183,11 @@
+@@ -1169,6 +1187,11 @@
              }
          }
          
@@ -58,7 +76,7 @@
          // DEBUG: Post-condition
          if lines.count > 0 {
              // lines.count, not lines.maxLength: checking every capacity slot would
-@@ -1188,11 +1207,17 @@
+@@ -1188,11 +1211,17 @@
          if lines.count > 0 {
              // After reflow: it moves rows, which clears the flag.
              _x = min (cursorColumns, newCols - 1)
@@ -78,7 +96,7 @@
      
      /// Removes the scrollback history (the lines above the visible screen)
      /// without touching the visible screen contents or the buffer's capacity
-@@ -1400,7 +1425,8 @@
+@@ -1400,7 +1429,8 @@
          // Detect whether the following line starts with a wide character and the end of the current line
          // is null, if so then we can be pretty sure the null character should be excluded from the line
          // length]
@@ -88,7 +106,7 @@
          let followingLineStartsWithWide = nextLine?.getWidth (index: 0) == 2
  
          if endsInNull && followingLineStartsWithWide {
-@@ -1547,6 +1573,10 @@
+@@ -1547,6 +1577,10 @@
                  if destCol == newCols {
                      destLineIndex += 1
                      destCol = 0;
@@ -99,7 +117,7 @@
                  }
  
                  srcCol += cellsToCopy;
-@@ -1568,9 +1598,12 @@
+@@ -1568,9 +1602,12 @@
              }
  
              // Clear out remaining cells or fragments could remain;
@@ -115,7 +133,7 @@
  
              // Work backwards and remove any rows at the end that only contain null cells
              var countToRemove = 0
-@@ -1596,7 +1629,8 @@
+@@ -1596,7 +1633,8 @@
          return toRemove
      }
      
@@ -125,7 +143,7 @@
      {
          let toRemove = getLinesToRemove(
              oldCols: oldCols, newCols: newCols, bufferAbsoluteY: yBase + y,
-@@ -1651,10 +1685,7 @@
+@@ -1651,10 +1689,7 @@
              while viewportAdjustments > 0 {
                  viewportAdjustments -= 1
                  if yBase == 0 {
@@ -137,7 +155,7 @@
                      if lines.count < newRows {
                          // Add an extra row at the bottom of the viewport
                          lines.push(makeBlankLine(cols: newCols,
-@@ -1667,8 +1698,8 @@
+@@ -1667,8 +1702,8 @@
                      yBase -= 1
                  }
              }
@@ -147,7 +165,7 @@
      }
      
      // Gets the new line lengths for a given wrapped line. The purpose of this function it to pre-
-@@ -1732,8 +1763,10 @@
+@@ -1732,8 +1767,10 @@
          public static func Null () -> InsertionSet { InsertionSet (lines: [], start: 0, isNull: true) }
      }
      
@@ -159,7 +177,7 @@
          // Gather all BufferLines that need to be inserted into the Buffer here so that they can be
          // batched up and only committed once
          var toInsert : [InsertionSet] = []
-@@ -1782,14 +1815,6 @@
+@@ -1782,14 +1819,6 @@
              }
              let linesToAdd = destLineLengths.count - wrappedLines.count
  
@@ -174,7 +192,7 @@
              // Add the new lines
              var newLines : [BufferLine] = []
              let paragraphBidiState = wrappedLines[0].bidiState
-@@ -1805,6 +1830,7 @@
+@@ -1805,6 +1834,7 @@
                  toInsert.append (InsertionSet (lines: newLines, start: y + wrappedLines.count + countToInsert, isNull: false))
                  
                  countToInsert += newLines.count
@@ -182,7 +200,7 @@
              }
              for l in newLines {
                  wrappedLines.append (l)
-@@ -1856,35 +1882,29 @@
+@@ -1856,35 +1886,29 @@
                  }
              }
              Buffer.clearReflowedWrapsAfterGaps (wrappedLines, cols: newCols)
@@ -220,7 +238,7 @@
 +        guard let lastInserted = inserted.first else {
 +            return []
 +        }
-+        let cursorRow = yBase + self.y, savedRow = yBase + savedY
++        let cursorRow = yBase + self.y, savedRow = hasSavedPosition ? yBase + savedY : 0
 +        let newCursorRow = inserted.reduce (cursorRow) { $1.row <= cursorRow ? $0 + $1.count : $0 }
 +        var rowsToFit = inserted.reduce (0) { $1.row > yBase ? $0 + $1.count : $0 }
 +        while rowsToFit > 0 && lines.count > max (cursorRow + 1, lastInserted.row)
@@ -238,7 +256,7 @@
      }
  
      func rearrange (_ toInsert: [InsertionSet], _ countToInsert: Int)
-@@ -1944,18 +1964,51 @@
+@@ -1944,18 +1968,51 @@
          }
      }
      
@@ -248,6 +266,7 @@
          if cols == newCols {
              return
          }
+-        // iterate through rows, ignore the last one as it cannot be wrapped
 +        // Nexo: the cursor and the saved position stay on the same character. In rows from the start of the history, each
 +        // one moves by the rows that came in or went out above it, and only then the new top of the screen counts.
 +        let cursorRow = yBase + y
@@ -276,13 +295,13 @@
 +                savedRow = start
 +            }
 +        }
-+
-         // iterate through rows, ignore the last one as it cannot be wrapped
  
 -        if newCols > cols {
 -            reflowWider (cols, rows, newCols, newRows)
 -        } else {
 -            reflowNarrower (cols, rows, newCols, newRows)
++        // iterate through rows, ignore the last one as it cannot be wrapped
++
 +        let changes = newCols > cols
 +            ? reflowWider (cols, rows, newCols, newRows)
 +            : reflowNarrower (cols, rows, newCols, newRows)
@@ -338,3 +357,12 @@
          }
          altBuffer.resize (newCols: newColumns, newRows: newRows)
      }
+@@ -5860,6 +5858,8 @@
+         buffer.savedOriginMode = originMode
+         buffer.savedMarginMode = marginMode
+         buffer.savedCharacterProtection = characterProtection
++        // Nexo: from here on, a resize keeps its row.
++        buffer.hasSavedPosition = true
+     }
+ 
+     //

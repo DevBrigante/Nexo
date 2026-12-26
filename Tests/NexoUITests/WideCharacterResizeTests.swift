@@ -472,6 +472,8 @@ extension WideCharacterResizeTests {
         let both = BothSides(series.columns[0], series.rows, series.output)
         for (step, columns) in series.columns.enumerated().dropFirst() {
             both.resize(columns, series.rows)
+            // As when the window falls behind.
+            if step == series.columns.count / 2 { both.window.show(snapshot: both.service.snapshot()) }
             let isSame = try Contents(both.service, grid: both.grid, onlyScreen: true)
                 == Contents(both.window, grid: both.grid, onlyScreen: true)
             #expect(isSame, "seed \(series.seed), \(columns) columns, step \(step)")

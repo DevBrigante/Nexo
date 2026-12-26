@@ -222,6 +222,8 @@ public final class Buffer {
     /// The pending-wrap flag saved by DECSC (xterm `wrap_flag`). This field
     /// uses padding after the previous one, so no other field moves.
     var savedPendingWrap: Bool = false
+    // Nexo: whether a program saved the position. A resize moves it even when none did, and then its row means nothing.
+    public var hasSavedPosition: Bool = false
 
     /**
      * The left margin, 0-indexed, used when marginMode is turned on
@@ -1029,6 +1031,8 @@ public final class Buffer {
         savedMarginMode = false
         savedCharacterProtection = false
         savedPendingWrap = false
+        // Nexo: back to none.
+        hasSavedPosition = false
     }
     
     public var isCursorInViewPort : Bool {
@@ -1890,7 +1894,7 @@ public final class Buffer {
         guard let lastInserted = inserted.first else {
             return []
         }
-        let cursorRow = yBase + self.y, savedRow = yBase + savedY
+        let cursorRow = yBase + self.y, savedRow = hasSavedPosition ? yBase + savedY : 0
         let newCursorRow = inserted.reduce (cursorRow) { $1.row <= cursorRow ? $0 + $1.count : $0 }
         var rowsToFit = inserted.reduce (0) { $1.row > yBase ? $0 + $1.count : $0 }
         while rowsToFit > 0 && lines.count > max (cursorRow + 1, lastInserted.row)

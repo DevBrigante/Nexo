@@ -121,6 +121,7 @@ final class TerminalScreenView: TerminalView {
         scrollToEnd()
         deliver(Self.reset[...])
         read(snapshot)
+        withEngine { $0.restoreSavedPosition(from: snapshot) }
         // The snapshot may bring no color, and those of before must not stay.
         showColors()
         releaseHeld()

@@ -43,7 +43,8 @@ extension Terminal {
         buffer.y = blank
         let isNarrower = columns < cols, firstShown = line(screenTop)
         resize(cols: columns, rows: self.rows)
-        if isNarrower, !needsRow, buffer.y == rows - 1, buffer.savedY < rows - 1, line(screenTop) !== firstShown {
+        if isNarrower, !needsRow, buffer.y == rows - 1, line(screenTop) !== firstShown,
+            !buffer.hasSavedPosition || buffer.savedY < rows - 1 {
             // Text went up to the history while the cursor held the last row, which is free again. It is not when a program
             // saved the position there.
             bringHistoryDown(1)
