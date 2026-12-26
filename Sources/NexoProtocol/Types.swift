@@ -4,8 +4,9 @@ import Foundation
 /// The cost: a new window cannot reach the terminals of that old service, and can only offer to end it.
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
-/// 4: the service saves the terminals and brings them back, and `list` tells how that went. Those before it keep no text.
-public let protocolVersion = 4
+/// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
+/// 5: the service saves the terminals and brings them back, and `list` tells how that went. Those before it keep no text.
+public let protocolVersion = 5
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
@@ -36,8 +37,9 @@ public struct Grid: Codable, Equatable, Sendable {
         self.rows = rows
     }
 
-    public static let columnLimits = 20...500
-    public static let rowLimits = 5...300
+    /// What the engine can take. The smallest size of a frame is up to the window.
+    public static let columnLimits = 2...500
+    public static let rowLimits = 1...300
 
     public var isValid: Bool {
         Self.columnLimits.contains(columns) && Self.rowLimits.contains(rows)
@@ -90,26 +92,46 @@ public enum Situation: String, Codable, Sendable {
     case live, folderMissing, shellFailed
 }
 
+/// The agents Nexo recognizes. Only information: being recognized gives no permission.
+public enum Agent: String, Codable, Sendable {
+    case claudeCode, codex, antigravity
+
+    public var displayName: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        }
+    }
+}
+
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
     /// Zero without a shell.
     public var pid: Int32
     public var folder: String
-    /// "zsh". The only name shown in the frame header.
+    /// Of `folder`, never of the one before it: `nil` outside Git and until it is read. With a detached HEAD, the start of
+    /// the commit.
+    public var branch: String?
+    /// "zsh". Shown in the frame header when no agent is in use.
     public var shell: String
-    /// `nil` when only the shell is in use; empty when there is a program without a readable name.
+    public var agent: Agent?
+    /// `nil` when only the shell is in use; empty when there is a program without a readable name, or no way to tell.
+    /// With an agent, its display name. For the questions, never for the header.
     public var program: String?
     public var grid: Grid
     public var situation: Situation
 
     public init(
-        id: TerminalID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid,
+        id: TerminalID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?, program: String?, grid: Grid,
         situation: Situation = .live
     ) {
         self.id = id
         self.pid = pid
         self.folder = folder
+        self.branch = branch
         self.shell = shell
+        self.agent = agent
         self.program = program
         self.grid = grid
         self.situation = situation
@@ -156,6 +178,15 @@ public enum QuitResult: Codable, Equatable, Sendable {
     case busy([RunningProgram])
 }
 
+/// Response to `inspect`.
+public struct FolderInfo: Codable, Equatable, Sendable {
+    public var branch: String?
+
+    public init(branch: String?) {
+        self.branch = branch
+    }
+}
+
 /// The service closes a busy terminal only when the window confirms.
 public enum CloseResult: Codable, Equatable, Sendable {
     case closed
@@ -176,6 +207,8 @@ public enum NexoError: String, Error, Codable, Sendable {
     case invalidGrid
     case invalidPalette
     case invalidFolder
+    /// The folder is not on the branch the person saw. Nothing was opened.
+    case destinationChanged
     case shellFailedToOpen
     case unknownTerminal
     case invalidFrame

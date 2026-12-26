@@ -5,9 +5,10 @@ import Testing
 
 /// Of the default window, below the strip at the top.
 private let screen = CGRect(x: 0, y: 62, width: 1120, height: 718)
+private let defaultSize = CGSize(width: 540, height: 342)
 
 private func terminalRect(_ x: CGFloat, _ y: CGFloat) -> CGRect {
-    CGRect(origin: CGPoint(x: x, y: y), size: CanvasMetrics.newTerminal)
+    CGRect(origin: CGPoint(x: x, y: y), size: defaultSize)
 }
 
 @MainActor
@@ -17,30 +18,45 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
 @MainActor
 @Suite struct CanvasModelTests {
-    @Test func areaGoesFromThePressToThePointer() {
-        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), minimum: CanvasMetrics.minTerminal, slack: 4)
+    @Test func previewMatchesExactStrokeWithoutJumpingToAMinimum() {
+        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), slack: 4)
         func area(_ x: CGFloat, _ y: CGFloat) -> CGRect? {
             drawing.move(to: CGPoint(x: x, y: y), visibleArea: screen)
             return drawing.area
         }
         #expect(area(504, 400) == nil && area(497, 402) == nil)
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == nil)
+        #expect(area(505, 400) == CGRect(x: 500, y: 400, width: 5, height: 0))
         #expect(area(900, 700) == CGRect(x: 500, y: 400, width: 400, height: 300))
         #expect(area(100, 100) == CGRect(x: 100, y: 100, width: 400, height: 300))
-        // Back to the start, it is still a drawing.
-        #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 339, height: 199))
-        #expect(area(499, 399) == CGRect(x: 161, y: 201, width: 339, height: 199))
+        // Back to the start, it is still a drawing; an axis with no offset grows right/down.
+        #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 0, height: 0))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 500, y: 400, width: 120, height: 110))
+        #expect(area(499, 399) == CGRect(x: 499, y: 399, width: 1, height: 1))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 380, y: 290, width: 120, height: 110))
         #expect(area(-50, 5000) == CGRect(x: 0, y: 400, width: 500, height: 380))
     }
 
-    @Test func areaStaysInViewAndBelowTheToolbar() {
-        for (start, end, area) in [
-            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 781, y: 581, width: 339, height: 199)),
-            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 339, height: 199)),
-            (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438)),
+    @Test func finalAreaAppliesMinimumOnlyOnReleaseAndStaysInView() {
+        let min = CanvasElement.terminal.minimumSize
+        #expect(min == CGSize(width: 120, height: 110))
+        for (start, end, preview, final) in [
+            (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 520), CGRect(x: 600, y: 400, width: 160, height: 120), CGRect(x: 600, y: 400, width: 160, height: 120)),
+            (CGPoint(x: 100, y: 100), CGPoint(x: 230, y: 700), CGRect(x: 100, y: 100, width: 130, height: 600), CGRect(x: 100, y: 100, width: 130, height: 600)),
+            (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 315), CGRect(x: 100, y: 200, width: 800, height: 115), CGRect(x: 100, y: 200, width: 800, height: 115)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), CGRect(x: 10, y: 70, width: 1100, height: 700)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 30), CGRect(x: 600, y: 400, width: 300, height: 110)),
+            (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110)),
+            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 1100, y: 770, width: 10, height: 9), CGRect(x: 1000, y: 670, width: 120, height: 110)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 10, height: 8), CGRect(x: 0, y: 62, width: 120, height: 110)),
+            (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438), CGRect(x: 100, y: 62, width: 500, height: 438)),
         ] {
-            var drawing = AreaDrawing(from: start, minimum: CanvasMetrics.minTerminal, slack: 4)
+            var drawing = AreaDrawing(from: start, slack: 4)
             drawing.move(to: end, visibleArea: screen)
-            #expect(drawing.area == area)
+            #expect(drawing.area == preview)
+            #expect(drawing.finalArea(minimum: min, visibleArea: screen) == final)
         }
     }
 
@@ -69,25 +85,33 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func reconcileRemovesTheDeadAndKeepsTheLiving() {
         let m = model([terminalRect(0, 62), terminalRect(560, 62)])
         let ids = m.document.nodes.map(\.terminal)
-        let noChange = m.reconcile(alive: ids.reversed(), visibleArea: screen)
+        let noChange = m.reconcile(alive: ids.reversed().map { ($0, defaultSize) }, visibleArea: screen)
         #expect(!noChange)
-        let changed = m.reconcile(alive: [ids[1]], visibleArea: screen)
+        let changed = m.reconcile(alive: [(ids[1], defaultSize)], visibleArea: screen)
         #expect(changed)
         #expect(m.document.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(560, 62))])
     }
 
+    @Test func reconcileUsesEachTerminalsOwnSizeWhenUnsaved() {
+        let m = model()
+        let big = UUID(), small = UUID()
+        let bigSize = CGSize(width: 900, height: 500), smallSize = CGSize(width: 120, height: 110)
+        #expect(m.reconcile(alive: [(big, bigSize), (small, smallSize)], visibleArea: screen))
+        #expect(m.document.nodes.map(\.frame.size) == [bigSize, smallSize])
+    }
+
     @Test func freeSpotLeavesAGap() {
         let area = CGRect(x: 0, y: 62, width: 1200, height: 738)
-        #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))
+        #expect(CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))
     }
 
     @Test func noGapWhenOnlyThatFits() {
         let area = CGRect(x: 0, y: 62, width: 1090, height: 438)
-        #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(540, 62))
+        #expect(CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(540, 62))
     }
 
     @Test func onlyTheFooterGoesPastTheBottomEdge() {
-        let frame = CanvasModel.freeSpot(among: [terminalRect(100, 100)], visibleArea: screen)
+        let frame = CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(100, 100)], visibleArea: screen)
         let overlap = frame.intersection(terminalRect(100, 100))
         #expect(overlap.isEmpty)
         #expect(frame.minY == 442)
@@ -98,7 +122,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func severalNewOnesDoNotOverlapWhileThereIsRoom() {
         let m = model()
         let area = CGRect(x: 0, y: 62, width: 1200, height: 838)
-        m.reconcile(alive: (0..<4).map { _ in UUID() }, visibleArea: area)
+        m.reconcile(alive: (0..<4).map { _ in (UUID(), defaultSize) }, visibleArea: area)
         let frames = m.document.nodes.map(\.frame)
         #expect(frames.count == 4)
         for (i, a) in frames.enumerated() {
@@ -112,7 +136,8 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func withoutRoomFallsIntoTheCascadeSkippingTaken() {
         let area = CGRect(x: 0, y: 62, width: 600, height: 388)
         let m = model([terminalRect(0, 62)])
-        m.reconcile(alive: m.document.nodes.map(\.terminal) + (0..<4).map { _ in UUID() }, visibleArea: area)
+        let alive = m.document.nodes.map { ($0.terminal, defaultSize) } + (0..<4).map { _ in (UUID(), defaultSize) }
+        m.reconcile(alive: alive, visibleArea: area)
         // Three positions fit (up to y 102); the fourth one uses the start again.
         #expect(m.document.nodes.dropFirst().map(\.frame) == [
             terminalRect(20, 62), terminalRect(40, 82), terminalRect(60, 102), terminalRect(20, 62),

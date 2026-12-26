@@ -32,13 +32,26 @@ enum ProgramName {
         // such as the one of `exec sudo`.
         if read == nil, getpgid(pid) < 0 { return .shell }
         let invocation = read ?? [systemName ?? ""]
-        return isShell(invocation: invocation, openedAs: shell)
-            ? .shell : .program(choose(invocation: invocation, systemName: systemName))
+        if isShell(invocation: invocation, openedAs: shell) { return .shell }
+        if let agent = AgentRecognizer.recognize(SeenProcess.members(of: pid), invokedName: invokedName) {
+            return .program(name: agent.displayName, agent: agent)
+        }
+        return .program(name: choose(invocation: invocation, systemName: systemName), agent: nil)
     }
 
     /// On macOS, `python3` replaces itself with the executable inside its framework, called `Python`. Nobody typed that.
     private static func typed(_ name: String) -> String {
         name == "Python" ? "python3" : name
+    }
+
+    static func systemName(_ pid: pid_t) -> String? {
+        var name = [CChar](repeating: 0, count: 256)
+        return nexo_system_name(pid, &name, name.count) == 0 ? text(name) : nil
+    }
+
+    /// The name used to launch it, without the folder: `claude` for a link to `2.1.356`. No other argument is even split.
+    static func invokedName(_ pid: pid_t) -> String? {
+        readInvocation(pid, limit: 1)?.first.map(name)
     }
 
     static func read(_ pid: pid_t) -> String? {
@@ -47,8 +60,7 @@ enum ProgramName {
     }
 
     private static func lookUp(_ pid: pid_t) -> (invocation: [String]?, systemName: String?) {
-        var name = [CChar](repeating: 0, count: 256)
-        let systemName = nexo_system_name(pid, &name, name.count) == 0 ? text(name) : nil
+        let systemName = systemName(pid)
         // Reading may fail for a moment, and the system name may be a version number. It is used only
         // when the system never allows reading, as with another user's process.
         for _ in 0..<3 {
@@ -216,19 +228,19 @@ enum ProgramName {
     }
 
     /// `nil` when the system did not allow reading.
-    private static func readInvocation(_ pid: pid_t) -> [String]? {
+    private static func readInvocation(_ pid: pid_t, limit: Int = .max) -> [String]? {
         var block = [CChar](repeating: 0, count: Int(sysconf(_SC_ARG_MAX)))
         // The arguments may contain a password: they do not stay in memory past this point.
         defer { _ = block.withUnsafeMutableBytes { memset_s($0.baseAddress, $0.count, 0, $0.count) } }
         let readCount = nexo_process_arguments(pid, &block, block.count)
         guard readCount > 0 else { return nil }
-        return block.withUnsafeBytes { split(UnsafeRawBufferPointer(rebasing: $0[..<readCount])) }
+        return block.withUnsafeBytes { split(UnsafeRawBufferPointer(rebasing: $0[..<readCount]), limit: limit) }
     }
 
     /// System format: argc, executable path padded with zeros to a multiple of 8, and the arguments
     /// separated by zero. The alignment is computed, not skipped: the invoked name may be empty, and skipping
     /// the zeros would let the next argument pass for a name.
-    static func split(_ block: UnsafeRawBufferPointer) -> [String] {
+    static func split(_ block: UnsafeRawBufferPointer, limit: Int = .max) -> [String] {
         let header = MemoryLayout<Int32>.size
         guard block.count > header else { return [] }
         let count = block.loadUnaligned(as: Int32.self)
@@ -236,7 +248,7 @@ enum ProgramName {
         var i = header + (path / 8 + 1) * 8
 
         var arguments: [String] = []
-        while arguments.count < count, i < block.count {
+        while arguments.count < min(Int(count), limit), i < block.count {
             let end = block[i...].firstIndex(of: 0) ?? block.count
             arguments.append(String(decoding: block[i..<end], as: UTF8.self))
             i = end + 1

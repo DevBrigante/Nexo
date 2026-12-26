@@ -1,28 +1,49 @@
 import CoreGraphics
 
+/// Each element type has a single minimum size. Creating and, later, resizing use this one.
+public enum CanvasElement: Sendable {
+    case terminal
+
+    public var minimumSize: CGSize {
+        switch self {
+        case .terminal: CGSize(width: 120, height: 110)
+        }
+    }
+}
+
 /// One press on the canvas that draws an area: from where it started to the pointer, in any direction. It does not know
 /// what the area is for. Everything here is in document points.
 public struct AreaDrawing: Sendable {
     private let start: CGPoint
-    private let minimum: CGSize
     private let slack: CGFloat
-    /// In whole points. `nil` until the pointer moves far enough to not be a click.
+    private var end: CGPoint
+    /// Exactly the stroke, in whole points and inside the visible area. `nil` until the pointer moves far enough to not be
+    /// a click.
     public private(set) var area: CGRect?
 
     /// Up to `slack`, a press that moves is still a click.
-    public init(from start: CGPoint, minimum: CGSize, slack: CGFloat) {
+    public init(from start: CGPoint, slack: CGFloat) {
         self.start = start
-        self.minimum = minimum
         self.slack = slack
+        end = start
     }
 
-    /// Smaller than the minimum, the area grows to the side of the drag. It stays whole in the visible area, or starts at
-    /// its corner when not even the minimum fits.
     public mutating func move(to pointer: CGPoint, visibleArea: CGRect) {
+        end = pointer
         if area == nil, hypot(pointer.x - start.x, pointer.y - start.y) <= slack { return }
-        let x = Self.span(from: start.x, to: pointer.x, minimum: minimum.width, in: visibleArea.minX...visibleArea.maxX)
-        let y = Self.span(from: start.y, to: pointer.y, minimum: minimum.height, in: visibleArea.minY...visibleArea.maxY)
-        area = CGRect(x: x.start, y: y.start, width: x.length, height: y.length)
+        area = stroke(minimum: .zero, visibleArea: visibleArea)
+    }
+
+    /// The same area, unless an axis is smaller than the minimum: that one grows to the side of the drag. With no room, it
+    /// pulls back, and starts at the corner of the visible area when not even the minimum fits.
+    public func finalArea(minimum: CGSize, visibleArea: CGRect) -> CGRect? {
+        area == nil ? nil : stroke(minimum: minimum, visibleArea: visibleArea)
+    }
+
+    private func stroke(minimum: CGSize, visibleArea: CGRect) -> CGRect {
+        let x = Self.span(from: start.x, to: end.x, minimum: minimum.width, in: visibleArea.minX...visibleArea.maxX)
+        let y = Self.span(from: start.y, to: end.y, minimum: minimum.height, in: visibleArea.minY...visibleArea.maxY)
+        return CGRect(x: x.start, y: y.start, width: x.length, height: y.length)
     }
 
     private static func span(

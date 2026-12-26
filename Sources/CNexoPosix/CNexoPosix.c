@@ -126,14 +126,15 @@ pid_t nexo_foreground_group(int master) {
     return tcgetpgrp(master);
 }
 
-pid_t nexo_process_in_group(pid_t group) {
-    if (getpgid(group) == group) return group;
-    pid_t members[64];
-    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, sizeof members);
-    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
-        if (members[i] > 0) return members[i];
-    }
-    return -1;
+int nexo_group_members(pid_t group, pid_t *members, int capacity) {
+    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, capacity * (int)sizeof(pid_t));
+    return bytes < 0 ? -1 : bytes / (int)sizeof(pid_t);
+}
+
+pid_t nexo_parent(pid_t pid) {
+    struct proc_bsdshortinfo info;
+    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    return (pid_t)info.pbsi_ppid;
 }
 
 int nexo_process_folder(pid_t pid, char *folder, size_t size) {

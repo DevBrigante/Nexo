@@ -320,7 +320,7 @@ struct ScreenPolishTests {
         Fonts.register()
         let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
         let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
-        let version = HelloResponse(version: 3, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
         for content in [
             DialogContent.closing(TerminalID(), program: String(long.prefix(80)), folder: "/tmp/" + long, home: "/"),
             .question(.running(many), home: "/"),
@@ -450,7 +450,7 @@ struct ScreenPolishTests {
             RunningProgram(id: first.canvas.frameViews[0].id, program: "claude", folder: "/tmp/filtros"),
             RunningProgram(id: first.canvas.frameViews[1].id, program: "npm", folder: "/tmp/api"),
         ]
-        let otherHello = HelloResponse(version: 4, terminals: [
+        let otherHello = HelloResponse(version: 5, terminals: [
             .init(program: "claude", folder: "/tmp/filtros"),
             .init(program: "npm", folder: "/tmp/api"),
         ])
@@ -460,7 +460,7 @@ struct ScreenPolishTests {
             ("quitFailed", .question(.layoutNotSaved, home: "/")),
             ("quitTextFailed", .question(.textNotSaved, home: "/")),
             ("quitSilent", .question(.silentService, home: "/")),
-            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 5)),
+            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 6)),
             ("closeBusy", .closing(first.canvas.frameViews[0].id, program: "npm", folder: "/tmp/api", home: "/")),
         ]
         for (name, content) in dialogs {

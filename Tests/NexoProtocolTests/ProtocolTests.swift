@@ -13,9 +13,9 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 4)
-        #expect(try Message.encode(.hello(version: 4), n: 1).encoded
-            == bytes(#"{"body":{"hello":{"version":4}},"n":1}"#))
+        #expect(protocolVersion == 5)
+        #expect(try Message.encode(.hello(version: 1), n: 1).encoded
+            == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
             == bytes(#"{"body":{"shutdownService":{}},"n":2}"#))
         let response = HelloResponse(version: 4, terminals: [
@@ -30,10 +30,12 @@ import Testing
         let id = TerminalID()
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
-            .open(id: id, folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
+            .inspect(folder: "/tmp/naïve folder"),
+            .open(id: id, folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
+            .open(id: id, folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
             .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
-.reopen(id, folder: "/tmp/naïve folder"),
+            .reopen(id, folder: "/tmp/naïve folder"),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
@@ -45,7 +47,8 @@ import Testing
     @Test func `what the service answers and tells comes back equal after encoding`() throws {
         let id = TerminalID()
         let state = TerminalState(
-            id: id, pid: 0, folder: "/tmp", shell: "zsh", program: nil, grid: Grid(columns: 62, rows: 13), situation: .folderMissing
+            id: id, pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing
         )
         func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
@@ -183,8 +186,8 @@ import Testing
         var short = Self.palette
         short.ansi.removeLast()
         #expect(Self.palette.isValid && !short.isValid)
-        #expect(Grid(columns: 20, rows: 5).isValid && Grid(columns: 500, rows: 300).isValid)
-        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+        #expect(Grid(columns: 2, rows: 1).isValid && Grid(columns: 500, rows: 300).isValid)
+        for (columns, rows) in [(1, 1), (2, 0), (-1, 5), (501, 30), (80, 301)] {
             #expect(!Grid(columns: columns, rows: rows).isValid)
         }
     }

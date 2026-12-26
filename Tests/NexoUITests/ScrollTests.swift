@@ -119,7 +119,7 @@ struct ScrollTests {
     @Test func `a gesture that the question interrupts does not go on after it`() async throws {
         let (scene, a, _) = try await twoTerminals()
         let point = scene.center(a.surface)
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.fingers(0, 0, at: point, .began)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })

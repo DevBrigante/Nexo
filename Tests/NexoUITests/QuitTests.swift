@@ -226,12 +226,13 @@ struct QuitFlowTests {
         (1, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (2, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (3, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
-        (4, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (6, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        (4, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (5, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (7, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 5)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 6)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)
@@ -243,7 +244,7 @@ struct QuitFlowTests {
         Fonts.register()
         let long = "a-program-with-a-long-name-" + String(repeating: "x", count: 30)
         let many = (1...8).map { _ in RunningProgram(id: TerminalID(), program: long, folder: "/tmp/" + long) }
-        let version = HelloResponse(version: 3, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
+        let version = HelloResponse(version: 4, terminals: many.map { .init(program: $0.program, folder: $0.folder) })
         for content in [
             DialogContent.closing(TerminalID(), program: "npm", folder: "/tmp", home: "/"), .question(.running(many), home: "/"),
             .question(.layoutNotSaved, home: "/"), .question(.textNotSaved, home: "/"), .question(.silentService, home: "/"),
@@ -285,8 +286,8 @@ struct QuitTests {
         }
         let shells = service.current.shells
         try #require(shells.count == 3)
-        shells[0].inForeground = .program("claude")
-        shells[1].inForeground = .program("npm")
+        shells[0].inForeground = .program(name: "claude", agent: nil)
+        shells[1].inForeground = .program(name: "npm", agent: nil)
         return (scene, service, shells)
     }
 
@@ -378,7 +379,7 @@ struct QuitTests {
         let (scene, _, shells) = try await busyScene()
         let quitting = scene.startQuitting()
         var dialog = try await scene.dialog("Encerrar o Nexo?")
-        shells[2].inForeground = .program("vim")
+        shells[2].inForeground = .program(name: "vim", agent: nil)
         scene.click(dialog.buttons[2])
         try #require(await waitUntil { scene.canvas.dialog != nil })
         dialog = try await scene.dialog("Encerrar o Nexo?")
@@ -585,7 +586,7 @@ struct QuitTests {
         shell.emit("ready")
         try #require(await waitUntil { scene.canvas.frameViews[0].text.contains("ready") })
 
-        if isRunning { shell.inForeground = .program("npm") } else { service.stall = stall }
+        if isRunning { shell.inForeground = .program(name: "npm", agent: nil) } else { service.stall = stall }
         let quitting = scene.startQuitting()
         if isRunning {
             let dialog = try await scene.dialog("Encerrar o Nexo?")

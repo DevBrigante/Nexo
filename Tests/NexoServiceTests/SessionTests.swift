@@ -88,13 +88,13 @@ import Testing
 
     private func open(_ client: NexoClient, _ path: String? = nil, _ grid: Grid = defaultGrid) async throws -> TerminalID {
         let id = TerminalID()
-        _ = try await client.request(.open(id: id, folder: path ?? api, grid: grid), as: TerminalState.self)
-        _ = try await client.request(.attach(id), as: Done.self)
+        _ = try await client.request(.open(id: id, folder: path ?? api, expectedBranch: nil, grid: grid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: TerminalState.self)
         return id
     }
 
     private func attach(_ client: NexoClient, _ ids: [TerminalID]) async throws {
-        for id in ids { _ = try await client.request(.attach(id), as: Done.self) }
+        for id in ids { _ = try await client.request(.attach(id), as: TerminalState.self) }
     }
 
     private func quit(_ client: NexoClient, _ confirmed: [TerminalID] = [], saving: Bool = true) async throws -> QuitResult {
@@ -157,8 +157,8 @@ import Testing
         let (client, _) = try service.window()
         let a = try await open(client, api), b = try await open(client, docs), c = try await open(client, docs)
         let shells = service.shells.created
-        shells[0].inForeground = .program("claude")
-        shells[1].inForeground = .program(nil)
+        shells[0].inForeground = .program(name: "claude", agent: nil)
+        shells[1].inForeground = .unknown
         // In the background it does not count.
         shells[2].inBackground = true
         let running = [
@@ -166,13 +166,13 @@ import Testing
         ]
         #expect(try await quit(client) == .busy(running))
 
-        shells[2].inForeground = .program("vim")
+        shells[2].inForeground = .program(name: "vim", agent: nil)
         #expect(try await quit(client, [a, b]) == .busy(running + [RunningProgram(id: c, program: "vim", folder: docs)]))
         #expect(shells.allSatisfy { !$0.terminated })
         #expect(try await list(client).terminals.count == 3)
 
         // The name may change; what counts is the terminal.
-        shells[0].inForeground = .program("node")
+        shells[0].inForeground = .program(name: "node", agent: nil)
         #expect(try await quit(client, [a, b, c]) == .ended)
         #expect(shells.allSatisfy { $0.terminated })
         await service.hasEnded()
@@ -186,7 +186,7 @@ import Testing
         let id = try await open(client)
         let shell = service.shells.created[0]
         try await emit("important", shell, inbox, id)
-        shell.inForeground = .program("npm")
+        shell.inForeground = .program(name: "npm", agent: nil)
         // It was waiting in the queue.
         let clock = try await client.request(.clock, as: Int.self)
         await #expect(throws: NexoError.tooLate) {
@@ -268,7 +268,7 @@ import Testing
         let (client, inbox) = try first.window()
         let id = try await open(client)
         try await emit("to keep", first.shells.created[0], inbox, id)
-        first.shells.created[0].inForeground = .program("npm")
+        first.shells.created[0].inForeground = .program(name: "npm", agent: nil)
         _ = try await client.request(.shutdownService, as: Done.self)
         await first.hasEnded()
         #expect(folder.text(id) == "to keep")
@@ -329,7 +329,7 @@ import Testing
             if cause == .signal {
                 await service.core.prepareToExit()
             } else {
-                service.shells.created[1].inForeground = .program("npm")
+                service.shells.created[1].inForeground = .program(name: "npm", agent: nil)
                 #expect(try await client.request(.systemExit, as: QuitResult.self) == .ended)
                 await service.hasEnded()
             }
@@ -367,7 +367,7 @@ import Testing
         let service = Service(folder)
         let (client, inbox) = try service.window()
         let id = try await open(client)
-        service.shells.created[0].inForeground = .program("npm")
+        service.shells.created[0].inForeground = .program(name: "npm", agent: nil)
         // What a full-screen program shows goes below the ordinary text.
         try await emit("one\r\n\u{1B}[?1049h\u{1B}[Htwo", service.shells.created[0], inbox, id)
         await service.core.prepareToExit()
@@ -429,7 +429,7 @@ import Testing
         let before = try Data(contentsOf: folder.list)
         folder.setWritable(false)
         try await emit("to lose", service.shells.created[0], inbox, id)
-        service.shells.created[0].inForeground = .program("npm")
+        service.shells.created[0].inForeground = .program(name: "npm", agent: nil)
         #expect(try await quit(client, saving: false) == .busy([RunningProgram(id: id, program: "npm", folder: api)]))
         #expect(try await quit(client, [id], saving: false) == .ended)
         await service.hasEnded()
@@ -439,6 +439,34 @@ import Testing
     }
 
     // MARK: Folder or shell missing
+
+    @Test func `a terminal that comes back has the branch of its folder, and of the one it moves to`() async throws {
+        func setBranch(_ name: String, _ path: String) throws {
+            let git = URL(filePath: path).appending(path: ".git")
+            try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+            try Data("ref: refs/heads/\(name)\n".utf8).write(to: git.appending(path: "HEAD"))
+        }
+        try setBranch("main", api)
+        try setBranch("fix/timeout", docs)
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let kept = try await open(client, api), lost = try await open(client, docs)
+        #expect(try await quit(client) == .ended)
+        let moved = place.appending(path: "docs-new").path
+        try FileManager.default.moveItem(atPath: docs, toPath: moved)
+        try setBranch("feature/login", moved)
+
+        let (again, shown) = try Service(folder).window()
+        func branch(_ id: TerminalID) async throws -> String? {
+            try await list(again).terminals.first { $0.id == id }?.branch
+        }
+        #expect(await waitUntil { (try? await branch(kept)) == "main" })
+        #expect(try await branch(lost) == nil)
+        try await attach(again, [kept, lost])
+        let state = try await again.request(.reopen(lost, folder: moved), as: TerminalState.self)
+        #expect(state.situation == .live)
+        #expect(await waitUntil { await shown.states(lost).last?.branch == "feature/login" })
+    }
 
     @Test func `without its folder a terminal shows only the text until it gets one`() async throws {
         let first = Service(folder)
@@ -540,10 +568,9 @@ import Testing
         _ = try await list(again)
         #expect(await waitUntil { (try? await self.list(again).terminals.map(\.situation)) == [.shellFailed, .shellFailed, .shellFailed] })
         // The window that attaches only now still has the answer that said it was alive.
-        try await attach(again, ids)
-        for state in try await list(again).terminals {
-            #expect(state.pid == 0 && state.program == nil)
-            #expect(await waitUntil { await shown.events.contains(.changed(state)) })
+        for id in ids {
+            let state = try await again.request(.attach(id), as: TerminalState.self)
+            #expect(state.situation == .shellFailed && state.pid == 0 && state.program == nil)
         }
         #expect(await waitUntil { await shown.snapshots.count == 3 })
         let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
@@ -577,7 +604,7 @@ import Testing
         _ = try await list(again)
         try await attach(again, [id])
         let shell = second.shells.created[0]
-        shell.inForeground = .program("tool")
+        shell.inForeground = .program(name: "tool", agent: nil)
         try await emit("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?2004hfull screen", shell, shown, id)
         #expect(try await list(again).terminals.first?.program == "tool")
         // The window sends these by itself when it gets or loses the keyboard. They are not typing.
@@ -700,7 +727,8 @@ import Testing
         let (client, inbox) = try service.window()
         let first = try await open(client)
         for _ in 1..<256 {
-            _ = try await client.request(.open(id: TerminalID(), folder: api, grid: Grid(columns: 20, rows: 5)), as: TerminalState.self)
+            let request = Request.open(id: TerminalID(), folder: api, expectedBranch: nil, grid: Grid(columns: 20, rows: 5))
+            _ = try await client.request(request, as: TerminalState.self)
         }
         await #expect(throws: NexoError.shellFailedToOpen) { try await self.open(client) }
         #expect(try await list(client).terminals.count == 256)
@@ -778,7 +806,7 @@ import Testing
         let power = FakePower(pluggedIn: true), second = Service(folder, power: power)
         let (again, _) = try second.window()
         #expect(try await list(again).terminals.map(\.situation) == [.live])
-        second.shells.created[0].inForeground = .program("sleep")
+        second.shells.created[0].inForeground = .program(name: "sleep", agent: nil)
         #expect(await waitUntil { power.active == 1 })
         #expect(try await quit(again) == .busy([RunningProgram(id: id, program: "sleep", folder: api)]))
         #expect(power.active == 1)

@@ -102,14 +102,14 @@ struct ServiceStopTests {
 
     @Test func `if it stops with a question open, the one about closing goes away and the one about leaving stays`() async throws {
         let scene = try await open(["/tmp"], in: service)
-        service.current.shells[0].inForeground = .program("npm")
+        service.current.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         _ = try await scene.dialog("Fechar este terminal?")
         service.crash()
         #expect(await waitUntil { scene.canvas.dialog == nil })
         _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
 
-        service.current.shells[0].inForeground = .program("vim")
+        service.current.shells[0].inForeground = .program(name: "vim", agent: nil)
         let quitting = scene.startQuitting()
         let dialog = try await scene.dialog("Encerrar o Nexo?")
         service.crash()
@@ -335,7 +335,7 @@ struct DamagedLayoutTests {
         scene.click(frames[0].surface)
         scene.drawArea()
         try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
-        old.service.shells[0].inForeground = .program("npm")
+        old.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         let quitting = scene.startQuitting()
         scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[1])
         #expect(await quitting.value)
@@ -395,7 +395,7 @@ struct DamagedLayoutTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct OtherVersionTests {
-    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 to 3 do.
+    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 to 4 do.
     private actor Other {
         private(set) var requests: [Request] = []
         let version: Int
@@ -449,7 +449,7 @@ struct OtherVersionTests {
         .init(program: "npm", folder: "/tmp/api"),
     ]
 
-    @Test(arguments: [1, 3])
+    @Test(arguments: [1, 4])
     func `the list of what will stop is confirmed before ending anything`(version: Int) async throws {
         let other = Other(version: version, busy, next: TestService())
         let scene = Scene { try await other.connect() }

@@ -103,8 +103,8 @@ extension DialogContent {
 
     static func otherVersion(_ service: HelloResponse, home: String, windowVersion: Int = protocolVersion) -> DialogContent {
         let running = service.runningPrograms
-        // Versions 1 to 3 kept no text.
-        let ending = if service.version < 4 {
+        // Versions 1 to 4 kept no text.
+        let ending = if service.version < 5 {
             "Essa versão não guardava o texto, e os terminais abertos não voltam."
         } else if service.version < windowVersion {
             "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."
@@ -160,7 +160,9 @@ enum ProgramList {
 
     /// Only the last component, or `~`.
     static func name(ofFolder folder: String, home: String) -> String {
-        folder == home ? "~" : CleanName.withoutControls(URL(filePath: folder).lastPathComponent)
+        if folder == home { return "~" }
+        let name = CleanName.withoutControls(URL(filePath: folder).lastPathComponent)
+        return name.isEmpty ? "/" : name
     }
 
     static func short(_ name: String) -> String {

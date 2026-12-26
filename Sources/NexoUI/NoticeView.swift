@@ -7,9 +7,12 @@ enum CanvasNotice: Equatable, Sendable {
     case shellFailedToReopen
     /// With the whole path, and only the name shows.
     case folderMissing(String)
+    case destinationChanged
     case noService
     case reconnecting
     case serviceStopped
+    /// The person agreed to end it, or there was nothing to lose, and it did not answer.
+    case otherVersion
     case layoutNotSaved
     case textNotSaved
     case newerLayout
@@ -22,11 +25,13 @@ enum CanvasNotice: Equatable, Sendable {
     var text: String {
         switch self {
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
+        case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
         case .folderMissing(let folder):
             "A pasta \(ProgramList.short(ProgramList.name(ofFolder: folder, home: ""))) não foi encontrada."
         case .reconnecting: "Reconectando…"
         case .serviceStopped: "O serviço parou. Os terminais voltaram com um shell novo."
+        case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
         case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
@@ -44,21 +49,21 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
-        case .folderMissing: .warning
+        case .folderMissing, .destinationChanged: .warning
         case .reconnecting: .neutral
-        case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .layoutNotSaved, .textNotSaved,
-             .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+        case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
+             .textNotSaved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
         }
     }
 
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
-        case .noService, .layoutNotSaved, .shellFailedToReopen: "Tentar de novo"
+        case .noService, .otherVersion, .layoutNotSaved, .shellFailedToReopen: "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .serviceStopped, .newerLayout, .damagedLayout, .placesLost, .newerSession,
-             .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout, .damagedLayout, .placesLost,
+             .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         }
     }
 }

@@ -72,6 +72,8 @@ enum Metrics {
         static let closeInset: CGFloat = 28
         /// The same, for the icon that enlarges.
         static let enlargeInset: CGFloat = 54
+        /// What the name has in the smallest frame. With less than this beside it, the icon that enlarges does not show.
+        static let minName: CGFloat = 47
         static let highlight = CGSize(width: 24, height: 24)
         static let highlightRadius: CGFloat = 6
         static let tip = CGSize(width: 128, height: 29)
@@ -86,6 +88,8 @@ enum Metrics {
         static let iconX: CGFloat = 12
         static let textX: CGFloat = 34
         static let rightMargin: CGFloat = 12
+        /// Preferred distance from the right edge to the start of the branch, as in the design.
+        static let branchInset: CGFloat = 138
     }
 
     enum Terminal {
@@ -189,7 +193,12 @@ enum Metrics {
         static let icon: CGFloat = 15
         static let iconX: CGFloat = 15
         static let textX: CGFloat = 37
+        static let rightMargin: CGFloat = 15
+        /// Preferred distance from the right edge to the start of the branch, as in the design.
+        static let branchInset: CGFloat = 113
         /// From the top of the text to the bottom edge.
         static let textBase: CGFloat = 29
+        /// Below this height, no folder or branch fits without clipping.
+        static let minHeightForText: CGFloat = 36
     }
 }

@@ -614,7 +614,7 @@ let dark = Palette(
             kill(replaced, SIGKILL)
             for pid in [replaced, exited] { waitpid(pid, nil, 0) }
         }
-        #expect(await waitUntil { ProgramName.occupant(of: replaced, openedAs: "zsh") == .program("sleep") })
+        #expect(await waitUntil { ProgramName.occupant(of: replaced, openedAs: "zsh") == .program(name: "sleep", agent: nil) })
         // Nobody else is in the session, so the process itself is all there is to see.
         #expect(nexo_shell_has_programs(replaced) == 0)
         // It has exited and still waits to be collected.
@@ -632,7 +632,8 @@ let dark = Palette(
     @Test(arguments: ["/bin/a", "/bin/abc", "/bin/abcd", "/bin/abcdefghijkl"])
     func `an empty invoked name does not let the next argument pass for a name`(path: String) {
         for arguments in [["", "fake-argument"], ["name", "b"], ["", ""]] {
-            #expect(block(path, arguments).withUnsafeBytes(ProgramName.split) == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0) } == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0, limit: 1) } == [arguments[0]])
         }
     }
 
