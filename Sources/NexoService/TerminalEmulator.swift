@@ -103,7 +103,7 @@ final class TerminalEmulator {
 
     func resize(_ grid: Grid) {
         rows = grid.rows
-        terminal.wrapCursorLine(columns: grid.columns)
+        terminal.changeWidth(columns: grid.columns, rows: grid.rows)
         terminal.resize(cols: grid.columns, rows: grid.rows)
         textLimit.cursorMayHaveMoved()
     }

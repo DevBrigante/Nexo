@@ -240,6 +240,42 @@ struct CursorResizeTests {
         #expect(try both.contents().screen == ["AB", "abcdefghij", "klm", "fim", "Z"])
     }
 
+    /// The width comes first, so what it frees or takes counts before any row goes away. Only blank rows are dropped, and the
+    /// text that does not fit goes up to the history.
+    @Test(arguments: [
+        Case(testDescription: "the line of the cursor wraps and takes the blank row", from: wide,
+             output: rows("top", "abcdefghijklm", "CD", "fim") + move(2, 2), to: Grid(columns: 10, rows: 4), then: "",
+             history: ["top"], screen: ["abcdefghij", "klm", "CD", "fim"], cursor: [1, 0], isEditing: [false]),
+        Case(testDescription: "the line of the cursor wraps and does not fit", from: wide,
+             output: rows("top", "abcdefghijklm", "CD", "fim") + move(2, 2), to: Grid(columns: 10, rows: 3), then: "",
+             history: ["top", "abcdefghij"], screen: ["klm", "CD", "fim"], cursor: [1, 0], isEditing: [false]),
+        Case(testDescription: "the paragraph of the cursor starts in the history", from: wide,
+             output: rows("abcdefghijklmnopqrstuvwxyz", "1", "2", "3", "4") + move(1, 2), to: Grid(columns: 10, rows: 4), then: "",
+             history: ["abcdefghij", "klmnopqrst", "uvwxyz"], screen: ["1", "2", "3", "4"], isEditing: [false]),
+        Case(testDescription: "a paragraph wraps below", from: wide, output: rows("top", "AB", first, "fim") + move(2, 3),
+             to: Grid(columns: 10, rows: 4), history: ["top"], screen: ["ABZ", "aaaaaaaaaa", "abb", "fim"], cursor: [3, 0]),
+        Case(testDescription: "the row that a paragraph frees below is enough", output: rows("top", "AB", first, "fim") + move(2, 3),
+             to: Grid(columns: 13, rows: 4), screen: ["top", "ABZ", first, "fim"], cursor: [3, 1]),
+        Case(testDescription: "the row that the line of the cursor frees is not for the history",
+             output: rows("1", first, "CD", "EF", "fim") + move(2, 3), to: Grid(columns: 13, rows: 4), then: "",
+             history: ["1"], screen: [first, "CD", "EF", "fim"], cursor: [12, 0], isEditing: [false]),
+        Case(testDescription: "the saved position goes with the text", from: wide,
+             output: rows("top", "abcdefghijklm", "CD" + save, "fim") + move(2, 2), to: Grid(columns: 10, rows: 4),
+             then: restore + "Z", history: ["top"], screen: ["abcdefghij", "klm", "CDZ", "fim"], isEditing: [false]),
+        Case(testDescription: "the next character is about to wrap", from: wide,
+             output: rows("top", "abcdefghijklmnopqrst", "CD", "fim") + move(3, 8), to: Grid(columns: 10, rows: 4),
+             history: ["top"], screen: ["abcdefghij", "klmnopqrst", "ZD", "fim"], cursor: [1, 2], isEditing: [false]),
+    ])
+    func `fewer rows along with a new width do not lose text`(test: Case) throws { try check(test) }
+
+    /// The width takes a row, and the text goes up to the history without cancelling the wrap.
+    @Test func `the next character still wraps when the text below does not fit`() throws {
+        try check(Case(
+            testDescription: "", from: wide, output: rows("abcdefghijklmnopqrst", "CD", "EF", first) + move(2, 8), to: narrow,
+            history: ["abcdefghij"], screen: ["klmnopqrst", "ZD", "EF", "aaaaaaaaaa", "abb"], cursor: [1, 1], isEditing: [false]
+        ))
+    }
+
     @Test(arguments: [false, true])
     func `S9 the rows of a paragraph count as one line`(isEditing: Bool) throws {
         let both = BothSides(13, 5, (isEditing ? editing : "") + rows("top", "AB", first) + move(2, 3))

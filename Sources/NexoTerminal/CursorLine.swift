@@ -13,15 +13,26 @@ extension Terminal {
         Mirror(reflecting: buffer).descendant(name) as? Value
     }
 
-    /// Wraps all the text to this width, and leaves the rows for a `resize` right after.
+    /// Wraps all the text to this width, and takes away the rows that a lower height no longer has. More rows are left for a
+    /// `resize` right after.
     ///
+    /// The width comes first, because it changes how many rows the text takes. `resize` drops the rows below the cursor before
+    /// it wraps, whatever they have.
+    public func changeWidth(columns: Int, rows: Int) {
+        guard columns != cols, !isCurrentBufferAlternate else { return }
+        wrapCursorLine(columns: columns)
+        guard rows < self.rows else { return }
+        resize(cols: columns, rows: self.rows)
+        removeRows(downTo: rows)
+    }
+
     /// On its own, `resize` cuts the line of the cursor, because a line editor writes it again. The text of a program that
     /// only waits would be lost. Here the cursor stays on a blank line meanwhile, and then goes back to the same character.
     ///
     /// Where the program does edit the line, `resize` is right: to write it again, it goes up as many rows as there were.
     /// Bracketed paste tells them apart: zsh, fish and the current bash ask for it only while someone edits the line.
-    public func wrapCursorLine(columns: Int) {
-        guard columns != cols, !isCurrentBufferAlternate, !bracketedPasteMode else { return }
+    private func wrapCursorLine(columns: Int) {
+        guard !bracketedPasteMode else { return }
         let cursor = screenTop + buffer.y
         var start = cursor
         while line(start)?.isWrapped == true, line(start - 1) != nil { start -= 1 }
@@ -72,16 +83,18 @@ extension Terminal {
         buffer.y = min(max(found - screenTop, 0), self.rows - 1)
         buffer.x = min(place, columns - 1)
         if place >= columns { fillLastColumn() }
-        guard needsRow else { return }
-        // Fewer rows drop those below the cursor, whatever they have. Text there goes up to the history instead.
+        if needsRow { removeRows(downTo: rows) }
+    }
+
+    /// Fewer rows drop those below the cursor, whatever they have. Text there goes up to the history instead.
+    private func removeRows(downTo rows: Int) {
         let row = buffer.y, end = firstBlankRow(after: screenTop)
-        if end > rows, row < end - 1 {
-            buffer.y = end - 1
-            resize(cols: columns, rows: rows)
-            buffer.y = max(row - (end - rows), 0)
-        } else {
-            resize(cols: columns, rows: rows)
-        }
+        guard end > rows, row < end - 1 else { return resize(cols: cols, rows: rows) }
+        let wraps = pendingWrap
+        buffer.y = end - 1
+        resize(cols: cols, rows: rows)
+        buffer.y = max(row - (end - rows), 0)
+        if wraps { fillLastColumn() }
     }
 
     private func line(_ index: Int) -> BufferLine? { getScrollInvariantLine(row: index) }
