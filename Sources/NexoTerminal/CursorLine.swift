@@ -31,11 +31,15 @@ extension Terminal {
         var place = lengths[..<(cursor - start)].reduce(0, +) + buffer.x + (pendingWrap ? 1 : 0)
         let savedRow = buffer.savedY - buffer.y
 
-        let blank = firstBlankRow(after: start + before.count), rows = rows
-        if blank == rows {
-            // With the cursor at the top, the new row comes in below, and not from the history.
+        var blank = firstBlankRow(after: start + before.count)
+        let rows = rows, needsRow = blank == rows
+        if needsRow {
+            // With the cursor at the top, the new row comes in below, and not from the history. A single row is also the
+            // last one, so it takes two.
+            if rows == 1 { resize(cols: cols, rows: 2) }
             buffer.y = 0
-            resize(cols: cols, rows: rows + 1)
+            resize(cols: cols, rows: self.rows + 1)
+            blank = self.rows - 1
         }
         buffer.y = blank
         resize(cols: columns, rows: self.rows)
@@ -60,7 +64,7 @@ extension Terminal {
         buffer.x = min(place, columns - 1)
         if place >= columns { fillLastColumn() }
         buffer.savedY = max(buffer.y + savedRow, 0)
-        if blank == rows { resize(cols: columns, rows: rows) }
+        if needsRow { resize(cols: columns, rows: rows) }
     }
 
     private func line(_ index: Int) -> BufferLine? { getScrollInvariantLine(row: index) }
@@ -72,12 +76,12 @@ extension Terminal {
     }
 
     /// How much of the text is in each line, as the engine counts it to wrap: a wide character that did not fit in the last
-    /// column leaves it empty.
+    /// column leaves it empty, with or without a background.
     private static func lengths(_ paragraph: [BufferLine]) -> [Int] {
         paragraph.indices.map { index in
             let line = paragraph[index], last = line.count - 1
             guard index < paragraph.count - 1 else { return line.getTrimmedLength() }
-            let isLeftEmpty = !line.hasContent(index: last) && line.getWidth(index: last) == 1
+            let isLeftEmpty = line[last].getCharacter() == "\0" && line.getWidth(index: last) == 1
             return isLeftEmpty && paragraph[index + 1].getWidth(index: 0) == 2 ? last : line.count
         }
     }

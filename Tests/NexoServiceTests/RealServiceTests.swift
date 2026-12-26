@@ -396,6 +396,27 @@ struct RealServiceTests {
         withExtendedLifetime(service) {}
     }
 
+    /// With the output that used to end the service, and every shell with it.
+    @Test func `the shells are the same after a terminal with wide characters shrinks and grows`() async throws {
+        let (service, window, _) = try service()
+        let a = try await open(window), b = try await open(window)
+        for state in [a, b] { check(try await window.run(state.id, "echo $$") == "\(state.pid)", "pid-before") }
+
+        let print = "printf '\\033[?2004h'; printf 'x%.0s' {1..62}; printf '漢%.0s' {1..31}"
+        window.sendInput(a.id, print + "; read; printf '漢%s' a; read\n")
+        try #require(await window.saw(a.id, String(repeating: "漢", count: 31)))
+        _ = try await window.client.request(.resize(a.id, Grid(columns: 61, rows: 13)), as: TerminalState.self)
+        window.sendInput(a.id, "\n")
+        try #require(await window.saw(a.id, "漢a"))
+        let grown = try await window.client.request(.resize(a.id, defaultGrid), as: TerminalState.self)
+        #expect(grown.grid == defaultGrid)
+        window.sendInput(a.id, "\n")
+
+        for state in [a, b] { check(try await window.run(state.id, "echo $$") == "\(state.pid)", "pid-after") }
+        #expect(try await window.client.request(.list, as: [TerminalState].self).map(\.pid) == [a.pid, b.pid])
+        #expect(!service.hasExited())
+    }
+
     @Test(arguments: ["/does/not/exist/zsh", "/etc/hosts"])
     func `a shell that fails to open is an error, not a terminal`(path: String) async throws {
         let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) }, power: FakePower())
