@@ -294,6 +294,10 @@ struct LastSessionTests {
         // It exits again, and that is told again.
         scene.click(try #require(notice.button))
         #expect(await waitUntil { service.current.shells.count == 4 })
+        // The frames still show the first failure. What comes after the second exit arrives after the window heard of it, and
+        // only then do all of them count as failed for the next click.
+        service.current.shells.suffix(2).forEach { $0.emit("\r\ntold again") }
+        #expect(await waitUntil { frames.allSatisfy { $0.text.contains("told again") } })
         #expect(await waitUntil { frames.map(\.state.situation) == [.shellFailed, .shellFailed] })
         notice = try await scene.notice("O Mac não conseguiu abrir o shell configurado.")
         #expect(scene.canvas.frameViews == frames)

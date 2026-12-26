@@ -10,6 +10,9 @@ violations=0
 # check <file> <reason> <expression>
 check() {
     local numbers number
+    # Almost every file is clean, and one process is enough to tell. The tests run many copies of this script at once, and
+    # with the whole pipeline for each rule and file they took the processor from all the others.
+    grep -qE -e "$3" "$1" || return 0
     numbers=$({ grep -nE -e "$3" "$1" || true; } | { grep -vE '^[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1)
     for number in $numbers; do
         printf '%s:%s: %s\n' "$1" "$number" "$2"
