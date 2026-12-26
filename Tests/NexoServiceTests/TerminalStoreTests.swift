@@ -118,7 +118,7 @@ private func permissions(_ url: URL) throws -> Int {
     }
 
     @Test(arguments: ["repeated", "relative", "null", "grid", "notARecord"])
-    func `a damaged record comes from the copy, and without one only it is lost`(damage: String) throws {
+    func `a damaged record loses only itself, and the copy does not fill it in`(damage: String) throws {
         let folder = StoreFolder()
         defer { folder.cleanUp() }
         let (a, b, _) = try session(folder)
@@ -135,12 +135,10 @@ private func permissions(_ url: URL) throws -> Int {
         json["terminals"] = terminals
         let damaged = try JSONSerialization.data(withJSONObject: json)
         try damaged.write(to: folder.list)
-        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b]))
-        #expect(try Data(contentsOf: folder.corrupted) == damaged)
-
-        try damaged.write(to: folder.list)
-        try FileManager.default.removeItem(at: folder.previous)
+        // The copy has B, with its text still on the disk.
+        try #require(String(contentsOf: folder.previous, encoding: .utf8).contains(b.id.value.uuidString))
         #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a], lost: 1))
+        #expect(try Data(contentsOf: folder.corrupted) == damaged)
         // Its text is not deleted in the same opening that lost it.
         #expect(folder.exists(folder.textFile(b.id)))
     }

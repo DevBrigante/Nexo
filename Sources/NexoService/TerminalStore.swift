@@ -25,7 +25,7 @@ final class TerminalStore: Sendable {
     struct Loaded: Equatable, Sendable {
         var entries: [Entry] = []
         var previous = Session.Previous.ok
-        /// Terminals that were open and that neither the list nor the previous copy brought back.
+        /// Terminals that were open and did not come back.
         var lost = 0
     }
 
@@ -62,10 +62,11 @@ final class TerminalStore: Sendable {
 
             let current = readList(Self.list)
             if case .newer = current { return Loaded(previous: .newerVersion) }
-            if case .records(let records, _) = current, !records.contains(nil) {
-                let entries = records.compactMap(\.self)
-                removeTexts(except: entries)
-                return Loaded(entries: entries)
+            if case .records(let records, _) = current {
+                let entries = records.compactMap(\.self), lost = records.count - entries.count
+                // The copy is older, and is only for a list that cannot be read at all: it does not fill in a record.
+                if lost == 0 { removeTexts(except: entries) } else { folder.setAside(Self.list) }
+                return Loaded(entries: entries, lost: lost)
             }
 
             let copy: [Entry]
@@ -81,16 +82,10 @@ final class TerminalStore: Sendable {
             folder.setAside(Self.list)
             // A terminal that was closed has no text any more, and must not come back.
             let stored = Set(texts.names())
-            var recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
-            guard case .records(let records, _) = current else {
-                if recovered.isEmpty { return Loaded(previous: .unreadable) }
-                // The copy is older than the list: a text it does not know is of a terminal opened later.
-                return Loaded(entries: recovered, lost: stored.count { $0.hasSuffix(Self.textSuffix) } - recovered.count)
-            }
-            let intact = Set(records.compactMap { $0?.id })
-            recovered.removeAll { intact.contains($0.id) }
-            let entries = records.compactMap { $0 ?? (recovered.isEmpty ? nil : recovered.removeFirst()) }
-            return Loaded(entries: entries, lost: records.count - entries.count)
+            let recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
+            if recovered.isEmpty { return Loaded(previous: .unreadable) }
+            // The copy is older than the list: a text it does not know is of a terminal opened later.
+            return Loaded(entries: recovered, lost: stored.count { $0.hasSuffix(Self.textSuffix) } - recovered.count)
         }
     }
 

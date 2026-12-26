@@ -83,7 +83,6 @@ struct ServiceStopTests {
         let loses = inUse == .lost || inUse == .lostBehindQuestion
         if loses {
             let list = service.folder.appending(path: "terminals.json")
-            try? FileManager.default.removeItem(atPath: list.path + ".previous")
             let contents = try String(contentsOf: list, encoding: .utf8)
             try contents.replacing(ids[1].value.uuidString, with: "damaged").write(to: list, atomically: true, encoding: .utf8)
         }
@@ -362,9 +361,15 @@ struct LastSessionTests {
         #expect(await first.controller.quit())
         service.crash()
         let list = service.folder.appending(path: "terminals.json")
-        try? FileManager.default.removeItem(atPath: list.path + ".previous")
+        let copy = URL(fileURLWithPath: list.path + ".previous")
         let contents = try String(contentsOf: list, encoding: .utf8)
         let id = first.canvas.frameViews[1].id.value.uuidString
+        if damage == "garbage" {
+            try? FileManager.default.removeItem(at: copy)
+        } else {
+            // The copy still has the terminal, and does not bring it back in place of the damaged record.
+            try contents.write(to: copy, atomically: true, encoding: .utf8)
+        }
         try (damage == "garbage" ? "{" : contents.replacing(id, with: "damaged")).write(to: list, atomically: true, encoding: .utf8)
         let scene = Scene(base: first.base, connect: service.connect)
         await scene.controller.start()
