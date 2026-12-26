@@ -754,7 +754,8 @@ enum CanvasKey: Equatable {
         case (NSTabCharacter, []): self = .chooseNext(forward: true)
         case (NSTabCharacter, .shift), (NSBackTabCharacter, .shift): self = .chooseNext(forward: false)
         case (NSCarriageReturnCharacter, []), (NSEnterCharacter, []): self = .enlarge
-        case (0x1B, []): self = .clearSelection
+        // Held down, it may be the one that closed the question, which gave the selection back.
+        case (0x1B, []) where !event.isARepeat: self = .clearSelection
         case (_, []):
             guard let direction = Direction(event) else { return nil }
             self = .choose(direction)

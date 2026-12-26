@@ -70,11 +70,15 @@ final class CanvasController {
     private var cameraSave: Task<Void, Never>?
     /// The terminals of the first connection may ask for another camera. Later ones find the canvas as it is.
     private var cameraSettled = false
-    /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
-    private weak var inUseBeforeDialog: TerminalFrameView? {
+    /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
+    private weak var inUseBeforeDialog: TerminalFrameView?
+    /// What was selected then.
+    private var selectionBeforeDialog: Set<UUID> = []
+    /// As in the design, the terminal in use stays outlined under the dialog. Without one, it is the one in question.
+    private weak var outlinedUnderDialog: TerminalFrameView? {
         didSet {
             oldValue?.keepsOutline = false
-            inUseBeforeDialog?.keepsOutline = true
+            outlinedUnderDialog?.keepsOutline = true
         }
     }
 
@@ -643,7 +647,9 @@ final class CanvasController {
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
         guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
         dropLayoutMessage()
-        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
+        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused)
+        selectionBeforeDialog = model.selection
+        outlinedUnderDialog = inUseBeforeDialog ?? frameView
         select([])
         canvasView.show(dialog: DialogView(
             terminal: id, program: program, folder: folder, home: environment.home, theme: canvasView.theme,
@@ -655,21 +661,29 @@ final class CanvasController {
         ))
     }
 
-    /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
+    /// However the question ends, the keyboard goes back to where it was: the terminal in use, if it is still open, or the
+    /// canvas, with the same selection. Never to a terminal the person was not using, where a key could confirm something.
     private func dismissDialog() {
         canvasView.show(dialog: nil)
-        if let frameView = inUseBeforeDialog, frameView.window != nil { giveKeyboard(frameView) }
+        if let frameView = inUseBeforeDialog, frameView.window != nil {
+            giveKeyboard(frameView)
+        } else {
+            select(selectionBeforeDialog)
+        }
         inUseBeforeDialog = nil
+        selectionBeforeDialog = []
+        outlinedUnderDialog = nil
     }
 
     private func removeTerminal(_ id: TerminalID) {
         receivedChange.remove(id)
         if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
-        if canvasView.dialog?.terminal == id { dismissDialog() }
         // Its undo would be of something else now.
         if layoutMessageTerminals.contains(id.value) { dropLayoutMessage() }
         if model.remove(id.value) { save() }
+        // After the document, so that the selection comes back without it.
+        if canvasView.dialog?.terminal == id { dismissDialog() }
         showSelection()
     }
 

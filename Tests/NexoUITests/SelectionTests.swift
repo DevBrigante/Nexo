@@ -604,6 +604,59 @@ struct KeyboardTests {
         #expect(scene.window.firstResponder === scene.canvas)
     }
 
+    enum CanvasUse: CaseIterable { case oneSelected, group, anotherSelected, nothingSelected, enlarged }
+
+    @Test(arguments: CanvasUse.allCases, [true, false])
+    func `with the keyboard in the canvas, a cancelled question gives it back there with the same selection`(
+        use: CanvasUse, byEsc: Bool
+    ) async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
+        let shells = scene.service.shells
+        shells[0].inForeground = .program(name: "npm", agent: nil)
+        scene.click(at: CGPoint(x: 60, y: 720))
+        switch use {
+        case .oneSelected: scene.select(a)
+        case .group: scene.select(a, b)
+        case .anotherSelected: scene.select(b)
+        case .nothingSelected: break
+        case .enlarged:
+            scene.click(a.enlargeButton)
+            scene.click(at: CGPoint(x: 20, y: 400))
+        }
+        let selected = scene.selected
+        #expect(scene.window.firstResponder === scene.canvas)
+        if use == .oneSelected || use == .enlarged { scene.window.closeTerminal(nil) } else { scene.click(a.closeButton) }
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.selected.isEmpty && scene.box == nil && a.isOutlined != (use == .enlarged))
+        if byEsc {
+            scene.esc()
+            // Held down, it is still the Esc of the question.
+            scene.key("\u{1B}", code: 53, isRepeat: true)
+        } else {
+            scene.click(try #require(scene.canvas.dialog?.cancelButton))
+        }
+        #expect(scene.canvas.dialog == nil && scene.selected == selected && scene.window.firstResponder === scene.canvas)
+        #expect(a.isOutlined == selected.contains(a.id) && (scene.box != nil) == (use == .group))
+        scene.key("x")
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.enlarged === (use == .oneSelected || use == .enlarged ? a : use == .anotherSelected ? b : nil))
+        for (shell, frameView) in zip(shells, [a, b, c]) { try await scene.settle(shell, frameView) }
+        #expect(shells.allSatisfy { $0.typed == "·" && !$0.terminated })
+    }
+
+    @Test(arguments: [true, false])
+    func `the one that closes with the question leaves the selection, and the rest of it stays`(confirmed: Bool) async throws {
+        let (scene, frames) = try await openScene(trio, camera(1)), (a, b, c) = (frames[0], frames[1], frames[2])
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        scene.select(a, b)
+        scene.click(a.closeButton)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        if confirmed { scene.click(try #require(scene.canvas.dialog?.confirmButton)) } else { scene.service.shells[0].exit() }
+        try #require(await waitUntil { scene.canvas.frameViews == [c, b] })
+        #expect(scene.canvas.dialog == nil && scene.selected == [b.id] && scene.window.firstResponder === scene.canvas)
+        #expect(scene.savedFrames == [trio[2], trio[1]])
+    }
+
     @Test func `no key of the canvas reaches a program`() async throws {
         let (scene, frames) = try await openScene([trio[0], trio[1]], camera(1)), (a, b) = (frames[0], frames[1])
         let shells = scene.service.shells
@@ -633,7 +686,7 @@ struct KeyboardTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.selected.isEmpty && a.isOutlined && !shells[0].terminated)
         scene.esc()
-        #expect(a.isFocused && !shells[0].terminated)
+        #expect(scene.selected == [a.id] && scene.window.firstResponder === scene.canvas && !shells[0].terminated)
 
         scene.select(a, b)
         scene.click(b.surface)
