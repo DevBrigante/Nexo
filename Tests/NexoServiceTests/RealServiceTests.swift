@@ -124,8 +124,9 @@ struct Connection {
         client.sendInput(id, Data(text.utf8))
     }
 
+    /// macOS, without Nexo, repeats the carriage return of some lines when whoever reads the terminal falls behind.
     func text(_ id: TerminalID) async -> String {
-        await inbox.text[id] ?? ""
+        (await inbox.text[id] ?? "").replacingOccurrences(of: "\r\r\n", with: "\r\n")
     }
 
     func saw(_ id: TerminalID, _ fragment: String) async -> Bool {
@@ -215,7 +216,9 @@ struct RealServiceTests {
         let (service, first, second) = try service()
         let a = try await open(first), b = try await open(first)
         first.sendInput(a.id, "MARK=blue42; cd /private/tmp; for i in {1..6000}; do echo hist-$i; done\n")
-        try #require(await first.saw(a.id, "hist-6000\r\n"))
+        let printedAll = await first.saw(a.id, "hist-6000\r\n")
+        let missing = whatIsMissing(in: await first.text(a.id)), snapshots = await first.inbox.snapshots[a.id] ?? 0
+        try #require(printedAll, "history-\(missing)-snapshots-\(snapshots)")
         first.sendInput(b.id, "i=0; while true; do i=$((i+1)); echo count-$i; sleep 0.1; done\n")
         try #require(await first.saw(b.id, "count-5\r\n"))
         let counted = numbers(await first.text(b.id))
@@ -242,6 +245,18 @@ struct RealServiceTests {
         check(history.count <= historyLines + defaultGrid.rows, "history-length")
         check(try await second.run(a.id, "echo $MARK $$ $PWD") == "blue42 \(a.pid) /private/tmp", "same-shell")
         withExtendedLifetime(service) {}
+    }
+
+    /// Why the last line of the counting did not show, as a code: the text itself never goes to the log. It tells a command
+    /// that never reached the shell from output that was lost and from a shell that is still printing.
+    private func whatIsMissing(in text: String) -> String {
+        guard text.contains("MARK=blue42") else { return "command-not-echoed" }
+        let lines = text.matches(of: /hist-(\d+)\r\n/).compactMap { Int($0.1) }
+        guard let last = lines.last else { return "no-line" }
+        if last == 6000 { return "late" }
+        if text.contains("hist-6000") { return "other-line-ending" }
+        let end = isReady(text, after: "hist-\(last)\r\n") ? "shell-ready" : "shell-not-ready"
+        return "stopped-at-\(last)-with-\(lines.count)-lines-\(end)"
     }
 
     private func numbers(_ text: String) -> [Int] {
