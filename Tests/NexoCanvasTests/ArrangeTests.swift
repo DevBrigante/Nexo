@@ -13,7 +13,7 @@ private func arrange(
 ) -> ArrangeGesture.Result? {
     let camera = Camera(origin: CGPoint(x: -37.3, y: 91.7), scale: scale), start = CGPoint(x: 311, y: 207)
     var gesture = ArrangeGesture(
-        kind, frames: frames, from: camera.toDocument(start), minimum: CanvasMetrics.minTerminal,
+        kind, frames: frames, from: camera.toDocument(start), minimum: CanvasElement.terminal.minimumSize,
         slack: CanvasMetrics.clickSlack / scale, snapDistance: CanvasMetrics.snapDistance / scale
     )
     gesture.move(
@@ -86,7 +86,7 @@ private func arrange(
 
     @Test(arguments: scales)
     func `at the minimum the opposite side stays, and a smaller frame does not grow`(scale: CGFloat) {
-        let minimum = CanvasMetrics.minTerminal
+        let minimum = CanvasElement.terminal.minimumSize
         let frame = CGRect(x: 100, y: 200, width: 540, height: 342)
         for handle in ResizeHandle.allCases {
             let edges = handle.edges
@@ -105,7 +105,7 @@ private func arrange(
         #expect(outwards?.frames == [a: CGRect(x: 100, y: 200, width: small.width + 20, height: small.height)])
         #expect(outwards?.isAtMinimum == false)
         for handle in ResizeHandle.allCases {
-            let fraction = CGRect(x: 100.3, y: 200.7, width: 300.4, height: 180.9), edges = handle.edges
+            let fraction = CGRect(x: 100.3, y: 200.7, width: 100.4, height: 90.9), edges = handle.edges
             let delta = CGVector(dx: CGFloat(-edges.x) * 50, dy: CGFloat(-edges.y) * 50)
             #expect(arrange(.resize(handle), [a: fraction], by: delta)?.frames == [a: fraction], "\(handle)")
         }
@@ -175,7 +175,7 @@ private func arrange(
         #expect(aligned?.frames == [a: CGRect(x: 100, y: 200, width: 602, height: 342)])
         #expect(aligned?.guides == [AlignmentGuide(axis: .vertical, position: 702, span: 200...1000)])
 
-        let minimum = CanvasMetrics.minTerminal.width
+        let minimum = CanvasElement.terminal.minimumSize.width
         let tooNear = CGRect(x: 100 + minimum - 2, y: 700, width: 600, height: 300)
         let refused = arrange(
             .resize(.right), [a: frame], by: CGVector(dx: minimum + 2 - 540, dy: 0), others: [tooNear]
@@ -198,8 +198,9 @@ private func arrange(
         ])
         let smallest = arrange(.resize(.right), pair, by: CGVector(dx: -800 * scale, dy: 0), scale: scale)
         #expect(smallest?.isAtMinimum == true)
-        #expect(smallest?.frames[a] == CGRect(x: 100, y: 200, width: 339, height: 300))
-        #expect(abs((smallest?.frames[b]?.width ?? 0) - 424) <= 1 && abs((smallest?.frames[b]?.maxX ?? 0) - 1032) <= 1)
+        #expect(smallest?.frames == [
+            a: CGRect(x: 100, y: 200, width: 120, height: 300), b: CGRect(x: 280, y: 300, width: 150, height: 300),
+        ])
     }
 }
 

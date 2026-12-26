@@ -294,7 +294,7 @@ struct ResizeTests {
 
     @Test(arguments: scales)
     func `it stops at the minimum, and a smaller terminal does not grow`(scale: CGFloat) async throws {
-        let minimum = CanvasMetrics.minTerminal
+        let minimum = CanvasElement.terminal.minimumSize
         let (scene, frames) = try await openScene([place], camera(scale))
         let a = frames[0], tag = scene.canvas.arrange.sizeTag
         let end = scene.drag(scene.corner(.topLeft, of: a), by: 500, 500)
@@ -346,6 +346,54 @@ struct ResizeTests {
             #expect(tag.text.frame.width >= tag.text.naturalWidth)
             scene.release(end)
         }
+    }
+
+    /// Up to version 4 of the service, the terminal engine ended the process here.
+    @Test(.enabled(if: protocolVersion >= 5), arguments: scales, [false, true])
+    func `emoji and ideograms go through the eight points without losing text`(scale: CGFloat, isEditing: Bool) async throws {
+        // 63 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
+        let rows = [
+            "👩‍💻 deploy ✅ 🚀 e\u{301} 字字字字字字字字字字字字字字字字", "0123456789 漢漢漢漢漢漢aaaaaaaaa漢漢漢漢漢漢漢漢",
+            String(repeating: "x", count: 63), "漢b" + String(repeating: "漢", count: 30),
+        ]
+        let (scene, frames) = try await openScene([place], camera(scale))
+        let a = frames[0], shell = scene.service.shells[0]
+        try #require(a.columns == 63)
+        func text(_ frameView: TerminalFrameView) -> [String] {
+            frameView.text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        }
+        /// Takes the frame to this size by this point, as far as it can.
+        func resize(_ handle: ResizeHandle, to width: CGFloat, _ height: CGFloat) async throws {
+            let edges = handle.edges
+            let size = CGSize(width: edges.x == 0 ? 540 : width, height: edges.y == 0 ? 342 : height)
+            scene.dragAndDrop(
+                scene.corner(handle, of: a), by: (size.width - a.frame.width) * CGFloat(edges.x),
+                (size.height - a.frame.height) * CGFloat(edges.y)
+            )
+            #expect(a.frame.size == size, "\(handle)")
+            let grid = TerminalFrameView.grid(for: size)
+            try #require(await waitUntil { a.state.grid == grid && a.columns == grid.columns && a.rows == grid.rows })
+        }
+        for handle in ResizeHandle.allCases {
+            shell.emit((isEditing ? "\u{1B}[?2004h" : "") + "\u{1B}[H\u{1B}[2J\u{1B}[3J" + rows[..<3].joined(separator: "\r\n") + rows[3])
+            try #require(await waitUntil { text(a) == rows })
+            try await resize(handle, to: 528, 320)
+            shell.emit("\r\n漢a")
+            try #require(await waitUntil { text(a).last == "漢a" })
+            // Each step is more than a click at every scale.
+            for (width, height) in [(540, 342), (130, 120), (142, 150), (212, 180), (224, 220), (540, 342)] as [(CGFloat, CGFloat)] {
+                try await resize(handle, to: width, height)
+            }
+            shell.emit("Z")
+            // One column less cuts the line that someone edits, because the editor writes it again. All else stays.
+            let isCut = isEditing && handle.edges.x != 0
+            let expected = isCut ? [rows[0], rows[1], String(rows[2].dropLast()), String(rows[3].dropLast()), "漢aZ"] : rows + ["漢aZ"]
+            #expect(await waitUntil(.seconds(10)) { text(a) == expected }, "\(handle)")
+            #expect(a.frame == place)
+        }
+        // The service has the same text.
+        let shown = text(a), reopened = await scene.reopen()
+        #expect(await waitUntil { reopened.canvas.frameViews.first.map(text) == shown })
     }
 
     @Test(.enabled(if: hasPTY)) func `a real shell keeps its process, and undo gives it its size back`() async throws {
@@ -418,20 +466,31 @@ struct GuideTests {
         scene.release(end)
     }
 
-    @Test func `an attraction under the minimum does not count, and drawing has none`() async throws {
-        let minimum = CanvasMetrics.minTerminal.width
+    @Test func `an attraction under the minimum does not count`() async throws {
+        let minimum = CanvasElement.terminal.minimumSize.width
         let below = CGRect(x: 100 + minimum - 2, y: 700, width: 540, height: 342)
         let (scene, frames) = try await openScene([below, place], Camera(origin: CGPoint(x: 0, y: 100)))
         let e = frames[1]
         let end = scene.drag(scene.corner(.right, of: e), by: 100 + minimum + 2 - 640, 0)
         #expect(e.frame.width == minimum + 2 && scene.canvas.arrange.overlay.guides.isEmpty)
         scene.release(end)
-        scene.shortcut("Desfazer")
+    }
 
-        // Its top is 3 points below the one of E.
-        let area = CGRect(x: 700, y: 103, width: 380, height: 250)
-        scene.drawArea(area)
-        #expect(await waitUntil { scene.canvas.frameViews.last?.frame == area.offsetBy(dx: 0, dy: 100) })
+    @Test(arguments: scales)
+    func `drawing has no attraction, and the terminal is born under the preview`(scale: CGFloat) async throws {
+        let (scene, _) = try await openScene([place], camera(scale))
+        // The other terminal starts at (200, 110) of the canvas, 3 points away from each of these two sides.
+        scene.pickTool()
+        scene.press(CGPoint(x: 203, y: 113))
+        scene.mouse(.leftMouseDragged, 503, 413)
+        let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
+        let area = preview.frame, slack = scale / 2 + 0.5
+        #expect(area.minX == (100 + 3 / scale).rounded() && area.minY == (200 + 3 / scale).rounded())
+        #expect(abs(shown.maxX - 503) <= slack && abs(shown.maxY - 413) <= slack && scene.canvas.arrange.overlay.guides.isEmpty)
+        scene.release(CGPoint(x: 503, y: 413))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        let born = try #require(scene.canvas.frameViews.last)
+        #expect(born.frame == area && scene.shownFrame(born) == shown)
     }
 }
 
@@ -579,7 +638,7 @@ struct CancelTests {
         let (scene, frames) = try await openScene([other, place], Camera())
         let a = frames[1]
         scene.service.holdsOpening = true
-        scene.drawArea(CGRect(x: 700, y: 80, width: 339, height: 199))
+        scene.drawArea(CGRect(x: 700, y: 80, width: 340, height: 200))
         await Task.yield()
         let point = scene.drag(scene.header(a), by: 50, 90)
         scene.service.shells[0].exit()

@@ -192,7 +192,7 @@ struct SelectionTests {
         scene.service.shells[1].exit()
         try #require(await waitUntil { scene.canvas.frameViews == [c] })
         #expect(scene.selected == [c.id] && scene.actions == nil && scene.box == nil)
-        scene.drawArea(CGRect(x: 700, y: 300, width: 339, height: 199))
+        scene.drawArea(CGRect(x: 700, y: 300, width: 340, height: 200))
         #expect(await waitUntil { scene.canvas.frameViews.count == 2 && scene.canvas.frameViews.last?.isFocused == true })
         #expect(scene.selected.isEmpty)
 
@@ -258,10 +258,9 @@ struct GroupTests {
         #expect(frames.map(\.frame) == [away] + pair && scene.notice == "Tamanho desfeito.")
 
         end = scene.drag(try scene.groupHandle(.right), by: -800, 0)
-        #expect(tag.text.text.hasPrefix("Mínimo · ") && scene.canvas.bounds.contains(tag.frame))
+        #expect(tag.text.text == "Mínimo · 330 × 400" && scene.canvas.bounds.contains(tag.frame))
         scene.release(end)
-        #expect(a.frame.minX == 100 && a.frame.width == CanvasMetrics.minTerminal.width)
-        #expect(abs(b.frame.width - 424) <= 1 && abs(b.frame.maxX - 1032) <= 1)
+        #expect(a.frame == CGRect(x: 100, y: 200, width: 120, height: 300) && b.frame == CGRect(x: 280, y: 300, width: 150, height: 300))
         scene.shortcut("Desfazer")
         #expect(frames.map(\.frame) == [away] + pair)
 

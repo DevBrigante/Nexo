@@ -384,8 +384,7 @@ final class CanvasView: NSView {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
                 press = .drawing(AreaDrawing(
-                    from: camera.toDocument(point), minimum: CanvasMetrics.minTerminal,
-                    slack: CanvasMetrics.clickSlack / camera.scale
+                    from: camera.toDocument(point), slack: CanvasMetrics.clickSlack / camera.scale
                 ))
                 onGesture?()
             } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
@@ -419,7 +418,9 @@ final class CanvasView: NSView {
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
             // A click draws nothing, and the tool waits for the next press.
-            guard let area = drawing.area else { break }
+            guard let area = drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: visibleArea) else {
+                break
+            }
             deactivateTool()
             onDrawArea?(area)
         case (.leftMouseDragged, .arranging):
@@ -508,8 +509,11 @@ final class CanvasView: NSView {
         return found === self || found.isDescendant(of: framesLayer)
     }
 
-    /// The terminal whose header or footer is here.
-    func frameView(barAt point: CGPoint) -> TerminalFrameView? { view(at: point) as? TerminalFrameView }
+    /// The terminal whose header or footer is here, also when a view inside the frame draws them.
+    func frameView(barAt point: CGPoint) -> TerminalFrameView? {
+        guard let found = view(at: point) else { return nil }
+        return frameViews.first { found.isDescendant(of: $0) && !found.isDescendant(of: $0.surface) }
+    }
 
     private func forward(_ event: NSEvent, to target: NSView?) {
         press = .forwarded(target)

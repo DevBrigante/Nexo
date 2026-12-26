@@ -132,7 +132,7 @@ final class ArrangeInteraction {
         let scale = canvas.camera.scale
         let arranging = ArrangeGesture(
             target.kind, frames: Dictionary(uniqueKeysWithValues: taken.map { ($0.id.value, $0.frame) }),
-            from: canvas.camera.toDocument(point), minimum: CanvasMetrics.minTerminal,
+            from: canvas.camera.toDocument(point), minimum: CanvasElement.terminal.minimumSize,
             slack: CanvasMetrics.clickSlack / scale, snapDistance: CanvasMetrics.snapDistance / scale
         )
         gesture = .arranging(arranging, clicked: target.isGroup ? target.frameView : nil)

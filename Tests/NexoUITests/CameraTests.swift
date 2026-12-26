@@ -500,7 +500,8 @@ struct ShowAllTests {
 struct ScaledDrawingTests {
     @Test(arguments: [
         (CGPoint(x: 496, y: 434), CGRect(x: 714, y: 714, width: 467, height: 319)),
-        (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 339, height: 199)),
+        (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 238, height: 143)),
+        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 120, height: 110)),
     ])
     func `at 42% the terminal is born under the drawing`(end: CGPoint, area: CGRect) async throws {
         let scene = Scene()
@@ -521,7 +522,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
         #expect(isClose(shown.minX, 300, 1) && isClose(shown.minY, 300, 1))
-        if area.width > 339 { #expect(isClose(shown.maxX, end.x, 1) && isClose(shown.maxY, end.y, 1)) }
+        #expect(isClose(shown.maxX, end.x, 1) && isClose(shown.maxY, end.y, 1))
         scene.mouse(.leftMouseUp, end.x, end.y)
         #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [area] })
         #expect(scene.canvas.camera == camera)
@@ -532,7 +533,60 @@ struct ScaledDrawingTests {
         #expect(saved.nodes.map(\.frame) == [area])
     }
 
-    @Test func `where the smallest one does not fit, it starts at the corner in view`() async throws {
+    /// Two opposite corners on the screen, in the four directions.
+    private nonisolated static let strokes = [
+        (CGPoint(x: 300, y: 250), CGPoint(x: 620, y: 480)), (CGPoint(x: 620, y: 480), CGPoint(x: 300, y: 250)),
+        (CGPoint(x: 620, y: 250), CGPoint(x: 300, y: 480)), (CGPoint(x: 300, y: 480), CGPoint(x: 620, y: 250)),
+    ]
+
+    @Test(arguments: [0.42, 1, 1.56] as [CGFloat], strokes)
+    func `with the canvas moved, the frame is exactly where the preview was`(
+        scale: CGFloat, stroke: (start: CGPoint, end: CGPoint)
+    ) async throws {
+        let scene = Scene(), (start, end) = stroke
+        await scene.controller.start()
+        scene.scroll(-143, 87)
+        scene.pinch(to: scale, at: CGPoint(x: 600, y: 400))
+        try #require(isClose(scene.canvas.camera.scale, scale) && scene.canvas.camera.origin != .zero)
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, start.x, start.y)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
+        // Whole points of the document, and whole pixels of the screen.
+        let slack = scale / 2 + 0.5
+        #expect(isClose(shown.minX, 300, slack) && isClose(shown.minY, 250, slack))
+        #expect(isClose(shown.maxX, 620, slack) && isClose(shown.maxY, 480, slack))
+        let area = preview.frame
+        scene.mouse(.leftMouseUp, end.x, end.y)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0]
+        #expect(frameView.frame == area && scene.shownFrame(frameView) == shown)
+        #expect(frameView.state.grid == TerminalFrameView.grid(for: area.size))
+    }
+
+    @Test(arguments: [0.42, 1, 1.56] as [CGFloat])
+    func `the smallest size is of the document, and a click is of the screen`(scale: CGFloat) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.scroll(-143, 87)
+        scene.pinch(to: scale, at: CGPoint(x: 600, y: 400))
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 500, 400)
+        scene.mouse(.leftMouseDragged, 504, 400)
+        #expect(scene.canvas.preview == nil)
+        scene.mouse(.leftMouseDragged, 505, 400)
+        #expect(scene.canvas.preview != nil)
+        scene.mouse(.leftMouseDragged, 520, 420)
+        let preview = try #require(scene.canvas.preview).frame
+        #expect(isClose(preview.width, 20 / scale, 1) && isClose(preview.height, 20 / scale, 1))
+        scene.mouse(.leftMouseUp, 520, 420)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0]
+        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 120, height: 110)))
+        #expect(frameView.state.grid == TerminalFrameView.grid(for: frameView.frame.size))
+    }
+
+    @Test func `in the smallest window at 300%, the smallest one fits by moving back`() async throws {
         let scene = Scene()
         await scene.controller.start()
         scene.window.setContentSize(Metrics.minWindow)
@@ -546,7 +600,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 0, y: 21, width: 339, height: 199)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 93, y: 50, width: 120, height: 110)] })
     }
 }
 

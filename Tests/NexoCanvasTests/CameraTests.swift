@@ -118,11 +118,9 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
     private func area(
         _ camera: Camera, from start: CGPoint, to end: CGPoint, visible: CGRect
     ) -> CGRect? {
-        var drawing = AreaDrawing(
-            from: camera.toDocument(start), minimum: CanvasMetrics.minTerminal, slack: CanvasMetrics.clickSlack / camera.scale
-        )
+        var drawing = AreaDrawing(from: camera.toDocument(start), slack: CanvasMetrics.clickSlack / camera.scale)
         drawing.move(to: camera.toDocument(end), visibleArea: camera.toDocument(visible))
-        return drawing.area
+        return drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: camera.toDocument(visible))
     }
 
     @Test func followsTheScale() {
@@ -131,15 +129,19 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         #expect(area(camera, from: start, to: CGPoint(x: 496, y: 434), visible: visible)
             == CGRect(x: 714, y: 714, width: 467, height: 319))
         #expect(area(camera, from: start, to: CGPoint(x: 400, y: 360), visible: visible)
-            == CGRect(x: 714, y: 714, width: 339, height: 199))
+            == CGRect(x: 714, y: 714, width: 238, height: 143))
+        // The minimum is of the document, not of the screen.
+        #expect(area(camera, from: start, to: CGPoint(x: 340, y: 340), visible: visible)
+            == CGRect(x: 714, y: 714, width: 120, height: 110))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 
     @Test func aMinimumThatDoesNotFitStartsAtTheVisibleCorner() {
-        let camera = Camera(scale: 3), visible = CGRect(x: 0, y: 62, width: 640, height: 418)
+        // Narrower than any window: there, even at 300%, the minimum fits.
+        let camera = Camera(scale: 3), visible = CGRect(x: 0, y: 62, width: 330, height: 318)
         let start = CGPoint(x: 300, y: 300)
         #expect(area(camera, from: start, to: CGPoint(x: 320, y: 320), visible: visible)
-            == CGRect(x: 0, y: 21, width: 339, height: 199))
+            == CGRect(x: 0, y: 21, width: 120, height: 110))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 }

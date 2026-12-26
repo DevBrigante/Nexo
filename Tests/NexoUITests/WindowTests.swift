@@ -10,18 +10,18 @@ import Testing
 struct OpenTests {
     @Test(arguments: [
         // Down and to the right, up and to the left, and the two mixed.
-        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        // The smallest one, to the side of the drag.
-        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        (600, 400, 590, 390, CGRect(x: 261, y: 201, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        // Past the window and over the toolbar, the area stays in view.
-        (900, 700, 1300, 900, CGRect(x: 781, y: 581, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        (800, 400, 560, 20, CGRect(x: 461, y: 62, width: 339, height: 338), Grid(columns: 38, rows: 13)),
-    ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, Grid)])
+        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        // Smaller than the minimum: the preview matches the stroke and grows only on release.
+        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110), Grid(columns: 20, rows: 5)),
+        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110), Grid(columns: 20, rows: 5)),
+        // Past the window and above y=62 (outside the toolbar), the area stays in view.
+        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110), Grid(columns: 23, rows: 5)),
+        (800, 400, 400, 20, CGRect(x: 400, y: 62, width: 400, height: 338), CGRect(x: 400, y: 62, width: 400, height: 338), Grid(columns: 46, rows: 13)),
+    ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, CGRect, Grid)])
     func `the terminal takes exactly the area that was drawn`(
-        x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, area: CGRect, grid: Grid
+        x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, previewArea: CGRect, area: CGRect, grid: Grid
     ) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -30,7 +30,7 @@ struct OpenTests {
         scene.mouse(.leftMouseDown, x, y)
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, endX, endY)
-        #expect(scene.canvas.preview?.frame == area)
+        #expect(scene.canvas.preview?.frame == previewArea)
         #expect(scene.canvas.preview?.folder.text == "~")
         #expect(scene.canvas.frameViews.isEmpty)
 

@@ -5,7 +5,6 @@ import Foundation
 public enum CanvasMetrics {
     /// Of a terminal that has no saved place.
     public static let newTerminal = CGSize(width: 540, height: 342)
-    public static let minTerminal = CGSize(width: 339, height: 199)
     /// Of the strip at the top of the canvas, in view points. No new terminal starts in it.
     public static let topInset: CGFloat = 62
     /// What stays free at each side when everything is shown, in view points. At the top and bottom it is `topInset`.

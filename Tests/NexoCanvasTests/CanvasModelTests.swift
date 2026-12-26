@@ -17,30 +17,45 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
 @MainActor
 @Suite struct CanvasModelTests {
-    @Test func areaGoesFromThePressToThePointer() {
-        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), minimum: CanvasMetrics.minTerminal, slack: 4)
+    @Test func previewMatchesExactStrokeWithoutJumpingToAMinimum() {
+        var drawing = AreaDrawing(from: CGPoint(x: 500, y: 400), slack: 4)
         func area(_ x: CGFloat, _ y: CGFloat) -> CGRect? {
             drawing.move(to: CGPoint(x: x, y: y), visibleArea: screen)
             return drawing.area
         }
         #expect(area(504, 400) == nil && area(497, 402) == nil)
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == nil)
+        #expect(area(505, 400) == CGRect(x: 500, y: 400, width: 5, height: 0))
         #expect(area(900, 700) == CGRect(x: 500, y: 400, width: 400, height: 300))
         #expect(area(100, 100) == CGRect(x: 100, y: 100, width: 400, height: 300))
-        // Back to the start, it is still a drawing.
-        #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 339, height: 199))
-        #expect(area(499, 399) == CGRect(x: 161, y: 201, width: 339, height: 199))
+        // Back to the start, it is still a drawing; an axis with no offset grows right/down.
+        #expect(area(500, 400) == CGRect(x: 500, y: 400, width: 0, height: 0))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 500, y: 400, width: 120, height: 110))
+        #expect(area(499, 399) == CGRect(x: 499, y: 399, width: 1, height: 1))
+        #expect(drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: screen) == CGRect(x: 380, y: 290, width: 120, height: 110))
         #expect(area(-50, 5000) == CGRect(x: 0, y: 400, width: 500, height: 380))
     }
 
-    @Test func areaStaysInViewAndBelowTheToolbar() {
-        for (start, end, area) in [
-            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 781, y: 581, width: 339, height: 199)),
-            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 339, height: 199)),
-            (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438)),
+    @Test func finalAreaAppliesMinimumOnlyOnReleaseAndStaysInView() {
+        let min = CanvasElement.terminal.minimumSize
+        #expect(min == CGSize(width: 120, height: 110))
+        for (start, end, preview, final) in [
+            (CGPoint(x: 600, y: 400), CGPoint(x: 760, y: 520), CGRect(x: 600, y: 400, width: 160, height: 120), CGRect(x: 600, y: 400, width: 160, height: 120)),
+            (CGPoint(x: 100, y: 100), CGPoint(x: 230, y: 700), CGRect(x: 100, y: 100, width: 130, height: 600), CGRect(x: 100, y: 100, width: 130, height: 600)),
+            (CGPoint(x: 100, y: 200), CGPoint(x: 900, y: 315), CGRect(x: 100, y: 200, width: 800, height: 115), CGRect(x: 100, y: 200, width: 800, height: 115)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 1110, y: 770), CGRect(x: 10, y: 70, width: 1100, height: 700), CGRect(x: 10, y: 70, width: 1100, height: 700)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 610, y: 410), CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 590, y: 390), CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110)),
+            (CGPoint(x: 600, y: 400), CGPoint(x: 900, y: 430), CGRect(x: 600, y: 400, width: 300, height: 30), CGRect(x: 600, y: 400, width: 300, height: 110)),
+            (CGPoint(x: 900, y: 700), CGPoint(x: 1300, y: 900), CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110)),
+            (CGPoint(x: 1100, y: 770), CGPoint(x: 1110, y: 779), CGRect(x: 1100, y: 770, width: 10, height: 9), CGRect(x: 1000, y: 670, width: 120, height: 110)),
+            (CGPoint(x: 10, y: 70), CGPoint(x: 0, y: 60), CGRect(x: 0, y: 62, width: 10, height: 8), CGRect(x: 0, y: 62, width: 120, height: 110)),
+            (CGPoint(x: 100, y: 10), CGPoint(x: 600, y: 500), CGRect(x: 100, y: 62, width: 500, height: 438), CGRect(x: 100, y: 62, width: 500, height: 438)),
         ] {
-            var drawing = AreaDrawing(from: start, minimum: CanvasMetrics.minTerminal, slack: 4)
+            var drawing = AreaDrawing(from: start, slack: 4)
             drawing.move(to: end, visibleArea: screen)
-            #expect(drawing.area == area)
+            #expect(drawing.area == preview)
+            #expect(drawing.finalArea(minimum: min, visibleArea: screen) == final)
         }
     }
 
