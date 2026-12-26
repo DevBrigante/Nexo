@@ -6,7 +6,8 @@ import Foundation
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
 /// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
 /// 5: widening a terminal with wide characters no longer ends the service.
-public let protocolVersion = 5
+/// 6: a new width leaves the cursor and the saved position on the same character.
+public let protocolVersion = 6
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
