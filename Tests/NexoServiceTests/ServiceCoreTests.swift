@@ -1,6 +1,7 @@
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import Synchronization
 import Testing
 
 /// A fake shell: the test decides what it prints and what is in the foreground.
@@ -13,6 +14,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var _folder = "/private/tmp"
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
     private var _checks = 0
@@ -35,12 +37,16 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             }
         }
     }
+    var folder: String {
+        get { lock.withLock { _folder } }
+        set { lock.withLock { _folder = newValue } }
+    }
     /// How long the service took to look at the foreground after it changed.
     var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
 
     /// How many times the service looked at the foreground.
     var checks: Int { lock.withLock { _checks } }
-    /// The next reading finds the shell, as when the system does not answer.
+    /// The next reading finds the shell, as between two programs of the same line.
     func failNextCheck() { lock.withLock { _failsNextCheck = true } }
 
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
@@ -64,7 +70,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _inForeground
         }
     }
-    func currentFolder() -> String? { "/private/tmp" }
+    func currentFolder() -> String? { folder }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -93,6 +99,11 @@ actor Inbox {
     /// the cursor and the modes come after the text.
     func ends(_ id: TerminalID, with ending: String) -> Bool {
         text[id]?.suffix(400).contains(ending) == true
+    }
+
+    /// Every state told about this terminal, in order.
+    func states(_ id: TerminalID) -> [TerminalState] {
+        events.compactMap { if case .changed(let state) = $0, state.id == id { state } else { nil } }
     }
 
     func receive(_ notice: ServiceNotice) {
@@ -152,7 +163,9 @@ func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
 }
 
 func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
-    let state = try await client.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+    let state = try await client.request(
+        .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+    )
     _ = try await client.request(.attach(id), as: Done.self)
     return state
 }
@@ -160,10 +173,14 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
 @Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
     private let factory = Factory()
 
-    private func core(idleTimeout: Duration = .seconds(60), onFinish: @escaping @Sendable () -> Void = {}) -> ServiceCore {
+    private func core(
+        idleTimeout: Duration = .seconds(60), git: LocalGit = LocalGit(), power: FakePower = FakePower(),
+        onFinish: @escaping @Sendable () -> Void = {}
+    ) -> ServiceCore {
         let factory = factory
         return ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, power: FakePower()
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, git: git,
+            power: power
         ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
     }
 
@@ -208,10 +225,15 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
     @Test func `closing is refused with a program in the foreground`() async throws {
         let (client, inbox) = try window(core())
         let state = try await open(client)
-        factory.created[0].inForeground = .program("sleep")
+        factory.created[0].inForeground = .program(name: "sleep", agent: nil)
         #expect(try await client.request(.close(state.id, evenIfRunning: false), as: CloseResult.self)
             == .busy(program: "sleep", folder: "/private/tmp"))
-        factory.created[0].inForeground = .program(nil)
+        factory.created[0].inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        #expect(try await client.request(.close(state.id, evenIfRunning: false), as: CloseResult.self)
+            == .busy(program: "Claude Code", folder: "/private/tmp"))
+        // The window hears of what the question found, even if the person gives up closing.
+        #expect(await waitUntil { await inbox.states(state.id).last?.agent == .claudeCode })
+        factory.created[0].inForeground = .unknown
         #expect(try await client.request(.close(state.id, evenIfRunning: false), as: CloseResult.self)
             == .busy(program: nil, folder: "/private/tmp"))
         #expect(!factory.created[0].terminated)
@@ -236,7 +258,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let (client, inbox) = try window(core())
         let state = try await open(client)
         func change(to program: String) async throws -> Duration {
-            factory.created[0].inForeground = .program(program)
+            factory.created[0].inForeground = .program(name: program, agent: nil)
             try #require(await waitUntil {
                 await inbox.events.contains { event in
                     if case .changed(let updated) = event { updated.id == state.id && updated.program == program } else { false }
@@ -259,25 +281,225 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(delay < .seconds(3))
     }
 
+    // MARK: Agent and branch
+
+    /// What Git says, by folder. A folder may hold its reading until the test ends.
+    private final class FakeBranches: Sendable {
+        private let branches: Mutex<[String: String]>
+        private let stuck: Set<String>
+        private let gate = DispatchSemaphore(value: 0)
+        private let _readings = Mutex(0)
+        private let _finished = Mutex<Set<String>>([])
+        var readings: Int { _readings.withLock { $0 } }
+        /// The folders with a reading that already ended.
+        var finished: Set<String> { _finished.withLock { $0 } }
+
+        init(_ branches: [String: String], stuck: Set<String> = []) {
+            self.branches = Mutex(branches)
+            self.stuck = stuck
+        }
+
+        deinit { release() }
+
+        func set(_ folder: String, _ branch: String) { branches.withLock { $0[folder] = branch } }
+        func release() { for _ in 0..<8 { gate.signal() } }
+
+        func git(timeout: Duration = .seconds(30)) -> LocalGit {
+            LocalGit(timeout: timeout) { [self] folder in
+                _readings.withLock { $0 += 1 }
+                if stuck.contains(folder) { gate.wait() }
+                defer { _finished.withLock { _ = $0.insert(folder) } }
+                return branches.withLock { $0[folder] }
+            }
+        }
+    }
+
+    @Test func `the agent arrives with its name and leaves with it`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client)
+        #expect(state.agent == nil && state.program == nil)
+        factory.created[0].inForeground = .program(name: "Codex", agent: .codex)
+        #expect(await waitUntil {
+            await inbox.states(state.id).contains { $0.agent == .codex && $0.program == "Codex" && $0.shell == "zsh" }
+        })
+        // What the program prints, and the title it asks for, do not count.
+        factory.created[0].emit("Claude Code\u{1B}]0;Claude Code\u{07}")
+        factory.created[0].inForeground = .shell
+        #expect(await waitUntil { await inbox.states(state.id).last.map { $0.agent == nil && $0.program == nil } == true })
+        #expect(await !inbox.states(state.id).contains { $0.agent == .claudeCode })
+    }
+
+    @Test func `the branch comes with attaching, and each change as an event`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"])
+        let (client, inbox) = try window(core(git: branches.git()))
+        let id = TerminalID()
+        _ = try await client.request(
+            .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+        )
+        // Read before attaching, so no event tells it.
+        try #require(await waitUntil { try await client.request(.list, as: [TerminalState].self).first?.branch == "main" })
+        #expect(await inbox.events.isEmpty)
+        #expect(try await client.request(.attach(id), as: TerminalState.self).branch == "main")
+
+        branches.set("/private/tmp", "feature/login")
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "feature/login" })
+    }
+
+    @Test func `without a window, checking for the power does not read the branch, and the next window gets the new one`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"]), power = FakePower(pluggedIn: true)
+        let core = core(git: branches.git(), power: power)
+        let (windowSide, serviceSide) = try socketPair()
+        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+        let first = NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let id = try await open(first).id
+        try #require(await waitUntil { try await first.request(.list, as: [TerminalState].self).first?.branch == "main" })
+        first.close()
+        await serving.value
+
+        let process = factory.created[0]
+        process.inForeground = .program(name: "Claude Code", agent: .claudeCode)
+        #expect(await waitUntil { power.active == 1 })
+        // One reading may still have been on its way when the window closed.
+        let readings = branches.readings, checks = process.checks
+        #expect(await waitUntil { process.checks >= checks + 2 })
+        #expect(branches.readings == readings)
+
+        branches.set("/private/tmp", "feature/login")
+        let (second, inbox) = try window(core)
+        #expect(try await second.request(.attach(id), as: TerminalState.self).agent == .claudeCode)
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "feature/login" })
+        second.close()
+    }
+
+    @Test func `the branch of a folder is never told next to another folder`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main", "/private/var": "fix/timeout"], stuck: ["/private/etc"])
+        let (client, inbox) = try window(core(git: branches.git()))
+        let id = try await open(client).id
+        for folder in ["/private/var", "/private/etc", "/private/tmp", "/private/var"] {
+            factory.created[0].folder = folder
+            let branch = ["/private/tmp": "main", "/private/var": "fix/timeout"][folder]
+            #expect(await waitUntil { await inbox.states(id).last.map { $0.folder == folder && $0.branch == branch } == true })
+        }
+        // Even the one that got stuck, if it ends after the person has left.
+        branches.set("/private/etc", "late")
+        branches.release()
+        try #require(await waitUntil { branches.finished.contains("/private/etc") })
+        // A reading that starts now ends after that one, and tells its answer after whatever that one had to tell.
+        branches.set("/private/var", "after")
+        try #require(await waitUntil { await inbox.states(id).last?.branch == "after" })
+        let expected: [String: Set<String>] = ["/private/tmp": ["main"], "/private/var": ["fix/timeout", "after"]]
+        for state in await inbox.states(id) {
+            if let branch = state.branch { #expect(expected[state.folder]?.contains(branch) == true) }
+        }
+    }
+
+    @Test func `a stuck reading does not hold the other terminals`() async throws {
+        let branches = FakeBranches(["/private/var": "main"], stuck: ["/private/tmp"])
+        let (client, inbox) = try window(core(git: branches.git()))
+        let stuck = try await open(client)
+        let id = TerminalID()
+        _ = try await client.request(
+            .open(id: id, folder: "/private/var", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+        )
+        factory.created[1].folder = "/private/var"
+        _ = try await client.request(.attach(id), as: TerminalState.self)
+        // These two wait for the same stuck folder, and what comes after them does not.
+        let inspection = Task { try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) }
+        let opening = Task {
+            try await client.request(
+                .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
+            )
+        }
+        client.sendInput(id, Data("echo ok".utf8))
+        #expect(await waitUntil { factory.created[1].typed == "echo ok" })
+        factory.created[1].emit("ok")
+        #expect(await waitUntil { await inbox.text[id]?.contains("ok") == true })
+        #expect(try await waitUntil { try await client.request(.attach(id), as: TerminalState.self).branch == "main" })
+        #expect(try await client.request(.attach(stuck.id), as: TerminalState.self).branch == nil)
+        #expect(factory.created.count == 2)
+
+        branches.set("/private/tmp", "main")
+        branches.release()
+        #expect(try await inspection.value == FolderInfo(branch: "main"))
+        #expect(try await opening.value.folder == "/private/tmp")
+    }
+
+    @Test func `opening on a branch that changed creates no process`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"])
+        let (client, _) = try window(core(git: branches.git()))
+        func open(_ id: TerminalID, _ folder: String, _ branch: String?) async throws -> TerminalState {
+            try await client.request(.open(id: id, folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self)
+        }
+        #expect(try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) == FolderInfo(branch: "main"))
+        #expect(try await client.request(.inspect(folder: "/private/var"), as: FolderInfo.self) == FolderInfo(branch: nil))
+        branches.set("/private/tmp", "other")
+        await #expect(throws: NexoError.destinationChanged) { try await open(TerminalID(), "/private/tmp", "main") }
+        // A folder that left Git changed too.
+        await #expect(throws: NexoError.destinationChanged) { try await open(TerminalID(), "/private/var", "main") }
+        #expect(factory.created.isEmpty)
+
+        let id = TerminalID()
+        let opened = try await open(id, "/private/tmp", "other")
+        // Once it exists, the same id is only a repeated request.
+        branches.set("/private/tmp", "third")
+        #expect(try await open(id, "/private/tmp", "other").pid == opened.pid)
+        #expect(try await open(TerminalID(), "/private/tmp", nil).pid != opened.pid)
+        #expect(factory.created.count == 2)
+    }
+
+    @Test func `the same id asked twice during the reading opens one shell`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"])
+        let channel = Channel(descriptor: try connect(core(git: branches.git())), inputLimit: Frame.serviceToWindowLimit)
+        defer { channel.close() }
+        func answer() async throws -> (n: Int, body: Data) {
+            let body = try #require(try await channel.next()).body
+            return (try Message.readNumber(body), body)
+        }
+        let request = Request.open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
+        for n in 1...2 { channel.send(try Message.encode(request, n: n)) }
+        // The service takes the requests of a window in order and does one thing at a time. Two answers to what was sent
+        // after these, one after the other, and none to these mean that both are already waiting for the reading.
+        for n in 3...4 {
+            channel.send(try Message.encode(.list, n: n))
+            #expect(try await answer().n == n)
+        }
+        try #require(await waitUntil { branches.readings == 1 })
+        #expect(factory.created.isEmpty)
+
+        branches.release()
+        let answers = [try await answer(), try await answer()]
+        #expect(Set(answers.map(\.n)) == [1, 2])
+        let states = try answers.map { try Message.readResponse($0.body, as: TerminalState.self) }
+        #expect(states[0].pid == states[1].pid)
+        #expect(factory.created.count == 1)
+    }
+
     @Test func `out of range values get an error and change nothing`() async throws {
         let (client, _) = try window(core())
         _ = try await client.request(.appearance(light), as: Done.self)
         let state = try await open(client)
-        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+        for (columns, rows) in [(1, 1), (2, 0), (-1, 5), (501, 30), (80, 301)] {
             let grid = Grid(columns: columns, rows: rows)
             await #expect(throws: NexoError.invalidGrid) {
                 try await client.request(.resize(state.id, grid), as: TerminalState.self)
             }
             await #expect(throws: NexoError.invalidGrid) {
-                try await client.request(.open(id: TerminalID(), folder: "/", grid: grid), as: TerminalState.self)
+                try await client.request(.open(id: TerminalID(), folder: "/", expectedBranch: nil, grid: grid), as: TerminalState.self)
             }
         }
         var short = dark
         short.ansi.removeLast()
         await #expect(throws: NexoError.invalidPalette) { try await client.request(.appearance(short), as: Done.self) }
-        for folder in ["/does/not/exist", "relative", "/etc/hosts"] {
+        for folder in ["/does/not/exist", "relative", "/etc/hosts", "/private/tmp\0"] {
+            for branch in [nil, "main"] {
+                await #expect(throws: NexoError.invalidFolder) {
+                    try await client.request(
+                        .open(id: TerminalID(), folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self
+                    )
+                }
+            }
             await #expect(throws: NexoError.invalidFolder) {
-                try await client.request(.open(id: TerminalID(), folder: folder, grid: defaultGrid), as: TerminalState.self)
+                try await client.request(.inspect(folder: folder), as: FolderInfo.self)
             }
         }
 
@@ -337,9 +559,10 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let raw = try connect(core())
         let channel = Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)
         channel.send(Frame(kind: .control, body: Data(#"{"n":1,"body":{"nonexistent":{}}}"#.utf8)))
-        channel.send(try Message.encode(.hello(version: 3), n: 2))
+        channel.send(try Message.encode(.hello(version: protocolVersion), n: 2))
         #expect(try await channel.next()?.body == Data(#"{"body":{"error":"unknownRequest"},"n":1}"#.utf8))
-        #expect(try await channel.next()?.body == Data(#"{"body":{"ok":{"terminals":[],"version":3}},"n":2}"#.utf8))
+        #expect(try await channel.next()?.body
+            == Data(#"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":2}"#.utf8))
         channel.close()
     }
 
@@ -348,7 +571,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let (good, _) = try window(core)
         let state = try await open(good)
         let (other, _) = try window(core)
-        #expect(try await other.request(.hello(version: 1), as: HelloResponse.self).terminals.count == 1)
+        #expect(try await other.request(.hello(version: protocolVersion + 1), as: HelloResponse.self).terminals.count == 1)
         await #expect(throws: NexoError.versionMismatch) {
             try await other.request(.close(state.id, evenIfRunning: true), as: CloseResult.self)
         }
@@ -403,7 +626,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let block = String(repeating: line, count: 50)
         let ids = [TerminalID(), TerminalID(), TerminalID()]
         for (index, id) in ids.enumerated() {
-            _ = try await other.request(.open(id: id, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self)
+            _ = try await other.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
             for _ in 0..<28 { factory.created[index].emit(block) }
         }
 
@@ -491,5 +714,59 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let exitedAt = ContinuousClock.now
         factory.created[0].exit()
         #expect(await finished.value >= exitedAt + .milliseconds(200))
+    }
+
+    /// A window asks to open, and leaves while the branch is still being read.
+    private func leaveWhileOpening(_ id: TerminalID, _ core: ServiceCore, _ branches: FakeBranches) async throws {
+        let (windowSide, serviceSide) = try socketPair()
+        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+        let channel = Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)
+        let request = Request.open(id: id, folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
+        channel.send(try Message.encode(request, n: 1))
+        try #require(await waitUntil { branches.readings == 1 })
+        channel.close()
+        await serving.value
+        #expect(factory.created.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func `a shell that opens after its window left keeps the service alive`(reconnecting: Bool) async throws {
+        final class Exits: Sendable {
+            let count = Mutex(0)
+        }
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"])
+        let factory = factory, exits = Exits()
+        let core = core(idleTimeout: .seconds(1), git: branches.git()) {
+            // On a slow machine the time may run out before there is a shell, and then exiting is right.
+            if !factory.created.isEmpty { exits.count.withLock { $0 += 1 } }
+        }
+        let id = TerminalID()
+        try await leaveWhileOpening(id, core, branches)
+        let second = reconnecting ? try window(core).0 : nil
+        branches.release()
+        try #require(await waitUntil { factory.created.count == 1 })
+        if let second {
+            // The window that comes back finds the shell the other one asked for.
+            #expect(try await open(second, id).pid == factory.created[0].pid)
+            second.close()
+        }
+
+        // Longer than the time the service waits while idle.
+        try await Task.sleep(for: .seconds(3))
+        #expect(exits.count.withLock { $0 } == 0)
+        factory.created[0].exit()
+        #expect(await waitUntil { exits.count.withLock { $0 } == 1 })
+    }
+
+    @Test func `a shell that opens after its window left still keeps the Mac awake while busy`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"]), power = FakePower(pluggedIn: true)
+        let core = core(git: branches.git(), power: power)
+        try await leaveWhileOpening(TerminalID(), core, branches)
+        // With no window and no terminal, the service stops looking at the programs.
+        try #require(await waitUntil { await core.polling == nil })
+        branches.release()
+        try #require(await waitUntil { factory.created.count == 1 })
+        factory.created[0].inForeground = .program(name: "npm", agent: nil)
+        #expect(await waitUntil(.seconds(20)) { power.active == 1 })
     }
 }

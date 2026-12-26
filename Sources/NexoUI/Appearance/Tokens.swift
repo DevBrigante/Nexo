@@ -21,7 +21,8 @@ struct AlphaColor: Sendable, Equatable {
 }
 
 struct Tokens: Sendable {
-    let canvas, gridLines, text, secondary, blue, error: ColorValue
+    /// `error` is for what failed, `warning` for what only has to be done again.
+    let canvas, gridLines, text, secondary, blue, claude, error, warning: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
@@ -46,7 +47,9 @@ struct Tokens: Sendable {
             text: text,
             secondary: color(0x65696F, 0xACAFB6),
             blue: color(0x076DD7, 0x7DB5FB),
+            claude: color(0xBF5C2B, 0xF29568),
             error: color(0xB43225, 0xFFA3A0),
+            warning: color(0x9D4A00, 0xFFBD81),
             toolbarBackground: color(0xFFFFFF, 0x27282B),
             toolbarBorder: color(0xE6E7E9, 0x3A3B40),
             dialogBackground: color(0xFCFCFD, 0x242528),

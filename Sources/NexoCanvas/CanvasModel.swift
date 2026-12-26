@@ -3,9 +3,6 @@ import Foundation
 
 /// Document geometry, in points.
 public enum CanvasMetrics {
-    /// Of a terminal that has no saved place.
-    public static let newTerminal = CGSize(width: 540, height: 342)
-    public static let minTerminal = CGSize(width: 339, height: 199)
     /// Of the strip at the top of the canvas, in view points. No new terminal starts in it.
     public static let topInset: CGFloat = 62
     /// What stays free at each side when everything is shown, in view points. At the top and bottom it is `topInset`.
@@ -98,8 +95,8 @@ public final class CanvasModel {
     /// The service says what exists; the layout says where it goes. A terminal without a place gets one in the visible
     /// area. Returns `true` if something changed.
     @discardableResult
-    public func reconcile(alive: [UUID], visibleArea: CGRect) -> Bool {
-        let existing = Set(alive)
+    public func reconcile(alive: [(id: UUID, size: CGSize)], visibleArea: CGRect) -> Bool {
+        let existing = Set(alive.map(\.id))
         let before = document.nodes
         // In whole points, so that the frame is sharp at its real size.
         let left = visibleArea.minX.rounded(.up), top = visibleArea.minY.rounded(.up)
@@ -107,16 +104,14 @@ public final class CanvasModel {
             x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
         )
         document.nodes.removeAll { !existing.contains($0.terminal) }
-        for terminal in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
-            let frame = Self.freeSpot(among: document.nodes.map(\.frame), visibleArea: area)
+        for (terminal, size) in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
+            let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
             add(terminal, at: frame)
         }
         return document.nodes != before
     }
 
-    static func freeSpot(
-        of size: CGSize = CanvasMetrics.newTerminal, among occupied: [CGRect], visibleArea area: CGRect
-    ) -> CGRect {
+    static func freeSpot(of size: CGSize, among occupied: [CGRect], visibleArea area: CGRect) -> CGRect {
         let attempts: [(margin: CGFloat, overflow: CGFloat)] = [(gap, 0), (0, 0), (0, CanvasMetrics.footer)]
         for (margin, overflow) in attempts {
             if let frame = scan(size, occupied, area: area, margin: margin, overflow: overflow) {

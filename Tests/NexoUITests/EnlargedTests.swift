@@ -133,6 +133,24 @@ struct EnlargedTests {
         #expect(scene.service.shells[1].resizes == 0)
     }
 
+    @Test func `the smallest terminal enlarges with a double click, and comes back with its grid`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.drawArea(CGRect(x: 600, y: 400, width: 10, height: 10))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0], small = CGRect(x: 600, y: 400, width: 120, height: 110)
+        scene.window.layoutIfNeeded()
+        #expect(frameView.frame == small && frameView.enlargeButton.isHidden)
+        scene.doubleClick(scene.center(frameView.name))
+        #expect(await waitUntil { frameView.columns == 125 && frameView.rows == 29 })
+        #expect(scene.shownFrame(frameView) == enlargedFrame)
+        scene.window.layoutIfNeeded()
+        #expect(!frameView.enlargeButton.isHidden)
+        scene.click(frameView.enlargeButton)
+        #expect(await waitUntil { frameView.columns == 11 && frameView.rows == 1 })
+        #expect(frameView.frame == small)
+    }
+
     @Test func `the button and the icon look and sound right`() async throws {
         let (scene, a, _) = try await scene()
         #expect(a.enlargeButton.accessibilityLabel() == "Ampliar terminal")
@@ -369,7 +387,7 @@ struct EnlargedTests {
     func `the question of a busy terminal comes over it, and Cancelar keeps it enlarged`(byButton: Bool) async throws {
         let (scene, a, _) = try await scene()
         try await enlarge(scene, a)
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         if byButton { scene.click(a.closeButton) } else { scene.window.closeTerminal(nil) }
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(!a.isOutlined)

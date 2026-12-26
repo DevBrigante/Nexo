@@ -439,7 +439,7 @@ struct TerminalSurfaceTests {
             (screen.accessibilityValue() as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         surface.onInput = { client.sendInput(id, $0) }
-        _ = try await client.request(.open(id: id, folder: "/private/tmp", grid: Self.grid), as: TerminalState.self)
+        _ = try await client.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: Self.grid), as: TerminalState.self)
         _ = try await client.request(.attach(id), as: Done.self)
         client.sendInput(id, Data("PS1='rea''dy> '\n".utf8))
         try #require(await waitUntil { text().hasSuffix("ready>") && screen.terminalInputStateSnapshot()?.bracketedPasteMode == true })
@@ -454,6 +454,32 @@ struct TerminalSurfaceTests {
         let ranIntruder = text().contains("INTRUDER")
         #expect(!ranIntruder)
         _ = try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
+    }
+
+    // MARK: Small grids
+
+    /// The service has the same test, with its own terminal and resizing.
+    @Test(arguments: [(2, 1), (11, 1), (11, 26), (96, 1), (133, 32)], [false, true])
+    func `hard output in a small grid keeps the screen working`(size: (columns: Int, rows: Int), alternate: Bool) {
+        let grid = Grid(columns: size.columns, rows: size.rows)
+        let hard = (1...200).map { "line-\($0)\r\n" }.joined()
+            + "\u{1B}[2;5r\u{1B}[3;1H\u{1B}[4L\u{1B}[2M\u{1B}[9S\u{1B}[9T\u{1B}M\n\n\u{1B}[r漢字漢字漢字漢字漢字漢字 e\u{301}a\u{303}o\u{308}\u{301}"
+            + "\u{1B}[999;999H漢\u{1B}[999;999Hx\u{301}y\u{1B}[5@\u{1B}[3P\u{1B}[7X\u{1B}[4h漢\u{1B}[4l"
+        let start = alternate ? "\u{1B}[?1049h" : ""
+        for ending in ["", "\u{1B}c"] {
+            let surface = TerminalSurface(grid: grid, theme: .light, clipboard: clipboard)
+            func show(_ output: String) { surface.show(output: Data(output.utf8)) }
+            func text() -> String { surface.screen.accessibilityValue() as? String ?? "" }
+            let emulator = TerminalEmulator(grid: grid, palette: TerminalPalette.of(.light)) { _ in }
+            _ = emulator.feed(Data((start + hard).utf8))
+            surface.show(snapshot: emulator.snapshot())
+            show(start + hard + ending + "\r\nok")
+            #expect(text().contains("ok"))
+            surface.show(snapshot: emulator.snapshot())
+            show("\r\nok")
+            #expect(text().contains("ok"))
+            #expect(surface.screen.terminalDimensions.cols == grid.columns && surface.screen.terminalDimensions.rows == grid.rows)
+        }
     }
 
     // MARK: Copy

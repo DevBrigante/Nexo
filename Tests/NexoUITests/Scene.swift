@@ -92,8 +92,10 @@ final class TestService: @unchecked Sendable {
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    init() {
-        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower()) {
+    /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
+    /// answer that there is no branch, which the preview does not ask again during a stroke.
+    init(git: LocalGit = LocalGit(timeout: .seconds(30))) {
+        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, git: git, power: BatteryPower()) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
             if refusesToOpen { throw .shellFailedToOpen }
@@ -193,10 +195,12 @@ final class TestWindow: CanvasWindow {
 @MainActor
 final class Scene {
     let base: URL
+    let home: String
     let clipboard = FakeClipboard()
     let service: TestService
     let window: TestWindow
     let controller: CanvasController
+    private(set) var quitCount = 0
     private var pressed: NSView?
     static let home = "/private/tmp"
     static let project = UUID()
@@ -209,19 +213,24 @@ final class Scene {
     /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
     /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60), screen: CGRect = .infinite,
+        service: TestService = TestService(), base: URL? = nil, home: String = Scene.home, timeout: Duration = .seconds(60),
+        versionSwitchTimeout: Duration = .seconds(10), screen: CGRect = .infinite,
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
+        self.home = home
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         window = TestWindow(screenArea: screen)
         window.appearance = NSAppearance(named: .aqua)
+        var onQuit: (@MainActor () -> Void)?
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: Self.home, clipboard: clipboard, timeout: timeout
+            project: Self.project, home: home, clipboard: clipboard, timeout: timeout,
+            versionSwitchTimeout: versionSwitchTimeout, quit: { onQuit?() }
         ))
+        onQuit = { [weak self] in self?.quitCount += 1 }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.layoutIfNeeded()
     }
@@ -229,7 +238,7 @@ final class Scene {
     /// Closes this window and opens another, with the same service and the same folder.
     func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base, screen: screen, connect: connect)
+        let reopened = Scene(service: service, base: base, home: home, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
     }

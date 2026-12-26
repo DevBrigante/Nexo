@@ -585,7 +585,8 @@ let dark = Palette(
     @Test(arguments: ["/bin/a", "/bin/abc", "/bin/abcd", "/bin/abcdefghijkl"])
     func `an empty invoked name does not let the next argument pass for a name`(path: String) {
         for arguments in [["", "fake-argument"], ["name", "b"], ["", ""]] {
-            #expect(block(path, arguments).withUnsafeBytes(ProgramName.split) == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0) } == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0, limit: 1) } == [arguments[0]])
         }
     }
 

@@ -10,18 +10,18 @@ import Testing
 struct OpenTests {
     @Test(arguments: [
         // Down and to the right, up and to the left, and the two mixed.
-        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        // The smallest one, to the side of the drag.
-        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        (600, 400, 590, 390, CGRect(x: 261, y: 201, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        // Past the window and over the toolbar, the area stays in view.
-        (900, 700, 1300, 900, CGRect(x: 781, y: 581, width: 339, height: 199), Grid(columns: 38, rows: 5)),
-        (800, 400, 560, 20, CGRect(x: 461, y: 62, width: 339, height: 338), Grid(columns: 38, rows: 13)),
-    ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, Grid)])
+        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        // Smaller than the minimum: the preview matches the stroke and grows only on release.
+        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110), Grid(columns: 11, rows: 1)),
+        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110), Grid(columns: 11, rows: 1)),
+        // Past the window and above y=62 (outside the toolbar), the area stays in view.
+        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110), Grid(columns: 23, rows: 1)),
+        (800, 400, 400, 20, CGRect(x: 400, y: 62, width: 400, height: 338), CGRect(x: 400, y: 62, width: 400, height: 338), Grid(columns: 46, rows: 13)),
+    ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, CGRect, Grid)])
     func `the terminal takes exactly the area that was drawn`(
-        x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, area: CGRect, grid: Grid
+        x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, previewArea: CGRect, area: CGRect, grid: Grid
     ) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -30,8 +30,10 @@ struct OpenTests {
         scene.mouse(.leftMouseDown, x, y)
         #expect(scene.canvas.preview == nil)
         scene.mouse(.leftMouseDragged, endX, endY)
-        #expect(scene.canvas.preview?.frame == area)
-        #expect(scene.canvas.preview?.folder.text == "~")
+        #expect(scene.canvas.preview?.frame == previewArea)
+        if previewArea.height >= Metrics.TerminalPreview.minHeightForText && previewArea.width >= 60 {
+            #expect(scene.canvas.preview?.folder.text == "~")
+        }
         #expect(scene.canvas.frameViews.isEmpty)
 
         scene.mouse(.leftMouseUp, endX, endY)
@@ -144,7 +146,7 @@ struct OpenTests {
         let scene = Scene()
         await scene.controller.start()
         try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.pickTool()
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -218,7 +220,7 @@ struct CloseTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.service.shells[0].folder = "/private/tmp/projects/api"
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -257,7 +259,7 @@ struct CloseTests {
         await scene.controller.start()
         let other = try await scene.open(at: 30, 83)
         try await scene.open(at: 430, 383)
-        scene.service.shells[1].inForeground = .program(nil)
+        scene.service.shells[1].inForeground = .unknown
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.dialog?.text.text == "Um programa está em execução em ~.")
@@ -279,7 +281,7 @@ struct CloseTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         return (scene, frameView, try #require(scene.canvas.dialog))
@@ -373,7 +375,7 @@ struct CloseTests {
         await scene.controller.start()
         let busy = try await scene.open(at: 30, 83)
         let inUse = try await scene.open(at: 430, 383)
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.click(busy.closeButton)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         // The outline stays on the terminal in use, but the keyboard and ⌘W are not its own while the question is open.
@@ -450,7 +452,7 @@ struct CanvasTerminalTests {
         #expect(frameView.name.text == "zsh")
         #expect(frameView.folder.text == "~")
 
-        shell.inForeground = .program("claude")
+        shell.inForeground = .program(name: "claude", agent: nil)
         shell.folder = Scene.home + "/projects/api"
         shell.emit("\u{1B}]0;Codex\u{07}\u{1B}]2;Codex\u{07}")
         // The limit of 3 seconds is of the service, and its own tests measure it.
@@ -484,7 +486,7 @@ struct CanvasTerminalTests {
         let x = scene.center(close)
         close.mouseEntered(with: scene.pointer(.mouseEntered, x))
         try #require(scene.canvas.tip != nil)
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.tip == nil && !close.isHovered)
@@ -524,11 +526,11 @@ struct CanvasTerminalTests {
         let client = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { client.close() }
         let grid = Grid(columns: 62, rows: 13), id = TerminalID()
-        _ = try await client.request(.open(id: id, folder: Scene.home, grid: grid), as: TerminalState.self)
+        _ = try await client.request(.open(id: id, folder: Scene.home, expectedBranch: nil, grid: grid), as: TerminalState.self)
         await scene.controller.start()
         let frameView = try #require(scene.canvas.frameView(id))
         scene.window.layoutIfNeeded()
-        #expect(frameView.frame.size == CGSize(width: 540, height: 342))
+        #expect(frameView.frame.size == TerminalFrameView.size(for: grid))
         #expect(frameView.state.grid == grid)
         #expect(frameView.surface.screen.terminalDimensions.cols == 62)
         let states = try await client.request(.list, as: [TerminalState].self)
@@ -747,7 +749,7 @@ struct DrawingTests {
         #expect(frameView.closeButton.frame.size == CGSize(width: 24, height: 24))
         #expect(frameView.name.frame.minX == 40 && frameView.folder.frame.minX == 34)
 
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         scene.window.layoutIfNeeded()
@@ -800,7 +802,7 @@ struct DrawingTests {
 
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
-        for kind in [CanvasNotice.shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout] {
+        for kind in [CanvasNotice.shellFailedToOpen, .destinationChanged, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()
             let notice = try #require(scene.canvas.notice)
@@ -904,18 +906,25 @@ struct ConnectionTests {
         #expect(await waitUntil { scene.canvas.notice == nil })
     }
 
-    @Test func `a service of another version is not touched`() async throws {
+    @Test func `a service of another version with terminals asks before shutting down`() async throws {
         let other = OtherVersion()
         let scene = Scene { try await other.connect() }
         let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: CGRect(x: 200, y: 150, width: 540, height: 342))])
         try scene.layoutFile.write(document)
         let before = try Data(contentsOf: scene.json)
         await scene.controller.start()
-        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.title.text == "Os terminais abertos são de outra versão do Nexo")
+        #expect(dialog.text.text == "Nenhum programa está rodando.")
         scene.drawArea()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(await other.requests == [.hello(version: protocolVersion)])
+        // Whatever the drawing asked for would arrive before the check that this click starts.
+        scene.click(dialog.confirmButton)
+        try #require(await waitUntil { await other.requests.count >= 2 })
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await other.requests.prefix(2) == [hello, hello])
+        #expect(scene.canvas.frameViews.isEmpty)
         #expect(try Data(contentsOf: scene.json) == before)
+        scene.controller.shutDown()
     }
 
     /// Accepts the connection and never answers.

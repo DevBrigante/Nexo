@@ -2,13 +2,6 @@ import CNexoPosix
 import Foundation
 import NexoProtocol
 
-/// What is in the foreground of the terminal.
-enum Foreground: Equatable, Sendable {
-    case shell
-    /// The name is missing when the system does not report it.
-    case program(String?)
-}
-
 /// A shell and its PTY. Everything runs on the `ServiceCore` queue, callbacks included.
 protocol TerminalProcess: AnyObject {
     var pid: pid_t { get }
@@ -143,12 +136,14 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     }
 
     func foreground() -> Foreground {
-        let group = nexo_foreground_group(master)
-        guard group > 0, group != pid else { return .shell }
-        let process = nexo_process_in_group(group)
-        // The program may have just exited, and the shell has not taken the terminal back yet.
-        guard process > 0 else { return .shell }
-        return .program(ProgramName.read(process))
+        for attempt in 0..<3 {
+            // The program may have just exited, and the shell takes the terminal back in a moment.
+            if attempt > 0 { usleep(1000) }
+            let group = nexo_foreground_group(master)
+            let found = Foreground.decide(group: group, shell: pid, members: group == pid ? [] : SeenProcess.members(of: group))
+            if found != .unknown { return found }
+        }
+        return .unknown
     }
 
     func currentFolder() -> String? {
