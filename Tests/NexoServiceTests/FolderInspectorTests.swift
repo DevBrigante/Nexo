@@ -59,7 +59,7 @@ private final class Disk {
     }
 }
 
-private final class Flag: @unchecked Sendable {
+final class Flag: @unchecked Sendable {
     private let lock = NSLock()
     private var _isSet = false
     var isSet: Bool { lock.withLock { _isSet } }

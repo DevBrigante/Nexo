@@ -191,6 +191,13 @@ func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
     return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
 }
 
+/// `serving` ends when the service has let go of the window.
+func windowToClose(_ core: ServiceCore) throws -> (NexoClient, serving: Task<Void, Never>) {
+    let (windowSide, serviceSide) = try socketPair()
+    let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+    return (NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }, serving)
+}
+
 func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID = UUID()) async throws -> TerminalState {
     let state = try await client.request(
         .open(id: id, project: project, folder: "/private/tmp", grid: defaultGrid), as: TerminalState.self
@@ -589,5 +596,96 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         let exitedAt = ContinuousClock.now
         factory.created[0].exit()
         #expect(await finished.value >= exitedAt + .milliseconds(200))
+    }
+
+    // MARK: A terminal still waiting for its folder
+
+    /// A service where a window asked for a terminal, and the disk only answers once `answered` is set.
+    private struct Waiting {
+        let core: ServiceCore
+        let client: NexoClient
+        let serving: Task<Void, Never>
+        let id = TerminalID()
+        let power = FakePower(pluggedIn: true)
+        let answered = Flag(), finished = Flag()
+        let opening: Task<TerminalState, any Error>
+
+        init(_ factory: Factory, idleTimeout: Duration = .milliseconds(200), answer: FolderReport) async throws {
+            let asked = Flag(), answered = answered, finished = finished, id = id
+            core = ServiceCore(
+                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout,
+                onFinish: { finished.set() }, power: power,
+                opener: { _, _, _, queue throws(NexoError) in factory.create(queue) },
+                inspectFolder: { _, _ in
+                    asked.set()
+                    while !answered.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+                    return answer
+                }
+            )
+            let (client, serving) = try windowToClose(core)
+            self.client = client
+            self.serving = serving
+            opening = Task {
+                try await client.request(
+                    .open(id: id, project: UUID(), folder: "/slow", grid: defaultGrid), as: TerminalState.self
+                )
+            }
+            try #require(await waitUntil { asked.isSet })
+        }
+
+        func closeWindow() async {
+            client.close()
+            await serving.value
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func `the last window closes while the folder of a terminal is checked, and its shell stays`(quickDisk: Bool) async throws {
+        let waiting = try await Waiting(factory, answer: .ready(path: "/slow", git: .notChecked))
+        await waiting.closeWindow()
+        if !quickDisk {
+            // Longer than the timeout. What was asked for is still on its way.
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(!waiting.finished.isSet)
+        }
+        waiting.answered.set()
+        try #require(await waitUntil { factory.created.count == 1 })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!waiting.finished.isSet)
+
+        let (second, serving) = try windowToClose(waiting.core)
+        #expect(try await second.request(.list, as: [TerminalState].self).map(\.id) == [waiting.id])
+        second.close()
+        await serving.value
+        #expect(!factory.created[0].terminated)
+        factory.created[0].exit()
+        #expect(await waitUntil { waiting.finished.isSet })
+    }
+
+    @Test func `a folder that turns out bad with no window left does not hold the service`() async throws {
+        let waiting = try await Waiting(factory, answer: .missing)
+        await waiting.closeWindow()
+        waiting.answered.set()
+        #expect(await waitUntil { waiting.finished.isSet })
+        #expect(factory.created.isEmpty)
+    }
+
+    @Test func `no shell opens after the service was told to shut down`() async throws {
+        let waiting = try await Waiting(factory, idleTimeout: .seconds(60), answer: .ready(path: "/slow", git: .notChecked))
+        _ = try await waiting.client.request(.shutdownService, as: Done.self)
+        waiting.answered.set()
+        await #expect(throws: NexoError.serviceUnavailable) { try await waiting.opening.value }
+        #expect(factory.created.isEmpty)
+        #expect(await waitUntil { waiting.finished.isSet })
+    }
+
+    @Test func `a silent program in a terminal that opened after the window left holds the Mac awake`() async throws {
+        let waiting = try await Waiting(factory, answer: .ready(path: "/slow", git: .notChecked))
+        await waiting.closeWindow()
+        try #require(await waitUntil { await waiting.core.polling == nil })
+        waiting.answered.set()
+        try #require(await waitUntil { factory.created.count == 1 })
+        factory.created[0].inForeground = .program("sleep")
+        #expect(await waitUntil(.seconds(20)) { waiting.power.active == 1 })
     }
 }

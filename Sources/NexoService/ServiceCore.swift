@@ -25,8 +25,11 @@ public actor ServiceCore {
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
+    /// Terminals asked for whose folder is still being checked. The window may leave meanwhile, and they still open.
+    private var pendingOpens = 0
+    private var isShuttingDown = false
 
-    /// `onFinish` is called when the service spends `idleTimeout` with no terminal and no window.
+    /// `onFinish` is called when the service spends `idleTimeout` with no terminal, not even one on its way, and no window.
     /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
     init(
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
@@ -113,6 +116,7 @@ public actor ServiceCore {
                 HelloResponse.Summary(program: $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
+            isShuttingDown = true
             for id in terminals.keys { remove(id, terminating: true) }
             send(.success(Done()), call.n, window)
             Task {
@@ -126,12 +130,19 @@ public actor ServiceCore {
         case .appearance(let updated):
             send(apply(updated), call.n, window)
         case .open(let id, let project, let folder, let grid):
+            pendingOpens += 1
             Task {
                 // Starting a shell waits for its folder, and a stuck disk would hold every terminal with it.
-                guard case .ready = await inspectFolder(folder, .presence) else {
-                    return send(Result<TerminalState, NexoError>.failure(.invalidFolder), call.n, window)
+                let report = await inspectFolder(folder, .presence)
+                pendingOpens -= 1
+                if case .ready = report {
+                    send(open(id, project, folder, grid), call.n, window)
+                } else {
+                    send(Result<TerminalState, NexoError>.failure(.invalidFolder), call.n, window)
                 }
-                send(open(id, project, folder, grid), call.n, window)
+                // The last window may have left during the wait.
+                checkIdle()
+                pollProcesses()
             }
         case .attach(let id):
             guard terminals[id] != nil else {
@@ -216,6 +227,8 @@ public actor ServiceCore {
     private func open(
         _ id: TerminalID, _ project: UUID, _ folder: String, _ grid: Grid
     ) -> Result<TerminalState, NexoError> {
+        // Nobody would be left to end the shell.
+        guard !isShuttingDown else { return .failure(.serviceUnavailable) }
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
 
@@ -356,7 +369,7 @@ public actor ServiceCore {
     private func checkIdle() {
         idleCountdown?.cancel()
         idleCountdown = nil
-        guard terminals.isEmpty, windows.isEmpty else { return }
+        guard terminals.isEmpty, windows.isEmpty, pendingOpens == 0 else { return }
         idleCountdown = Task {
             try? await Task.sleep(for: idleTimeout)
             if !Task.isCancelled { onFinish() }

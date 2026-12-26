@@ -248,9 +248,12 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.bounds.contains(opening.frame))
 
-        // Live terminals keep receiving input while the slow folder is being inspected.
-        scene.type("echo ok")
+        // The service still takes input and output for the live terminals while the slow folder is being inspected.
+        let client = try #require(scene.controller.connection.client)
+        client.sendInput(frameView.id, Data("echo ok\r".utf8))
         #expect(await waitUntil { scene.service.shells[0].typed == "echo ok\r" })
+        scene.service.shells[0].emit("ok")
+        #expect(await waitUntil { frameView.text.contains("ok") })
 
         // Esc cancels the slow reading and returns to the previous canvas without adding a project.
         scene.esc()
@@ -962,6 +965,114 @@ struct WorkspaceScreensTests {
         scene.window.closeTerminal(nil)
         #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
         #expect(shell.terminated && !scene.window.validateMenuItem(close))
+    }
+
+    // MARK: Typing behind the reading
+
+    private func arrived(_ scene: Scene) async throws {
+        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+    }
+
+    @Test(arguments: [false, true])
+    func `what is typed under Lendo o projeto does not reach the terminal, which gets the keyboard back`(
+        enlarged: Bool
+    ) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), slow = try disk.folder("lento")
+        let scene = makeScene(projects: [app], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        shell.emit("ready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        if enlarged {
+            scene.click(frameView.enlargeButton)
+            try #require(await waitUntil { frameView.columns == 125 })
+        }
+
+        disk.hold(slow)
+        scene.picker.answers = [slow]
+        let choosing = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(!frameView.isFocused && scene.window.firstResponder === scene.canvas)
+        scene.type("a")
+        scene.key("\r", code: 36)
+        try await arrived(scene)
+        #expect(shell.typed.isEmpty)
+
+        scene.esc()
+        #expect(scene.canvas.openingView == nil && frameView.isFocused)
+        #expect((scene.canvas.enlarged === frameView) == enlarged)
+        scene.key("x")
+        #expect(await waitUntil { shell.typed == "x" })
+        disk.release(slow)
+        await choosing.value
+        #expect(frameView.isFocused && scene.controller.document.id == app.id)
+    }
+
+    @Test func `the reading after Localizar pasta also keeps the keyboard from the terminal`() async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), moved = makeProject(disk.base + "/site-pessoal")
+        let slow = try disk.folder("lento")
+        let scene = makeScene(projects: [app, moved], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        await scene.controller.enter(moved.id)
+        disk.hold(slow)
+        scene.picker.answers = [slow]
+        scene.click(try #require(scene.canvas.dialog?.confirmButton))
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        scene.type("a")
+        scene.key("\r", code: 36)
+        try await arrived(scene)
+        #expect(shell.typed.isEmpty && !frameView.isFocused)
+        scene.esc()
+        disk.release(slow)
+        #expect(frameView.isFocused)
+    }
+
+    @Test(arguments: [true, false])
+    func `a question over the reading keeps the keyboard, whichever of them ends first`(questionFirst: Bool) async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
+        shell.inForeground = .program("sleep")
+        if questionFirst {
+            scene.window.closeTerminal(nil)
+            try #require(await waitUntil { scene.canvas.dialog != nil })
+            scene.canvas.show(opening: openingCard())
+        } else {
+            // Asked for just before the reading shows.
+            scene.window.closeTerminal(nil)
+            scene.canvas.show(opening: openingCard())
+            try #require(await waitUntil { scene.canvas.dialog != nil })
+        }
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(scene.window.firstResponder === dialog.cancelButton)
+        if questionFirst {
+            scene.esc()
+            #expect(scene.canvas.dialog == nil && scene.window.firstResponder === scene.canvas)
+            scene.key("a")
+            scene.canvas.show(opening: nil)
+        } else {
+            scene.canvas.show(opening: nil)
+            #expect(scene.window.firstResponder === dialog.cancelButton)
+            scene.esc()
+        }
+        #expect(frameView.isFocused)
+        try await arrived(scene)
+        #expect(shell.typed.isEmpty)
+    }
+
+    @Test func `without a terminal in use, the end of the reading gives the keyboard to none`() async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100)
+        scene.click(at: CGPoint(x: 700, y: 700))
+        scene.canvas.show(opening: openingCard())
+        scene.canvas.show(opening: nil)
+        #expect(!frameView.isFocused && scene.window.firstResponder === scene.canvas)
     }
 
     // MARK: Every way to the panel

@@ -395,14 +395,17 @@ final class CanvasView: NSView {
         updateShowItems()
     }
 
+    /// As with the panel, the terminal in use waits for the keyboard until the reading ends.
     func show(opening replacement: OpeningHostView?) {
         defer { contentChanged() }
+        guard replacement != nil || openingView != nil else { return }
+        let inUse = terminalInUse
         openingView?.removeFromSuperview()
         openingView = replacement
-        guard let replacement else {
-            if let waitingTerminal { offerKeyboard(to: waitingTerminal) }
-            return
-        }
+        offerKeyboard(to: inUse)
+        guard let replacement else { return }
+        // A question that is already there is over the reading, and goes on with it.
+        if dialog == nil { window?.makeFirstResponder(self) }
         deactivateTool()
         show(panel: nil)
         openingLayer.addSubview(replacement)

@@ -80,13 +80,6 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         return await waitUntil { process.checks >= before + 2 }
     }
 
-    /// `serving` ends when the service has let go of the window.
-    private func windowToClose(_ core: ServiceCore) throws -> (NexoClient, serving: Task<Void, Never>) {
-        let (windowSide, serviceSide) = try socketPair()
-        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
-        return (NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }, serving)
-    }
-
     @Test(arguments: [true, false])
     func `a silent program holds the Mac awake within 3 seconds, and its end lets go within 3`(withWindow: Bool) async throws {
         let power = FakePower(pluggedIn: true), core = core(power)
