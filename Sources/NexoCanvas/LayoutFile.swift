@@ -102,6 +102,8 @@ public struct LayoutFile: Sendable {
         case .invalid: return .damaged(nil)
         case .data(let contents): data = contents
         }
+        // Foundation's JSON5 reader ends the process on bytes that are not UTF-8, and `try?` does not catch that.
+        guard String(validating: data, as: UTF8.self) != nil else { return .damaged(data) }
 
         struct Header: Decodable { var version: Int }
         /// A bad place, or a bad camera, takes only itself away.

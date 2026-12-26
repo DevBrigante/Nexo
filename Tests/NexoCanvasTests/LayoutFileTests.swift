@@ -173,6 +173,38 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(!exists(c.previous))
     }
 
+    /// Foundation's JSON5 reader ends the process on these bytes, instead of throwing.
+    @Test(arguments: [0xF8, 0xFF] as [UInt8])
+    func aByteThatIsNotTextIsOnlyDamage(bad: UInt8) throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let good = c.document()
+        try c.layoutFile.write(good)
+        let bytes = try Data(contentsOf: c.current)
+
+        var damaged: [Data] = []
+        for position in bytes.indices {
+            var changed = bytes
+            changed[position] = bad
+            damaged.append(changed)
+            damaged.append(bytes[..<position] + Data(repeating: bad, count: bytes.count - position))
+        }
+        for data in damaged {
+            try data.write(to: c.current)
+            try? FileManager.default.removeItem(at: c.previous)
+            #expect(c.layoutFile.read() == .damaged(previous: nil))
+            try bytes.write(to: c.previous)
+            #expect(c.layoutFile.read() == .damaged(previous: good))
+            try data.write(to: c.previous)
+            #expect(c.layoutFile.read() == .damaged(previous: nil))
+        }
+
+        let last = try #require(damaged.last)
+        try c.layoutFile.write(good)
+        #expect(c.layoutFile.read() == .current(good))
+        #expect(try Data(contentsOf: c.corrupted) == last)
+    }
+
     @Test(arguments: [
         node(x: "1e999"), node(x: "-1000001"), node(y: "1000001"), node(width: "-5"), node(height: "0"), node(height: "-1"),
         node(width: "100001"), node(x: "NaN"), "{}", "7",
