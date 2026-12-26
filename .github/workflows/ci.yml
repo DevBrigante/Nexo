@@ -1,12 +1,21 @@
 name: CI
 
+# A pull request already runs on every commit pushed to its branch, so `push` covers main only.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A new commit replaces the run of the previous one. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+# The debug tests and the release app share no build output, so each gets its own runner.
+# The cache holds the compiled packages. Checkout gives our own sources a new date, so SwiftPM always recompiles them.
 jobs:
   checks:
     runs-on: macos-26
@@ -15,11 +24,33 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-      - name: Build
-        run: swift build --disable-sandbox
-      - name: Test
-        run: swift test --disable-sandbox
       - name: Check boundaries
         run: bash scripts/check-boundaries.sh
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - name: Build
+        run: swift build --disable-sandbox --build-tests
+      - name: Test
+        run: swift test --disable-sandbox --skip-build
+
+  app:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
       - name: Build the app
         run: bash scripts/build-app.sh
