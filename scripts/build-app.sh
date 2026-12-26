@@ -12,7 +12,7 @@ fail() {
 swift build --disable-sandbox -c release
 BIN=$(swift build --disable-sandbox -c release --show-bin-path)
 
-license=".build/checkouts/SwiftTerm/LICENSE"
+license="Vendor/SwiftTerm/LICENSE"
 [ -f "$license" ] || fail "SwiftTerm license not found at $license"
 
 mkdir -p dist
