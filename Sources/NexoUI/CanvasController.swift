@@ -91,8 +91,12 @@ final class CanvasController {
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
-    /// The terminals of the first connection may ask for another camera. Later ones find the canvas as it is.
-    private var cameraSettled = false
+    /// The terminals of the first connection may ask for another camera, and the one in front gets the keyboard. Later ones
+    /// find the canvas as it is.
+    private var isSettled = false
+    /// The terminal the person is using. It gets the keyboard back when the frames are replaced or the loading screen leaves.
+    /// If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
+    private var inUse: TerminalID?
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -118,6 +122,7 @@ final class CanvasController {
         canvasView.onStartDrawing = { [weak self] in
             self?.startDrawing()
         }
+        canvasView.onEmptyClick = { [weak self] in self?.inUse = nil }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
@@ -396,18 +401,17 @@ final class CanvasController {
             showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         reorder()
-        if !cameraSettled {
-            cameraSettled = true
+        if !isSettled {
+            isSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
+            inUse = canvasView.frameViews.last?.id
         }
         if changed || layoutPending { save() }
-        if let front = canvasView.frameViews.last {
-            // Behind a question, it waits for the end of it.
-            if canvasView.dialog == nil {
-                if loading?.isShown != true { giveKeyboard(front) }
-            } else {
-                inUseBeforeDialog = front
-            }
+        if canvasView.dialog == nil {
+            giveKeyboardBack()
+        } else {
+            // It waits for the end of the question.
+            inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
         }
 
         if isRecovering { lastRecovery = .now }
@@ -470,7 +474,10 @@ final class CanvasController {
     private func recover() {
         if canvasView.dialog?.terminal != nil { answer(nil) }
         canvasView.show(enlarged: nil)
-        if canvasView.frameViews.contains(where: \.isFocused) { canvasView.window?.makeFirstResponder(canvasView) }
+        if let focused = canvasView.frameViews.first(where: \.isFocused) {
+            inUse = focused.id
+            canvasView.window?.makeFirstResponder(canvasView)
+        }
         notices.removeAll {
             switch $0 {
             case .serviceStopped, .textNotSaved, .folderMissing, .shellFailedToReopen: true
@@ -647,7 +654,7 @@ final class CanvasController {
         loading = nil
         guard state.isShown else { return }
         canvasView.show(loading: nil)
-        if canvasView.dialog == nil, let front = canvasView.frameViews.last { giveKeyboard(front) }
+        if canvasView.dialog == nil { giveKeyboardBack() }
     }
 
     // MARK: Terminals without a shell
@@ -697,9 +704,15 @@ final class CanvasController {
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
+    /// Without the service or behind the loading screen, it waits until the terminals are back.
     private func giveKeyboard(_ frameView: TerminalFrameView) {
+        inUse = frameView.id
         guard case .connected = connection, loading?.isShown != true else { return }
         frameView.surface.takeKeyboard()
+    }
+
+    private func giveKeyboardBack() {
+        if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
     }
 
     private func reorder() {

@@ -59,6 +59,59 @@ struct ServiceStopTests {
         #expect(scene.canvas.notice == nil)
     }
 
+    enum InUse: CaseIterable { case lost, canvas, clickedWhileWaiting, canvasClickedWhileWaiting, lostBehindQuestion }
+
+    /// Two terminals, the second in front and with the keyboard until the person does something else.
+    @Test(arguments: InUse.allCases)
+    func `the keyboard comes back only to the terminal in use, and never to another`(inUse: InUse) async throws {
+        let scene = try await open(["/tmp", "/tmp"], in: service)
+        let ids = scene.canvas.frameViews.map(\.id), empty = CGPoint(x: 600, y: 500)
+        #expect(scene.canvas.frameViews[1].isFocused)
+        if inUse == .canvas { scene.click(at: empty) }
+        var quitting: Task<Bool, Never>?
+        if inUse == .lostBehindQuestion {
+            service.current.shells[0].inForeground = .program(name: "npm", agent: nil)
+            quitting = scene.startQuitting()
+            _ = try await scene.dialog("Encerrar o Nexo?")
+        }
+
+        service.isDown = true
+        let client = NexoClient(channel: try service.current.connect()) { _ in }
+        #expect(try await client.request(.quit(confirmed: ids), as: QuitResult.self) == .ended)
+        service.crash()
+        _ = try await scene.notice("Reconectando…")
+        let loses = inUse == .lost || inUse == .lostBehindQuestion
+        if loses {
+            let list = service.folder.appending(path: "terminals.json")
+            try? FileManager.default.removeItem(atPath: list.path + ".previous")
+            let contents = try String(contentsOf: list, encoding: .utf8)
+            try contents.replacing(ids[1].value.uuidString, with: "damaged").write(to: list, atomically: true, encoding: .utf8)
+        }
+        if inUse == .clickedWhileWaiting { scene.click(at: CGPoint(x: 60, y: 200)) }
+        if inUse == .canvasClickedWhileWaiting { scene.click(at: empty) }
+        scene.key("x")
+        service.isDown = false
+        #expect(await waitUntil {
+            let pids = Set(service.current.shells.map(\.pid))
+            return pids.count == (loses ? 1 : 2) && Set(scene.canvas.frameViews.map(\.state.pid)) == pids
+        })
+        if let quitting {
+            scene.click(try #require(scene.canvas.dialog).cancelButton)
+            #expect(await quitting.value == false)
+        }
+
+        let first = try #require(scene.canvas.frameView(ids[0]))
+        #expect(scene.canvas.frameViews.filter(\.isFocused) == (inUse == .clickedWhileWaiting ? [first] : []))
+        #expect(!first.keepsOutline)
+        scene.key("y")
+        // What was typed before would have arrived first.
+        scene.click(first.surface)
+        scene.key("z")
+        let shell = try #require(service.current.shells.first { $0.pid == first.state.pid })
+        #expect(await waitUntil { shell.typed.hasSuffix("z") })
+        #expect(shell.typed == (inUse == .clickedWhileWaiting ? "yz" : "z"))
+    }
+
     @Test func `a second stop right after waits for a click`() async throws {
         let scene = try await open(["/tmp"], in: service)
         service.crash()
@@ -413,6 +466,7 @@ struct OtherVersionTests {
 
         func change(_ updated: [HelloResponse.Summary]) { terminals = updated }
         func setFailsToSave(_ fails: Bool) { failsToSave = fails }
+        func setGone(_ gone: Bool) { isGone = gone }
 
         func connect() throws -> Channel {
             if isGone { return try next.connect() }
@@ -510,6 +564,32 @@ struct OtherVersionTests {
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
         #expect(await other.requests == [Self.hello, .shutdownService])
         #expect(other.next.connections == 1)
+    }
+
+    /// The service stops, and the next one to answer is of another version. The loading screen covers what comes after it.
+    @Test(arguments: [true, false])
+    func `after the change the keyboard comes back only to the terminal that had it`(hadIt: Bool) async throws {
+        let service = RestartingService()
+        let other = Other(busy, next: service.current)
+        await other.setGone(true)
+        let scene = Scene(service: service.current, loadingDelay: .zero) {
+            if await other.isGone { return try await service.connect() }
+            return try await other.connect()
+        }
+        await scene.controller.start()
+        try await scene.open(at: 20, 100)
+        let front = try await scene.open(at: 300, 100).id
+        if !hadIt { scene.click(at: CGPoint(x: 600, y: 600)) }
+
+        await other.setGone(false)
+        service.current.crash()
+        let dialog = try await scene.dialog(Self.title)
+        service.isDown = true
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { scene.canvas.loading != nil })
+        service.isDown = false
+        #expect(await waitUntil { scene.canvas.loading == nil && scene.canvas.frameViews.count == 2 })
+        #expect(scene.canvas.frameViews.filter(\.isFocused).map(\.id) == (hadIt ? [front] : []))
     }
 
     @Test func `if the other service cannot save, nothing ends until the person tries again`() async throws {

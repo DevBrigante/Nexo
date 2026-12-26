@@ -10,6 +10,8 @@ final class CanvasView: NSView {
     var onDrawArea: ((CGRect) -> Void)?
     var onToolChange: ((Bool) -> Void)?
     var onStartDrawing: (() -> Void)?
+    /// The person clicked the empty canvas, and no terminal has the keyboard any more.
+    var onEmptyClick: (() -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -606,6 +608,7 @@ final class CanvasView: NSView {
     /// Clicking the empty canvas takes the keyboard away from the terminal.
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        onEmptyClick?()
     }
 
     /// Without a focused terminal, a key has nowhere to go, and the Mac does not need to beep.
