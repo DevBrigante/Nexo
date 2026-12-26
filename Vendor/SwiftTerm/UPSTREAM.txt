@@ -29,8 +29,9 @@ WHAT IS DIFFERENT FROM THE ORIGINAL
     4. Buffer.reflow puts the cursor and the saved position back on the same character, with only the rows that came in or
        went out above each one. A saved position inside a paragraph that wraps again follows its character. reflowWider and
        reflowNarrower tell which rows changed, and no longer move the two by themselves.
-    5. In a narrower width, reflowNarrower drops only blank rows from the end of the screen. The text that does not fit goes
-       up to the history. The original dropped the last row whatever it had.
+    5. In a narrower width, reflowNarrower drops only blank rows from the end of the screen, below the cursor and the saved
+       position. The rest goes up to the history, painted rows too. The original dropped the last row whatever it had. When
+       the cursor and the row of the saved position do not fit together, the cursor is the one that stays.
     6. Terminal no longer writes the saved position over after the resize, by its distance to the cursor. Buffer.resize does
        it for the height, before the lines wrap again.
     7. A cursor past the new width, where the line has no text, stays on the last column. The next character does not wrap.

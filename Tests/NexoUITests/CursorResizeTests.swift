@@ -2,6 +2,7 @@ import AppKit
 import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
+import SwiftTerm
 import Testing
 
 /// 13 columns: two rows in a terminal of 10 columns, and one from 13 on.
@@ -171,6 +172,47 @@ struct CursorResizeTests {
     ])
     func `S9 the cursor stays on the same character in a narrower terminal`(test: Case) throws {
         try check(test)
+    }
+
+    /// A blank row where a program saved the position is not free for the text that wraps.
+    @Test(arguments: [
+        Case(testDescription: "below all the text", from: wide,
+             output: rows("h", "top", "AB", "abcdefghijklm", "fim", save) + move(2, 3), to: narrow, then: restore + "Z",
+             history: ["h", "top"], screen: ["AB", "abcdefghij", "klm", "fim", "Z"], cursor: [1, 4]),
+        Case(testDescription: "without history", from: wide,
+             output: rows("top", "AB", "abcdefghijklm", "fim", save) + move(2, 3), to: narrow, then: restore + "Z",
+             history: ["top"], screen: ["AB", "abcdefghij", "klm", "fim", "Z"], cursor: [1, 4]),
+        Case(testDescription: "with another blank row below, which is free", from: wide,
+             output: rows("AB", "abcdefghijklm", "fim", save) + move(1, 3), to: narrow, then: restore + "Z",
+             screen: ["AB", "abcdefghij", "klm", "fim", "Z"], cursor: [1, 4]),
+        Case(testDescription: "and the line of the cursor wraps", from: wide,
+             output: rows("h", "top", "AB", "abcdefghijklm", "fim", save) + move(3, 12), to: narrow, then: "Y" + restore + "Z",
+             history: ["h", "top"], screen: ["AB", "abcdefghij", "kYm", "fim", "Z"], cursor: [1, 4], isEditing: [false]),
+        Case(testDescription: "and only one of the two fits, so the cursor stays", from: wide,
+             output: rows("AB", first, second, save) + move(1, 3), to: narrow,
+             screen: ["ABZ", "aaaaaaaaaa", "abb", "cccccccccc", "cdd"], cursor: [3, 0]),
+        Case(testDescription: "and only one of the two fits, with the cursor on a line that wraps", from: wide,
+             output: rows(first, second, "fim", save) + move(1, 2), to: narrow,
+             screen: ["aZaaaaaaaa", "abb", "cccccccccc", "cdd", "fim"], cursor: [2, 0], isEditing: [false]),
+    ])
+    func `the blank row of the saved position stays in a narrower terminal`(test: Case) throws { try check(test) }
+
+    /// Like text, a painted row goes up instead of being dropped, whether or not the line of the cursor wraps.
+    @Test(arguments: [("", 2), (save, 2), ("", 3)], [false, true])
+    func `a row with only a background is not dropped`(last: (save: String, cursorRow: Int), isEditing: Bool) throws {
+        let output = rows("h", "top", "AB", "abcdefghijklm", "fim", "\u{1B}[44m\u{1B}[K\u{1B}[m" + last.save) + move(last.cursorRow, 3)
+        let both = BothSides(13, 5, (isEditing ? editing : "") + output)
+        both.resize(10, 5)
+        let contents = try both.contents()
+        let isCut = isEditing && last.cursorRow == 3
+        #expect(contents.history == (isCut ? ["h"] : ["h", "top"]))
+        #expect(contents.screen == (isCut ? ["top", "AB", "abcdefghij", "fim", ""] : ["AB", "abcdefghij", "klm", "fim", ""]))
+        let terminal = try #require(Mirror(reflecting: both.service).descendant("terminal") as? SwiftTerm.Terminal)
+        let line = try #require(terminal.getLine(row: 4)), row = try #require(both.window.terminalContentSnapshot(region: .all)?.rows.last)
+        #expect((0..<10).allSatisfy { line[$0].attribute.bg == .ansi256(code: 4) && row.cells[$0].attribute.bg == .ansi256(code: 4) })
+        guard !last.save.isEmpty else { return }
+        both.print(restore + "Z")
+        #expect(try both.contents().screen == ["AB", "abcdefghij", "klm", "fim", "Z"])
     }
 
     @Test(arguments: [false, true])

@@ -1885,13 +1885,17 @@ public final class Buffer {
         }
 
         // Nexo: the original did this at each paragraph, and dropped the last row whatever it had. Here the blank rows below
-        // the cursor give their place to the rows the screen gained, and what still does not fit goes up to the history.
+        // the cursor and the saved position give their place to the rows the screen gained, and what still does not fit goes
+        // up to the history. A painted row is not blank. Where only one of the two fits on the screen, it is the cursor.
         guard let lastInserted = inserted.first else {
             return []
         }
+        let cursorRow = yBase + self.y, savedRow = yBase + savedY
+        let newCursorRow = inserted.reduce (cursorRow) { $1.row <= cursorRow ? $0 + $1.count : $0 }
         var rowsToFit = inserted.reduce (0) { $1.row > yBase ? $0 + $1.count : $0 }
-        while rowsToFit > 0 && lines.count > max (yBase + self.y + 1, lastInserted.row)
-                && lines [lines.count - 1].getTrimmedLength () == 0 {
+        while rowsToFit > 0 && lines.count > max (cursorRow + 1, lastInserted.row)
+                && (lines.count > savedRow + 1 || lines.count + countToInsert - newRows > newCursorRow)
+                && !lines [lines.count - 1].hasAnyContent () {
             lines.pop ()
             rowsToFit -= 1
         }
