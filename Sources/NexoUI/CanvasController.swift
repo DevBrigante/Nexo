@@ -97,6 +97,10 @@ final class CanvasController {
     /// The terminal the person is using. It gets the keyboard back when the frames are replaced or the loading screen leaves.
     /// If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
     private var inUse: TerminalID?
+    /// Counts what the person did to say where the keyboard goes: clicking a terminal or the empty canvas, or drawing.
+    /// A terminal that takes time to open gets the keyboard only if nothing came after its drawing. `inUse` cannot tell:
+    /// it also changes without a click, and a click on the terminal already in use does not change it.
+    private var keyboardChoice = 0
     /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
     private weak var inUseBeforeDialog: TerminalFrameView? {
         didSet {
@@ -114,7 +118,10 @@ final class CanvasController {
             guard let self else { return }
             let expectedBranch = self.drawingBranch
             self.drawingBranch = nil
-            Task { await self.openTerminal(at: frame, expectedBranch: expectedBranch) }
+            self.keyboardChoice += 1
+            // Before the task starts, a click may already have come.
+            let choice = self.keyboardChoice
+            Task { await self.openTerminal(at: frame, expectedBranch: expectedBranch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] active in
             self?.toolChanged(active)
@@ -122,7 +129,10 @@ final class CanvasController {
         canvasView.onStartDrawing = { [weak self] in
             self?.startDrawing()
         }
-        canvasView.onEmptyClick = { [weak self] in self?.inUse = nil }
+        canvasView.onEmptyClick = { [weak self] in
+            self?.keyboardChoice += 1
+            self?.inUse = nil
+        }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
@@ -530,7 +540,7 @@ final class CanvasController {
 
     // MARK: Open
 
-    private func openTerminal(at frame: CGRect, expectedBranch: String?) async {
+    private func openTerminal(at frame: CGRect, expectedBranch: String?, choice: Int) async {
         switch connection {
         // In all these cases the reason is on the canvas or a switch is underway, and drawing must not create anything.
         case .noService, .otherVersion: return
@@ -563,7 +573,8 @@ final class CanvasController {
         showFrameView(state, client, at: frame)
         reorder()
         save()
-        if canvasView.dialog == nil, canvasView.enlarged == nil, let frameView = canvasView.frameView(state.id) {
+        if choice == keyboardChoice, canvasView.dialog == nil, canvasView.enlarged == nil,
+           let frameView = canvasView.frameView(state.id) {
             giveKeyboard(frameView)
         }
     }
@@ -696,7 +707,9 @@ final class CanvasController {
 
     // MARK: Focus and order
 
+    /// Only for what the person does: a terminal that is still opening no longer gets the keyboard.
     private func focus(_ id: TerminalID) {
+        keyboardChoice += 1
         if model.bringToFront(id.value) {
             reorder()
             save()

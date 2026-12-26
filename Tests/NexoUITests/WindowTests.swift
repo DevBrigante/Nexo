@@ -182,6 +182,75 @@ struct OpenTests {
         #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
     }
 
+    enum WhileOpening: CaseIterable { case terminalInUseClicked, canvasClicked, enlargedAndBack, nothing }
+
+    @Test(arguments: WhileOpening.allCases)
+    func `a terminal that takes time to open gets the keyboard only if the person chose nothing else`(
+        gesture: WhileOpening
+    ) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let first = try await scene.open(at: 30, 83)
+        scene.service.holdsOpening = true
+        scene.drawArea(CGRect(x: 600, y: 450, width: 300, height: 200))
+        switch gesture {
+        case .terminalInUseClicked:
+            scene.click(first.surface)
+            scene.key("a")
+        case .canvasClicked: scene.click(at: CGPoint(x: 20, y: 700))
+        case .enlargedAndBack:
+            scene.click(first.enlargeButton)
+            try #require(scene.canvas.enlarged === first)
+            scene.esc()
+            try #require(scene.canvas.enlarged == nil)
+        case .nothing: break
+        }
+        scene.service.gate.signal()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+
+        let new = try #require(scene.canvas.frameViews.last)
+        #expect(new !== first && new.frame == CGRect(x: 600, y: 450, width: 300, height: 200))
+        let focused: [TerminalFrameView] = switch gesture {
+        case .terminalInUseClicked, .enlargedAndBack: [first]
+        case .canvasClicked: []
+        case .nothing: [new]
+        }
+        #expect(scene.canvas.frameViews.filter(\.isFocused) == focused)
+        scene.key("b")
+        scene.key("c")
+        // What was typed before would have arrived first.
+        for frameView in [first, new] {
+            scene.click(frameView.surface)
+            scene.key("z")
+        }
+        let shells = scene.service.shells
+        #expect(await waitUntil { shells.allSatisfy { $0.typed.hasSuffix("z") } })
+        let typed = switch gesture {
+        case .terminalInUseClicked: ["abcz", "z"]
+        case .enlargedAndBack: ["bcz", "z"]
+        case .canvasClicked: ["z", "z"]
+        case .nothing: ["z", "bcz"]
+        }
+        #expect(shells.map(\.typed) == typed)
+    }
+
+    @Test func `of two terminals drawn in a row, the keyboard goes to the last one`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let first = try await scene.open(at: 30, 83)
+        scene.service.holdsOpening = true
+        scene.drawArea(CGRect(x: 600, y: 450, width: 300, height: 200))
+        scene.drawArea(CGRect(x: 600, y: 100, width: 300, height: 200))
+        scene.service.gate.signal()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.canvas.frameViews.filter(\.isFocused) == [first])
+        scene.service.gate.signal()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        let last = try #require(scene.canvas.frameViews.last)
+        #expect(last.frame.minY == 100)
+        #expect(scene.canvas.frameViews.filter(\.isFocused) == [last])
+    }
+
     @Test func `a shell that fails to open shows the notice, and Voltar dismisses it`() async throws {
         let scene = Scene()
         await scene.controller.start()

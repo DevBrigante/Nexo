@@ -112,6 +112,49 @@ struct ServiceStopTests {
         #expect(shell.typed == (inUse == .clickedWhileWaiting ? "yz" : "z"))
     }
 
+    enum AfterDrawing: CaseIterable { case otherClicked, terminalInUseClicked, canvasClicked, nothing }
+
+    /// Two terminals, the second in use, and a third one drawn while the service is away.
+    @Test(arguments: AfterDrawing.allCases)
+    func `a terminal drawn while it reconnects gets the keyboard only if the person chose nothing else`(
+        gesture: AfterDrawing
+    ) async throws {
+        let scene = try await open(["/tmp", "/tmp"], in: service)
+        let ids = scene.canvas.frameViews.map(\.id)
+        service.isDown = true
+        service.crash()
+        _ = try await scene.notice("Reconectando…")
+        scene.drawArea(CGRect(x: 700, y: 450, width: 300, height: 200))
+        switch gesture {
+        case .otherClicked: scene.click(at: CGPoint(x: 60, y: 200))
+        case .terminalInUseClicked: scene.click(at: CGPoint(x: 600, y: 200))
+        case .canvasClicked: scene.click(at: CGPoint(x: 600, y: 500))
+        case .nothing: break
+        }
+        scene.key("x")
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+
+        let new = try #require(scene.canvas.frameViews.last)
+        #expect(!ids.contains(new.id))
+        let chosen: TerminalID? = switch gesture {
+        case .otherClicked: ids[0]
+        case .terminalInUseClicked: ids[1]
+        case .canvasClicked: nil
+        case .nothing: new.id
+        }
+        #expect(scene.canvas.frameViews.filter(\.isFocused).map(\.id) == [chosen].compactMap(\.self))
+        scene.key("y")
+        // What was typed before would have arrived first.
+        for frameView in scene.canvas.frameViews {
+            scene.click(frameView.surface)
+            scene.key("z")
+            let shell = try #require(service.current.shells.first { $0.pid == frameView.state.pid })
+            #expect(await waitUntil { shell.typed.hasSuffix("z") })
+            #expect(shell.typed == (frameView.id == chosen ? "yz" : "z"))
+        }
+    }
+
     @Test func `a second stop right after waits for a click`() async throws {
         let scene = try await open(["/tmp"], in: service)
         service.crash()
