@@ -5,9 +5,10 @@ import Testing
 
 /// Of the default window, below the strip at the top.
 private let screen = CGRect(x: 0, y: 62, width: 1120, height: 718)
+private let defaultSize = CGSize(width: 540, height: 342)
 
 private func terminalRect(_ x: CGFloat, _ y: CGFloat) -> CGRect {
-    CGRect(origin: CGPoint(x: x, y: y), size: CanvasMetrics.newTerminal)
+    CGRect(origin: CGPoint(x: x, y: y), size: defaultSize)
 }
 
 @MainActor
@@ -86,25 +87,33 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func reconcileRemovesTheDeadAndKeepsTheLiving() {
         let m = model([terminalRect(0, 62), terminalRect(560, 62)])
         let ids = m.document.nodes.map(\.terminal)
-        let noChange = m.reconcile(alive: ids.reversed(), visibleArea: screen)
+        let noChange = m.reconcile(alive: ids.reversed().map { ($0, defaultSize) }, visibleArea: screen)
         #expect(!noChange)
-        let changed = m.reconcile(alive: [ids[1]], visibleArea: screen)
+        let changed = m.reconcile(alive: [(ids[1], defaultSize)], visibleArea: screen)
         #expect(changed)
         #expect(m.document.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(560, 62))])
     }
 
+    @Test func reconcileUsesEachTerminalsOwnSizeWhenUnsaved() {
+        let m = model()
+        let big = UUID(), small = UUID()
+        let bigSize = CGSize(width: 900, height: 500), smallSize = CGSize(width: 120, height: 110)
+        #expect(m.reconcile(alive: [(big, bigSize), (small, smallSize)], visibleArea: screen))
+        #expect(m.document.nodes.map(\.frame.size) == [bigSize, smallSize])
+    }
+
     @Test func freeSpotLeavesAGap() {
         let area = CGRect(x: 0, y: 62, width: 1200, height: 738)
-        #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))
+        #expect(CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(560, 62))
     }
 
     @Test func noGapWhenOnlyThatFits() {
         let area = CGRect(x: 0, y: 62, width: 1090, height: 438)
-        #expect(CanvasModel.freeSpot(among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(540, 62))
+        #expect(CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(0, 62)], visibleArea: area) == terminalRect(540, 62))
     }
 
     @Test func onlyTheFooterGoesPastTheBottomEdge() {
-        let frame = CanvasModel.freeSpot(among: [terminalRect(100, 100)], visibleArea: screen)
+        let frame = CanvasModel.freeSpot(of: defaultSize, among: [terminalRect(100, 100)], visibleArea: screen)
         let overlap = frame.intersection(terminalRect(100, 100))
         #expect(overlap.isEmpty)
         #expect(frame.minY == 442)
@@ -115,7 +124,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func severalNewOnesDoNotOverlapWhileThereIsRoom() {
         let m = model()
         let area = CGRect(x: 0, y: 62, width: 1200, height: 838)
-        m.reconcile(alive: (0..<4).map { _ in UUID() }, visibleArea: area)
+        m.reconcile(alive: (0..<4).map { _ in (UUID(), defaultSize) }, visibleArea: area)
         let frames = m.document.nodes.map(\.frame)
         #expect(frames.count == 4)
         for (i, a) in frames.enumerated() {
@@ -129,7 +138,8 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func withoutRoomFallsIntoTheCascadeSkippingTaken() {
         let area = CGRect(x: 0, y: 62, width: 600, height: 388)
         let m = model([terminalRect(0, 62)])
-        m.reconcile(alive: m.document.nodes.map(\.terminal) + (0..<4).map { _ in UUID() }, visibleArea: area)
+        let alive = m.document.nodes.map { ($0.terminal, defaultSize) } + (0..<4).map { _ in (UUID(), defaultSize) }
+        m.reconcile(alive: alive, visibleArea: area)
         // Three positions fit (up to y 102); the fourth one uses the start again.
         #expect(m.document.nodes.dropFirst().map(\.frame) == [
             terminalRect(20, 62), terminalRect(40, 82), terminalRect(60, 102), terminalRect(20, 62),

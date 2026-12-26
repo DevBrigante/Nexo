@@ -9,7 +9,8 @@ let package = Package(
         .executable(name: "nexo-service", targets: ["nexo-service"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+        // The 1.99.6 with a fix. `Vendor/SwiftTerm/UPSTREAM.txt` tells why, and how to go back to the official one.
+        .package(path: "Vendor/SwiftTerm"),
     ],
     targets: [
         .target(
@@ -32,10 +33,12 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        // Stands for the real agents in the tests, and never goes into the app.
+        .executableTarget(name: "fake-agent"),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
         .testTarget(
             name: "NexoServiceTests",
-            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service"]
+            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service", "fake-agent"]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
         .testTarget(

@@ -6,8 +6,12 @@ public enum Request: Equatable, Sendable {
     case shutdownService
     case list
     case appearance(Palette)
-    /// Repeating the same id returns the terminal that already exists.
-    case open(id: TerminalID, folder: String, grid: Grid)
+    /// Answers `FolderInfo`.
+    case inspect(folder: String)
+    /// Repeating the same id returns the terminal that already exists. With an `expectedBranch`, opens only if the folder
+    /// is still on it.
+    case open(id: TerminalID, folder: String, expectedBranch: String?, grid: Grid)
+    /// Answers the state of now: a change between `open` and this request was told to nobody.
     case attach(TerminalID)
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
@@ -73,11 +77,14 @@ extension Request: Codable {
             self = .list
         case "appearance":
             self = .appearance(try payload().decode(Palette.self, forKey: Key("palette")))
+        case "inspect":
+            self = .inspect(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "open":
             let payload = try payload()
             self = .open(
                 id: try id(payload),
                 folder: try payload.decode(String.self, forKey: Key("folder")),
+                expectedBranch: try payload.decodeIfPresent(String.self, forKey: Key("expectedBranch")),
                 grid: try payload.decode(Grid.self, forKey: Key("grid"))
             )
         case "attach":
@@ -113,10 +120,14 @@ extension Request: Codable {
         case .appearance(let palette):
             var payload = payload("appearance")
             try payload.encode(palette, forKey: Key("palette"))
-        case .open(let id, let folder, let grid):
+        case .inspect(let folder):
+            var payload = payload("inspect")
+            try payload.encode(folder, forKey: Key("folder"))
+        case .open(let id, let folder, let expectedBranch, let grid):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(folder, forKey: Key("folder"))
+            try payload.encodeIfPresent(expectedBranch, forKey: Key("expectedBranch"))
             try payload.encode(grid, forKey: Key("grid"))
         case .attach(let id):
             var payload = payload("attach")

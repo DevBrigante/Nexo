@@ -166,10 +166,16 @@ final class TerminalEmulator {
 
     /// Between two lines the terminal wrapped by itself there is no forced break, so the text stays whole.
     private func lineBreak(from line: BufferLine, to next: BufferLine) -> [UInt8] {
-        guard next.isWrapped, Self.hasText(line[line.count - 1]), Self.hasText(next[0]) else { return [0x0D, 0x0A] }
+        let last = line.count - 1
+        let isFull = Self.hasText(line[last])
+        // A wide character that does not fit in the last column wraps by itself, and leaves only that column empty.
+        let leavesLast = !isFull && next[0].width == 2 && last > 0 && Self.hasText(line[last - 1])
+        guard next.isWrapped, Self.hasText(next[0]), isFull || leavesLast else { return [0x0D, 0x0A] }
+        if next[0].attribute.isDefault { return [] }
         // A line that comes in by scrolling is born painted with the background in use. If the next one starts with a
-        // color, a plain space makes the wrap first, and the line is then written over it.
-        return next[0].attribute.isDefault ? [] : [0x20, 0x0D]
+        // color, a plain space makes the wrap first, and the line is then written over it. Where the last column stays
+        // empty, only a space as wide as the character does.
+        return isFull ? [0x20, 0x0D] : Array("\u{3000}\r".utf8)
     }
 
     /// What the program asked of keyboard, paste and mouse. Without these, a paste after reopening would run line by
@@ -201,21 +207,56 @@ final class TerminalEmulator {
     }
 
     /// Each line starts and ends with the default colors, so it stands on its own when those above are cut.
+    ///
+    /// A cell with nothing written stays that way. A space would become part of the text in another grid, where the engine
+    /// skips the column that a wide character leaves empty.
     private func draw(_ line: BufferLine) -> [UInt8] {
         var end = line.count
         while end > 0, !Self.hasText(line[end - 1]), line[end - 1].attribute.isDefault { end -= 1 }
 
         var bytes: [UInt8] = []
         var current: Attribute?
-        for column in 0..<end {
+        func select(_ attribute: Attribute) {
+            guard attribute != current, current != nil || !attribute.isDefault else { return }
+            current = attribute
+            bytes += Self.sgr(attribute)
+        }
+        func move(to column: Int) { bytes += Array("\u{1B}[\(column + 1)G".utf8) }
+        func write(_ cell: CharData) {
+            select(cell.attribute)
+            bytes += Array((Self.hasText(cell) ? String(terminal.getCharacter(for: cell)) : "\u{1B}[X").utf8)
+        }
+
+        var column = 0
+        while column < end {
             let cell = line[column]
-            // The second half of a wide character has nothing to write.
-            if cell.width == 0 { continue }
-            if cell.attribute != current, current != nil || !cell.attribute.isDefault {
-                current = cell.attribute
-                bytes += Self.sgr(cell.attribute)
+            if Self.hasText(cell) {
+                // The second half of a wide character has nothing to write.
+                if cell.width != 0 { write(cell) }
+                column += 1
+            } else if cell.attribute.isOnlyBackground {
+                let count = (column..<end).prefix { !Self.hasText(line[$0]) && line[$0].attribute == cell.attribute }.count
+                select(cell.attribute)
+                column += count
+                bytes += Array("\u{1B}[\(count)X\(column < end ? "\u{1B}[\(count)C" : "")".utf8)
+            } else {
+                // Erasing leaves only the background. The rest comes from a wide character that lost its other half, so one
+                // is written here and loses it again: the second half, or the first one in the last column.
+                let isLast = column == line.count - 1
+                if isLast { move(to: column - 1) }
+                select(cell.attribute)
+                bytes += Array("\u{3000}".utf8)
+                if isLast {
+                    let previous = line[column - 1].width == 0 ? max(column - 2, 0) : column - 1
+                    move(to: previous)
+                    write(line[previous])
+                } else {
+                    move(to: column + 1)
+                    select(CharData.Null.attribute)
+                    bytes += Array("\u{1B}[X".utf8)
+                }
+                column += 1
             }
-            bytes += Self.hasText(cell) ? Array(String(terminal.getCharacter(for: cell)).utf8) : [0x20]
         }
         if current?.isDefault == false { bytes += Array("\u{1B}[m".utf8) }
         return bytes
@@ -253,6 +294,11 @@ final class TerminalEmulator {
         var start = last.count - 1
         while start > 0, last[start].width == 0 { start -= 1 }
         let cell = last[start]
+        guard Self.hasText(cell) else {
+            // Cutting a wide character left the last column blank, with nothing to write again. A space does it, and restoring
+            // the cursor brings the pending wrap back after the line is drawn over it.
+            return Data("\u{1B}[\(line + 1);\(start + 1)H \u{1B}7\u{1B}[X\r".utf8) + Data(draw(last)) + Data("\u{1B}8".utf8)
+        }
         return Data("\u{1B}[\(line + 1);\(start + 1)H".utf8) + Self.sgr(cell.attribute)
             + Data(String(terminal.getCharacter(for: cell)).utf8) + Data("\u{1B}[m".utf8)
     }
@@ -278,7 +324,9 @@ private extension ColorValue {
 }
 
 private extension Attribute {
-    var isDefault: Bool { fg == .defaultColor && bg == .defaultColor && style.isEmpty }
+    var isDefault: Bool { isOnlyBackground && bg == .defaultColor }
+    /// All that erasing leaves in a cell.
+    var isOnlyBackground: Bool { fg == .defaultColor && style.isEmpty }
 }
 
 private final class Responses: TerminalDelegate {

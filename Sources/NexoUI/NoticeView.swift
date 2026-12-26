@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
 enum LayoutMessage: Equatable, Sendable {
@@ -42,6 +43,7 @@ enum LayoutMessage: Equatable, Sendable {
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
     case shellFailedToOpen
+    case destinationChanged
     case noService
     case serviceStopped
     case otherVersion
@@ -52,6 +54,7 @@ enum CanvasNotice: Equatable, Sendable {
     var text: String {
         switch self {
         case .shellFailedToOpen: "O Mac não conseguiu abrir o shell configurado."
+        case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
         case .serviceStopped: "O serviço parou e os terminais foram encerrados."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
@@ -61,18 +64,20 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
-    /// `nil` when there is nothing to do here: another version can only be solved outside this window.
     var action: String? {
         switch self {
-        case .noService, .layoutNotSaved: "Tentar de novo"
-        case .shellFailedToOpen, .serviceStopped, .newerLayout: "Voltar"
-        case .otherVersion: nil
+        case .noService, .layoutNotSaved, .otherVersion: "Tentar de novo"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout: "Voltar"
         case .layout(let message): message.action
         }
     }
 
-    fileprivate func color(_ tokens: Tokens) -> NSColor {
-        if case .layout = self { tokens.text.ns } else { tokens.error.ns }
+    func textColor(_ tokens: Tokens) -> ColorValue {
+        switch self {
+        case .destinationChanged: tokens.warning
+        case .shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout: tokens.error
+        case .layout: tokens.text
+        }
     }
 }
 
@@ -85,7 +90,7 @@ final class NoticeView: NSView {
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
         tokens = .of(theme)
-        text = TextLabel(notice.text, font: Fonts.notice, color: notice.color(tokens))
+        text = TextLabel(notice.text, font: Fonts.notice, color: notice.textColor(tokens).ns)
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)
@@ -101,7 +106,7 @@ final class NoticeView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        text.color = notice.color(tokens)
+        text.color = notice.textColor(tokens).ns
         button?.apply(theme)
         applyShadow(tokens, Metrics.Notice.shadow)
         needsDisplay = true

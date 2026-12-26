@@ -387,7 +387,7 @@ struct ZoomControlsTests {
         scene.esc()
         scene.mouse(.leftMouseUp, 600, 700)
 
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         everyCommand(scene)
@@ -583,7 +583,7 @@ struct ScaledDrawingTests {
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
         #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 120, height: 110)))
-        #expect(frameView.state.grid == TerminalFrameView.grid(for: frameView.frame.size))
+        #expect(frameView.state.grid == Grid(columns: 11, rows: 1))
     }
 
     @Test func `in the smallest window at 300%, the smallest one fits by moving back`() async throws {

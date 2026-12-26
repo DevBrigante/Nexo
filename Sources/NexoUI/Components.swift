@@ -3,6 +3,8 @@ import AppKit
 /// Text at an exact position. The AppKit text field adds margins of its own.
 final class TextLabel: NSView {
     var text: String { didSet { textChanged() } }
+    /// Full text for VoiceOver when `text` is shortened for display.
+    var accessibleText: String? { didSet { updateAccessibilityValue() } }
     var color: NSColor { didSet { needsDisplay = true } }
     let font: NSFont
     private let lines: Int
@@ -24,8 +26,12 @@ final class TextLabel: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func textChanged() {
-        setAccessibilityValue(text)
+        updateAccessibilityValue()
         needsDisplay = true
+    }
+
+    private func updateAccessibilityValue() {
+        setAccessibilityValue(accessibleText ?? text)
     }
 
     private var attributes: [NSAttributedString.Key: Any] {

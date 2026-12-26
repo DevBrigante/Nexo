@@ -348,8 +348,7 @@ struct ResizeTests {
         }
     }
 
-    /// Up to version 4 of the service, the terminal engine ended the process here.
-    @Test(.enabled(if: protocolVersion >= 5), arguments: scales, [false, true])
+    @Test(arguments: scales, [false, true])
     func `emoji and ideograms go through the eight points without losing text`(scale: CGFloat, isEditing: Bool) async throws {
         // 63 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
         let rows = [
@@ -596,7 +595,7 @@ struct CancelTests {
         case .escMoving, .escResizing: scene.esc()
         case .otherApp: scene.leaveFront()
         case .dialog:
-            shell.inForeground = .program("npm")
+            shell.inForeground = .program(name: "npm", agent: nil)
             scene.window.closeTerminal(nil)
             try #require(await waitUntil { scene.canvas.dialog != nil })
         case .enlarged: _ = a.enlargeButton.accessibilityPerformPress()
@@ -692,7 +691,7 @@ struct CancelTests {
         scene.dragAndDrop(scene.header(a), by: 20, 20)
         let moved = a.frame
         #expect(scene.notice != nil)
-        shell.inForeground = .program("npm")
+        shell.inForeground = .program(name: "npm", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.notice == nil && !scene.canDo("Desfazer"))
@@ -733,7 +732,7 @@ struct CancelTests {
             scene.key(text, code: code)
             scene.click(at: scene.header(a))
         } else {
-            shell.inForeground = .program("npm")
+            shell.inForeground = .program(name: "npm", agent: nil)
             scene.window.closeTerminal(nil)
             try #require(await waitUntil { scene.canvas.dialog != nil })
             scene.key(text, code: code)
@@ -776,6 +775,10 @@ struct LayoutMessageTests {
         scene.shortcut("Desfazer")
         try await Task.sleep(for: .milliseconds(800))
         #expect(scene.notice == "Movimento desfeito.")
+        // Its text is not the empty canvas, which would take the keyboard.
+        let notice = try #require(scene.canvas.notice)
+        scene.click(at: CGPoint(x: notice.frame.minX + 30, y: notice.frame.midY))
+        #expect(a.isFocused && scene.canvas.notice === notice)
         scene.pickTool()
         try scene.click(#require(scene.canvas.notice?.button))
         #expect(a.frame == place.offsetBy(dx: 20, dy: 20) && scene.canvas.isToolActive && a.isFocused)

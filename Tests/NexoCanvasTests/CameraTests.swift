@@ -109,7 +109,7 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
 
     @Test func aNewPlaceIsInWholePoints() {
         let m = model([])
-        m.reconcile(alive: [UUID()], visibleArea: CGRect(x: 10.4, y: -7.6, width: 900.3, height: 700.3))
+        m.reconcile(alive: [(UUID(), CGSize(width: 540, height: 342))], visibleArea: CGRect(x: 10.4, y: -7.6, width: 900.3, height: 700.3))
         #expect(m.document.nodes.map(\.frame) == [terminal(11, -7)])
     }
 }

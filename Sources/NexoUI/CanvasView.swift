@@ -8,6 +8,8 @@ import NexoProtocol
 final class CanvasView: NSView {
     /// The person drew this area with the tool. In document points.
     var onDrawArea: ((CGRect) -> Void)?
+    var onToolChange: ((Bool) -> Void)?
+    var onStartDrawing: (() -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -342,12 +344,21 @@ final class CanvasView: NSView {
     }
 
     private var press = Press.none
+    private var previewFolder = "~"
+    private(set) var previewBranch: String?
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
         didSet {
             toolbar.terminalButton.isActive = isToolActive
             updateCursor()
+            onToolChange?(isToolActive)
         }
+    }
+
+    func setPreviewDestination(folder: String, branch: String?) {
+        previewFolder = folder
+        previewBranch = branch
+        preview?.update(folder: folder, branch: branch)
     }
 
     private func toggleTool() {
@@ -363,8 +374,7 @@ final class CanvasView: NSView {
 
     func deactivateTool() {
         if case .drawing = press { press = .cancelled }
-        preview?.removeFromSuperview()
-        preview = nil
+        hidePreview()
         if isToolActive { isToolActive = false }
     }
 
@@ -387,6 +397,7 @@ final class CanvasView: NSView {
                     from: camera.toDocument(point), slack: CanvasMetrics.clickSlack / camera.scale
                 ))
                 onGesture?()
+                onStartDrawing?()
             } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
                 press = .arranging
                 arrange.pressToSelect(frameView, at: point)
@@ -414,15 +425,21 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .drawing(var drawing)):
             drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
-            if let area = drawing.area { showPreview(area) }
+            if toolbar.frame.contains(point) {
+                hidePreview()
+            } else if let area = drawing.area {
+                showPreview(area)
+            }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
             // A click draws nothing, and the tool waits for the next press.
-            guard let area = drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: visibleArea) else {
-                break
+            if toolbar.frame.contains(point) {
+                deactivateTool()
+            } else if let area = drawing.finalArea(minimum: CanvasElement.terminal.minimumSize, visibleArea: visibleArea) {
+                // Before the tool turns off, which forgets the destination of this drawing.
+                onDrawArea?(area)
+                deactivateTool()
             }
-            deactivateTool()
-            onDrawArea?(area)
         case (.leftMouseDragged, .arranging):
             pointer = bounds.contains(point) ? point : nil
             arrange.drag(to: point, snapping: !event.modifierFlags.contains(.command))
@@ -520,18 +537,30 @@ final class CanvasView: NSView {
         target?.mouseDown(with: event)
     }
 
-    /// The bars, the notice and the button of the canvas work the same with the tool on.
+    /// The bars, the button of the canvas and the one of the notice work the same with the tool on. The rest of the notice
+    /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, zoomControls, exitButton, showItems, notice, arrange.bar].contains {
+        [toolbar, zoomControls, exitButton, showItems, arrange.bar, isToolActive ? nil : notice].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
-        }
+        } || noticeButton(at: point) != nil
     }
 
     private func showPreview(_ area: CGRect) {
-        let preview = preview ?? TerminalPreviewView(theme: theme)
+        let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
         if preview.superview == nil { previewLayer.addSubview(preview) }
+        preview.layoutSubtreeIfNeeded()
         self.preview = preview
+    }
+
+    private func hidePreview() {
+        preview?.removeFromSuperview()
+        preview = nil
+    }
+
+    private func noticeButton(at point: CGPoint) -> Clickable? {
+        guard dialog == nil, let button = notice?.button, view(at: point) === button else { return nil }
+        return button
     }
 
     // MARK: Pointer

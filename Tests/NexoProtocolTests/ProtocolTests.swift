@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 3)
+        #expect(protocolVersion == 5)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -30,7 +30,9 @@ import Testing
         let id = TerminalID()
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
-            .open(id: id, folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
+            .inspect(folder: "/tmp/naïve folder"),
+            .open(id: id, folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
+            .open(id: id, folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
             .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
         ]
         for request in requests {
@@ -145,8 +147,8 @@ import Testing
         var short = Self.palette
         short.ansi.removeLast()
         #expect(Self.palette.isValid && !short.isValid)
-        #expect(Grid(columns: 20, rows: 5).isValid && Grid(columns: 500, rows: 300).isValid)
-        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+        #expect(Grid(columns: 2, rows: 1).isValid && Grid(columns: 500, rows: 300).isValid)
+        for (columns, rows) in [(1, 1), (2, 0), (-1, 5), (501, 30), (80, 301)] {
             #expect(!Grid(columns: columns, rows: rows).isValid)
         }
     }

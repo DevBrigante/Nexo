@@ -150,9 +150,11 @@ struct RealServiceTests {
     }
 
     /// Opens and waits for a prompt the test recognizes. Not in the home folder, which would show in the states compared.
-    private func open(_ session: Session, folder: String = "/") async throws -> TerminalState {
+    private func open(_ session: Session, folder: String = "/", grid: Grid = defaultGrid) async throws -> TerminalState {
         let id = TerminalID()
-        let state = try await session.client.request(.open(id: id, folder: folder, grid: defaultGrid), as: TerminalState.self)
+        let state = try await session.client.request(
+            .open(id: id, folder: folder, expectedBranch: nil, grid: grid), as: TerminalState.self
+        )
         try await session.attach(id)
         session.sendInput(id, "PS1='rea''dy> '\n")
         try #require(await session.saw(id, prompt))
@@ -313,6 +315,108 @@ struct RealServiceTests {
         withExtendedLifetime(service) {}
     }
 
+    @Test func `the header follows the agents of the foreground, and no argument leaves the service`() async throws {
+        let (service, window, _) = try service()
+        let agents = try FakeAgents()
+        let state = try await open(window), id = state.id
+        window.sendInput(id, "PATH=\(agents.bin):$PATH\n")
+        func reaches(_ agent: Agent?, _ program: String?) async -> Bool {
+            await waitUntil(.seconds(3)) {
+                await window.inbox.states(id).last.map { $0.agent == agent && $0.program == program } == true
+            }
+        }
+        let argument = "--note=made-up-argument"
+        let cases: [(command: String, agent: Agent?, program: String?)] = [
+            ("claude \(argument)", .claudeCode, "Claude Code"), ("codex \(argument)", .codex, "Codex"),
+            ("agy \(argument)", .antigravity, "Antigravity"), ("claude --child \(agents.nativeCodex)", .claudeCode, "Claude Code"),
+            ("\(agents.folder)/alone/codex \(argument)", nil, "codex"), ("npm \(argument)", nil, "npm"),
+            ("vim \(argument)", nil, "vim"), ("claude-x \(argument)", nil, "claude-x"),
+            // Neither the text nor the title makes an agent.
+            ("printf 'Claude Code\\e]0;Codex\\a'; sleep 30", nil, "sleep"),
+        ]
+        for (index, (command, agent, program)) in cases.enumerated() {
+            window.sendInput(id, command + "\n")
+            #expect(await reaches(agent, program), "started-\(index)")
+            #expect(try await close(window, id, evenIfRunning: false) == .busy(program: program, folder: "/"))
+            window.sendInput(id, "\u{03}")
+            #expect(await reaches(nil, nil), "ended-\(index)")
+        }
+
+        _ = try await window.run(id, "claude \(argument) &")
+        let background = try await window.client.request(.list, as: [TerminalState].self)
+        #expect(background.map(\.agent) == [nil] && background.map(\.program) == [nil])
+
+        let told = "\(await window.inbox.events) \(background)"
+        check(!told.contains("made-up-argument"), "argument-in-state")
+        #expect(!FileManager.default.fileExists(atPath: service.base.path))
+        #expect(try await close(window, id, evenIfRunning: true) == .closed)
+        withExtendedLifetime((service, agents)) {}
+    }
+
+    @Test func `the branch follows cd and git switch`() async throws {
+        let (service, window, _) = try service()
+        let repositories = try TestRepositories()
+        let nexo = try repositories.repository("nexo"), inside = try repositories.create("nexo/src")
+        let docs = try repositories.create("docs"), worktree = repositories.folder + "/nexo-fix"
+        try repositories.git(nexo, "worktree", "add", "--quiet", "-b", "fix/timeout", worktree)
+        let id = try await open(window).id
+        // The shell opens with a clean environment, so what isolates Git in the tests has to be typed.
+        let isolation = TestRepositories.isolation.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
+        window.sendInput(id, "export \(isolation)\n")
+
+        let steps: [(command: String, folder: String, branch: String?)] = [
+            ("cd \(nexo)", nexo, "main"), ("git switch -c feature/login", nexo, "feature/login"), ("cd src", inside, "feature/login"),
+            ("cd \(worktree)", worktree, "fix/timeout"), ("cd \(docs)", docs, nil),
+        ]
+        for (index, (command, folder, branch)) in steps.enumerated() {
+            window.sendInput(id, command + "\n")
+            let arrived = await waitUntil(.seconds(3)) {
+                await window.inbox.states(id).last.map { $0.folder == folder && $0.branch == branch } == true
+            }
+            check(arrived, "step-\(index)")
+        }
+        let allowed: [String: Set<String>] = [
+            nexo: ["main", "feature/login"], inside: ["feature/login"], worktree: ["fix/timeout"],
+        ]
+        for state in await window.inbox.states(id) {
+            if let branch = state.branch { check(allowed[state.folder]?.contains(branch) == true, "branch-of-another-folder") }
+        }
+        withExtendedLifetime(service) {}
+    }
+
+    @Test func `a terminal with the smallest grid survives the window`() async throws {
+        let (service, first, second) = try service()
+        let grid = Grid(columns: 11, rows: 1)
+        let state = try await open(first, grid: grid)
+        check(try await first.run(state.id, "X=42; stty size") == "1 11", "grid")
+        first.client.close()
+        #expect(try await second.client.request(.list, as: [TerminalState].self).map(\.grid) == [grid])
+        try await second.attach(state.id)
+        check(try await second.run(state.id, "echo $X $$") == "42 \(state.pid)", "same-shell")
+        withExtendedLifetime(service) {}
+    }
+
+    /// With the output that used to end the service, and every shell with it.
+    @Test func `the shells are the same after a terminal with wide characters shrinks and grows`() async throws {
+        let (service, window, _) = try service()
+        let a = try await open(window), b = try await open(window)
+        for state in [a, b] { check(try await window.run(state.id, "echo $$") == "\(state.pid)", "pid-before") }
+
+        let print = "printf '\\033[?2004h'; printf 'x%.0s' {1..62}; printf '漢%.0s' {1..31}"
+        window.sendInput(a.id, print + "; read; printf '漢%s' a; read\n")
+        try #require(await window.saw(a.id, String(repeating: "漢", count: 31)))
+        _ = try await window.client.request(.resize(a.id, Grid(columns: 61, rows: 13)), as: TerminalState.self)
+        window.sendInput(a.id, "\n")
+        try #require(await window.saw(a.id, "漢a"))
+        let grown = try await window.client.request(.resize(a.id, defaultGrid), as: TerminalState.self)
+        #expect(grown.grid == defaultGrid)
+        window.sendInput(a.id, "\n")
+
+        for state in [a, b] { check(try await window.run(state.id, "echo $$") == "\(state.pid)", "pid-after") }
+        #expect(try await window.client.request(.list, as: [TerminalState].self).map(\.pid) == [a.pid, b.pid])
+        #expect(!service.hasExited())
+    }
+
     @Test(arguments: ["/does/not/exist/zsh", "/etc/hosts"])
     func `a shell that fails to open is an error, not a terminal`(path: String) async throws {
         let core = ServiceCore(shell: { UserShell(path: path, environment: [:]) }, power: FakePower())
@@ -321,7 +425,7 @@ struct RealServiceTests {
         Task { await core.serve(channel) }
         let window = Session(windowSide)
         await #expect(throws: NexoError.shellFailedToOpen) {
-            try await window.client.request(.open(id: TerminalID(), folder: "/", grid: defaultGrid), as: TerminalState.self)
+            try await window.client.request(.open(id: TerminalID(), folder: "/", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await window.client.request(.list, as: [TerminalState].self).isEmpty)
         window.client.close()
@@ -405,7 +509,7 @@ struct RealServiceTests {
         let service = try RealService(channels: [service1, service2])
         let first = Session(window1), second = Session(window2)
         #expect(getsid(service.pid) == service.pid)
-        #expect(try await first.client.hello() == HelloResponse(version: 3, terminals: []))
+        #expect(try await first.client.hello() == HelloResponse(version: protocolVersion, terminals: []))
         first.client.close()
         #expect(try await second.client.request(.list, as: [TerminalState].self).isEmpty)
         second.client.close()

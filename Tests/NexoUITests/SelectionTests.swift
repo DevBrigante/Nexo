@@ -518,7 +518,7 @@ struct KeyboardTests {
         scene.esc()
         scene.release(point)
 
-        scene.service.shells[0].inForeground = .program("npm")
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.select(a, b)
         scene.click(a.closeButton)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -563,7 +563,7 @@ struct KeyboardTests {
             shells[0].exit()
         case .confirmed, .underTheQuestion:
             let asked = departure == .confirmed ? 0 : 1
-            shells[asked].inForeground = .program("npm")
+            shells[asked].inForeground = .program(name: "npm", agent: nil)
             scene.click(frames[asked].closeButton)
             try #require(await waitUntil { scene.canvas.dialog != nil })
             let dialog = try #require(scene.canvas.dialog)
@@ -627,7 +627,7 @@ struct KeyboardTests {
         scene.esc()
         #expect(scene.selected.isEmpty && !a.isOutlined)
 
-        shells[0].inForeground = .program("npm")
+        shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.select(a)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -642,6 +642,16 @@ struct KeyboardTests {
         #expect(await waitUntil { shells[1].typed == "·ok" })
         try await scene.settle(shells[0], a)
         #expect(shells[0].typed == "·\r·")
+    }
+
+    @Test func `VoiceOver hears the name in the header`() async throws {
+        let (scene, frames) = try await openScene([trio[0], trio[1]], camera(1))
+        scene.service.shells[0].inForeground = .program(name: "claude", agent: .claudeCode)
+        scene.service.shells[0].emit("x")
+        try #require(await waitUntil { frames[0].name.text == "Claude Code" })
+        scene.select(frames[1])
+        scene.arrow(.left)
+        #expect(scene.selected == [frames[0].id] && scene.announcements.last == "Claude Code, ~")
     }
 
     @Test func `what VoiceOver hears has no control characters`() async throws {

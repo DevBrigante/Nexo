@@ -38,11 +38,13 @@ public actor NexoClient {
         return try Message.readResponse(body, as: type)
     }
 
-    /// Program names and folders may come from a service of another version: they arrive clean and short.
+    /// Program names and folders may come from a service of another version: they arrive without controls, and the names
+    /// short.
     public func hello() async throws -> HelloResponse {
         var response = try await request(.hello(version: protocolVersion), as: HelloResponse.self)
         for i in response.terminals.indices {
             response.terminals[i].program = response.terminals[i].program.map(CleanName.clean)
+            response.terminals[i].folder = CleanName.withoutControls(response.terminals[i].folder)
         }
         return response
     }

@@ -15,6 +15,7 @@ public actor ServiceCore {
 
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
+    private let git: LocalGit
     private let idleTimeout: Duration
     private let onFinish: @Sendable () -> Void
     private let power: PowerControl
@@ -31,12 +32,14 @@ public actor ServiceCore {
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
         idleTimeout: Duration = .seconds(5),
         onFinish: @escaping @Sendable () -> Void = {},
+        git: LocalGit = LocalGit(),
         power: any PowerSystem,
         opener: sending @escaping ProcessOpener = PTYProcess.init
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
         self.opener = opener
+        self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
         self.power = PowerControl(system: power)
@@ -118,17 +121,22 @@ public actor ServiceCore {
                 onFinish()
             }
         case .list:
-            for terminal in inOrder { _ = terminal.refresh() }
+            check(terminals.keys)
             send(.success(inOrder.map(\.state)), call.n, window)
         case .appearance(let updated):
             send(apply(updated), call.n, window)
-        case .open(let id, let folder, let grid):
+        case .inspect(let folder):
+            // Reading the branch may take its time, and what the person types meanwhile must go on.
+            Task { send(await inspect(folder), call.n, window) }
+        case .open(let id, let folder, nil, let grid):
             send(open(id, folder, grid), call.n, window)
+        case .open(let id, let folder, let expectedBranch?, let grid):
+            Task { send(await open(id, folder, expecting: expectedBranch, grid), call.n, window) }
         case .attach(let id):
-            guard terminals[id] != nil else {
-                return send(Result<Done, NexoError>.failure(.unknownTerminal), call.n, window)
+            guard let terminal = terminals[id] else {
+                return send(Result<TerminalState, NexoError>.failure(.unknownTerminal), call.n, window)
             }
-            send(.success(Done()), call.n, window)
+            send(.success(terminal.state), call.n, window)
             window.attached.insert(id)
             sendSnapshots(of: [id], window)
         case .resize(let id, let grid):
@@ -174,6 +182,8 @@ public actor ServiceCore {
         let emulator: TerminalEmulator
         var state: TerminalState
         var checkScheduled = false
+        /// The folder whose branch is being read now.
+        var readingBranchOf: String?
 
         init(order: Int, process: any TerminalProcess, emulator: TerminalEmulator, state: TerminalState) {
             self.order = order
@@ -186,10 +196,18 @@ public actor ServiceCore {
         func refresh() -> Bool {
             let before = state
             switch process.foreground() {
-            case .shell: state.program = nil
-            case .program(let name): state.program = name ?? ""
+            case .shell:
+                state.program = nil
+                state.agent = nil
+            case .program(let name, let agent):
+                state.program = name ?? ""
+                state.agent = agent
             }
-            if let folder = process.currentFolder() { state.folder = folder }
+            if let folder = process.currentFolder(), folder != state.folder {
+                state.folder = folder
+                // It belongs to the folder before. The one of the new folder comes with its reading.
+                state.branch = nil
+            }
             return state != before
         }
     }
@@ -197,13 +215,33 @@ public actor ServiceCore {
     private var nextOrder = 0
     private var inOrder: [LiveTerminal] { terminals.values.sorted { $0.order < $1.order } }
 
+    private static func isFolder(_ path: String) -> Bool {
+        var isFolder: ObjCBool = false
+        return path.hasPrefix("/") && !path.utf8.contains(0)
+            && FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
+    }
+
+    private func inspect(_ folder: String) async -> Result<FolderInfo, NexoError> {
+        guard Self.isFolder(folder) else { return .failure(.invalidFolder) }
+        return .success(FolderInfo(branch: await git.head(of: folder)))
+    }
+
+    private func open(
+        _ id: TerminalID, _ folder: String, expecting branch: String, _ grid: Grid
+    ) async -> Result<TerminalState, NexoError> {
+        // What needs no reading is answered by `open` itself, with the error of always.
+        if terminals[id] == nil, grid.isValid, Self.isFolder(folder) {
+            let current = await git.head(of: folder)
+            // The same id may have opened meanwhile, and then there is nothing left to check.
+            guard terminals[id] != nil || current == branch else { return .failure(.destinationChanged) }
+        }
+        return open(id, folder, grid)
+    }
+
     private func open(_ id: TerminalID, _ folder: String, _ grid: Grid) -> Result<TerminalState, NexoError> {
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
-        var isFolder: ObjCBool = false
-        guard folder.hasPrefix("/"), !folder.utf8.contains(0),
-              FileManager.default.fileExists(atPath: folder, isDirectory: &isFolder), isFolder.boolValue
-        else { return .failure(.invalidFolder) }
+        guard Self.isFolder(folder) else { return .failure(.invalidFolder) }
 
         let shell = shell()
         let process: any TerminalProcess
@@ -218,10 +256,15 @@ public actor ServiceCore {
             process: process,
             emulator: TerminalEmulator(grid: grid, palette: palette) { [weak process] in process?.send($0) },
             state: TerminalState(
-                id: id, pid: process.pid, folder: folder, shell: CleanName.clean(shell.name), program: nil, grid: grid
+                id: id, pid: process.pid, folder: folder, branch: nil, shell: CleanName.clean(shell.name), agent: nil,
+                program: nil, grid: grid
             )
         )
         terminals[id] = terminal
+        // The window may have left while the branch was read, and then the service was already on its way out.
+        checkIdle()
+        pollProcesses()
+        readBranch(terminal)
         process.monitor(
             onOutput: { bytes in self.assumeIsolated { $0.didOutput(bytes, from: id) } },
             onFinish: { self.assumeIsolated { $0.remove(id, terminating: false) } }
@@ -266,7 +309,7 @@ public actor ServiceCore {
     private func close(_ id: TerminalID, _ evenIfRunning: Bool) -> Result<CloseResult, NexoError> {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
-            _ = terminal.refresh()
+            check([id])
             if let program = terminal.state.program {
                 return .success(.busy(program: program.isEmpty ? nil : program, folder: terminal.state.folder))
             }
@@ -287,7 +330,7 @@ public actor ServiceCore {
         checkIdle()
     }
 
-    // MARK: Folder and program in use
+    // MARK: Folder, branch and program in use
 
     /// Right after some output, because that is when a command usually starts or ends.
     private func scheduleCheck(_ terminal: LiveTerminal) {
@@ -297,7 +340,7 @@ public actor ServiceCore {
         Task {
             try? await Task.sleep(for: .milliseconds(300))
             terminals[id]?.checkScheduled = false
-            checkProcesses([id])
+            check([id])
         }
     }
 
@@ -307,19 +350,37 @@ public actor ServiceCore {
         guard polling == nil else { return }
         polling = Task {
             while !windows.isEmpty || (power.isPluggedIn && !terminals.isEmpty) {
-                checkProcesses(terminals.keys)
+                check(terminals.keys)
                 try? await Task.sleep(for: .seconds(2))
             }
             polling = nil
         }
     }
 
-    private func checkProcesses(_ ids: some Sequence<TerminalID>) {
+    /// The windows are told of every change, no matter who asked to look.
+    private func check(_ ids: some Sequence<TerminalID>) {
         for id in ids {
-            guard let terminal = terminals[id], terminal.refresh() else { continue }
-            notify(.changed(terminal.state), about: id)
+            guard let terminal = terminals[id] else { continue }
+            if terminal.refresh() { notify(.changed(terminal.state), about: id) }
+            // Without a window, only the program matters, and it is no reason to keep going to the disk.
+            if !windows.isEmpty { readBranch(terminal) }
         }
         updatePower()
+    }
+
+    /// One reading at a time for each folder. A new folder does not wait for the one before, whose answer is dropped.
+    private func readBranch(_ terminal: LiveTerminal) {
+        let id = terminal.state.id, folder = terminal.state.folder
+        guard terminal.readingBranchOf != folder else { return }
+        terminal.readingBranchOf = folder
+        Task {
+            let branch = await git.head(of: folder)
+            guard let terminal = terminals[id], terminal.readingBranchOf == folder else { return }
+            terminal.readingBranchOf = nil
+            guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
+            terminal.state.branch = branch
+            notify(.changed(terminal.state), about: id)
+        }
     }
 
     // MARK: Power
@@ -331,7 +392,7 @@ public actor ServiceCore {
     private func powerSourceChanged(_ isPluggedIn: Bool) {
         power.isPluggedIn = isPluggedIn
         // Without a window, nobody looked at the programs while on battery.
-        checkProcesses(terminals.keys)
+        check(terminals.keys)
         pollProcesses()
     }
 

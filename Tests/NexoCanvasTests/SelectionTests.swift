@@ -32,7 +32,7 @@ private extension CanvasModel {
         m.load(before)
         #expect(m.selection.isEmpty)
         m.select(Set(ids))
-        m.reconcile(alive: [ids[1]], visibleArea: CGRect(origin: .zero, size: window))
+        m.reconcile(alive: [(ids[1], frames[1].size)], visibleArea: CGRect(origin: .zero, size: window))
         #expect(m.selection == [ids[1]])
         m.removeAll()
         #expect(m.selection.isEmpty)

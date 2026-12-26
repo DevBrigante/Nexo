@@ -23,13 +23,22 @@ final class CanvasController {
                 .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
             ])
         }
+        var versionSwitchTimeout: Duration = .seconds(10)
+        var quit: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
     }
 
     private enum Connection {
         case disconnected
         case connected(NexoClient)
         case noService
-        case otherVersion
+        case otherVersion(NexoClient)
+        case replacingVersion(NexoClient)
+        case otherVersionFailed
+    }
+
+    private enum Handshake: Sendable {
+        case ready([TerminalState])
+        case otherVersion(HelloResponse)
     }
 
     let canvasView: CanvasView
@@ -47,6 +56,15 @@ final class CanvasController {
     private var layoutMessageEnd: Task<Void, Never>?
     private var newerLayout = false
     private var layoutPending = false
+    /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
+    private var receivedChange: Set<TerminalID> = []
+    /// Inspection state for the dashed preview and `expectedBranch`.
+    private var inspectGeneration = 0
+    private var drawingBranch: String?
+    /// The old-version service closed the connection during replacement.
+    private var replacingDisconnected = false
+    /// Ends the wait for that, also when the time is over or the window closes.
+    private var onReplacingDisconnect: (() -> Void)?
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
@@ -64,8 +82,18 @@ final class CanvasController {
         self.canvasView = canvasView
         self.environment = environment
         model = CanvasModel(document: CanvasDocument(id: environment.project))
+        canvasView.setPreviewDestination(folder: abbreviatedHome, branch: nil)
         canvasView.onDrawArea = { [weak self] frame in
-            Task { await self?.openTerminal(at: frame) }
+            guard let self else { return }
+            let expectedBranch = self.drawingBranch
+            self.drawingBranch = nil
+            Task { await self.openTerminal(at: frame, expectedBranch: expectedBranch) }
+        }
+        canvasView.onToolChange = { [weak self] active in
+            self?.toolChanged(active)
+        }
+        canvasView.onStartDrawing = { [weak self] in
+            self?.startDrawing()
         }
         canvasView.onThemeChange = { [weak self] _ in self?.sendTheme() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
@@ -80,6 +108,10 @@ final class CanvasController {
         canvasView.arrange.bar.distribute.onClick = { [weak self] in self?.arrangeSelection(.distribute) }
         canvasView.arrange.bar.undo.onClick = { [weak self] in self?.undoLayout() }
         (canvasView.window as? CanvasWindow)?.controller = self
+    }
+
+    private var abbreviatedHome: String {
+        CleanName.withoutControls(TerminalFrameView.abbreviate(environment.home, home: environment.home))
     }
 
     var document: CanvasDocument { model.document }
@@ -111,8 +143,14 @@ final class CanvasController {
         cameraSave?.cancel()
         if layoutPending || model.document.camera != savedCamera { save() }
         generation += 1
-        if case .connected(let client) = connection { client.close() }
+        switch connection {
+        case .connected(let client), .otherVersion(let client), .replacingVersion(let client):
+            client.close()
+        case .disconnected, .noService, .otherVersionFailed:
+            break
+        }
         connection = .disconnected
+        wakeReplacement()
     }
 
     // MARK: Connection
@@ -128,56 +166,65 @@ final class CanvasController {
     }
 
     private func tryConnecting() async -> NexoClient? {
-        generation += 1
-        let generation = generation
-        let connect = environment.connect
-        let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
-        let theme = canvasView.theme
+        while true {
+            generation += 1
+            let sourceGeneration = generation
+            let connect = environment.connect
+            let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, sourceGeneration) }
+            let theme = canvasView.theme
 
-        let found = await Self.withTimeout(environment.timeout) {
-            while true {
-                let client = NexoClient(channel: try await connect(), receive: receive)
-                do {
-                    let alive = try await withTaskCancellationHandler {
-                        try await Self.handshake(client, theme)
-                    } onCancel: {
-                        client.close()
+            let found = await Self.withTimeout(environment.timeout) {
+                while true {
+                    let client = NexoClient(channel: try await connect(), receive: receive)
+                    do {
+                        let result = try await withTaskCancellationHandler {
+                            try await Self.handshake(client, theme)
+                        } onCancel: {
+                            client.close()
+                        }
+                        return (client, result)
+                    } catch NexoError.channelClosed {
+                        // The service was exiting for lack of use. The next one will answer.
+                        try await Task.sleep(for: .milliseconds(50))
                     }
-                    return (client, alive)
-                } catch NexoError.channelClosed {
-                    // The service was exiting for lack of use. The next one will answer.
-                    try await Task.sleep(for: .milliseconds(50))
                 }
             }
-        }
 
-        guard generation == self.generation else {
-            found?.0.close()
-            return nil
+            guard sourceGeneration == generation else {
+                found?.0.close()
+                return nil
+            }
+            guard let (client, result) = found else {
+                connection = .noService
+                notify(.noService)
+                return nil
+            }
+            switch result {
+            case .ready(let alive):
+                connection = .connected(client)
+                dismiss(.noService)
+                dismiss(.otherVersion)
+                if theme != canvasView.theme { sendTheme() }
+                resume(alive, client)
+                return client
+            case .otherVersion(let hello):
+                if hello.terminals.isEmpty {
+                    let deadline = versionSwitchDeadline(client, generation: sourceGeneration)
+                    guard await replaceOtherVersion(client, generation: sourceGeneration, deadline) else { return nil }
+                    continue
+                }
+                connection = .otherVersion(client)
+                showOtherVersionDialog(client: client, terminals: hello.terminals, generation: sourceGeneration)
+                return nil
+            }
         }
-        guard let (client, alive) = found else {
-            connection = .noService
-            notify(.noService)
-            return nil
-        }
-        guard let alive else {
-            client.close()
-            connection = .otherVersion
-            notify(.otherVersion)
-            return nil
-        }
-        connection = .connected(client)
-        dismiss(.noService)
-        if theme != canvasView.theme { sendTheme() }
-        resume(alive, client)
-        return client
     }
 
-    /// The live terminals, or `nil` when the service is of another version. In that case nothing else is asked of it.
-    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> [TerminalState]? {
-        guard try await client.hello().version == protocolVersion else { return nil }
+    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Handshake {
+        let hello = try await client.hello()
+        guard hello.version == protocolVersion else { return .otherVersion(hello) }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
-        return try await client.request(.list, as: [TerminalState].self)
+        return .ready(try await client.request(.list, as: [TerminalState].self))
     }
 
     private static func withTimeout<R: Sendable>(
@@ -195,11 +242,108 @@ final class CanvasController {
         }
     }
 
+    private func showOtherVersionDialog(client: NexoClient, terminals: [HelloResponse.Summary], generation sourceGeneration: Int) {
+        // The list itself and not its text, which leaves out idle shells, long names and what comes after the third program.
+        var shown = terminals
+        var checking = false
+        let dialog = DialogView.otherVersion(
+            terminals: terminals, home: environment.home, theme: canvasView.theme,
+            onCancel: { [weak self] in self?.environment.quit() },
+            onConfirm: { [weak self] in
+                guard let self, !checking else { return }
+                checking = true
+                Task { @MainActor in
+                    defer { checking = false }
+                    guard sourceGeneration == self.generation, case .otherVersion = self.connection else { return }
+                    let deadline = self.versionSwitchDeadline(client, generation: sourceGeneration)
+                    defer { deadline.cancel() }
+                    let latest = try? await client.hello()
+                    guard sourceGeneration == self.generation else { return }
+                    if case .otherVersionFailed = self.connection { return self.versionSwitchFailed() }
+                    guard case .otherVersion = self.connection else { return }
+                    guard let latest, latest.version != protocolVersion else {
+                        deadline.cancel()
+                        self.canvasView.show(dialog: nil)
+                        client.close()
+                        self.connection = .disconnected
+                        _ = await self.connect()
+                        return
+                    }
+                    if !latest.terminals.isEmpty, latest.terminals != shown {
+                        shown = latest.terminals
+                        self.canvasView.dialog?.update(text: DialogView.describeOtherVersion(shown, home: self.environment.home))
+                        return
+                    }
+                    if await self.replaceOtherVersion(client, generation: sourceGeneration, deadline) {
+                        _ = await self.connect()
+                    }
+                }
+            }
+        )
+        canvasView.show(dialog: dialog)
+    }
+
+    /// Limits everything the switch asks of the old service. When it runs out, the channel closes, which ends any request
+    /// still waiting. Whoever asked then sees `.otherVersionFailed` and tells the person.
+    private func versionSwitchDeadline(_ client: NexoClient, generation sourceGeneration: Int) -> Task<Void, Never> {
+        Task { [timeout = environment.versionSwitchTimeout] in
+            try? await Task.sleep(for: timeout)
+            guard !Task.isCancelled, sourceGeneration == generation else { return }
+            switch connection {
+            case .otherVersion, .replacingVersion:
+                // Before closing: a channel that closes by itself in these states means that the old service left.
+                connection = .otherVersionFailed
+                client.close()
+                wakeReplacement()
+            case .disconnected, .connected, .noService, .otherVersionFailed: break
+            }
+        }
+    }
+
+    private func versionSwitchFailed() {
+        canvasView.show(dialog: nil)
+        notify(.otherVersion)
+    }
+
+    private func wakeReplacement() {
+        let wake = onReplacingDisconnect
+        onReplacingDisconnect = nil
+        wake?()
+    }
+
+    /// Asks the old-version service to exit and waits for its channel to close, until the deadline. Returns `true` when ready
+    /// to reconnect.
+    private func replaceOtherVersion(
+        _ client: NexoClient, generation sourceGeneration: Int, _ deadline: Task<Void, Never>
+    ) async -> Bool {
+        defer { deadline.cancel() }
+        connection = .replacingVersion(client)
+        canvasView.show(dialog: nil)
+        replacingDisconnected = false
+        _ = try? await client.request(.shutdownService, as: Done.self)
+        if sourceGeneration == generation, case .replacingVersion = connection, !replacingDisconnected {
+            await withCheckedContinuation { continuation in
+                onReplacingDisconnect = { continuation.resume() }
+            }
+        }
+        client.close()
+        guard sourceGeneration == generation else { return false }
+        if replacingDisconnected {
+            connection = .disconnected
+            return true
+        }
+        versionSwitchFailed()
+        return false
+    }
+
     /// Shows again what was left open, where it was.
     private func resume(_ alive: [TerminalState], _ client: NexoClient) {
         canvasView.layoutSubtreeIfNeeded()
+        receivedChange.removeAll()
         let placed = Set(model.document.nodes.map(\.terminal))
-        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
+        let changed = model.reconcile(
+            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea
+        )
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         for state in alive {
             guard let frame = frames[state.id.value] else { continue }
@@ -217,19 +361,39 @@ final class CanvasController {
     }
 
     private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
-        guard sourceGeneration == generation, case .connected = connection else { return }
+        guard sourceGeneration == generation else { return }
+        if case .disconnected = notice {
+            switch connection {
+            case .connected:
+                serviceDisconnected()
+            case .otherVersion:
+                canvasView.show(dialog: nil)
+                connection = .disconnected
+                Task { _ = await self.connect() }
+            case .replacingVersion:
+                replacingDisconnected = true
+                wakeReplacement()
+            case .disconnected, .noService, .otherVersionFailed:
+                break
+            }
+            return
+        }
+        guard case .connected = connection else { return }
         switch notice {
         case .snapshot(let id, let bytes): canvasView.frameView(id)?.surface.show(snapshot: bytes)
         case .output(let id, let bytes): canvasView.frameView(id)?.surface.show(output: bytes)
-        case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
+        case .event(.changed(let state)):
+            receivedChange.insert(state.id)
+            canvasView.frameView(state.id)?.update(state)
         case .event(.ended(let id)): removeTerminal(id)
-        case .disconnected: serviceDisconnected()
+        case .disconnected: break
         }
     }
 
     private func serviceDisconnected() {
         guard case .connected = connection else { return }
         connection = .disconnected
+        receivedChange.removeAll()
         // The terminals are gone, and the file keeps the last layout with them until another one opens.
         layoutPending = false
         dismiss(.layoutNotSaved)
@@ -248,29 +412,65 @@ final class CanvasController {
         client.post(.appearance(TerminalPalette.of(canvasView.theme)))
     }
 
+    // MARK: Preview inspection
+
+    private func toolChanged(_ active: Bool) {
+        inspectGeneration += 1
+        drawingBranch = nil
+        canvasView.setPreviewDestination(folder: abbreviatedHome, branch: nil)
+        if active { inspectDestination(forStroke: false) }
+    }
+
+    private func startDrawing() {
+        drawingBranch = nil
+        inspectDestination(forStroke: true)
+    }
+
+    private func inspectDestination(forStroke: Bool) {
+        guard case .connected(let client) = connection else { return }
+        inspectGeneration += 1
+        let current = inspectGeneration
+        let sourceGeneration = generation
+        let folder = environment.home
+        Task {
+            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return }
+            guard current == inspectGeneration, sourceGeneration == generation else { return }
+            if forStroke { drawingBranch = info.branch }
+            canvasView.setPreviewDestination(folder: abbreviatedHome, branch: info.branch)
+        }
+    }
+
     // MARK: Open
 
-    private func openTerminal(at frame: CGRect) async {
+    private func openTerminal(at frame: CGRect, expectedBranch: String?) async {
         switch connection {
-        // In both cases the reason is still on the canvas, and drawing an area must not create anything.
-        case .noService, .otherVersion: return
+        // In all these cases the reason is on the canvas or a switch is underway, and drawing must not create anything.
+        case .noService, .otherVersion, .replacingVersion, .otherVersionFailed: return
         case .disconnected, .connected: break
         }
         guard let client = await connect() else { return }
         let sourceGeneration = generation
 
-        let request = Request.open(id: TerminalID(), folder: environment.home, grid: TerminalFrameView.grid(for: frame.size))
+        let request = Request.open(
+            id: TerminalID(), folder: environment.home, expectedBranch: expectedBranch,
+            grid: TerminalFrameView.grid(for: frame.size)
+        )
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
         } catch {
             guard sourceGeneration == generation else { return }
-            if error as? NexoError == .channelClosed { serviceDisconnected() } else { notify(.shellFailedToOpen) }
+            switch error as? NexoError {
+            case .channelClosed: serviceDisconnected()
+            case .destinationChanged: notify(.destinationChanged)
+            default: notify(.shellFailedToOpen)
+            }
             return
         }
         guard sourceGeneration == generation, case .connected = connection else { return }
         dismiss(.serviceStopped)
         dismiss(.shellFailedToOpen)
+        dismiss(.destinationChanged)
         model.add(state.id.value, at: frame)
         showFrameView(state, client, at: frame)
         reorder()
@@ -284,6 +484,7 @@ final class CanvasController {
         _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
     ) {
         let id = state.id
+        receivedChange.remove(id)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
@@ -296,12 +497,16 @@ final class CanvasController {
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
         }
         canvasView.frameViews.append(frameView)
+        let sourceGeneration = generation
         Task {
             // The shell may have exited between the response and this request.
             do {
-                _ = try await client.request(.attach(id), as: Done.self)
-                if fittingGrid, let frameView = canvasView.frameView(id) { fitGrid(of: frameView) }
+                let attached = try await client.request(.attach(id), as: TerminalState.self)
+                guard sourceGeneration == generation, let frameView = canvasView.frameView(id) else { return }
+                if !receivedChange.contains(id) { frameView.update(attached) }
+                if fittingGrid { fitGrid(of: frameView) }
             } catch NexoError.unknownTerminal {
+                guard sourceGeneration == generation else { return }
                 removeTerminal(id)
             } catch {}
         }
@@ -458,6 +663,7 @@ final class CanvasController {
     }
 
     private func removeTerminal(_ id: TerminalID) {
+        receivedChange.remove(id)
         if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
         if canvasView.dialog?.terminal == id { dismissDialog() }
@@ -619,13 +825,13 @@ final class CanvasController {
         canvasView.show(notice: current) { [weak self] in
             guard let self, let current else { return }
             switch current {
-            case .noService:
+            case .noService, .otherVersion:
                 dismiss(current)
                 connection = .disconnected
-                Task { await self.connect() }
+                Task { _ = await self.connect() }
             case .layoutNotSaved:
                 save()
-            case .shellFailedToOpen, .serviceStopped, .newerLayout, .otherVersion:
+            case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout:
                 dismiss(current)
             case .layout(.done), .layout(.redone):
                 undoLayout()
