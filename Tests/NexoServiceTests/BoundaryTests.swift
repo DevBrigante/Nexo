@@ -6,11 +6,13 @@ struct BoundaryTests {
     private static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    private func copy() throws -> URL {
+    /// The script starts some processes for each file it reads. Many copies of all the code, checked at the same time, leave
+    /// no processor for the other tests.
+    private func copy(_ names: [String]) throws -> URL {
         let fileManager = FileManager.default
         let destination = fileManager.temporaryDirectory.appending(path: "nexo-boundaries-\(UUID().uuidString)")
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
-        for name in ["Sources", "scripts", "Package.swift"] {
+        for name in names {
             try fileManager.copyItem(at: Self.root.appending(path: name), to: destination.appending(path: name))
         }
         return destination
@@ -38,7 +40,7 @@ struct BoundaryTests {
 
     @Test("an intact copy passes")
     func intact() async throws {
-        let folder = try copy()
+        let folder = try copy(["Sources", "scripts", "Package.swift"])
         defer { try? FileManager.default.removeItem(at: folder) }
         let result = try await run(folder)
         #expect(result.code == 0, "\(result.output)")
@@ -69,7 +71,7 @@ struct BoundaryTests {
         ("Sources/NexoUI/Violation.swift", "let drop = size / 3"),
     ])
     func violation(file: String, line: String) async throws {
-        let folder = try copy()
+        let folder = try copy(["scripts", "Package.swift"])
         defer { try? FileManager.default.removeItem(at: folder) }
         let target = folder.appending(path: file)
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)

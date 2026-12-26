@@ -177,6 +177,8 @@ final class ActionButton: Clickable {
         case canvas, canvasPrimary
         /// Only the blue text, as in the notices.
         case link
+        /// Only the text, in the selection bar. The one that undoes is blue.
+        case selection, selectionUndo
     }
 
     let label: TextLabel
@@ -189,8 +191,7 @@ final class ActionButton: Clickable {
         self.style = style
         tokens = .of(theme)
         label = TextLabel(
-            text, font: style == .link ? Fonts.noticeAction : Fonts.button,
-            color: Self.textColor(style, tokens), centered: true
+            text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
         focusOutline = FocusOutline(
             color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius, gap: style == .primary ? Metrics.border : 0
@@ -200,12 +201,20 @@ final class ActionButton: Clickable {
         for view in [focusOutline, face, label] { addSubview(view) }
     }
 
+    private static func font(_ style: Style) -> NSFont {
+        switch style {
+        case .normal, .destructive, .canvas, .primary, .canvasPrimary: Fonts.button
+        case .link: Fonts.noticeAction
+        case .selection, .selectionUndo: Fonts.selectionAction
+        }
+    }
+
     private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
         switch style {
-        case .normal, .canvas: tokens.buttonText.ns
+        case .normal, .canvas, .selection: tokens.buttonText.ns
         case .primary, .canvasPrimary: tokens.primaryButtonText.ns
         case .destructive: tokens.destructiveButtonText.ns
-        case .link: tokens.blue.ns
+        case .link, .selectionUndo: tokens.blue.ns
         }
     }
 
@@ -252,7 +261,7 @@ final class ActionButton: Clickable {
         case .normal, .canvas: tokens.buttonBackground.ns.setFill()
         case .primary, .canvasPrimary: tokens.primaryButtonBackground.ns.setFill()
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
-        case .link: return
+        case .link, .selection, .selectionUndo: return
         }
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)

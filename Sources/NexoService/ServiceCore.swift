@@ -167,13 +167,13 @@ public actor ServiceCore {
                 HelloResponse.Summary(program: $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
-            send(end(saving: true).map { Done() }, call.n, window)
+            send(end(saving: true).map { _ in Done() }, call.n, window)
         case .quit(let confirmed, let saving, let until):
             send(quit(Set(confirmed), saving, until), call.n, window)
         case .clock:
             send(.success(clock), call.n, window)
         case .systemExit:
-            send(end(saving: true, keepingExited: true).map { QuitResult.ended }, call.n, window)
+            send(end(saving: true, keepingExited: true), call.n, window)
         case .list:
             restoreSession()
             // Only the folder may have come back by itself.
@@ -341,6 +341,8 @@ public actor ServiceCore {
         } catch {
             return .failure(error)
         }
+        // One with this id may have just exited. Both would write to the same text, and that one is over.
+        forgetExited([id])
         terminals[id] = terminal
         // The previous copy of the list brings back only what has a text, so there is always one, even if empty.
         saveText(terminal)
@@ -783,14 +785,19 @@ public actor ServiceCore {
     private var clock: Int { Int((ContinuousClock.now - started) / .milliseconds(1)) }
 
     private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool, _ until: Int?) -> Result<QuitResult, NexoError> {
+        if let running = running(besides: confirmed) { return .success(.busy(running)) }
+        return end(saving: saving, confirmed: confirmed, until: until)
+    }
+
+    /// All the programs in use now, if any is in a terminal the person did not see in the question.
+    private func running(besides confirmed: Set<TerminalID>) -> [RunningProgram]? {
         check(terminals.keys)
         let running = inOrder.compactMap { terminal in
             terminal.state.program.map {
                 RunningProgram(id: terminal.state.id, program: $0.isEmpty ? nil : $0, folder: terminal.state.folder)
             }
         }
-        guard running.allSatisfy({ confirmed.contains($0.id) }) else { return .success(.busy(running)) }
-        return end(saving: saving, until: until).map { .ended }
+        return running.allSatisfy { confirmed.contains($0.id) } ? nil : running
     }
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
@@ -815,13 +822,17 @@ public actor ServiceCore {
         }
     }
 
-    /// Nothing ends when saving fails, or takes longer than `until`.
-    private func end(saving: Bool, keepingExited: Bool = false, until: Int? = nil) -> Result<Void, NexoError> {
-        guard phase != .ending else { return .success(()) }
+    /// Nothing ends when saving fails, takes longer than `until`, or gives time for a program to start in a terminal that is
+    /// not `confirmed`. Without `confirmed` there was no question, and programs end too.
+    private func end(
+        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil
+    ) -> Result<QuitResult, NexoError> {
+        guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
             check(terminals.keys)
             guard saveEverything() else { return .failure(.storageFailed) }
+            if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
         }
         if let until, clock >= until { return .failure(.tooLate) }
         closeShells()
@@ -829,7 +840,7 @@ public actor ServiceCore {
             await waitToExit()
             onFinish()
         }
-        return .success(())
+        return .success(.ended)
     }
 
     private func checkIdle() {

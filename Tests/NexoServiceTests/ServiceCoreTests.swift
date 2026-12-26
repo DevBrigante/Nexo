@@ -144,12 +144,12 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
-/// How long the work takes on this thread, without the time it waits for the other tests to leave the processor. The work
-/// must be synchronous: what it hands to another thread does not count.
+/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
 func processorTime(_ work: () -> Void) -> Duration {
-    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    let start = now()
     work()
-    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+    return .nanoseconds(Int64(now() - start))
 }
 
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
@@ -495,6 +495,30 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let states = try answers.map { try Message.readResponse($0.body, as: TerminalState.self) }
         #expect(states[0].pid == states[1].pid)
         #expect(factory.created.count == 1)
+    }
+
+    @Test func `the same grid is accepted, one out of range is refused, and neither changes the terminal`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client)
+        factory.created[0].emit("漢字 ✅ ok")
+        try #require(await waitUntil { await inbox.text[state.id]?.contains("ok") == true })
+        for (columns, rows) in [(62, 13), (1, 13), (501, 13), (62, 0), (62, 301)] {
+            let grid = Grid(columns: columns, rows: rows)
+            if grid == defaultGrid {
+                #expect(try await client.request(.resize(state.id, grid), as: TerminalState.self).grid == defaultGrid)
+            } else {
+                await #expect(throws: NexoError.invalidGrid) {
+                    try await client.request(.resize(state.id, grid), as: TerminalState.self)
+                }
+            }
+            #expect(try await client.request(.list, as: Session.self).terminals.map(\.grid) == [defaultGrid])
+            // Attaching again brings the text, with the cursor after it.
+            let before = await inbox.snapshots[state.id] ?? 0
+            _ = try await client.request(.attach(state.id), as: Done.self)
+            try #require(await waitUntil { await (inbox.snapshots[state.id] ?? 0) > before })
+            let snapshot = await inbox.text[state.id] ?? ""
+            #expect(snapshot.hasPrefix("漢字 ✅ ok\r\n") && snapshot.hasSuffix("\u{1B}[1;11H"))
+        }
     }
 
     @Test func `out of range values get an error and change nothing`() async throws {

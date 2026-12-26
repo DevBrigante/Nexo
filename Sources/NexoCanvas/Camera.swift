@@ -74,6 +74,20 @@ public struct Camera: Equatable, Sendable {
         )
     }
 
+    /// The shortest movement that shows this rectangle of the document in this view area. When it does not fit, shows its top
+    /// left corner.
+    public func revealing(_ rect: CGRect, in area: CGRect) -> Camera {
+        func movement(_ start: CGFloat, _ end: CGFloat, in limits: ClosedRange<CGFloat>) -> CGFloat {
+            if start < limits.lowerBound || end - start > limits.upperBound - limits.lowerBound { return limits.lowerBound - start }
+            return min(limits.upperBound - end, 0)
+        }
+        let shown = toView(rect)
+        return panned(by: CGSize(
+            width: movement(shown.minX, shown.maxX, in: area.minX...area.maxX),
+            height: movement(shown.minY, shown.maxY, in: area.minY...area.maxY)
+        ))
+    }
+
     /// The nearest camera that puts the origin of the document on a whole pixel, so that what is aligned in the document
     /// stays sharp.
     public func aligned(toPixelsPerPoint pixels: CGFloat) -> Camera {

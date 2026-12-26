@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 5)
+        #expect(protocolVersion == 7)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -94,6 +94,15 @@ import Testing
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         return (ends[0], Channel(descriptor: ends[1], inputLimit: limit))
+    }
+
+    /// A service on its way out closes each connection at once. Without care, macOS ends whoever writes to it.
+    @Test func `writing to a side that closed before the channel existed only closes the channel`() async throws {
+        var ends: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        close(ends[0])
+        let client = NexoClient(channel: Channel(descriptor: ends[1], inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        await #expect(throws: NexoError.channelClosed) { try await client.hello() }
     }
 
     @Test func `a frame split byte by byte arrives whole, and so does the next one`() async throws {

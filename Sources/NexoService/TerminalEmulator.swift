@@ -265,10 +265,6 @@ final class TerminalEmulator {
                 pendingWrap: Self.flag("savedPendingWrap", of: buffer)
             )
             state += ModeTracker.saving(saved, position: place(cursor, over: engine), pen: Self.pen(buffer.savedAttr))
-            if cursor.pendingWrap, let line = engine.getLine(row: cursor.row), !Self.hasText(line[cursor.column]) {
-                // The line changed since, and placing the cursor wrote a space at its end.
-                state += "\u{1B}[\(cursor.row + 1);\(cursor.column + 1)H\(line[cursor.column].attribute.sgrSequence)\u{1B}[X\u{1B}[m"
-            }
         }
         return state
     }
@@ -280,13 +276,18 @@ final class TerminalEmulator {
     // MARK: Lines
 
     private static func visibleLines(of engine: SwiftTerm.Terminal) -> [BufferLine] {
-        (0..<engine.rows).compactMap { row in
-            guard let line = engine.getLine(row: row), line.count > engine.cols else { return engine.getLine(row: row) }
-            // The alternate screen keeps what no longer fits after it gets narrower.
-            let visible = BufferLine(from: line)
-            visible.resize(cols: engine.cols, fillData: .Null)
-            return visible
-        }
+        (0..<engine.rows).compactMap { visibleLine($0, of: engine) }
+    }
+
+    private static func visibleLine(_ row: Int, of engine: SwiftTerm.Terminal) -> BufferLine? {
+        guard let line = engine.getLine(row: row), line.count > engine.cols else { return engine.getLine(row: row) }
+        // The alternate screen keeps what no longer fits after it gets narrower.
+        let visible = BufferLine(from: line)
+        visible.resize(cols: engine.cols, fillData: .Null)
+        // Half of a wide character is a blank, as on the main screen.
+        let last = engine.cols - 1
+        if visible[last].width == 2 { visible[last] = engine.makeCharData(attribute: visible[last].attribute, scalar: "\0") }
+        return visible
     }
 
     /// The history and the main screen.
@@ -330,14 +331,26 @@ final class TerminalEmulator {
 
     /// Between two lines the terminal wrapped by itself there is no forced break, so the text stays whole.
     private func lineBreak(from line: BufferLine, to next: BufferLine) -> [UInt8] {
-        guard Self.continues(line, on: next) else { return [0x0D, 0x0A] }
+        guard let wrap = Self.wrap(of: line, on: next) else { return [0x0D, 0x0A] }
+        if next[0].attribute.isDefault { return [] }
         // A line that comes in by scrolling is born painted with the background in use. If the next one starts with a
-        // color, a plain space makes the wrap first, and the line is then written over it.
-        return next[0].attribute.isDefault ? [] : [0x20, 0x0D]
+        // color, a plain space makes the wrap first, and the line is then written over it. Where the last column stays
+        // empty, only a space as wide as the character does.
+        return switch wrap {
+        case .full: [0x20, 0x0D]
+        case .leavesLastColumn: Array("\u{3000}\r".utf8)
+        }
     }
 
-    private static func continues(_ line: BufferLine, on next: BufferLine) -> Bool {
-        next.isWrapped && hasText(line[line.count - 1]) && hasText(next[0])
+    private enum Wrap { case full, leavesLastColumn }
+
+    /// How the terminal went by itself from one line to the next. `nil` when there is a break between them.
+    private static func wrap(of line: BufferLine, on next: BufferLine) -> Wrap? {
+        guard next.isWrapped, hasText(next[0]) else { return nil }
+        let last = line.count - 1
+        if hasText(line[last]) { return .full }
+        // A wide character that does not fit in the last column wraps by itself, and leaves only that column empty.
+        return next[0].width == 2 && last > 0 && hasText(line[last - 1]) ? .leavesLastColumn : nil
     }
 
     private static func hasText(_ cell: CharData) -> Bool {
@@ -345,31 +358,64 @@ final class TerminalEmulator {
     }
 
     /// Each line starts and ends with the default colors, so it stands on its own when those above are cut.
+    ///
+    /// A cell with nothing written stays that way. A space would become part of the text in another grid, where the engine
+    /// skips the column that a wide character leaves empty.
     private func draw(_ line: BufferLine) -> [UInt8] {
         var end = line.count
         while end > 0, !Self.hasText(line[end - 1]), line[end - 1].attribute.isDefault { end -= 1 }
 
         var bytes: [UInt8] = []
         var current: Attribute?
-        for column in 0..<end {
+        func select(_ attribute: Attribute) {
+            guard attribute != current, current != nil || !attribute.isDefault else { return }
+            current = attribute
+            bytes += Array(attribute.sgrSequence.utf8)
+        }
+        func move(to column: Int) { bytes += Array("\u{1B}[\(column + 1)G".utf8) }
+        func write(_ cell: CharData) {
+            select(cell.attribute)
+            bytes += Array((Self.hasText(cell) ? cell.getText() : "\u{1B}[X").utf8)
+        }
+
+        var column = 0
+        while column < end {
             let cell = line[column]
-            // The second half of a wide character has nothing to write.
-            if cell.width == 0 { continue }
-            if cell.attribute != current, current != nil || !cell.attribute.isDefault {
-                current = cell.attribute
-                bytes += Array(cell.attribute.sgrSequence.utf8)
+            if Self.hasText(cell) {
+                // The second half of a wide character has nothing to write.
+                if cell.width != 0 { write(cell) }
+                column += 1
+            } else if cell.attribute.isOnlyBackground {
+                let count = (column..<end).prefix { !Self.hasText(line[$0]) && line[$0].attribute == cell.attribute }.count
+                select(cell.attribute)
+                column += count
+                bytes += Array("\u{1B}[\(count)X\(column < end ? "\u{1B}[\(count)C" : "")".utf8)
+            } else {
+                // Erasing leaves only the background. The rest comes from a wide character that lost its other half, so one
+                // is written here and loses it again: the second half, or the first one in the last column.
+                let isLast = column == line.count - 1
+                if isLast { move(to: column - 1) }
+                select(cell.attribute)
+                bytes += Array("\u{3000}".utf8)
+                if isLast {
+                    let previous = line[column - 1].width == 0 ? max(column - 2, 0) : column - 1
+                    move(to: previous)
+                    write(line[previous])
+                } else {
+                    move(to: column + 1)
+                    select(CharData.Null.attribute)
+                    bytes += Array("\u{1B}[X".utf8)
+                }
+                column += 1
             }
-            bytes += Array(Self.text(at: column, line).utf8)
         }
         if current?.isDefault == false { bytes += Array("\u{1B}[m".utf8) }
         return bytes
     }
 
-    /// Nothing for the second half of a wide character, and a space for an empty cell or a character cut by the edge.
-    private static func text(at column: Int, _ line: BufferLine) -> String {
-        let cell = line[column]
-        if cell.width == 0 { return "" }
-        return hasText(cell) && column + Int(cell.width) <= line.count ? cell.getText() : " "
+    /// Nothing for the second half of a wide character, and a space for an empty cell.
+    private static func text(of cell: CharData) -> String {
+        cell.width == 0 ? "" : hasText(cell) ? cell.getText() : " "
     }
 
     // MARK: Cursor, pen and mouse
@@ -397,15 +443,15 @@ final class TerminalEmulator {
     /// is already there.
     private func place(_ cursor: Cursor, over engine: SwiftTerm.Terminal, inUse: Bool = false) -> String {
         func move(to column: Int) -> String { "\u{1B}[\(cursor.row + 1);\(column + 1)H" }
-        guard let line = engine.getLine(row: cursor.row), cursor.column < line.count else { return move(to: cursor.column) }
+        guard let line = Self.visibleLine(cursor.row, of: engine), cursor.column < line.count else { return move(to: cursor.column) }
         if cursor.pendingWrap {
             let start = Self.firstHalf(cursor.column, line)
-            return move(to: start) + Self.write(line, start...start)
+            return move(to: start) + Self.write(line, start...start, row: cursor.row)
         }
         guard inUse, awaitsRest(line, before: cursor.column, in: engine) else { return move(to: cursor.column) }
         // After a move, a character on its own does not take the rest either. In the first column, a mark that has nothing
         // to join is lost, but the next character is no longer on its own.
-        return move(to: 0) + Self.write(line, 0...(cursor.column - 1), mark: "\u{200B}")
+        return move(to: 0) + Self.write(line, 0...(cursor.column - 1), row: cursor.row, mark: "\u{200B}")
     }
 
     /// An emoji may still be missing a part, which only joins it if the cursor did not move since.
@@ -422,16 +468,22 @@ final class TerminalEmulator {
         return column
     }
 
-    private static func write(_ line: BufferLine, _ columns: ClosedRange<Int>, mark: String = "") -> String {
-        var text = "", current: Attribute?, mark = mark
+    /// Writes again what is in these columns, and leaves the cursor after them.
+    private static func write(_ line: BufferLine, _ columns: ClosedRange<Int>, row: Int, mark: String = "") -> String {
+        var text = "", blanks = "", current: Attribute?, mark = mark
         for column in columns {
-            let attribute = line[column].attribute
-            if attribute != current { text += attribute.sgrSequence }
-            current = attribute
-            text += mark + Self.text(at: column, line)
+            let cell = line[column]
+            if cell.attribute != current { text += cell.attribute.sgrSequence }
+            current = cell.attribute
+            text += mark + Self.text(of: cell)
             mark = ""
+            // A cell with nothing written took a space. Filling it with nothing does not move the cursor.
+            if !hasText(cell) {
+                let place = "\(row + 1);\(column + 1)"
+                blanks += cell.attribute.sgrSequence + "\u{1B}[0;\(place);\(place)$x"
+            }
         }
-        return text + "\u{1B}[m"
+        return text + blanks + "\u{1B}[m"
     }
 
     /// The colors and style the program keeps writing with, in a terminal that has the default ones.
@@ -464,11 +516,29 @@ final class TerminalEmulator {
 
     /// Only text and line breaks. Below the ordinary text comes what a full-screen program was showing, because otherwise
     /// the conversation of an agent would be lost.
+    ///
+    /// Bottom up, as in `draw`: a full history can take much more than the limit, and what stays out is not even put together.
     func savedText(limit: Int = 4 << 20) -> Data {
         settleMain()
-        var lines = Self.text(of: allLines())
-        if modes.screen == .alternate, let alternate { lines += Self.text(of: Self.visibleLines(of: alternate)) }
-        let text = Data(lines.joined(separator: "\n").utf8)
+        var screens = [allLines()]
+        if modes.screen == .alternate, let alternate { screens.append(Self.visibleLines(of: alternate)) }
+
+        var parts: [String] = [], size = 0
+        for lines in screens.reversed() where size <= limit {
+            var next: BufferLine?
+            for line in lines.reversed() where size <= limit {
+                var text = Self.text(of: line)
+                // The empty lines at the end do not count.
+                if next == nil, text.allSatisfy(\.isWhitespace) { continue }
+                // Lines the terminal wrapped by itself are one.
+                let isWhole = next.map { Self.wrap(of: line, on: $0) == nil } ?? !parts.isEmpty
+                if isWhole { text += "\n" }
+                parts.append(text)
+                size += text.utf8.count
+                next = line
+            }
+        }
+        let text = Data(parts.reversed().joined().utf8)
         guard text.count > limit else { return text }
         // What is left starts at a whole line or, if there is a single one, at a whole character.
         let end = text.suffix(limit)
@@ -476,23 +546,11 @@ final class TerminalEmulator {
         return Data(end.drop { $0 & 0xC0 == 0x80 })
     }
 
-    /// Lines the terminal wrapped by itself are one, and the empty ones at the end do not count.
-    private static func text(of lines: [BufferLine]) -> [String] {
-        var texts: [String] = []
-        var previous: BufferLine?
-        for line in lines {
-            var end = line.count
-            while end > 0, !hasText(line[end - 1]) { end -= 1 }
-            let text = (0..<end).map { Self.text(at: $0, line) }.joined()
-            if let previous, continues(previous, on: line) {
-                texts[texts.count - 1] += text
-            } else {
-                texts.append(text)
-            }
-            previous = line
-        }
-        while texts.last?.allSatisfy(\.isWhitespace) == true { texts.removeLast() }
-        return texts
+    /// Up to the last cell with something written.
+    private static func text(of line: BufferLine) -> String {
+        var end = line.count
+        while end > 0, !hasText(line[end - 1]) { end -= 1 }
+        return (0..<end).map { text(of: line[$0]) }.joined()
     }
 
     /// Shows in gray the text of a shell that ended, and returns what should reach the windows. The file may have been
@@ -534,8 +592,10 @@ private extension ColorValue {
 }
 
 private extension Attribute {
-    var isDefault: Bool {
-        fg == .defaultColor && bg == .defaultColor && style.isEmpty && underlineStyle == .none && underlineColor == nil
+    var isDefault: Bool { isOnlyBackground && bg == .defaultColor }
+    /// All that erasing leaves in a cell.
+    var isOnlyBackground: Bool {
+        fg == .defaultColor && style.isEmpty && underlineStyle == .none && underlineColor == nil
     }
 }
 

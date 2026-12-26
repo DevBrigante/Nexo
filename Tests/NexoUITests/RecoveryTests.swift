@@ -275,7 +275,8 @@ struct LastSessionTests {
         #expect(await waitUntil { frames[0].text.contains(/text 0\s+── Sessão restaurada/) && frames[1].text.contains(/text 1\s+── Sessão restaurada/) })
         #expect(frames[0].folder.text.hasSuffix("timeout-new"))
 
-        // Closing the last one takes the notice away, and it does not come back.
+        // Closing the last one takes the notice away, and it does not come back. The next one covers its X.
+        scene.click(at: CGPoint(x: frames[2].frame.minX + 60, y: 117))
         scene.click(frames[2].closeButton)
         #expect(await waitUntil { scene.canvas.frameViews.count == 3 && scene.canvas.notice == nil })
         #expect(await scene.controller.quit())
@@ -500,7 +501,7 @@ struct DamagedLayoutTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct OtherVersionTests {
-    /// A service of another version. Once ended, it still takes connections for a while, as versions 1 to 4 do.
+    /// A service of another version. Once ended, it still takes connections for a while, as the versions before 7 do.
     private actor Other {
         private(set) var requests: [Request] = []
         let version: Int

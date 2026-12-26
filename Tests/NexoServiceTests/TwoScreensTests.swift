@@ -226,6 +226,33 @@ private final class Service {
         #expect(String(decoding: long.emulator.savedText(limit: 100), as: UTF8.self) == String(repeating: "日", count: 33))
     }
 
+    /// A wide character that does not fit leaves the last column empty, which is neither a break nor a space.
+    @Test func `a line wrapped before a wide character is saved whole`() {
+        let line = String(repeating: "x", count: 61) + "漢b", second = "ab" + String(repeating: "漢", count: 40)
+        let service = Service()
+        service.feed("\(line)\r\n\(esc)[44m\(second)\(esc)[m\r\nfim")
+        #expect(service.savedText == "\(line)\n\(second)\nfim")
+        #expect(shown(service.savedText, columns: 62).savedText == service.savedText)
+
+        // There, the line ends before the column that stays empty, and the next one does not belong to it.
+        let erased = Service()
+        erased.feed(String(repeating: "x", count: 62) + "漢b\(esc)[1;6H\(esc)[K")
+        #expect(erased.savedText == "xxxxx\n漢b")
+    }
+
+    /// Every cell may have many accents, and then a full history takes hundreds of times the limit.
+    @Test func `what is over the limit takes no time`() {
+        let service = Service(columns: 200, rows: 24)
+        let line = String(repeating: "a" + String(repeating: "\u{301}", count: 15), count: 200) + "\r\n"
+        for _ in 0..<200 { service.feed(line) }
+        var whole = Data(), end = Data()
+        let wholeTime = processorTime { whole = service.emulator.savedText() }
+        let endTime = processorTime { end = service.emulator.savedText(limit: 16 << 10) }
+        #expect(whole.count > 1 << 20 && end.count <= 16 << 10 && end.count > 8 << 10)
+        #expect(whole.suffix(end.count) == end)
+        #expect(endTime * 5 < wholeTime, "\(endTime) of \(wholeTime)")
+    }
+
     @Test func `the previous text comes back in the gray of the theme, and what is written next does not`() {
         let service = shown("verde\n\nação 👩‍💻")
         service.feed("prompt")

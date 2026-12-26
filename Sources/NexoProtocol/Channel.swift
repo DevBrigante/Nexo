@@ -43,8 +43,6 @@ public final class Channel: @unchecked Sendable {
 
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
         _ = fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK)
-        var enabled: Int32 = 1
-        setsockopt(descriptor, SOL_SOCKET, SO_NOSIGPIPE, &enabled, socklen_t(MemoryLayout<Int32>.size))
 
         let readSource = DispatchSource.makeReadSource(fileDescriptor: descriptor, queue: queue)
         let writeSource = DispatchSource.makeWriteSource(fileDescriptor: descriptor, queue: queue)
@@ -182,8 +180,9 @@ public final class Channel: @unchecked Sendable {
             defer { outgoing.removeFirst(completed) }
             while completed < outgoing.count {
                 let bytes = outgoing[completed].bytes
+                // Without a signal when the other side has closed. `SO_NOSIGPIPE` does not do: macOS refuses it after that.
                 let written = bytes.withUnsafeBytes { bytes in
-                    write(descriptor, bytes.baseAddress! + sentOfFirst, bytes.count - sentOfFirst)
+                    Darwin.send(descriptor, bytes.baseAddress! + sentOfFirst, bytes.count - sentOfFirst, Int32(MSG_NOSIGNAL))
                 }
                 if written < 0 {
                     if errno == EINTR { continue }

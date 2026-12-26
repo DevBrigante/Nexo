@@ -9,7 +9,8 @@ let package = Package(
         .executable(name: "nexo-service", targets: ["nexo-service"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+        // The 1.99.6 with a fix. `Vendor/SwiftTerm/UPSTREAM.txt` tells why, and how to go back to the official one.
+        .package(path: "Vendor/SwiftTerm"),
     ],
     targets: [
         .target(

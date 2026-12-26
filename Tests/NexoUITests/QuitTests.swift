@@ -98,6 +98,18 @@ extension Scene {
     /// Leaves as ⌘Q does, without waiting for the answer.
     func startQuitting() -> Task<Bool, Never> { Task { await controller.quit() } }
 
+    func startQuittingAndEndAll() async throws -> Bool {
+        let quitting = startQuitting()
+        click(try await dialog("Encerrar o Nexo?").buttons[2])
+        return await quitting.value
+    }
+
+    func drag(from start: CGPoint, to end: CGPoint) {
+        mouse(.leftMouseDown, start.x, start.y)
+        mouse(.leftMouseDragged, end.x, end.y)
+        mouse(.leftMouseUp, end.x, end.y)
+    }
+
     func dialog(_ title: String) async throws -> DialogView {
         try #require(await waitUntil { self.canvas.dialog?.title.text == title }, "\(canvas.dialog?.title.text ?? "none")")
         window.layoutIfNeeded()
@@ -227,12 +239,14 @@ struct QuitFlowTests {
         (2, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (3, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (4, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
-        (5, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (7, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        (5, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (9, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 6)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 8)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)
@@ -392,7 +406,10 @@ struct QuitTests {
 
     @Test func `the question about leaving takes the place of the one about closing`() async throws {
         let (scene, _, shells) = try await busyScene()
-        scene.click(scene.canvas.frameViews[1].closeButton)
+        let busy = scene.canvas.frameViews[1]
+        // The next one covers its X.
+        scene.click(at: CGPoint(x: busy.frame.minX + 60, y: 117))
+        scene.click(busy.closeButton)
         _ = try await scene.dialog("Fechar este terminal?")
         let quitting = scene.startQuitting()
         _ = try await scene.dialog("Encerrar o Nexo?")
@@ -402,6 +419,76 @@ struct QuitTests {
         #expect(shells.allSatisfy { !$0.terminated })
         // The answer that never came closes nothing.
         #expect(scene.canvas.frameViews.count == 3)
+    }
+
+    /// What was moved and resized is what comes back, and the history of the last window does not.
+    @Test func `the terminals come back where they were left, with nothing to undo`() async throws {
+        let (scene, service, shells) = try await busyScene()
+        shells.forEach { $0.inForeground = .shell }
+        let ids = scene.canvas.frameViews.map(\.id), first = scene.canvas.frameViews[0]
+        // By the header, and then by the left edge.
+        scene.drag(from: CGPoint(x: 100, y: 117), to: CGPoint(x: 100, y: 417))
+        scene.drag(from: CGPoint(x: 20, y: 600), to: CGPoint(x: 60, y: 600))
+        let place = CGRect(x: 60, y: 400, width: 500, height: 342)
+        #expect(first.frame == place)
+        #expect(await scene.controller.quit())
+        service.crash()
+
+        let again = Scene(base: scene.base, connect: service.connect)
+        await again.controller.start()
+        #expect(Set(again.canvas.frameViews.map(\.id)) == Set(ids) && again.canvas.frameViews.count == 3)
+        #expect(again.canvas.frameView(first.id)?.frame == place)
+        #expect(again.canvas.frameView(first.id)?.state.grid == TerminalFrameView.grid(for: place.size))
+        #expect(!again.controller.canUndoLayout && !again.controller.canRedoLayout)
+        again.controller.undoLayout()
+        #expect(again.canvas.frameView(first.id)?.frame == place && again.canvas.frameViews.count == 3)
+    }
+
+    enum Unfinished: CaseIterable { case move, resize, lasso, selection }
+
+    /// The gesture ends there, without changing anything, and what is on the canvas is what is saved.
+    @Test(arguments: Unfinished.allCases, [true, false])
+    func `a selection or a gesture halfway through does not hold the exit`(unfinished: Unfinished, isBusy: Bool) async throws {
+        let (scene, _, shells) = try await busyScene()
+        if !isBusy { shells.forEach { $0.inForeground = .shell } }
+        let frames = scene.canvas.frameViews, places = frames.map(\.frame)
+        switch unfinished {
+        case .move:
+            scene.mouse(.leftMouseDown, 100, 117)
+            scene.mouse(.leftMouseDragged, 150, 217)
+            #expect(frames[0].frame != places[0])
+        case .resize:
+            scene.mouse(.leftMouseDown, 20, 300)
+            scene.mouse(.leftMouseDragged, 80, 300)
+            #expect(frames[0].frame != places[0])
+        case .lasso:
+            scene.mouse(.leftMouseDown, 10, 700)
+            scene.mouse(.leftMouseDragged, 400, 300)
+        case .selection:
+            scene.canvas.arrange.onSelect?([frames[0].id, frames[1].id])
+        }
+        let quitting = scene.startQuitting()
+        if isBusy {
+            let dialog = try await scene.dialog("Encerrar o Nexo?")
+            #expect(dialog.cancelButton.isAccessibilityFocused())
+            scene.esc()
+            #expect(await quitting.value == false)
+            #expect(scene.canvas.dialog == nil && scene.canvas.arrange.previousPlaces.isEmpty)
+            let selected = Set(frames.filter(\.isSelected).map(\.id))
+            #expect(selected == (unfinished == .selection ? [frames[0].id, frames[1].id] : []))
+            #expect(try await scene.startQuittingAndEndAll())
+        } else {
+            #expect(await quitting.value)
+        }
+        #expect(shells.allSatisfy { $0.terminated })
+        // The late release of the button changes nothing.
+        scene.mouse(.leftMouseUp, 150, 217)
+        #expect(frames.map(\.frame) == places)
+        guard case .current(let saved) = scene.layoutFile.read() else { return try #require(Bool(false), "no layout") }
+        #expect(Set(saved.nodes.map { TerminalID($0.terminal) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
+        for (frame, place) in zip(frames, places) {
+            #expect(saved.nodes.first { $0.terminal == frame.id.value }?.frame == place)
+        }
     }
 
     enum Cover: CaseIterable { case question, loading, folderPanel }

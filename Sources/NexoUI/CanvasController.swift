@@ -21,6 +21,14 @@ final class CanvasController {
         /// Makes this the app in use.
         var activate: @MainActor () -> Void = {}
         var timeout: Duration = .seconds(5)
+        /// Of what goes away on its own.
+        var noticeDuration: Duration = .seconds(5)
+        /// To VoiceOver.
+        var announce: @MainActor (String) -> Void = { text in
+            NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
+                .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            ])
+        }
         /// For all that is asked of a service of another version after the person agrees to end it.
         var versionSwitchTimeout: Duration = .seconds(10)
         /// macOS waits 3 s at the most when it is shutting down.
@@ -48,7 +56,12 @@ final class CanvasController {
     private var attempt: Task<NexoClient?, Never>?
     /// Each connection has a number: whatever still arrives from an old one is ignored.
     private var generation = 0
+    /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
+    private var layoutMessage: LayoutMessage?
+    /// The terminals `layoutMessage` offers to undo or redo.
+    private var layoutMessageTerminals: Set<UUID> = []
+    private var layoutMessageEnd: Task<Void, Never>?
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
     /// What is on the canvas is not on the disk yet.
@@ -97,15 +110,19 @@ final class CanvasController {
     /// The terminal the person is using. It gets the keyboard back when the frames are replaced or the loading screen leaves.
     /// If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
     private var inUse: TerminalID?
-    /// Counts what the person did to say where the keyboard goes: clicking a terminal or the empty canvas, or drawing.
-    /// A terminal that takes time to open gets the keyboard only if nothing came after its drawing. `inUse` cannot tell:
-    /// it also changes without a click, and a click on the terminal already in use does not change it.
+    /// Counts what the person did to say where the keyboard goes: clicking a terminal or the empty canvas, selecting, or
+    /// drawing. A terminal that takes time to open gets the keyboard only if nothing came after its drawing. `inUse` cannot
+    /// tell: it also changes without a click, and a click on the terminal already in use does not change it.
     private var keyboardChoice = 0
-    /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
-    private weak var inUseBeforeDialog: TerminalFrameView? {
+    /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
+    private weak var inUseBeforeDialog: TerminalFrameView?
+    /// What was selected then.
+    private var selectionBeforeDialog: Set<UUID> = []
+    /// As in the design, the terminal in use stays outlined under the dialog. Without one, it is the one in question.
+    private weak var outlinedUnderDialog: TerminalFrameView? {
         didSet {
             oldValue?.keepsOutline = false
-            inUseBeforeDialog?.keepsOutline = true
+            outlinedUnderDialog?.keepsOutline = true
         }
     }
 
@@ -137,6 +154,15 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
+        canvasView.onGesture = { [weak self] in self?.dropLayoutMessage() }
+        canvasView.onCancelResize = { [weak self] in self?.tell(.resizeCancelled) }
+        canvasView.onKey = { [weak self] in self?.handle($0) }
+        canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
+        canvasView.arrange.onSelect = { [weak self] in self?.pick(Set($0.map(\.value))) }
+        canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
+        canvasView.arrange.bar.distribute.onClick = { [weak self] in self?.arrangeSelection(.distribute) }
+        canvasView.arrange.bar.undo.onClick = { [weak self] in self?.undoLayout() }
+        (canvasView.window as? CanvasWindow)?.controller = self
     }
 
     private var abbreviatedHome: String {
@@ -330,7 +356,7 @@ final class CanvasController {
         return await ask(content)
     }
 
-    /// Waits until it is gone: on their way out, versions 1 to 4 still take connections. `nil` when it does not answer.
+    /// Waits until it is gone: on their way out, the versions before 7 still take connections. `nil` when it does not answer.
     private func end(
         otherVersion client: NexoClient, before deadline: ContinuousClock.Instant
     ) async -> Result<Void, NexoError>? {
@@ -411,6 +437,7 @@ final class CanvasController {
             showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         reorder()
+        showSelection()
         if !isSettled {
             isSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
@@ -422,6 +449,7 @@ final class CanvasController {
         } else {
             // It waits for the end of the question.
             inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
+            outlinedUnderDialog = inUseBeforeDialog
         }
 
         if isRecovering { lastRecovery = .now }
@@ -573,7 +601,7 @@ final class CanvasController {
         showFrameView(state, client, at: frame)
         reorder()
         save()
-        if choice == keyboardChoice, canvasView.dialog == nil, canvasView.enlarged == nil,
+        if choice == keyboardChoice, canvasView.dialog == nil, canvasView.enlarged == nil, !canvasView.isArranging,
            let frameView = canvasView.frameView(state.id) {
             giveKeyboard(frameView)
         }
@@ -717,15 +745,82 @@ final class CanvasController {
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
-    /// Without the service or behind the loading screen, it waits until the terminals are back.
+    /// What is typed goes to this terminal alone, so nothing stays selected. Without the service or behind the loading
+    /// screen, the keyboard waits until the terminals are back.
     private func giveKeyboard(_ frameView: TerminalFrameView) {
         inUse = frameView.id
+        select([])
         guard case .connected = connection, loading?.isShown != true else { return }
         frameView.surface.takeKeyboard()
     }
 
     private func giveKeyboardBack() {
         if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
+    }
+
+    /// The person chose these.
+    private func pick(_ terminals: Set<UUID>) {
+        keyboardChoice += 1
+        select(terminals)
+    }
+
+    /// With something selected the keyboard is of the canvas, so that nothing typed goes to a terminal by mistake.
+    private func select(_ terminals: Set<UUID>) {
+        model.select(terminals)
+        if !model.selection.isEmpty {
+            inUse = nil
+            canvasView.window?.makeFirstResponder(canvasView)
+            if model.bringToFront(model.selection) {
+                reorder()
+                save()
+            }
+        }
+        showSelection()
+    }
+
+    private func showSelection() {
+        canvasView.show(selection: Set(model.selection.map(TerminalID.init)), canUndo: model.canUndo)
+    }
+
+    /// Where the keys of the canvas start from: the terminal in use, or the selected one in front.
+    private var current: UUID? {
+        canvasView.frameViews.last { $0.isFocused || model.selection.contains($0.id.value) }?.id.value
+    }
+
+    /// `nil` also with more than one.
+    private var onlySelected: TerminalFrameView? {
+        model.selection.count == 1 ? model.selection.first.flatMap { canvasView.frameView(TerminalID($0)) } : nil
+    }
+
+    private func handle(_ key: CanvasKey) {
+        let viewport = canvasView.bounds.size
+        switch key {
+        case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
+        case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
+        case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.id) }
+        case .clearSelection: select([])
+        }
+    }
+
+    private func choose(_ terminal: UUID?) {
+        guard let terminal else { return }
+        pick([terminal])
+        present(terminal)
+    }
+
+    /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
+    func focusNeighbor(_ direction: Direction) {
+        guard canvasView.takesCommands,
+              let terminal = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
+        focus(TerminalID(terminal))
+        present(terminal)
+    }
+
+    /// The person got to this terminal without the mouse.
+    private func present(_ terminal: UUID) {
+        guard let frameView = canvasView.frameView(TerminalID(terminal)) else { return }
+        reveal(frameView.frame)
+        environment.announce(frameView.spokenName)
     }
 
     private func reorder() {
@@ -738,6 +833,7 @@ final class CanvasController {
     private func toggleEnlarged(_ id: TerminalID) {
         if canvasView.enlarged != nil { return leaveEnlarged() }
         focus(id)
+        dropLayoutMessage()
         canvasView.show(enlarged: id)
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
@@ -759,10 +855,12 @@ final class CanvasController {
 
     // MARK: Close
 
-    /// ⌘W. Does nothing without an enlarged or a focused terminal, behind a question, or on the way out: Q is next to W.
+    /// ⌘W. Does nothing without an enlarged, a focused or a single selected terminal, behind a question, or on the way out: Q
+    /// is next to W.
     func closeFocused() {
         guard !canvasView.isCovered, !isQuitting else { return }
-        if let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) { requestClose(frameView.id) }
+        let frameView = canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
+        if let frameView { requestClose(frameView.id) }
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -796,7 +894,12 @@ final class CanvasController {
         _ content: DialogContent, over frameView: TerminalFrameView? = nil, onAnswer: @escaping (Int?) -> Void
     ) {
         answer(nil)
-        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? frameView
+        dropLayoutMessage()
+        // Behind the loading screen, or without the service, the terminal in use is still waiting for the keyboard.
+        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.frameView)
+        selectionBeforeDialog = model.selection
+        outlinedUnderDialog = inUseBeforeDialog ?? frameView
+        select([])
         self.onAnswer = onAnswer
         canvasView.show(dialog: DialogView(content, theme: canvasView.theme) { [weak self] in self?.answer($0) })
     }
@@ -808,13 +911,20 @@ final class CanvasController {
         return await withCheckedContinuation { continuation in show(content) { continuation.resume(returning: $0) } }
     }
 
-    /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
+    /// However the question ends, the keyboard goes back to where it was: the terminal in use, if it is still open, or the
+    /// canvas, with the same selection. Never to a terminal the person was not using, where a key could confirm something.
     private func answer(_ button: Int?) {
         guard let onAnswer else { return }
         self.onAnswer = nil
         canvasView.show(dialog: nil)
-        if let frameView = inUseBeforeDialog, frameView.window != nil { giveKeyboard(frameView) }
+        if let frameView = inUseBeforeDialog, frameView.window != nil {
+            giveKeyboard(frameView)
+        } else {
+            select(selectionBeforeDialog)
+        }
         inUseBeforeDialog = nil
+        selectionBeforeDialog = []
+        outlinedUnderDialog = nil
         onAnswer(button)
     }
 
@@ -823,6 +933,8 @@ final class CanvasController {
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
+        // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
+        canvasView.cancelArranging()
         if case .otherVersion = connection { return true }
         if isChoosingLayout { return true }
         if systemExit {
@@ -921,9 +1033,74 @@ final class CanvasController {
         receivedChange.remove(id)
         if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
-        if canvasView.dialog?.terminal == id { answer(nil) }
+        // Its undo would be of something else now.
+        if layoutMessageTerminals.contains(id.value) { dropLayoutMessage() }
         if model.remove(id.value) { save() }
         showSituations()
+        // After the document, so that the selection comes back without it.
+        if canvasView.dialog?.terminal == id { answer(nil) }
+        showSelection()
+    }
+
+    // MARK: Arrange
+
+    var canUndoLayout: Bool { canvasView.takesCommands && model.canUndo }
+    var canRedoLayout: Bool { canvasView.takesCommands && model.canRedo }
+
+    func undoLayout() {
+        if canUndoLayout, let change = model.undo() { showStep(change, .undone(change.kind)) }
+    }
+
+    func redoLayout() {
+        if canRedoLayout, let change = model.redo() { showStep(change, .redone(change.kind)) }
+    }
+
+    /// The gesture ended here. The views are already in place, but the document has the last word.
+    private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [TerminalID: CGRect]) {
+        let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
+        let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
+        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.terminal), $0.frame) }))
+        if let change { finish(change, .done(kind, count: change.after.count)) }
+    }
+
+    private func arrangeSelection(_ arrangement: Arrangement) {
+        guard canvasView.takesCommands, let change = model.arrange(arrangement) else { return }
+        show(change)
+        finish(change, .done(change.kind, count: change.after.count))
+    }
+
+    private func show(_ change: LayoutChange) {
+        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
+    }
+
+    /// The views are in place.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+        fitGrids(change)
+        save()
+        showSelection()
+        tell(message, about: change)
+    }
+
+    /// What was undone or redone may be out of view.
+    private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
+        show(change)
+        let frames = Array(change.after.values)
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
+            reveal(frames.reduce(CGRect.null) { $0.union($1) })
+        }
+        finish(change, message)
+    }
+
+    /// Moves the camera only as far as it takes, under the strip at the top.
+    private func reveal(_ area: CGRect) {
+        let bounds = canvasView.bounds, top = CanvasMetrics.topInset
+        setCamera(model.camera.revealing(area, in: CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)))
+    }
+
+    private func fitGrids(_ change: LayoutChange) {
+        for (terminal, frame) in change.after where frame.size != change.before[terminal]?.size {
+            if let frameView = canvasView.frameView(TerminalID(terminal)) { fitGrid(of: frameView) }
+        }
     }
 
     // MARK: Camera
@@ -983,6 +1160,7 @@ final class CanvasController {
 
     /// The most recent notice shows. The others come back when it leaves.
     private func notify(_ notice: CanvasNotice) {
+        dropLayoutMessage()
         notices.removeAll { $0 == notice }
         notices.append(notice)
         showNotice()
@@ -993,8 +1171,31 @@ final class CanvasController {
         showNotice()
     }
 
+    /// With another notice on the canvas, only VoiceOver tells.
+    private func tell(_ message: LayoutMessage, about change: LayoutChange? = nil) {
+        dropLayoutMessage()
+        environment.announce(message.text)
+        guard notices.isEmpty else { return }
+        layoutMessage = message
+        layoutMessageTerminals = Set(change.map { Array($0.after.keys) } ?? [])
+        showNotice()
+        layoutMessageEnd = Task { [weak self, duration = environment.noticeDuration] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.dropLayoutMessage() }
+        }
+    }
+
+    private func dropLayoutMessage() {
+        layoutMessageEnd?.cancel()
+        layoutMessageEnd = nil
+        layoutMessageTerminals = []
+        guard layoutMessage != nil else { return }
+        layoutMessage = nil
+        showNotice()
+    }
+
     private func showNotice() {
-        let current = notices.last
+        let current = notices.last ?? layoutMessage.map(CanvasNotice.layout)
         canvasView.show(notice: current) { [weak self] in
             guard let self, let current else { return }
             switch current {
@@ -1008,6 +1209,12 @@ final class CanvasController {
                 Task { await self.locate(folder) }
             case .shellFailedToReopen:
                 Task { await self.reopenShells { $0.situation == .shellFailed } }
+            case .layout(.done), .layout(.redone):
+                undoLayout()
+            case .layout(.undone):
+                redoLayout()
+            case .layout(.resizeCancelled):
+                break
             default:
                 dismiss(current)
             }

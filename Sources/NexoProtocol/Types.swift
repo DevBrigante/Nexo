@@ -5,8 +5,12 @@ import Foundation
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
 /// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
-/// 5: the service saves the terminals and brings them back, and `list` tells how that went. Those before it keep no text.
-public let protocolVersion = 5
+/// 5: widening a terminal with wide characters no longer ends the service.
+/// 7: the service saves the terminals and brings them back, and `list` tells how that went.
+public let protocolVersion = 7
+
+/// The services before this one keep no text, and what is open in them does not come back.
+public let firstVersionKeepingText = 7
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000

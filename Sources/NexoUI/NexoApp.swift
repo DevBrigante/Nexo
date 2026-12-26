@@ -39,6 +39,18 @@ public enum NexoApp {
         let plusWithoutShift = NSMenuItem(title: "Aproximar", action: #selector(CanvasWindow.zoomCanvasIn), keyEquivalent: "=")
         plusWithoutShift.isHidden = true
         plusWithoutShift.allowsKeyEquivalentWhenHidden = true
+        let redo = NSMenuItem(title: "Refazer", action: #selector(CanvasWindow.redoLayout), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        let neighbors = [
+            ("Terminal à esquerda", #selector(CanvasWindow.focusTerminalToTheLeft), .left),
+            ("Terminal à direita", #selector(CanvasWindow.focusTerminalToTheRight), .right),
+            ("Terminal acima", #selector(CanvasWindow.focusTerminalAbove), .up),
+            ("Terminal abaixo", #selector(CanvasWindow.focusTerminalBelow), .down),
+        ].map { (title: String, action: Selector, direction: Direction) in
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: direction.key)
+            item.keyEquivalentModifierMask = [.command, .option]
+            return item
+        }
         let menuBar = NSMenu()
         menuBar.addItem(submenu("Nexo", [
             NSMenuItem(title: "Ocultar Nexo", action: #selector(NSApplication.hide), keyEquivalent: "h"),
@@ -47,8 +59,12 @@ public enum NexoApp {
         ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
-        ]))
+            .separator(),
+        ] + neighbors))
         menuBar.addItem(submenu("Editar", [
+            NSMenuItem(title: "Desfazer", action: #selector(CanvasWindow.undoLayout), keyEquivalent: "z"),
+            redo,
+            .separator(),
             NSMenuItem(title: "Copiar", action: #selector(TerminalScreenView.copy(_:)), keyEquivalent: "c"),
             NSMenuItem(title: "Colar", action: #selector(TerminalScreenView.paste(_:)), keyEquivalent: "v"),
         ]))

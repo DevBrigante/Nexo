@@ -8,6 +8,7 @@ import Testing
 
 /// Fake service speaking another protocol version, controllable by tests.
 private actor FakeOtherVersionService {
+    let version: Int
     var terminals: [HelloResponse.Summary]
     var closeOnShutdown = true
     var holdShutdown = false
@@ -19,7 +20,8 @@ private actor FakeOtherVersionService {
     private var channels: [Channel] = []
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(terminals: [HelloResponse.Summary]) {
+    init(version: Int = protocolVersion + 1, terminals: [HelloResponse.Summary]) {
+        self.version = version
         self.terminals = terminals
     }
 
@@ -66,7 +68,7 @@ private actor FakeOtherVersionService {
                     switch request {
                     case .hello:
                         let response = Result<HelloResponse, NexoError>.success(
-                            HelloResponse(version: protocolVersion + 1, terminals: terminals)
+                            HelloResponse(version: version, terminals: terminals)
                         )
                         if let reply = try? Message.encode(response, n: call.n) { serviceSide.send(reply) }
                     case .shutdownService:
@@ -275,7 +277,7 @@ struct ExactStrokeTests {
         scene.mouse(.leftMouseDown, 700, 300)
         scene.mouse(.leftMouseDragged, 900, 500)
         #expect(scene.canvas.preview != nil)
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        scene.leaveFront()
         #expect(!scene.canvas.isToolActive && scene.canvas.preview == nil)
         scene.mouse(.leftMouseUp, 900, 500)
         try verifyUnchanged()
@@ -829,6 +831,42 @@ struct OtherVersionSwitchTests {
         #expect(await old.requests == [.hello(version: protocolVersion), .shutdownService])
         try await scene.open()
         #expect(fresh.shells.count == 1)
+    }
+
+    /// What the person finds when updating: the service of the version before, with a terminal or without any.
+    @Test(arguments: [true, false], [true, false])
+    func `the service of the previous version only ends when the person says so, or with no terminal`(
+        hasTerminal: Bool, confirms: Bool
+    ) async throws {
+        let old = FakeOtherVersionService(
+            version: protocolVersion - 1, terminals: hasTerminal ? [.init(program: "npm", folder: "/tmp/api")] : []
+        )
+        let fresh = TestService()
+        let scene = Scene(service: fresh) {
+            let isReplaced = await old.requests.contains(.shutdownService)
+            return isReplaced ? try fresh.connect() : try await old.connect()
+        }
+        // It goes on only after the answer.
+        let starting = Task { await scene.controller.start() }
+        if hasTerminal {
+            let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
+            #expect(dialog.text.text == "Encerrar vai parar: npm em api.")
+            #expect(dialog.secondary.text == "Essa versão não guardava o texto, e os terminais abertos não voltam.")
+            #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
+            #expect(await old.requests == [.hello(version: protocolVersion)])
+            scene.click(confirms ? dialog.confirmButton : dialog.cancelButton)
+        }
+        if hasTerminal && !confirms {
+            await starting.value
+            #expect(scene.quitRequests == 1)
+            #expect(await old.requests == [.hello(version: protocolVersion)])
+            #expect(fresh.connections == 0)
+        } else {
+            await starting.value
+            #expect(fresh.connections == 1)
+            #expect(scene.canvas.dialog == nil && scene.quitRequests == 0)
+            #expect(await old.requests.last == .shutdownService)
+        }
     }
 
     @Test func `S11b changed program list updates dialog text before shutting down on second click`() async throws {

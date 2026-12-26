@@ -123,6 +123,35 @@ struct LoadingTests {
         #expect(reopened.canvas.frameViews.last?.isFocused == true)
     }
 
+    /// The keyboard was still on its way to the terminal in front when the question took it.
+    @Test func `a question over the loading screen does not lose the keyboard, and the lasso before it ends`() async throws {
+        let first = try await savedScene(count: 2)
+        first.controller.shutDown()
+        first.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        let gate = SnapshotGate()
+        let reopened = Scene(
+            service: first.service, base: first.base, loadingDelay: .milliseconds(250), loadingLimit: .seconds(60)
+        ) {
+            try await gate.connect(to: first.service)
+        }
+        reopened.mouse(.leftMouseDown, 20, 700)
+        reopened.mouse(.leftMouseDragged, 300, 500)
+        #expect(reopened.canvas.arrange.overlay.lasso != nil)
+        let start = Task { await reopened.controller.start() }
+        try #require(await waitUntil { reopened.canvas.loading != nil })
+        #expect(reopened.canvas.arrange.overlay.lasso == nil)
+        reopened.mouse(.leftMouseUp, 300, 500)
+
+        let quitting = reopened.startQuitting()
+        _ = try await reopened.dialog("Encerrar o Nexo?")
+        await gate.releaseAll()
+        try #require(await waitUntil { reopened.canvas.loading == nil })
+        reopened.esc()
+        #expect(await quitting.value == false)
+        await start.value
+        #expect(reopened.canvas.frameViews.last?.isFocused == true)
+    }
+
     @Test func `loading releases the canvas 2 s after the list if a snapshot never arrives`() async throws {
         let first = try await savedScene(count: 2)
         first.controller.shutDown()
@@ -450,7 +479,7 @@ struct ScreenPolishTests {
             RunningProgram(id: first.canvas.frameViews[0].id, program: "claude", folder: "/tmp/filtros"),
             RunningProgram(id: first.canvas.frameViews[1].id, program: "npm", folder: "/tmp/api"),
         ]
-        let otherHello = HelloResponse(version: 5, terminals: [
+        let otherHello = HelloResponse(version: 7, terminals: [
             .init(program: "claude", folder: "/tmp/filtros"),
             .init(program: "npm", folder: "/tmp/api"),
         ])
@@ -460,7 +489,7 @@ struct ScreenPolishTests {
             ("quitFailed", .question(.layoutNotSaved, home: "/")),
             ("quitTextFailed", .question(.textNotSaved, home: "/")),
             ("quitSilent", .question(.silentService, home: "/")),
-            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 6)),
+            ("otherVersion", .otherVersion(otherHello, home: "/", windowVersion: 8)),
             ("closeBusy", .closing(first.canvas.frameViews[0].id, program: "npm", folder: "/tmp/api", home: "/")),
         ]
         for (name, content) in dialogs {

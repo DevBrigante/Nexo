@@ -18,8 +18,6 @@ public enum LayoutError: Error {
 }
 
 private let readLimit = 8 * 1024 * 1024
-private let positionLimit: CGFloat = 1_000_000
-private let sizeLimit: CGFloat = 100_000
 
 public struct LayoutFile: Sendable {
     private let folder: PrivateFolder
@@ -124,22 +122,13 @@ public struct LayoutFile: Sendable {
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
         var terminals: Set<UUID> = []
-        let nodes = body.nodes.compactMap(\.value).filter { isValid($0) && terminals.insert($0.terminal).inserted }
+        let nodes = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) && terminals.insert($0.terminal).inserted }
         let document = CanvasDocument(id: id, nodes: nodes, camera: body.camera?.value)
         return .valid(document, data, lost: body.nodes.count - nodes.count)
     }
 
     private func isValid(_ d: CanvasDocument) -> Bool {
         d.id == id && d.version >= 1 && d.version <= CanvasDocument.currentVersion
-            && Set(d.nodes.map(\.terminal)).count == d.nodes.count && d.nodes.allSatisfy { isValid($0) }
-    }
-
-    private func isValid(_ node: CanvasNode) -> Bool {
-        let origin = node.frame.origin
-        let size = node.frame.size
-        // Comparisons with NaN and infinity are false here.
-        return abs(origin.x) <= positionLimit && abs(origin.y) <= positionLimit
-            && size.width > 0 && size.width <= sizeLimit
-            && size.height > 0 && size.height <= sizeLimit
+            && Set(d.nodes.map(\.terminal)).count == d.nodes.count && d.nodes.allSatisfy { CanvasMetrics.accepts($0.frame) }
     }
 }

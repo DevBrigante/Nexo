@@ -178,6 +178,59 @@ import Testing
         await service.hasEnded()
     }
 
+    /// Saving may take a while, and what starts meanwhile was not in the question.
+    @Test func `a program that starts while the disk is busy stops the end, and nothing ends`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let a = try await open(client, api), b = try await open(client, docs)
+        let shells = service.shells.created
+        shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await emit("important", shells[1], inbox, b)
+
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: b) { _ in disk.wait() }
+        let checks = shells[1].checks
+        let quitting = Task { try await client.quit(confirmed: [a], saving: true, before: .now + .seconds(60)) }
+        // One for the answer about what is running, and one right before saving.
+        try #require(await waitUntil { shells[1].checks >= checks + 2 })
+        shells[1].inForeground = .program(name: "vim", agent: nil)
+        disk.signal()
+        let running = [
+            RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
+        ]
+        #expect(try await quitting.value == .busy(running))
+        #expect(shells.allSatisfy { !$0.terminated })
+        #expect(try await list(client).terminals.map(\.id) == [a, b])
+        #expect(folder.text(b) == "important")
+
+        #expect(try await quit(client, [a, b]) == .ended)
+        #expect(shells.allSatisfy { $0.terminated })
+    }
+
+    /// macOS gives no time for a question.
+    @Test(arguments: [Request.systemExit, .shutdownService])
+    func `without a question, a program that starts while the disk is busy ends with the others`(request: Request) async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: id) { _ in disk.wait() }
+        let checks = shell.checks
+        let ending = Task { try await client.request(request, as: IgnoredBody.self) }
+        try #require(await waitUntil { shell.checks > checks })
+        shell.inForeground = .program(name: "vim", agent: nil)
+        disk.signal()
+        _ = try await ending.value
+        #expect(shell.terminated)
+        await service.hasEnded()
+    }
+
+    /// Whatever the service answers, as long as it is not an error.
+    private struct IgnoredBody: Decodable {
+        init(from decoder: any Decoder) {}
+    }
+
     /// The window has already told the person that the service did not answer.
     @Test(arguments: [true, false])
     func `after the time the window gave it, quitting ends nothing`(saving: Bool) async throws {
@@ -310,6 +363,32 @@ import Testing
         #expect(try await list(client).terminals.map(\.id) == [stays])
         #expect(folder.listed == [exited, stays])
         #expect(await waitUntil { self.folder.listed == [stays] && self.folder.text(exited) == nil })
+    }
+
+    /// The window makes a new id for each terminal, but nothing obliges a client to. Neither the wait after the `exit` nor
+    /// the Mac shutting down during it may take the new terminal for the old one.
+    @Test(arguments: [true, false])
+    func `a terminal that opens with the id of one that has just exited keeps its own text`(shutsDown: Bool) async throws {
+        let exitDelay = Duration.seconds(shutsDown ? 60 : 1)
+        let service = Service(folder, timing: .init(firstSave: .milliseconds(shutsDown ? 60_000 : 50), exitDelay: exitDelay))
+        let (client, inbox) = try service.window()
+        let id = try await open(client, api)
+        try await emit("old text", service.shells.created[0], inbox, id)
+        service.shells.created[0].exit()
+        try #require(await waitUntil { await inbox.events.contains(.ended(id)) })
+
+        let state = try await client.request(.open(id: id, folder: docs, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: TerminalState.self)
+        try await emit("new text", service.shells.created[1], inbox, id)
+        if shutsDown {
+            await service.core.prepareToExit()
+        } else {
+            #expect(await waitUntil { self.folder.text(id) == "new text" })
+            try await Task.sleep(for: exitDelay + .milliseconds(200))
+            #expect(try await list(client).terminals.map(\.pid) == [state.pid])
+        }
+        #expect(folder.listed == [id])
+        #expect(folder.text(id) == "new text")
     }
 
     /// The Mac shuts down through the window, when it is open, and through a signal to the service.
