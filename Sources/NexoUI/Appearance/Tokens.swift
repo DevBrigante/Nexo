@@ -34,19 +34,23 @@ struct Tokens: Sendable {
     let activeIconBackground: ColorValue
     let tipBackground, tipText: ColorValue
     let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
+    /// Where a frame that is being moved came from.
+    let previousPlace: AlphaColor
+    /// Inside the box around the group, and inside the lasso.
+    let groupFill, lassoFill: AlphaColor
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
         @inline(never) func color(_ light: UInt32, _ dark: UInt32) -> ColorValue {
             ColorValue(theme == .light ? light : dark)
         }
-        let text = color(0x202124, 0xF1F2F4)
+        let text = color(0x202124, 0xF1F2F4), blue = color(0x076DD7, 0x7DB5FB)
         return Tokens(
             canvas: color(0xFCFCFB, 0x141518),
             gridLines: color(0xEDEEEF, 0x1F2024),
             text: text,
             secondary: color(0x65696F, 0xACAFB6),
-            blue: color(0x076DD7, 0x7DB5FB),
+            blue: blue,
             claude: color(0xBF5C2B, 0xF29568),
             error: color(0xB43225, 0xFFA3A0),
             warning: color(0x9D4A00, 0xFFBD81),
@@ -74,7 +78,10 @@ struct Tokens: Sendable {
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
             previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
-            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16)
+            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
+            previousPlace: AlphaColor(color: blue, alpha: 0.4),
+            groupFill: AlphaColor(color: blue, alpha: 0.024),
+            lassoFill: AlphaColor(color: blue, alpha: 0.086)
         )
     }
 }

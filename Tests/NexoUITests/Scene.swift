@@ -202,6 +202,9 @@ final class Scene {
     let controller: CanvasController
     private(set) var quitCount = 0
     private var pressed: NSView?
+    private let notifications = NotificationCenter()
+    /// What VoiceOver was told.
+    private(set) var announcements: [String] = []
     static let home = "/private/tmp"
     static let project = UUID()
 
@@ -221,7 +224,7 @@ final class Scene {
         self.service = service
         self.home = home
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
-        window = TestWindow(screenArea: screen)
+        window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
         var onQuit: (@MainActor () -> Void)?
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
@@ -232,6 +235,7 @@ final class Scene {
         ))
         onQuit = { [weak self] in self?.quitCount += 1 }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+        controller.environment.announce = { [weak self] in self?.announcements.append($0) }
         window.layoutIfNeeded()
     }
 
@@ -250,13 +254,18 @@ final class Scene {
         return await reopen(screen: screen)
     }
 
+    /// Another app comes to the front. Only this window hears of it: the other tests may be in the middle of a gesture.
+    func leaveFront() { notifications.post(name: NSApplication.didResignActiveNotification, object: nil) }
+
     // MARK: Gestures, in canvas points
 
     /// AppKit does not dispatch clicks in a window that never appeared. What the window does not keep goes straight to the
     /// view under the pointer, and stays with it until released, as in a visible window.
-    func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1) {
+    func mouse(
+        _ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, _ modifiers: NSEvent.ModifierFlags = []
+    ) {
         let event = NSEvent.mouseEvent(
-            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
         )!
         window.layoutIfNeeded()
@@ -462,4 +471,12 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool
         try? await Task.sleep(for: .milliseconds(10))
     }
     return await condition()
+}
+
+/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
+func processorTime(_ work: () -> Void) -> Duration {
+    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    let start = now()
+    work()
+    return .nanoseconds(Int64(now() - start))
 }

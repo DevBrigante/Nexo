@@ -14,8 +14,6 @@ public enum LayoutError: Error {
 }
 
 private let readLimit = 8 * 1024 * 1024
-private let positionLimit: CGFloat = 1_000_000
-private let sizeLimit: CGFloat = 100_000
 
 public struct LayoutFile: Sendable {
     private let base: URL
@@ -133,14 +131,7 @@ public struct LayoutFile: Sendable {
         guard d.id == id, d.version >= 1, d.version <= CanvasDocument.currentVersion,
               Set(d.nodes.map(\.terminal)).count == d.nodes.count
         else { return false }
-        return d.nodes.allSatisfy { node in
-            let origin = node.frame.origin
-            let size = node.frame.size
-            // Comparisons with NaN and infinity are false here.
-            return abs(origin.x) <= positionLimit && abs(origin.y) <= positionLimit
-                && size.width > 0 && size.width <= sizeLimit
-                && size.height > 0 && size.height <= sizeLimit
-        }
+        return d.nodes.allSatisfy { CanvasMetrics.accepts($0.frame) }
     }
 
     private func isLink(_ path: String) -> Bool {

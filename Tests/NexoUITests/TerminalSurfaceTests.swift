@@ -528,7 +528,7 @@ struct TerminalSurfaceTests {
 
     @Test func `thousands of accents on one letter do not hold the window`() {
         let output = Data(("a" + String(repeating: "\u{301}", count: 65_000)).utf8)
-        let time = ContinuousClock().measure {
+        let time = processorTime {
             for start in stride(from: 0, to: output.count, by: 64 << 10) {
                 surface.show(output: output[start..<min(start + 64 << 10, output.count)])
             }
@@ -561,7 +561,7 @@ struct TerminalSurfaceTests {
         for _ in 0..<50 { show("\u{1B}P\u{19}" + String(repeating: "\u{330}", count: 100) + "\u{1B}\\") }
         #expect(longestCharacter() <= 64)
         let image = "\u{1B}Pq" + Array(repeating: "!2796202~", count: 4).joined(separator: "$") + "\u{1B}\\"
-        let time = ContinuousClock().measure {
+        let time = processorTime {
             for _ in 0..<200 { show(image) }
             show("\r\nok")
         }

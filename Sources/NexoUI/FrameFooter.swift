@@ -48,7 +48,8 @@ final class FrameFooter: NSView {
     let branch: TextLabel
     private let home: String
     private var tokens: Tokens
-    private var fullFolder = ""
+    /// Without control characters.
+    private(set) var fullFolder = ""
     private var fullBranch: String?
     private var showsIcon = false
 
