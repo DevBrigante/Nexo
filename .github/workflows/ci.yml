@@ -1,8 +1,15 @@
 name: CI
 
+# A pull request already runs on every commit pushed to its branch, so `push` covers main only.
 on:
   push:
+    branches: [main]
   pull_request:
+
+# A new commit replaces the run of the previous one. Runs on main always finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
