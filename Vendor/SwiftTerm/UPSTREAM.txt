@@ -1,4 +1,4 @@
-SwiftTerm, with a fix for Nexo
+SwiftTerm, with fixes for Nexo
 
 Source:   https://github.com/migueldeicaza/SwiftTerm
 Version:  1.99.6
@@ -12,16 +12,30 @@ width, half of a wide character may stay in the last column. When the lines grow
 the text of the paragraph no longer fits in its lines. The newest version of the library has the same code, so an update
 does not help. The service and the window use the same engine, and both ended.
 
+A new width also moved the cursor to another line. The library counted all the lines that wrap differently, and not only
+those above the cursor. What the program wrote next went over other text, and a narrower width could lose the last line of
+the screen. The position saved with ESC 7 had the same problem.
+
 Cleaning the text before calling the library does not reach the normal screen while a program uses the alternate one.
 
 WHAT IS DIFFERENT FROM THE ORIGINAL
 
-- nexo.patch, in Buffer.swift and BufferLine.swift. Each change has a comment that starts with "// Nexo:".
+- nexo.patch, in Buffer.swift, BufferLine.swift and Terminal.swift. Each change has a comment that starts with "// Nexo:".
     1. Buffer.resize turns the half character in the last column into a blank cell, before the lines grow and after they
-       are cut. This is the fix.
+       are cut. This is the fix for the end of the process.
     2. getLinesToRemove never goes past the last line of the paragraph. This is a second protection.
     3. The column that a wide character leaves empty, when it does not fit, is recognized also when it has a background.
        Otherwise it turned into a space in the middle of the text.
+    4. Buffer.reflow puts the cursor and the saved position back on the same character, with only the rows that came in or
+       went out above each one. A saved position inside a paragraph that wraps again follows its character. reflowWider and
+       reflowNarrower tell which rows changed, and no longer move the two by themselves.
+    5. In a narrower width, reflowNarrower drops only blank rows from the end of the screen, below the cursor and the saved
+       position. The rest goes up to the history, painted rows too. The original dropped the last row whatever it had. When
+       the cursor and the row of the saved position do not fit together, the cursor is the one that stays. The saved
+       position only counts when a program saved one, which Buffer.hasSavedPosition tells.
+    6. Terminal no longer writes the saved position over after the resize, by its distance to the cursor. Buffer.resize does
+       it for the height, before the lines wrap again.
+    7. A cursor past the new width, where the line has no text, stays on the last column. The next character does not wrap.
 - Package.swift is reduced: only the library, only for the Mac, without dependencies or plugins.
 - Sources/SwiftTerm/SwiftTermBuildInfo.swift takes the place of SwiftTermBuildInfoPlugin. It has what the plugin generates
   in two files: SwiftTermBuildInfo and SwiftTermTerminfo (the answers to XTGETTCAP).
@@ -43,13 +57,15 @@ b/Sources/..., without dates or local paths.
 
 HOW TO GO BACK TO THE OFFICIAL VERSION
 
-The copy is no longer needed when the WideCharacterResizeTests of NexoServiceTests and NexoUITests pass with a new version.
+The copy is no longer needed when these pass with a new version: the WideCharacterResizeTests of NexoServiceTests and
+NexoUITests, and the CursorResizeTests of NexoUITests. VendorTests, in NexoServiceTests, is about the copy, and goes with it.
 
 1. In Package.swift, replace `.package(path: "Vendor/SwiftTerm")` with
    `.package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "<version>")`.
 2. Run `swift package resolve`, and put Package.resolved back in the repository.
 3. In scripts/build-app.sh, set `license` to ".build/checkouts/SwiftTerm/LICENSE".
-4. Delete Vendor/SwiftTerm.
-5. Run all the tests. The one that checks how the terminal introduces itself has the old version in it.
+4. Take Buffer.hasSavedPosition out of Sources/NexoTerminal (CursorLine.swift and SavedPosition.swift). Only the copy has it.
+5. Delete Vendor/SwiftTerm.
+6. Run all the tests. The one that checks how the terminal introduces itself has the old version in it.
 
 Nothing was sent to the project of the library. Whether to do it is up to the owner of Nexo.

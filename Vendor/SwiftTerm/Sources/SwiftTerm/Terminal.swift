@@ -1458,9 +1458,8 @@ open class Terminal {
         guard normalBuffer.cols != cols || normalBuffer.rows != rows else { return }
 
         let oldCols = normalBuffer.cols
-        let dy = normalBuffer.savedY - normalBuffer.y
+        // Nexo: the buffer keeps the saved position on its character. The distance to the cursor may change.
         normalBuffer.resize(newCols: cols, newRows: rows)
-        normalBuffer.savedY = normalBuffer.y + dy
         normalBuffer.setupTabStops(index: oldCols, tabStopWidth: tabStopWidth)
     }
     
@@ -1472,11 +1471,10 @@ open class Terminal {
     
     func resizeBuffers(newColumns: Int, newRows: Int) {
         if buffer !== altBuffer {
-            // Correct the savedY cursor to follow changes to y. When the alternate buffer is
-            // active, defer this potentially large normal-buffer reflow until it is visible.
-            let dy = normalBuffer.savedY - normalBuffer.y
+            // When the alternate buffer is active, defer this potentially large normal-buffer
+            // reflow until it is visible.
+            // Nexo: the buffer keeps the saved position on its character. The distance to the cursor may change.
             normalBuffer.resize(newCols: newColumns, newRows: newRows)
-            normalBuffer.savedY = normalBuffer.y + dy
         }
         altBuffer.resize (newCols: newColumns, newRows: newRows)
     }
@@ -5860,6 +5858,8 @@ open class Terminal {
         buffer.savedOriginMode = originMode
         buffer.savedMarginMode = marginMode
         buffer.savedCharacterProtection = characterProtection
+        // Nexo: from here on, a resize keeps its row.
+        buffer.hasSavedPosition = true
     }
 
     //
