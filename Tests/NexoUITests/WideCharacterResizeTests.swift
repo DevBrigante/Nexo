@@ -230,6 +230,52 @@ struct WideCharacterResizeTests {
         }
     }
 
+    struct Blank: CustomTestStringConvertible {
+        let testDescription: String
+        let columns: Int
+        let output: String
+        /// A narrower width before the window reopens, and what comes after it.
+        var cut: (columns: Int, output: String)?
+        /// After the window reopens.
+        let widths: [Int]
+        let lines: [String]
+    }
+
+    /// The first half of a wide character is written over, or the second one is cut, and the other half stays blank with the
+    /// style of the character. It is not a space, wherever it is.
+    @Test(arguments: [
+        Blank(testDescription: "in the last column, before a wide character", columns: 5,
+              output: "abc漢\u{1B}[1;4Hx漢b", widths: [9, 4, 7], lines: ["abcx漢b"]),
+        Blank(testDescription: "in the middle, until a width puts it in the last column", columns: 10,
+              output: "abc漢漢b\u{1B}[1;4Hx\u{1B}[1;9H", widths: [5, 10, 7], lines: ["abcx漢b"]),
+        Blank(testDescription: "after all the text", columns: 6,
+              output: "abcd漢\u{1B}[1;5Hx\r\nab", widths: [5, 4, 8], lines: ["abcdx", "ab"]),
+        Blank(testDescription: "where the line someone edits was cut", columns: 6,
+              output: "\u{1B}[?2004habcd漢漢漢漢", cut: (5, "\r\n"), widths: [6, 9, 7], lines: ["abcd漢漢"]),
+        Blank(testDescription: "under the cursor, with the next character about to wrap", columns: 6,
+              output: "\u{1B}[?2004habcd漢", cut: (5, ""), widths: [], lines: ["abcd"]),
+        Blank(testDescription: "under the cursor, and then the terminal grows", columns: 6,
+              output: "\u{1B}[?2004habcd漢", cut: (5, ""), widths: [6, 9, 7], lines: ["abcd"]),
+    ], ["31", "1", "7", "4;32;44", "44"])
+    func `half of a wide character stays blank for a window that reopens`(blank: Blank, style: String) throws {
+        let both = BothSides(blank.columns, 5, "\u{1B}[\(style)m" + blank.output)
+        if let cut = blank.cut {
+            both.resize(cut.columns, 5)
+            both.print(cut.output)
+        }
+        let reopened = both.reopened()
+        #expect(try Contents(reopened, grid: both.grid) == both.contents())
+        for columns in blank.widths {
+            both.resize(columns, 5)
+            reopened.resize(to: both.grid)
+            #expect(try Contents(reopened, grid: both.grid) == both.contents(), "\(columns) columns")
+        }
+        #expect(try both.contents().lines == blank.lines)
+        both.print("Z")
+        reopened.show(output: Data("Z".utf8))
+        #expect(try Contents(reopened, grid: both.grid) == both.contents())
+    }
+
     @Test func `a line with its end erased does not stick to the wide character that follows`() throws {
         let both = BothSides(10, 5, "aaaaaaaaaa漢b\u{1B}[1;6H\u{1B}[K")
         let reopened = both.reopened(), wide = Grid(columns: 13, rows: 5)

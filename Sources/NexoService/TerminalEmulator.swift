@@ -207,11 +207,12 @@ final class TerminalEmulator {
     }
 
     /// Each line starts and ends with the default colors, so it stands on its own when those above are cut.
+    ///
+    /// A cell with nothing written stays that way. A space would become part of the text in another grid, where the engine
+    /// skips the column that a wide character leaves empty.
     private func draw(_ line: BufferLine) -> [UInt8] {
         var end = line.count
         while end > 0, !Self.hasText(line[end - 1]), line[end - 1].attribute.isDefault { end -= 1 }
-        var textEnd = end
-        while textEnd > 0, !Self.hasText(line[textEnd - 1]) { textEnd -= 1 }
 
         var bytes: [UInt8] = []
         var current: Attribute?
@@ -220,25 +221,41 @@ final class TerminalEmulator {
             current = attribute
             bytes += Self.sgr(attribute)
         }
-        for column in 0..<textEnd {
-            let cell = line[column]
-            // The second half of a wide character has nothing to write.
-            if cell.width == 0 { continue }
+        func move(to column: Int) { bytes += Array("\u{1B}[\(column + 1)G".utf8) }
+        func write(_ cell: CharData) {
             select(cell.attribute)
-            bytes += Self.hasText(cell) ? Array(String(terminal.getCharacter(for: cell)).utf8) : [0x20]
+            bytes += Array((Self.hasText(cell) ? String(terminal.getCharacter(for: cell)) : "\u{1B}[X").utf8)
         }
-        // Painted after the text, also in the column that a wide character leaves empty. Spaces would become part of the text
-        // in another grid, and erasing leaves the same cells.
-        var column = textEnd
+
+        var column = 0
         while column < end {
-            let attribute = line[column].attribute
-            let count = (column..<end).prefix { line[$0].attribute == attribute }.count
-            select(attribute)
-            column += count
-            if attribute.isOnlyBackground {
+            let cell = line[column]
+            if Self.hasText(cell) {
+                // The second half of a wide character has nothing to write.
+                if cell.width != 0 { write(cell) }
+                column += 1
+            } else if cell.attribute.isOnlyBackground {
+                let count = (column..<end).prefix { !Self.hasText(line[$0]) && line[$0].attribute == cell.attribute }.count
+                select(cell.attribute)
+                column += count
                 bytes += Array("\u{1B}[\(count)X\(column < end ? "\u{1B}[\(count)C" : "")".utf8)
             } else {
-                bytes += Array(repeating: 0x20, count: count)
+                // Erasing leaves only the background. The rest comes from a wide character that lost its other half, so one
+                // is written here and loses it again: the second half, or the first one in the last column.
+                let isLast = column == line.count - 1
+                if isLast { move(to: column - 1) }
+                select(cell.attribute)
+                bytes += Array("\u{3000}".utf8)
+                if isLast {
+                    let previous = line[column - 1].width == 0 ? max(column - 2, 0) : column - 1
+                    move(to: previous)
+                    write(line[previous])
+                } else {
+                    move(to: column + 1)
+                    select(CharData.Null.attribute)
+                    bytes += Array("\u{1B}[X".utf8)
+                }
+                column += 1
             }
         }
         if current?.isDefault == false { bytes += Array("\u{1B}[m".utf8) }
@@ -277,6 +294,11 @@ final class TerminalEmulator {
         var start = last.count - 1
         while start > 0, last[start].width == 0 { start -= 1 }
         let cell = last[start]
+        guard Self.hasText(cell) else {
+            // Cutting a wide character left the last column blank, with nothing to write again. A space does it, and restoring
+            // the cursor brings the pending wrap back after the line is drawn over it.
+            return Data("\u{1B}[\(line + 1);\(start + 1)H \u{1B}7\u{1B}[X\r".utf8) + Data(draw(last)) + Data("\u{1B}8".utf8)
+        }
         return Data("\u{1B}[\(line + 1);\(start + 1)H".utf8) + Self.sgr(cell.attribute)
             + Data(String(terminal.getCharacter(for: cell)).utf8) + Data("\u{1B}[m".utf8)
     }

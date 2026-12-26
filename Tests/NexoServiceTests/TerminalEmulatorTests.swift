@@ -364,6 +364,20 @@ let dark = Palette(
         _ = checkSnapshot(scrolling + "\u{1B}[12;1H" + ruler + lineBreak + style + " OK \u{1B}[0m test")
     }
 
+    /// Writing over half of a wide character leaves the other half blank, with the style of the character: here the second
+    /// half and the first one, at the start, in the middle and at the end of the line, and after another wide character.
+    @Test(arguments: ["31", "7", "1;4;93;44", "44"], ["", "\u{1B}[m"])
+    func `the snapshot keeps the style of what is left of a wide character`(style: String, over: String) {
+        let row = "\u{1B}[\(style)m日本ab日本" + String(repeating: "x", count: 48) + "日本\(over)"
+        for column in [1, 2, 4, 7, 8, 9, 10, 59, 60, 61] {
+            for text in ["y", "語"] {
+                let snapshot = checkSnapshot("\(row)\u{1B}[1;\(column)H\(text)\r\nend")
+                // No program wrote a space.
+                #expect(!snapshot.contains(" "))
+            }
+        }
+    }
+
     @Test func `the snapshot brings back the keyboard, paste and mouse modes still in effect`() {
         #expect(checkSnapshot("\u{1B}[?1;2004h% ").hasSuffix("\u{1B}[?1h\u{1B}[?2004h"))
         #expect(checkSnapshot("\u{1B}[?1002h\u{1B}[?1006h").hasSuffix("\u{1B}[?1002h\u{1B}[?1006h"))
