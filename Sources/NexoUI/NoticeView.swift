@@ -1,5 +1,44 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
+
+/// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
+enum LayoutMessage: Equatable, Sendable {
+    /// `count` is of the terminals that changed.
+    case done(LayoutChange.Kind, count: Int = 1)
+    case undone(LayoutChange.Kind)
+    case redone(LayoutChange.Kind)
+    /// By Esc, before the release.
+    case resizeCancelled
+
+    var text: String {
+        switch self {
+        case .done(.move, count: 1): "Terminal reposicionado pelo topo."
+        case .done(.move, let count): "\(count) terminais movidos juntos."
+        case .done(.resize, count: 1): "Terminal redimensionado."
+        case .done(.resize, let count): "\(count) terminais redimensionados."
+        case .done(.align, _): "Terminais alinhados."
+        case .done(.distribute, _): "Terminais distribuídos."
+        case .undone(.move): "Movimento desfeito."
+        case .undone(.resize): "Tamanho desfeito."
+        case .undone(.align): "Alinhamento desfeito."
+        case .undone(.distribute): "Distribuição desfeita."
+        case .redone(.move): "Movimento refeito."
+        case .redone(.resize): "Tamanho refeito."
+        case .redone(.align): "Alinhamento refeito."
+        case .redone(.distribute): "Distribuição refeita."
+        case .resizeCancelled: "Tamanho anterior restaurado."
+        }
+    }
+
+    var action: String? {
+        switch self {
+        case .done, .redone: "Desfazer"
+        case .undone: "Refazer"
+        case .resizeCancelled: nil
+        }
+    }
+}
 
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
@@ -10,6 +49,7 @@ enum CanvasNotice: Equatable, Sendable {
     case otherVersion
     case layoutNotSaved
     case newerLayout
+    case layout(LayoutMessage)
 
     var text: String {
         switch self {
@@ -20,6 +60,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
+        case .layout(let message): message.text
         }
     }
 
@@ -27,6 +68,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .noService, .layoutNotSaved, .otherVersion: "Tentar de novo"
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout: "Voltar"
+        case .layout(let message): message.action
         }
     }
 
@@ -34,6 +76,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .destinationChanged: tokens.warning
         case .shellFailedToOpen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved, .newerLayout: tokens.error
+        case .layout: tokens.text
         }
     }
 }

@@ -129,6 +129,14 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
+/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
+func processorTime(_ work: () -> Void) -> Duration {
+    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    let start = now()
+    work()
+    return .nanoseconds(Int64(now() - start))
+}
+
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
 /// right to take that as a window reading again.
 func attachWithoutReading(_ descriptor: Int32, _ id: TerminalID) async throws {

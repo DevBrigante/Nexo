@@ -277,7 +277,7 @@ struct ExactStrokeTests {
         scene.mouse(.leftMouseDown, 700, 300)
         scene.mouse(.leftMouseDragged, 900, 500)
         #expect(scene.canvas.preview != nil)
-        NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+        scene.leaveFront()
         #expect(!scene.canvas.isToolActive && scene.canvas.preview == nil)
         scene.mouse(.leftMouseUp, 900, 500)
         try verifyUnchanged()

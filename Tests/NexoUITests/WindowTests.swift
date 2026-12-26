@@ -67,7 +67,7 @@ struct OpenTests {
         case .iconAgain: scene.pickTool()
         case .esc, .escWhileDrawing: scene.esc()
         case .otherApp, .otherAppWhileDrawing:
-            NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
+            scene.leaveFront()
         }
         #expect(!scene.canvas.isToolActive && !button.isActive)
         #expect(scene.canvas.preview == nil)
@@ -686,7 +686,7 @@ struct CanvasTerminalTests {
         #expect(light.color(50, 25).isClose(fixed))
 
         scene.window.appearance = NSAppearance(named: .darkAqua)
-        #expect(await waitUntil(.seconds(1)) { scene.canvas.theme == .dark })
+        #expect(await waitUntil { scene.canvas.theme == .dark })
         let dark = try scene.screenshot(frameView.surface)
         #expect(dark.color(5, 200).isClose(ColorValue(0x1C1D20)))
         #expect(frameView.surface.screen.layerBackground == ColorValue(0x1C1D20))
