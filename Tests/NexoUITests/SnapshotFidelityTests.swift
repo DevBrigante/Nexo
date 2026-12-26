@@ -53,6 +53,11 @@ private final class WindowEngine: TerminalDelegate {
 
     func feed(_ text: String) { feed(Data(text.utf8)) }
 
+    func show(snapshot: Data) {
+        feed(snapshot)
+        terminal.restoreSavedPosition(from: snapshot)
+    }
+
     /// Everything that decides what the next output does. Part of it is internal to the library, and a field that changes
     /// its name comes out as missing.
     var state: [String: String] {
@@ -140,7 +145,7 @@ private final class WindowEngine: TerminalDelegate {
             guard cut % 4 == part else { continue }
             let snapshot = original.snapshot(), rest = Data(pieces[cut...].joined())
             let window = WindowEngine(Self.recorded), copy = service(Self.recorded)
-            window.feed(snapshot)
+            window.show(snapshot: snapshot)
             window.feed(rest)
             _ = copy.feed(snapshot)
             _ = copy.feed(rest)
@@ -163,17 +168,17 @@ private final class WindowEngine: TerminalDelegate {
             let start = service.feed(Data(output[..<cut]))
             if let resized {
                 live.feed(start)
-                live.terminal.wrapCursorLine(columns: resized.columns)
+                live.terminal.changeWidth(columns: resized.columns, rows: resized.rows)
                 live.terminal.resize(cols: resized.columns, rows: resized.rows)
                 service.resize(resized)
             }
             let reopened = WindowEngine(resized ?? Self.small, history: history), later = WindowEngine(resized ?? Self.small, history: history)
-            reopened.feed(service.snapshot())
+            reopened.show(snapshot: service.snapshot())
             let rest = service.feed(Data(output[cut...]))
             reopened.feed(rest)
             live.feed(resized == nil ? self.service(Self.small).feed(Data(output)) : rest)
             // This one says whether the service saw the same as the window.
-            later.feed(service.snapshot())
+            later.show(snapshot: service.snapshot())
             let found = allDifferences(live, [("reopened", reopened), ("service", later)])
             #expect(found.isEmpty, "\(pieces) cut at \(cut): \(found.first ?? "")")
         }

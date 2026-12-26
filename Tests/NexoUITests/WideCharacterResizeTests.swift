@@ -6,7 +6,7 @@ import SwiftTerm
 import Testing
 
 /// What a terminal has in its history and on its screen, read in the same way from the service and from the window.
-private struct Contents: Equatable {
+struct Contents: Equatable {
     struct Row: Equatable {
         /// One for each character. A cell nothing was written to is a space.
         var characters: [String]
@@ -32,16 +32,19 @@ private struct Contents: Equatable {
 
     var rows: [Row]
     var cursor: [Int]
+    /// How many of the rows are the screen. The others are the history.
+    let height: Int
 
     init(_ emulator: TerminalEmulator, grid: Grid, onlyScreen: Bool = false) throws {
         let terminal = try #require(Mirror(reflecting: emulator).descendant("main") as? SwiftTerm.Terminal)
-        // The lines are numbered from the start of the session, and none of these tests fills the history.
-        let top = terminal.getTopVisibleRow()
-        rows = ((onlyScreen ? top : 0)..<(top + terminal.rows)).compactMap(terminal.getScrollInvariantLine).map { line in
+        // The lines are numbered from the start of the session, and a full history no longer has the first ones.
+        let first = terminal.buffer.totalLinesTrimmed, top = first + terminal.getTopVisibleRow()
+        rows = ((onlyScreen ? top : first)..<(top + terminal.rows)).compactMap(terminal.getScrollInvariantLine).map { line in
             Row((0..<terminal.cols).map { (terminal.getText(for: line[$0]), line.getWidth(index: $0)) }, continuesPrevious: line.isWrapped)
         }
         #expect((terminal.cols, terminal.rows) == (grid.columns, grid.rows))
         cursor = [terminal.getCursorLocation().x, terminal.getCursorLocation().y]
+        height = grid.rows
     }
 
     @MainActor
@@ -52,7 +55,11 @@ private struct Contents: Equatable {
         }
         #expect(snapshot.dimensions == TerminalDimensions(cols: grid.columns, rows: grid.rows))
         cursor = [snapshot.cursorColumn, snapshot.cursorRow - snapshot.liveTopRow]
+        height = grid.rows
     }
+
+    var history: [String] { rows.dropLast(height).map(\.text) }
+    var screen: [String] { rows.suffix(height).map(\.text) }
 
     /// The text as the program wrote it: without the breaks of the width, nor the column that a wide character leaves empty
     /// when it does not fit. Ends at the last line with something.
@@ -70,7 +77,7 @@ private struct Contents: Equatable {
 
 /// The same terminal in the service and in a window. The window gets what the service hands it, as in the app.
 @MainActor
-private final class BothSides {
+final class BothSides {
     let service: TerminalEmulator
     let window: TerminalScreenView
     private(set) var grid: Grid
@@ -107,7 +114,7 @@ private final class BothSides {
     }
 }
 
-private let editing = "\u{1B}[?2004h"
+let editing = "\u{1B}[?2004h"
 
 /// Growing a terminal with emoji or ideograms used to end the window, and the service with every shell.
 @MainActor
@@ -374,7 +381,114 @@ private struct Series {
     }
 }
 
+/// The cursor in the middle of the screen, as in a program that draws, with text below it and a saved position at the end.
+/// What is below fits on the screen in the smallest width, so the cursor never has to leave its character.
+private struct MiddleSeries {
+    static let widths = 12...90
+    let seed: UInt64, rows: Int, isEditing: Bool
+    let above: [String], below: [String]
+    let line: String
+    let columns: [Int]
+
+    init(seed: UInt64, rows: Int, isEditing: Bool) {
+        var generator = SeededGenerator(state: seed)
+        func text(_ count: Int) -> String {
+            (0..<count).map { _ in ["a", "b", "x", "漢", "字", "✅", "🚀", "👩‍💻", "e\u{301}", "7"].randomElement(using: &generator)! }.joined()
+        }
+        self.seed = seed
+        self.rows = rows
+        self.isEditing = isEditing
+        above = (0..<12).map { _ in text(.random(in: Bool.random(using: &generator) ? 1...12 : 30...120, using: &generator)) }
+        let grows = seed.isMultiple(of: 2)
+        let start = grows ? Self.widths.lowerBound : Self.widths.upperBound, end = grows ? Self.widths.upperBound : Self.widths.lowerBound
+        // The line someone edits is short, and no width cuts it. The other one wraps. In a full row, the next character would
+        // go to the row below, over other text.
+        var line = ""
+        repeat {
+            line = text(isEditing ? .random(in: 2...5, using: &generator) : .random(in: 8...14, using: &generator))
+        } while [start, end].contains { Self.layout(line, $0).column == $0 }
+        self.line = line
+        var below: [String] = [], free = rows - Self.layout(line, Self.widths.lowerBound).rows
+        while free > 0 {
+            let next = text(.random(in: 6...(free > 1 ? 7 * free : 6), using: &generator)), size = Self.layout(next, Self.widths.lowerBound)
+            // Room also for the letter that goes after the last one.
+            if size.rows > free || size.column == Self.widths.lowerBound || Self.layout(next, start).column == start { continue }
+            below.append(next)
+            free -= size.rows
+        }
+        self.below = below
+        var columns = [start]
+        while let last = columns.last, last != end {
+            let step = Int.random(in: 1...3, using: &generator) * (Int.random(in: 0..<4, using: &generator) == 0 ? -1 : 1)
+            let next = min(max(last + (grows ? step : -step), Self.widths.lowerBound), Self.widths.upperBound)
+            if next != last { columns.append(next) }
+        }
+        self.columns = columns
+    }
+
+    /// How many rows a text takes, and how many columns of the last one.
+    static func layout(_ text: String, _ columns: Int) -> (rows: Int, column: Int) {
+        let wide: Set<Character> = ["漢", "字", "✅", "🚀", "👩‍💻"]
+        var rows = 1, column = 0
+        for character in text {
+            let width = wide.contains(character) ? 2 : 1
+            if column + width > columns {
+                rows += 1
+                column = 0
+            }
+            column += width
+        }
+        return (rows, column)
+    }
+
+    /// Goes to the end of the last line, saves the position, and goes up to the end of the line in the middle.
+    var output: String {
+        let width = columns[0], place = Self.layout(line, width)
+        let up = below.map { Self.layout($0, width).rows }.reduce(0, +)
+        let text = (above + [line] + below).joined(separator: "\r\n")
+        let goBack = "\u{1B}7\r\u{1B}[\(up)A\u{1B}[\(place.column + 1)G"
+        return (isEditing ? editing : "") + text + goBack
+    }
+
+    /// Up and down, for each height, with and without someone editing, twice.
+    static let all: [MiddleSeries] = (0..<16).map { (index: Int) -> MiddleSeries in
+        let rows = [5, 13][index / 2 % 2], isEditing = index / 4 % 2 == 0
+        return MiddleSeries(seed: UInt64(20_261_300 + index), rows: rows, isEditing: isEditing)
+    }
+}
+
 extension WideCharacterResizeTests {
+    @Test func `the series with the cursor in the middle are always the same, and go through every width`() {
+        #expect(Set(MiddleSeries.all.flatMap(\.columns)) == Set(MiddleSeries.widths))
+        for (first, second) in zip(MiddleSeries.all, MiddleSeries.all.map { MiddleSeries(seed: $0.seed, rows: $0.rows, isEditing: $0.isEditing) }) {
+            #expect(first.columns == second.columns && first.output == second.output)
+            #expect(!first.below.isEmpty)
+        }
+    }
+
+    @Test(arguments: MiddleSeries.all.indices)
+    func `any width keeps the cursor in the middle, and the saved position, on their characters`(index: Int) throws {
+        let series = MiddleSeries.all[index]
+        let both = BothSides(series.columns[0], series.rows, series.output)
+        for (step, columns) in series.columns.enumerated().dropFirst() {
+            both.resize(columns, series.rows)
+            // As when the window falls behind.
+            if step == series.columns.count / 2 { both.window.show(snapshot: both.service.snapshot()) }
+            let isSame = try Contents(both.service, grid: both.grid, onlyScreen: true)
+                == Contents(both.window, grid: both.grid, onlyScreen: true)
+            #expect(isSame, "seed \(series.seed), \(columns) columns, step \(step)")
+            if !isSame { return }
+        }
+        let end: Comment = "seed \(series.seed), \(both.grid.columns) columns, at the end"
+        both.print("Z")
+        _ = try both.contents(end)
+        both.print("\u{1B}8S")
+        let lines = try both.contents(end).lines
+        var expected = series.above + [series.line + "Z"] + series.below
+        expected[expected.count - 1] += "S"
+        #expect(zip(lines, expected).enumerated().first { $1.0 != $1.1 }?.offset == nil && lines.count == expected.count, end)
+    }
+
     @Test func `the random series go through every width, always in the same way`() {
         #expect(Set(Series.all.flatMap(\.columns)) == Set(Series.widths))
         for (first, second) in zip(Series.all, Series.all.map { Series(seed: $0.seed, rows: $0.rows, cursor: $0.cursor) }) {

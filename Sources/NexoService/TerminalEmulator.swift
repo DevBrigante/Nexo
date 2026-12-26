@@ -149,7 +149,7 @@ final class TerminalEmulator {
     func resize(_ grid: Grid) {
         self.grid = grid
         if modes.screen == .main {
-            main.wrapCursorLine(columns: grid.columns)
+            main.changeWidth(columns: grid.columns, rows: grid.rows)
             settleMain()
         }
         alternate?.resize(cols: grid.columns, rows: grid.rows)
@@ -215,7 +215,7 @@ final class TerminalEmulator {
         let closing = modes.restoring(
             margins: margins(of: engine), position: place(cursor(of: engine), over: engine, inUse: true),
             pen: Self.pen(engine.currentAttribute)
-        ) + mouseModes(of: engine)
+        ) + mouseModes(of: engine) + main.savedPosition
         var available = limit - opening.count - mainState.utf8.count - closing.utf8.count
 
         // The screens matter more than the history, so they come first when there is not enough room for everything.
@@ -258,7 +258,9 @@ final class TerminalEmulator {
             state += "\u{1B}[3g" + tabStops.indices.filter { tabStops[$0] }.map { "\u{1B}[1;\($0 + 1)H\u{1B}H" }.joined()
         }
         let saved = modes.savedCursor(on: screen)
-        if saved != ModeTracker.SavedCursor() || buffer.savedX != 0 || buffer.savedY != 0 || !buffer.savedAttr.isDefault {
+        // On the main screen, a new size also depends on whether a program saved one.
+        let isSaved = screen == .main && buffer.hasSavedPosition
+        if isSaved || saved != ModeTracker.SavedCursor() || buffer.savedX != 0 || buffer.savedY != 0 || !buffer.savedAttr.isDefault {
             let cursor = Cursor(
                 // After a new size it may be outside the screen, and restoring brings it back.
                 column: min(max(buffer.savedX, 0), grid.columns - 1), row: min(max(buffer.savedY, 0), grid.rows - 1),

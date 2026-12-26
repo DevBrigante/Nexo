@@ -6,6 +6,8 @@ import Foundation
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
 /// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
 /// 5: widening a terminal with wide characters no longer ends the service.
+/// 6: a new width leaves the cursor and the saved position on the same character, and the snapshot also has the
+/// saved position.
 /// 7: the service saves the terminals and brings them back, and `list` tells how that went.
 public let protocolVersion = 7
 

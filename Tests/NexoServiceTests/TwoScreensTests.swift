@@ -87,7 +87,8 @@ private final class Service {
         service.feed("shell\(esc)[?25;1049;1h")
         let copy = service.reopened()
         #expect(copy.snapshot == service.snapshot)
-        #expect(service.snapshot.hasSuffix("\(esc)[?1h"))
+        // At the end comes only the position that 1049 saved.
+        #expect(service.snapshot.hasSuffix("\(esc)[?1h\(esc)[>0;0;5s"))
         service.feed("\(esc)[?1;1049;2004l")
         #expect(service.snapshot.hasPrefix("shell\r\n") && !service.snapshot.contains("?"))
     }

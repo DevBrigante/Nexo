@@ -122,6 +122,7 @@ final class TerminalScreenView: TerminalView {
         scrollToEnd()
         deliver(Self.reset[...])
         read(snapshot)
+        withEngine { $0.restoreSavedPosition(from: snapshot) }
         // The snapshot may bring no color, and those of before must not stay.
         showColors()
         releaseHeld()
@@ -182,7 +183,7 @@ final class TerminalScreenView: TerminalView {
         let isAtEnd = history == nil
         // Only the service tells the program its size.
         whileReading {
-            withEngine { $0.wrapCursorLine(columns: grid.columns) }
+            withEngine { $0.changeWidth(columns: grid.columns, rows: grid.rows) }
             setFrameSize(CGSize(width: Self.cell.width * CGFloat(grid.columns), height: Self.cell.height * CGFloat(grid.rows)))
             // While the person drags the edge of the window, the library leaves it for later, and the next output already
             // counts on this grid.
