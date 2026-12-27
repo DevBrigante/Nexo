@@ -888,8 +888,11 @@ struct WorkspaceScreensTests {
         let shared = scene.canvas.convert(screen.bounds, from: screen).intersection(card.frame)
         try #require(!shared.isEmpty)
         for y in [0.3, 0.5, 0.7] {
-            let cursors = await move(to: CGPoint(x: shared.midX, y: shared.minY + shared.height * y))
-            #expect(cursors == [.arrow, .arrow])
+            let point = CGPoint(x: shared.midX, y: shared.minY + shared.height * y)
+            // Where the design has the only project of the panel.
+            let isOnRow = cover != .reading && (211..<268).contains(point.y)
+            let expected = isOnRow ? NSCursor.pointingHand : .arrow, cursors = await move(to: point)
+            #expect(cursors == [expected, expected])
         }
         /// Whatever was sent before this has arrived.
         func arrive() async throws { _ = try await scene.controller.connection.client?.request(.list, as: Session.self) }
@@ -922,6 +925,118 @@ struct WorkspaceScreensTests {
         #expect(NSCursor.current == .iBeam)
         scene.window.sendEvent(scene.pointer(.mouseMoved, CGPoint(x: panel.frame.midX, y: panel.frame.minY + 20)))
         #expect(NSCursor.current == .arrow)
+    }
+
+    /// The cursor after the pointer moves here. No `await` may come between the two, because the one of the process also
+    /// changes in other tests.
+    private func cursor(_ scene: Scene, _ x: CGFloat, _ y: CGFloat) -> NSCursor {
+        NSCursor.crosshair.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, CGPoint(x: x, y: y)))
+        return NSCursor.current
+    }
+
+    /// The numbers are where the design has each button, for a canvas of 1120 × 780.
+    @Test func `each button of the panel has the cursor of a click, and the rest of the card the arrow`() {
+        defer { disk.cleanUp() }
+        let scene = Scene(), panel = showPanel([makeProject("/tmp/a"), makeProject("/tmp/b")], in: scene)
+        // The first row, its last points, the second, the X and "Abrir outra pasta…".
+        for (x, y) in [(170, 240), (28, 213), (312, 266), (170, 300), (296, 91), (170, 672), (36, 658)] as [(CGFloat, CGFloat)] {
+            #expect(cursor(scene, x, y) == .pointingHand, "\(x), \(y)")
+        }
+        // The title, what is around the field, between two rows, below them and beside "Abrir outra pasta…".
+        for (x, y) in [(100, 90), (100, 147), (170, 271), (170, 500), (170, 652), (28, 672)] as [(CGFloat, CGFloat)] {
+            #expect(cursor(scene, x, y) == .arrow, "\(x), \(y)")
+        }
+        #expect(cursor(scene, 170, 177) == .iBeam)
+
+        panel.model.query = "zzz"
+        scene.window.layoutIfNeeded()
+        #expect(cursor(scene, 109, 316) == .pointingHand)
+        #expect(cursor(scene, 230, 316) == .arrow && cursor(scene, 170, 240) == .arrow)
+    }
+
+    @Test func `a row that does not show whole has the cursor of a click only where it shows`() {
+        defer { disk.cleanUp() }
+        let scene = Scene(), projects = (0..<30).map { makeProject("/tmp/p\($0)") }
+        let panel = showPanel(projects, in: scene)
+        for selected in [projects[0], projects[20], projects[29]] {
+            panel.model.selectedID = selected.id
+            scene.window.layoutIfNeeded()
+            // Right below the list and right above it.
+            #expect(cursor(scene, 170, 650) == .arrow && cursor(scene, 170, 199) == .arrow)
+            let list = stride(from: 215, to: 640, by: 5).map { cursor(scene, 170, $0) }
+            #expect(list.contains(.pointingHand) && list.allSatisfy { [.pointingHand, .arrow].contains($0) })
+        }
+    }
+
+    @Test func `the buttons of the welcome cards and of the reading have the cursor of a click`() {
+        defer { disk.cleanUp() }
+        let first = Scene()
+        first.canvas.show(welcome: welcomeCard(.firstLaunch))
+        #expect(cursor(first, 560, 485) == .pointingHand && cursor(first, 453, 471) == .pointingHand)
+        #expect(cursor(first, 560, 420) == .arrow && cursor(first, 440, 485) == .arrow)
+
+        let recent = Scene()
+        recent.canvas.show(welcome: welcomeCard(.recentOnly([makeProject("/tmp/a"), makeProject("/tmp/b")])))
+        for (x, y) in [(388, 518), (700, 300), (700, 365), (558, 278)] as [(CGFloat, CGFloat)] {
+            #expect(cursor(recent, x, y) == .pointingHand, "\(x), \(y)")
+        }
+        for (x, y) in [(388, 440), (700, 336), (700, 500), (535, 300)] as [(CGFloat, CGFloat)] {
+            #expect(cursor(recent, x, y) == .arrow, "\(x), \(y)")
+        }
+
+        // Beside the reading, a click does nothing in the card behind it.
+        recent.canvas.show(opening: openingCard())
+        #expect(cursor(recent, 715, 457) == .pointingHand)
+        #expect(cursor(recent, 500, 457) == .arrow && cursor(recent, 388, 518) == .arrow)
+        recent.canvas.show(opening: nil)
+        #expect(cursor(recent, 388, 518) == .pointingHand)
+    }
+
+    /// What marks a button for the cursor is behind it, and does not take the click.
+    @Test func `a click gets to the buttons of the cards`() {
+        defer { disk.cleanUp() }
+        var clicked: [String] = []
+        let scene = Scene(), project = makeProject("/tmp/a")
+        // SwiftUI takes clicks only in a window that is on the screen, and only from the window.
+        scene.window.orderFront(nil)
+        defer { scene.window.orderOut(nil) }
+        // macOS may make it smaller to fit the screen, and in this size it always fits.
+        scene.window.setContentSize(Metrics.minWindow)
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            scene.window.layoutIfNeeded()
+            // It also needs a moment to draw the card and to see the press before the release.
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                scene.window.sendEvent(NSEvent.mouseEvent(
+                    with: kind, location: scene.canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: scene.window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1
+                )!)
+                RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+            }
+        }
+        let opening = OpeningHostView(model: OpeningModel(projectName: "a", theme: .light) { clicked.append("cancel") })
+        scene.canvas.show(opening: opening)
+        click(opening.frame.maxX - 87, opening.frame.maxY - 49)
+        scene.canvas.show(opening: nil)
+        let welcome = WelcomeHostView(model: WelcomeModel(
+            mode: .recentOnly([project]), theme: .light, home: "/tmp",
+            onOpenFolder: { clicked.append("open") }, onSelectProject: { _ in clicked.append("recent") }
+        ))
+        scene.canvas.show(welcome: welcome)
+        click(welcome.frame.minX + 141, welcome.frame.minY + 332)
+        click(welcome.frame.minX + 453, welcome.frame.minY + 114)
+        scene.canvas.show(welcome: nil)
+        let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
+            theme: .light, list: WorkspaceList([project]), activeID: nil, home: "/tmp",
+            onSelect: { _ in clicked.append("row") }, onOpenFolder: { clicked.append("other") }, onClose: { clicked.append("X") }
+        ))
+        scene.canvas.show(panel: panel)
+        click(170, 240)
+        click(170, panel.frame.maxY - 42)
+        click(296, 91)
+        #expect(clicked == ["cancel", "open", "recent", "row", "other", "X"])
     }
 
     // MARK: Shortcuts behind a card

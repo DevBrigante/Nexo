@@ -197,7 +197,7 @@ private struct WelcomeCardView: View {
             .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.clickable)
         .accessibilityLabel("\(name), \(path)")
     }
 }

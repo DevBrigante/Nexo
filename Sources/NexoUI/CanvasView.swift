@@ -812,8 +812,16 @@ final class CanvasView: NSView {
         switch found {
         case is Clickable: return .pointingHand
         case let screen as TerminalScreenView: return screen.textCursor
-        default: return isFilterField(found, at: point) ? .iBeam : .arrow
+        default:
+            if isFilterField(found, at: point) { return .iBeam }
+            return isCardButton(found, at: point) ? .pointingHand : .arrow
         }
+    }
+
+    /// A button drawn in SwiftUI. Only the card on top takes clicks. `found` is what a click at `point` reaches.
+    private func isCardButton(_ found: NSView?, at point: CGPoint) -> Bool {
+        guard let card = openingView ?? workspacePanel ?? welcomeView, found?.isDescendant(of: card) == true else { return false }
+        return ClickArea.isShown(at: convert(point, to: nil), in: card)
     }
 
     /// The field where the person types in the panel. `found` is what a click at `point` reaches.

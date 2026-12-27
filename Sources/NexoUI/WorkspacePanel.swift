@@ -249,7 +249,7 @@ private struct WorkspacePanelView: View {
                     .frame(width: P.closeHit, height: P.closeHit)
                     .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.clickable)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
@@ -391,7 +391,7 @@ private struct WorkspacePanelView: View {
             )
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.clickable)
         .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
     }
 

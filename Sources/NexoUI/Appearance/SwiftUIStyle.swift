@@ -68,6 +68,38 @@ struct BrandMarkView: View {
     }
 }
 
+/// Marks where a SwiftUI button is. The canvas decides the cursor by the view under the pointer, and the buttons of SwiftUI
+/// have none of their own.
+final class ClickArea: NSView {
+    /// The click is for the button.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Whether one of them shows at `point`, in window points. What scrolled out of a list does not.
+    static func isShown(at point: CGPoint, in view: NSView) -> Bool {
+        // On its own the visible part goes past the bounds, because only the list clips.
+        if view is ClickArea { return view.bounds.intersection(view.visibleRect).contains(view.convert(point, from: nil)) }
+        return view.subviews.contains { isShown(at: point, in: $0) }
+    }
+}
+
+private struct ClickAreaMark: NSViewRepresentable {
+    func makeNSView(context: Context) -> ClickArea { ClickArea() }
+    func updateNSView(_ view: ClickArea, context: Context) {}
+}
+
+/// Every button in SwiftUI has this style: the plain one, with the cursor of a click.
+struct ClickableButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.plain)
+            .background(ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true))
+    }
+}
+
+extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
+    static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
+}
+
 /// A button styled with the app tokens, matching `ActionButton`.
 struct SwiftUIButton: View {
     enum Style { case normal, primary }
@@ -96,7 +128,7 @@ struct SwiftUIButton: View {
                     }
                 }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.clickable)
         .frame(width: width)
     }
 }
