@@ -508,7 +508,7 @@ struct QuitTests {
         case .question:
             quitting = scene.startQuitting()
             _ = try await scene.dialog("Encerrar o Nexo?")
-        case .loading: scene.canvas.show(loading: LoadingView(progress: 0, theme: .light))
+        case .loading: scene.canvas.show(loading: LoadingView(project: "app-pedidos", progress: 0, theme: .light))
         case .folderPanel: scene.window.folderPanel = NSPanel()
         }
         #expect(!scene.window.validateMenuItem(item))

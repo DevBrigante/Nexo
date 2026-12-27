@@ -94,7 +94,7 @@ struct LoadingTests {
         // After 250 ms it covers the canvas with the expected texts.
         try #require(await waitUntil { reopened.canvas.loading != nil })
         let loading = try #require(reopened.canvas.loading)
-        #expect(loading.title.text == "Reabrindo o Nexo")
+        #expect(loading.title.text == "Reabrindo tmp")
         #expect(loading.subtitle.text == "Carregando posições…")
         #expect(!loading.subtitle.text.contains("notas"))
         let afterList = loading.progress
@@ -121,6 +121,45 @@ struct LoadingTests {
         await start.value
         #expect(reopened.canvas.frameViews.count == 2)
         #expect(reopened.canvas.frameViews.last?.isFocused == true)
+    }
+
+    @Test func `the loading screen names the project that is coming back`() async throws {
+        let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
+            .appending(path: "nexo-loading-\(UUID())", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        // macOS allows a line break in the name of a folder, and the title has one line.
+        let projects = try ["app-pedidos", "site\npessoal"].map { name in
+            let folder = root.appending(path: name, directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return Workspace(id: UUID(), folder: folder.path)
+        }
+        var scene = Scene(projects: projects)
+        await scene.controller.start()
+        try await scene.open()
+        await scene.controller.enter(projects[1].id)
+        try await scene.open()
+
+        // The last one used comes back, and then the other.
+        for (project, title) in [(projects[1], "Reabrindo sitepessoal"), (projects[0], "Reabrindo app-pedidos")] {
+            await scene.controller.enter(project.id)
+            scene.controller.shutDown()
+            let gate = SnapshotGate(), service = scene.service
+            let reopened = Scene(
+                service: service, base: scene.base, loadingDelay: .milliseconds(250), loadingLimit: .seconds(60)
+            ) {
+                try await gate.connect(to: service)
+            }
+            let start = Task { await reopened.controller.start() }
+            try #require(await waitUntil { reopened.canvas.loading != nil })
+            let loading = try #require(reopened.canvas.loading)
+            #expect(loading.title.text == title)
+            #expect(loading.progressBar.accessibilityLabel() == title)
+            await gate.releaseAll()
+            try #require(await waitUntil { reopened.canvas.loading == nil })
+            await start.value
+            scene = reopened
+        }
+        scene.controller.shutDown()
     }
 
     /// The keyboard was still on its way to the terminal in front when the question took it.
@@ -244,7 +283,7 @@ struct LoadingTests {
     func `loading metrics, colors, VoiceOver and narrow window follow the design`(theme: Theme) throws {
         let scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        let loading = LoadingView(progress: 0.72, theme: theme)
+        let loading = LoadingView(project: "app-pedidos", progress: 0.72, theme: theme)
         scene.canvas.show(loading: loading)
         scene.window.layoutIfNeeded()
 
@@ -276,6 +315,16 @@ struct LoadingTests {
         }
         #expect(loading.title.frame.maxY < loading.progressBar.frame.minY)
         #expect(loading.progressBar.frame.maxY < loading.subtitle.frame.minY)
+
+        // A long name is shortened on the same line, and VoiceOver reads it whole.
+        let name = String(repeating: "projeto-", count: 10)
+        let long = LoadingView(project: name, progress: 0.72, theme: theme)
+        scene.canvas.show(loading: long)
+        scene.window.layoutIfNeeded()
+        #expect(long.title.naturalWidth > long.title.frame.width)
+        #expect(long.title.frame == loading.title.frame)
+        #expect(try scene.screenshot().has(tokens.text, in: long.title.frame))
+        #expect(long.title.accessibilityValue() as? String == "Reabrindo \(name)")
     }
 }
 
@@ -510,7 +559,7 @@ struct ScreenPolishTests {
         first.canvas.show(notice: nil)
 
         // Loading screen.
-        first.canvas.show(loading: LoadingView(progress: 0.72, theme: theme))
+        first.canvas.show(loading: LoadingView(project: "app-pedidos", progress: 0.72, theme: theme))
         try capture(first, "restoreLoading")
         first.canvas.show(loading: nil)
 

@@ -463,7 +463,9 @@ final class CanvasController {
         guard var state = loading, !state.isShown else { return }
         state.isShown = true
         loading = state
-        canvasView.show(loading: LoadingView(progress: state.progress, theme: canvasView.theme))
+        canvasView.show(
+            loading: LoadingView(project: workspace.name, progress: state.progress, theme: canvasView.theme)
+        )
     }
 
     private func loadingAfterList(_ ids: [TerminalID]) {
