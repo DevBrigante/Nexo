@@ -36,7 +36,7 @@ jobs:
       - name: Build
         run: swift build --disable-sandbox --build-tests
       - name: Test
-        run: swift test --disable-sandbox --skip-build
+        run: bash scripts/test.sh --skip-build
 
   app:
     runs-on: macos-26
