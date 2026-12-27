@@ -404,7 +404,7 @@ struct SwitchTests {
         shell.emit(" late")
         // The service looks at the folder after the text, and tells the window.
         try #require(await waitUntil { await relay.isHolding(.output) })
-        try #require(await waitUntil { await relay.isHolding(.control) })
+        try #require(await waitUntil { await relay.isHolding(folder: "/private/tmp") })
         await scene.enter(b)
         await scene.enter(a)
         try #require(await waitUntil { await relay.isHolding(.snapshot) })
@@ -976,6 +976,29 @@ struct WorkspaceStorageTests {
         await scene.controller.locate(a.id)
         #expect(scene.canvas.dialog?.title.text == "Esta pasta é de outro projeto")
         #expect(scene.controller.list.workspace(a.id)?.folder == a.folder)
+    }
+
+    /// The copy before does not know the commit, so any folder would do.
+    @Test func `without the list nothing is accepted as the new folder of a project`() async throws {
+        defer { folders.cleanUp() }
+        let (file, base, a, b) = try unreadableList(hasCopy: true), scene = Scene(base: base)
+        await scene.controller.start()
+        let before = scene.controller.list.workspace(a.id)?.folder
+        scene.picker.answers = [b.folder]
+        await scene.controller.locate(a.id)
+        #expect(scene.picker.questions.isEmpty)
+        #expect(scene.canvas.notice?.notice == .listNotSaved)
+        #expect(scene.controller.list.workspace(a.id)?.folder == before)
+
+        try #require(chmod(file.path, 0o600) == 0)
+        try retry(scene)
+        scene.controller.shutDown()
+        guard case .current(let saved) = scene.listFile.read() else {
+            Issue.record("the list is gone")
+            return
+        }
+        #expect(saved.workspace(a.id)?.folder == a.folder && saved.workspace(a.id)?.firstCommit == a.firstCommit)
+        #expect(saved.workspace(b.id) == b)
     }
 
     @Test func `leaving with a list that cannot be read asks first, and then leaves it alone`() async throws {

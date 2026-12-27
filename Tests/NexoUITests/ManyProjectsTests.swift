@@ -191,8 +191,9 @@ struct ManyProjectsTests {
         #expect(again.controller.list.workspaces.map(\.id) == [a.id])
         #expect(again.canvas.frameViews.map(\.id) == ids && again.canvas.frameViews.map(\.frame) == frames)
         // The disk may spell the path without its links.
-        let folders = service.current.shells.map(\.folder)
-        #expect(folders.count == 2 && folders[0].hasSuffix("/app-pedidos") && folders[1].hasSuffix("/app-pedidos/api"))
+        let folders = again.canvas.frameViews.map(\.state.folder)
+        #expect(service.current.shells.count == 2)
+        #expect(folders[0].hasSuffix("/app-pedidos") && folders[1].hasSuffix("/app-pedidos/api"))
         #expect(await waitUntil { again.canvas.frameViews.enumerated().allSatisfy { $1.text.contains("work \($0)") } })
         #expect(again.canvas.welcomeView == nil)
         #expect(again.canvas.notice?.text.text == (way == .locate ? "Pasta localizada. Layout restaurado." : nil))

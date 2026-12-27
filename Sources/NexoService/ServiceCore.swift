@@ -38,7 +38,7 @@ public actor ServiceCore {
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
-    /// Terminals asked for whose folder or branch is still being read. The window may leave meanwhile, and they still open.
+    /// Shells on their way, whose folder or branch is still being read. The window may leave meanwhile, and they still open.
     private var pendingOpens = 0
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
@@ -66,6 +66,8 @@ public actor ServiceCore {
         /// Without a window and without programs, the shells are saved and closed after this long.
         var quietLimit = Duration.seconds(30 * 60)
         var quietCheck = Duration.seconds(60)
+        /// How long the list waits for the folders of the terminals without a shell. The window gives the service 5 s in all.
+        var listLimit = Duration.seconds(2)
     }
 
     /// Without a `store`, everything stays in memory.
@@ -181,12 +183,22 @@ public actor ServiceCore {
             send(end(saving: true, keepingExited: true), call.n, window)
         case .list:
             restoreSession()
-            // Only the folder may have come back by itself.
-            for terminal in inOrder where terminal.state.situation == .folderMissing { startShell(terminal) }
-            check(terminals.keys)
-            send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), call.n, window)
-            if phase != .readOnly { loaded = TerminalStore.Loaded() }
-            if storageFailing { send(.storage(saved: false), window) }
+            pendingOpens += 1
+            let (folders, answered) = AsyncStream.makeStream(of: Void.self)
+            Task {
+                await startWaitingShells()
+                answered.finish()
+                didFinishOpening()
+            }
+            Task {
+                let limit = Task {
+                    try? await Task.sleep(for: timing.listLimit)
+                    answered.finish()
+                }
+                for await _ in folders {}
+                limit.cancel()
+                sendList(call.n, window)
+            }
         case .appearance(let updated):
             send(apply(updated), call.n, window)
         case .inspect(let folder):
@@ -196,12 +208,8 @@ public actor ServiceCore {
             pendingOpens += 1
             Task {
                 let answer = await open(id, project, folder, expecting: expectedBranch, grid)
-                pendingOpens -= 1
                 send(answer, call.n, window)
-                // The last window may have left during the wait. Half an hour with nothing running starts now.
-                quietSince = nil
-                checkIdle()
-                pollProcesses()
+                didFinishOpening()
             }
         case .attach(let id):
             guard let terminal = terminals[id] else {
@@ -224,13 +232,27 @@ public actor ServiceCore {
             pendingOpens += 1
             Task {
                 let answer = await reopen(id, folder)
-                pendingOpens -= 1
                 send(answer, call.n, window)
-                quietSince = nil
-                checkIdle()
-                pollProcesses()
+                didFinishOpening()
             }
         }
+    }
+
+    /// The last window may have left during the wait. Half an hour with nothing running starts now.
+    private func didFinishOpening() {
+        pendingOpens -= 1
+        quietSince = nil
+        checkIdle()
+        pollProcesses()
+    }
+
+    private func sendList(_ n: Int, _ window: Window) {
+        // Everything may have been saved and closed meanwhile, and an empty list would say that the terminals are gone.
+        guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
+        check(terminals.keys)
+        send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), n, window)
+        if phase != .readOnly { loaded = TerminalStore.Loaded() }
+        if storageFailing { send(.storage(saved: false), window) }
     }
 
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
@@ -329,12 +351,6 @@ public actor ServiceCore {
         return LiveTerminal(order: nextOrder, state: state, palette: palette)
     }
 
-    private static func isFolder(_ path: String) -> Bool {
-        var isFolder: ObjCBool = false
-        return path.hasPrefix("/") && !path.utf8.contains(0)
-            && FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) && isFolder.boolValue
-    }
-
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
     private func isPresent(_ folder: String) async -> Bool {
         if case .ready = await inspectFolder(folder, .presence) { true } else { false }
@@ -399,7 +415,7 @@ public actor ServiceCore {
     // MARK: Terminals of the last session
 
     /// Only when the first window asks for the terminals. By then the theme has arrived, and a shell that asks for the
-    /// colors gets them.
+    /// colors gets them. The shells come with `startWaitingShells`.
     private func restoreSession() {
         guard phase == .pending else { return }
         phase = .loaded
@@ -413,9 +429,27 @@ public actor ServiceCore {
             let terminal = add(entry)
             terminals[entry.id] = terminal
             showAlone(store.text(entry.id), in: terminal)
-            startShell(terminal)
+            // Until its folder answers.
+            terminal.state.situation = .folderMissing
         }
         saveList()
+    }
+
+    /// Those that wait for their folder, which may be back. A stuck disk holds only the terminals that are in it, and one
+    /// that answers late still gets its shells.
+    private func startWaitingShells() async {
+        let waiting = inOrder.filter { $0.state.situation == .folderMissing }
+        await withTaskGroup(of: (String, Bool).self) { group in
+            for folder in Set(waiting.map(\.state.folder)) {
+                group.addTask { (folder, await self.isPresent(folder)) }
+            }
+            for await (folder, isPresent) in group where isPresent && phase != .ending {
+                // Meanwhile one may have been closed, or got its shell in another way.
+                for terminal in inOrder where terminal.state.situation == .folderMissing && terminal.state.folder == folder {
+                    startShell(terminal)
+                }
+            }
+        }
     }
 
     /// The text of a shell that ended, with no other below it.
@@ -424,23 +458,19 @@ public actor ServiceCore {
         _ = terminal.emulator.feed(Self.hideCursor)
     }
 
-    /// Below the text of the shell that ended. Without its folder, or without a shell, the text stays alone: no other folder
-    /// takes its place.
+    /// Below the text of the shell that ended. Without a shell, the text stays alone: no other folder takes the place of its
+    /// own. Only after `isPresent`.
     private func startShell(_ terminal: LiveTerminal) {
         let id = terminal.state.id, before = terminal.state
-        if Self.isFolder(terminal.state.folder) {
-            do {
-                try run(shell(), in: terminal) {
-                    let mark = terminal.emulator.feed(Self.showCursor) + terminal.emulator.markRestored(at: time())
-                    send(output: mark, of: id)
-                    textChanged(terminal)
-                }
-                terminal.isUntouched = true
-            } catch {
-                terminal.state.situation = .shellFailed
+        do {
+            try run(shell(), in: terminal) {
+                let mark = terminal.emulator.feed(Self.showCursor) + terminal.emulator.markRestored(at: time())
+                send(output: mark, of: id)
+                textChanged(terminal)
             }
-        } else {
-            terminal.state.situation = .folderMissing
+            terminal.isUntouched = true
+        } catch {
+            terminal.state.situation = .shellFailed
         }
         if terminal.state != before { notify(.changed(terminal.state)) }
     }

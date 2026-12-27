@@ -574,8 +574,8 @@ struct ScreenPolishTests {
                 && restarted.canvas.frameViews[0].text.contains("Sessão restaurada")
                 && restarted.canvas.frameViews[1].text.contains("Sessão restaurada")
         })
-        service.current.shells[0].emit("filtros % novo-prompt")
-        service.current.shells[1].emit("api % novo-prompt")
+        // Each folder answers in its own time.
+        for shell in service.current.shells { shell.emit("\(shell.folder == api.path ? "api" : "filtros") % novo-prompt") }
         try #require(await waitUntil {
             restarted.canvas.frameViews[0].text.contains("novo-prompt")
                 && restarted.canvas.frameViews[1].text.contains("novo-prompt")

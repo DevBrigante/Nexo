@@ -388,8 +388,8 @@ final class WorkspaceController {
     /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
     /// changes.
     func locate(_ id: UUID) async {
-        // What identifies the project may be only in the list that could not be read.
-        readListAgain()
+        // What identifies the project may be only in the list that could not be read, and without it no folder is accepted.
+        guard readListAgain() else { return notices.notify(.listNotSaved) }
         guard let workspace = list.workspace(id),
               let folder = await pick(message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar"),
               let report = await read(folder, .git(knownCommit: workspace.firstCommit))

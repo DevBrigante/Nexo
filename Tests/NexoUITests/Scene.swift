@@ -100,15 +100,15 @@ final class TestService: @unchecked Sendable {
     ///
     /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
     /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
-    /// more time to answer. `inspectFolder` stands for it and for `git`.
+    /// more time to answer, and the list waits for it. `inspectFolder` stands for it and for `git`.
     init(
         folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30)),
         inspectFolder: FolderInspecting? = nil
     ) {
         let inspector = FolderInspector(git: GitCommand(), presenceTimeout: .seconds(60))
         core = ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init), git: git,
-            power: BatteryPower(),
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init),
+            timing: .init(listLimit: .seconds(60)), git: git, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
                 if refusesToOpen { throw .shellFailedToOpen }

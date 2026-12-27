@@ -49,8 +49,8 @@ import Testing
         let ended: AsyncStream<Void>
 
         init(
-            _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(),
-            power: FakePower = FakePower()
+            _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(listLimit: .seconds(60)),
+            power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local()
         ) {
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
@@ -58,16 +58,18 @@ import Testing
             store = TerminalStore(folder: folder.url)
             core = ServiceCore(
                 shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
-                idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power
-            ) { _, path, _, queue throws(NexoError) in
-                if shells.refuses { throw .shellFailedToOpen }
-                let shell = shells.factory.create(queue, folder: path)
-                if shells.exitsAtOnce {
-                    shell.emit("no server running\r\n")
-                    shell.exit()
-                }
-                return shell
-            }
+                idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power,
+                opener: { _, path, _, queue throws(NexoError) in
+                    if shells.refuses { throw .shellFailedToOpen }
+                    let shell = shells.factory.create(queue, folder: path)
+                    if shells.exitsAtOnce {
+                        shell.emit("no server running\r\n")
+                        shell.exit()
+                    }
+                    return shell
+                },
+                inspectFolder: inspectFolder
+            )
         }
 
         func window() throws -> (client: NexoClient, inbox: Inbox) {
@@ -606,6 +608,107 @@ import Testing
         try FileManager.default.createDirectory(atPath: api, withIntermediateDirectories: true)
         #expect(try await list(again).terminals.map(\.situation) == [.live])
         #expect(await waitUntil { self.folder.listed == [a] })
+    }
+
+    /// The disk of one folder, which stops answering while `isStuck`.
+    private final class StuckDisk: Sendable {
+        private let state = Mutex((isStuck: false, asked: 0))
+        var isStuck: Bool {
+            get { state.withLock { $0.isStuck } }
+            set { state.withLock { $0.isStuck = newValue } }
+        }
+        /// How many questions had to wait.
+        var asked: Int { state.withLock { $0.asked } }
+
+        func inspecting(_ stuck: String) -> FolderInspecting {
+            let local = FolderInspector.local()
+            return { [self] folder, check in
+                if folder == stuck, isStuck {
+                    state.withLock { $0.asked += 1 }
+                    while isStuck { try? await Task.sleep(for: .milliseconds(5)) }
+                }
+                return await local(folder, check)
+            }
+        }
+    }
+
+    /// The panel of the projects asks for the list every time it opens, and so does each window that arrives.
+    @Test(arguments: [true, false])
+    func `a disk that does not answer holds only the terminals in it`(sinceStart: Bool) async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let b = try await open(client, api), a = try await open(client, docs)
+        #expect(try await quit(client) == .ended)
+        if !sinceStart { try FileManager.default.removeItem(atPath: api) }
+
+        let disk = StuckDisk()
+        disk.isStuck = sinceStart
+        let second = Service(folder, timing: .init(listLimit: .seconds(2)), inspectFolder: disk.inspecting(api))
+        let (again, shown) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing, .live])
+        try await attach(again, [a, b])
+        if !sinceStart {
+            disk.isStuck = true
+            try FileManager.default.createDirectory(atPath: api, withIntermediateDirectories: true)
+        }
+
+        let asked = disk.asked
+        let panel = Task { try await again.request(.list, as: Session.self) }
+        try #require(await waitUntil { disk.asked > asked })
+        let shell = second.shells.created[0]
+        again.sendInput(a, Data("echo ok\r".utf8))
+        #expect(await waitUntil { shell.typed == "echo ok\r" })
+        try await emit("ok", shell, shown, a)
+        // The list does not wait forever either.
+        #expect(try await panel.value.terminals.map(\.situation) == [.folderMissing, .live])
+        #expect(disk.isStuck && second.shells.created.count == 1)
+
+        // Late, but it answered.
+        disk.isStuck = false
+        #expect(await waitUntil { await shown.states(b).last?.situation == .live })
+        #expect(second.shells.created.map(\.folder) == [docs, api])
+        #expect(try await list(again).terminals.map(\.id) == [b, a])
+    }
+
+    @Test func `a shell that waits for its folder opens even if the last window leaves`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let disk = StuckDisk()
+        disk.isStuck = true
+        let second = Service(folder, idleTimeout: .milliseconds(100), inspectFolder: disk.inspecting(api))
+        let (again, _) = try second.window()
+        let listing = Task { try? await again.request(.list, as: Session.self) }
+        try #require(await waitUntil { disk.asked == 1 })
+        again.close()
+        _ = await listing.value
+        // Longer than a service without terminals stays.
+        try await Task.sleep(for: .milliseconds(500))
+        disk.isStuck = false
+        try #require(await waitUntil { second.shells.created.count == 1 })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!second.shells.created[0].terminated)
+        #expect(try await list(try second.window().client).terminals.map(\.id) == [id])
+    }
+
+    @Test func `quitting while the list waits for a folder opens nothing, and does not say that the terminals are gone`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let disk = StuckDisk()
+        disk.isStuck = true
+        let second = Service(folder, timing: .init(listLimit: .seconds(60)), inspectFolder: disk.inspecting(api))
+        let (again, _) = try second.window()
+        let listing = Task { try await again.request(.list, as: Session.self) }
+        try #require(await waitUntil { disk.asked == 1 })
+        #expect(try await quit(again) == .ended)
+        disk.isStuck = false
+        await #expect(throws: NexoError.serviceUnavailable) { try await listing.value }
+        #expect(second.shells.created.isEmpty && folder.listed == [id])
     }
 
     @Test func `when the shell does not open the text stays, and trying again opens it`() async throws {
