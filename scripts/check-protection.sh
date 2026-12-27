@@ -71,11 +71,30 @@ loads() {
     run env DYLD_INSERT_LIBRARIES="$work/injected.dylib" NEXO_PROBE_MARK="$work/mark" "$@"
     [ -e "$work/mark" ]
 }
+# With System Integrity Protection (SIP) off, macOS may let the library in whatever the signature says, so this Mac proves
+# nothing. Only that exact answer counts as off: any other, or none, is held to the same as on.
+sip=unknown
+if answer=$(/usr/bin/csrutil status 2>/dev/null); then
+    case "$answer" in
+        "System Integrity Protection status: enabled.") sip=enabled ;;
+        "System Integrity Protection status: disabled.") sip=disabled ;;
+        *) sip="unknown, csrutil said: $(printf '%s' "$answer" | tr -s '[:space:]' ' ')" ;;
+    esac
+fi
+# keeps_out <name> <command>
+keeps_out() {
+    local name=$1
+    shift
+    if loads "$@" && [ "$sip" != disabled ]; then fail "$name: a library of someone else loads (SIP: $sip)"; fi
+}
 # An option makes the service leave at once, long after the libraries are in.
-loads "$work/unprotected" --probe || fail "the test library does not load even without the protection"
-if loads "$service" --probe; then fail "nexo-service: a library of someone else loads"; fi
-if loads "$window" --check-resources; then fail "Nexo: a library of someone else loads"; fi
-[ "$code" = 0 ] || fail "Nexo: does not start with DYLD_INSERT_LIBRARIES set"
+loads "$work/unprotected" --probe || fail "the test library does not load even without the protection (SIP: $sip)"
+keeps_out nexo-service "$service" --probe
+keeps_out Nexo "$window" --check-resources
+[ "$code" = 0 ] || fail "Nexo: does not start with DYLD_INSERT_LIBRARIES set (SIP: $sip)"
+if [ "$sip" = disabled ]; then
+    echo "check-protection: bloqueio de bibliotecas NÃO PROVADO nesta máquina: a Proteção da Integridade do Sistema (SIP) está desligada"
+fi
 
 # 3. The options of the tests: with them, a program could have the real service open a shell of its own. 64 is a refusal.
 refuses() {
@@ -118,4 +137,4 @@ expected='{"body":{"ok":{"terminals":[],"version":N}},"n":1}
 closed'
 [ "$(sed -E 's/"version":[0-9]+/"version":N/' "$work/output")" = "$expected" ] ||
     fail "nexo-service: another program gets more than the version"
-echo "protection: ok"
+if [ "$sip" != disabled ]; then echo "protection: ok"; fi
