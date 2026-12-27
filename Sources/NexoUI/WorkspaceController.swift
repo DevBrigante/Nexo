@@ -282,7 +282,9 @@ final class WorkspaceController {
         )
         panelModel = model
         syncPanelState()
-        canvasView.show(panel: WorkspacePanelHostView(model: model))
+        let panel = WorkspacePanelHostView(model: model)
+        panel.clipboard = environment.clipboard
+        canvasView.show(panel: panel)
 
         panelTask?.cancel()
         let workspaces = list.workspaces
@@ -374,7 +376,7 @@ final class WorkspaceController {
         if let known, isShowing(known.id) {
             return notices.notifyForAMoment(.alreadyOpen(known.name))
         }
-        let workspace = known ?? add(path)
+        guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         show(workspace.id, git: git)
     }
@@ -648,7 +650,9 @@ final class WorkspaceController {
         changesBeforeReading?.append(change)
     }
 
-    private func add(_ folder: String) -> Workspace {
+    /// `nil` when no other fits in the list.
+    private func add(_ folder: String) -> Workspace? {
+        guard !list.isFull else { return nil }
         let workspace = list.open(folder: folder)
         // In the list still to be read this folder may be of another project, and both stay.
         changesBeforeReading?.append {
@@ -698,6 +702,7 @@ final class WorkspaceController {
             return false
         }
         guard !keepsListFile else { return true }
+        let list = list.fitting(besides: savedList)
         guard list != savedList else {
             notices.dismiss(.listNotSaved)
             return true

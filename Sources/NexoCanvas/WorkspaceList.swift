@@ -33,6 +33,20 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         self.workspaces = workspaces
     }
 
+    /// No other project may be opened.
+    public var isFull: Bool { workspaces.count >= Self.limit }
+
+    /// What the file takes. Only a project that came by itself passes the limit: its terminals are alive, and bring it back
+    /// the next time. One that is already in the file, which `saved` has, never gives its place.
+    public func fitting(besides saved: WorkspaceList?) -> WorkspaceList {
+        var fitting = self
+        while fitting.workspaces.count > Self.limit {
+            let new = fitting.workspaces.lastIndex { saved?.workspace($0.id) == nil }
+            fitting.workspaces.remove(at: new ?? fitting.workspaces.count - 1)
+        }
+        return fitting
+    }
+
     public func workspace(_ id: UUID) -> Workspace? { workspaces.first { $0.id == id } }
     public func workspace(at folder: String) -> Workspace? {
         workspaces.first { Self.withoutExtraSlashes($0.folder) == Self.withoutExtraSlashes(folder) }

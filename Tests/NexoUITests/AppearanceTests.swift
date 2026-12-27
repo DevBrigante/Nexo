@@ -48,6 +48,7 @@ struct ContrastTests {
             ("notice action", t.blue, t.toolbarBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
+            ("selected row title", t.text, t.selectedRowBackground),
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("filter field text", t.text, t.fieldBackground),
             ("filter field placeholder", t.secondary, t.fieldBackground),
@@ -65,8 +66,6 @@ struct ContrastTests {
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // Both colors are the ones of the design, and in the light theme they stay a little below the others.
-        #expect(Contrast.ratio(t.blue, t.selectedRowBackground) >= 4.35)
     }
 
     @Test("icons", arguments: Theme.allCases)
@@ -80,6 +79,7 @@ struct ContrastTests {
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
+            ("selected row", t.blue, t.selectedRowBackground),
             ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
         ]

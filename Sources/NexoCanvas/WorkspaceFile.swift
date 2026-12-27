@@ -36,6 +36,9 @@ public struct WorkspaceFile: Sendable {
         case damaged
         case newer
         case valid(WorkspaceList, Data)
+
+        var isUnreadable: Bool { if case .unreadable = self { true } else { false } }
+        var isNewer: Bool { if case .newer = self { true } else { false } }
     }
 
     /// A damaged file goes away to `.corrupted`. A read failure does not prove damage, and that file stays where it is.
@@ -44,11 +47,14 @@ public struct WorkspaceFile: Sendable {
         switch current {
         case .newer: return .newerVersion
         case .valid(let list, _): return .current(list)
-        case .damaged: folder.setAside(Self.current)
-        case .missing, .unreadable: break
+        case .missing, .damaged, .unreadable: break
         }
+        let previous = examine(Self.previous)
+        // It may be the only good one left, and nothing changes. The file that could not be read may still be good too.
+        if previous.isNewer, !current.isUnreadable { return .newerVersion }
+        if case .damaged = current { folder.setAside(Self.current) }
         let copy: WorkspaceList?
-        switch examine(Self.previous) {
+        switch previous {
         case .valid(let list, _): copy = list
         // It may be the only good one left.
         case .unreadable: return .unreadable(previous: nil)
@@ -68,7 +74,12 @@ public struct WorkspaceFile: Sendable {
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         guard let encoded = try? encoder.encode(list), encoded.count <= Self.readLimit else { throw .noPermissionOrSpace }
         let existing = examine(Self.current)
-        if case .newer = existing { throw .newerVersion }
+        switch existing {
+        case .newer: throw .newerVersion
+        // As in `read`.
+        case .missing, .damaged: if examine(Self.previous).isNewer { throw .newerVersion }
+        case .unreadable, .valid: break
+        }
         do {
             switch existing {
             case .missing, .newer: break

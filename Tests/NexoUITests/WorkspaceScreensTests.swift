@@ -1289,6 +1289,72 @@ struct WorkspaceScreensTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
+    /// As macOS does: the window hears of a shortcut before the menu.
+    private func shortcut(_ key: String, _ scene: Scene, _ modifiers: NSEvent.ModifierFlags = .command) throws -> Bool {
+        scene.window.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: scene.window.windowNumber,
+            context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0
+        )))
+    }
+
+    /// What is typed in the filter goes in here.
+    private func filterEditor(_ scene: Scene) async throws -> NSTextView {
+        let panel = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
+        return try #require(panel.filterField?.currentEditor() as? NSTextView)
+    }
+
+    /// What is done in one turn of the main loop is undone together, and drawn once.
+    private func nextTurn(_ editor: NSTextView, _ scene: Scene) async throws {
+        try #require(await waitUntil { editor.undoManager?.groupingLevel == 0 })
+        scene.window.layoutIfNeeded()
+    }
+
+    @Test func `the filter has the shortcuts of any field`() async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos")), makeProject(try disk.folder("api"))])
+        await scene.controller.start()
+        scene.window.switchProject(nil)
+        var editor = try await filterEditor(scene)
+        let model = try #require(scene.canvas.workspacePanel).model
+        // Nothing to undo or to cut yet. They are still not for the canvas.
+        for key in ["z", "x"] { #expect(try shortcut(key, scene)) }
+        #expect(model.query.isEmpty && scene.clipboard.text == nil)
+
+        editor.insertText("api", replacementRange: editor.selectedRange())
+        #expect(model.query == "api")
+        try await nextTurn(editor, scene)
+        #expect(try shortcut("a", scene))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 3))
+        #expect(try shortcut("x", scene))
+        #expect(model.query.isEmpty && editor.string.isEmpty && scene.clipboard.text == "api")
+        try await nextTurn(editor, scene)
+        #expect(try shortcut("z", scene))
+        #expect(model.query == "api" && editor.string == "api")
+        #expect(try shortcut("z", scene, [.command, .shift]))
+        #expect(model.query.isEmpty)
+
+        // The button takes the text away, and there is nothing of it to undo.
+        editor.insertText("zzz", replacementRange: editor.selectedRange())
+        try await nextTurn(editor, scene)
+        model.clearFilter()
+        try #require(await waitUntil { scene.canvas.workspacePanel?.filterField?.stringValue.isEmpty == true })
+        for _ in 0..<3 { #expect(try shortcut("z", scene)) }
+        #expect(model.query.isEmpty)
+
+        // Nor in the next panel, which has another field.
+        editor = try await filterEditor(scene)
+        editor.insertText("app", replacementRange: editor.selectedRange())
+        try await nextTurn(editor, scene)
+        scene.window.switchProject(nil)
+        #expect(scene.canvas.workspacePanel == nil)
+        #expect(try !shortcut("a", scene))
+        scene.window.switchProject(nil)
+        editor = try await filterEditor(scene)
+        #expect(try shortcut("z", scene))
+        #expect(scene.canvas.workspacePanel?.model.query.isEmpty == true && editor.string.isEmpty)
+    }
+
     @Test func `Ver projetos keeps its notice while the panel cannot open`() async throws {
         defer { disk.cleanUp() }
         let a = makeProject(try disk.folder("app-pedidos")), scene = makeScene(projects: [a])
@@ -1566,6 +1632,10 @@ struct WorkspaceScreensTests {
         #expect(abs(close.midX - 296) <= 0.5 && abs(close.midY - 91) <= 0.5)
         let folder = try place(of: tokens.blue, in: CGRect(x: 30, y: 215, width: 32, height: 50), image)
         #expect(abs(folder.midX - 48.5) <= 0.5 && abs(folder.midY - 239) <= 0.5)
+        // Only the icon is blue: the name would be hard to read on this background.
+        let name = CGRect(x: 72, y: 215, width: 180, height: 24)
+        #expect(find(in: name, image) { $0.isClose(tokens.blue) } == nil)
+        #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil)
 
         // Without results.
         panel.model.query = "zzz"

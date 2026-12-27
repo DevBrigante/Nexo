@@ -107,12 +107,8 @@ final class LocalGit: Sendable {
 
     /// Only a branch or a commit passes. The name goes to the screen, so it carries no control and has a limit.
     private static func branch(_ head: String) -> String? {
-        let prefix = "ref: refs/heads/"
-        if head.hasPrefix(prefix) {
-            let name = String(CleanName.withoutControls(String(head.dropFirst(prefix.count))).prefix(nameLimit))
-            // What repositories in the reftable format leave here for those that do not know it.
-            return name.isEmpty || name == ".invalid" ? nil : name
-        }
+        let prefix = "ref: "
+        if head.hasPrefix(prefix) { return branchName(ofReference: String(head.dropFirst(prefix.count))) }
         let isCommit = [40, 64].contains(head.utf8.count) && head.utf8.allSatisfy {
             switch $0 {
             case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "a")...UInt8(ascii: "f"): true
@@ -120,5 +116,14 @@ final class LocalGit: Sendable {
             }
         }
         return isCommit ? String(head.prefix(7)) : nil
+    }
+
+    /// `refs/heads/main` is `main`.
+    static func branchName(ofReference reference: String) -> String? {
+        let prefix = "refs/heads/"
+        guard reference.hasPrefix(prefix) else { return nil }
+        let name = String(CleanName.withoutControls(String(reference.dropFirst(prefix.count))).prefix(nameLimit))
+        // What repositories in the reftable format leave here for those that do not know it.
+        return name.isEmpty || name == ".invalid" ? nil : name
     }
 }

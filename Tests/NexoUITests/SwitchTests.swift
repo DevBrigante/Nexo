@@ -885,6 +885,45 @@ struct WorkspaceStorageTests {
         #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == layouts)
     }
 
+    @Test func `the folder of the project 1001 is refused, and the list goes on being saved`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), b = try folders.project("b"), new = try folders.project("new")
+        let others = (3...1000).map { Workspace(id: UUID(), folder: "/tmp/nexo-absent/\($0)") }
+        let scene = await start([a, b] + others)
+        scene.picker.answers = [new.folder, b.folder]
+        await scene.controller.chooseFolder()
+        #expect(scene.canvas.notice?.text.text == "A pasta não foi aberta. O limite é de mil projetos.")
+        #expect(scene.controller.document.id == a.id && scene.controller.list.workspaces == [a, b] + others)
+        #expect(list(scene) == ([a, b] + others).map(\.id))
+        #expect(scene.canvas.notice?.button?.label.text == "Voltar")
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+
+        // One that is already there opens, and its new place is saved.
+        await scene.controller.chooseFolder()
+        #expect(scene.canvas.notice == nil && scene.controller.document.id == b.id)
+        #expect(list(scene) == ([b, a] + others).map(\.id))
+    }
+
+    @Test(arguments: ["{broken", nil])
+    func `a previous list of a newer version stays, whatever happened to the one in use`(current: String?) async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("a"), first = Scene()
+        let file = first.base.appending(path: "workspaces.json"), copy = URL(filePath: file.path + ".previous")
+        let newer = Data(#"{"version":99,"groups":[]}"#.utf8)
+        try newer.write(to: copy)
+        if let current { try Data(current.utf8).write(to: file) } else { try FileManager.default.removeItem(at: file) }
+        let scene = await first.reopen()
+        #expect(scene.canvas.notice?.notice == .newerList)
+        scene.picker.answers = [a.folder]
+        await scene.controller.chooseFolder()
+        #expect(scene.controller.document.id != Scene.project && scene.controller.list.workspaces.map(\.name) == ["a"])
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: copy) == newer)
+        #expect((try? String(contentsOf: file, encoding: .utf8)) == current)
+    }
+
     /// Two projects with what identifies them. With `hasCopy`, the list before knew only the first one, in another folder.
     private func unreadableList(hasCopy: Bool) throws -> (file: URL, base: URL, a: Workspace, b: Workspace) {
         var a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")

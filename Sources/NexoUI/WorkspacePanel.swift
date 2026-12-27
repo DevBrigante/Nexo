@@ -180,6 +180,7 @@ final class WorkspacePanelHostView: NSView {
     let model: WorkspacePanelModel
     private let hosting: NSHostingView<WorkspacePanelView>
     private(set) weak var filterField: NSTextField?
+    var clipboard: any Clipboard = SystemClipboard()
     private var pendingFocus = false
 
     init(model: WorkspacePanelModel) {
@@ -219,6 +220,28 @@ final class WorkspacePanelHostView: NSView {
         } else {
             pendingFocus = true
         }
+    }
+
+    /// The menu does not have these for a text, and its ⌘Z is of the layout. A window asks its views before the menu.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard let editor = filterField?.currentEditor() as? NSTextView, window?.firstResponder === editor else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        case ("a", .command): editor.selectAll(nil)
+        case ("x", .command):
+            let selected = editor.selectedRange()
+            guard selected.length > 0 else { break }
+            clipboard.text = (editor.string as NSString).substring(with: selected)
+            editor.delete(nil)
+        case ("z", .command): editor.undoManager?.undo()
+        case ("z", [.command, .shift]): editor.undoManager?.redo()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        // The field does not tell of what is undone.
+        if model.query != editor.string { model.query = editor.string }
+        return true
     }
 
     /// Places the panel below the workspace bar, shrinking to fit inside narrow or short windows.
@@ -382,7 +405,7 @@ private struct WorkspacePanelView: View {
                     HStack(spacing: P.dotGap) {
                         Text(title)
                             .font(Fonts.rowTitle.swiftUI)
-                            .foregroundStyle((isSelected ? tokens.blue : tokens.text).swiftUI)
+                            .foregroundStyle(tokens.text.swiftUI)
                             .lineLimit(1)
                             .truncationMode(.tail)
                         if isRunning {

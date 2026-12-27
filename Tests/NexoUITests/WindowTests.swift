@@ -875,7 +875,7 @@ struct DrawingTests {
         for kind in [
             CanvasNotice.shellFailedToOpen, .shellFailedToReopen, .folderMissing("/tmp/" + String(repeating: "w", count: 80)),
             .destinationChanged, .noService, .reconnecting, .serviceStopped, .otherVersion, .layoutNotSaved, .textNotSaved,
-            .otherLayoutNotSaved(Workspace(id: UUID(), folder: "/tmp/app-pedidos")), .listNotSaved, .newerList,
+            .otherLayoutNotSaved(Workspace(id: UUID(), folder: "/tmp/app-pedidos")), .listNotSaved, .newerList, .listFull,
             .newerLayout, .damagedLayout, .placesLost(20), .newerSession, .unreadableSession, .terminalsLost(20),
         ] {
             scene.canvas.show(notice: kind)

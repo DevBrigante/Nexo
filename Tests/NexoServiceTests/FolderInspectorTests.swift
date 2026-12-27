@@ -112,6 +112,33 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         #expect(await disk.inspect(folder) == .ready(path: folder, git: .repository(branch: nil, hasCommits: true, firstCommit: first)))
     }
 
+    /// On a disk that ignores case, a file called `head` is also `HEAD`.
+    @Test(arguments: ["head", "HEAD"], [true, false])
+    func `a file with the name of a revision does not hide the first commit`(name: String, isFolder: Bool) async throws {
+        let disk = try Disk(), (folder, first) = try await disk.repository("a"), path = folder + "/" + name
+        if isFolder { _ = try disk.folder("a/" + name) } else { try "".write(toFile: path, atomically: true, encoding: .utf8) }
+        #expect(await disk.inspect(folder) == .ready(
+            path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: first)
+        ))
+    }
+
+    @Test func `a history that Git cannot read is not a repository without a first commit`() async throws {
+        let disk = try Disk(), (folder, first) = try await disk.repository("a"), commit = try #require(first)
+        try FileManager.default.removeItem(atPath: folder + "/.git/objects/\(commit.prefix(2))/\(commit.dropFirst(2))")
+        #expect(await disk.inspect(folder) == .ready(path: folder, git: .unreadable))
+    }
+
+    /// `heads/main` is how Git tells it from the tag.
+    @Test(arguments: ["main", "feature/filtros"])
+    func `a tag with the name of the branch does not change it, and the footer says the same`(branch: String) async throws {
+        let disk = try Disk(), (folder, first) = try await disk.repository("a", branch: branch)
+        try await disk.run(folder, "tag", branch)
+        #expect(await disk.inspect(folder) == .ready(
+            path: folder, git: .repository(branch: branch, hasCommits: true, firstCommit: first)
+        ))
+        #expect(LocalGit.readHead(of: folder) == branch)
+    }
+
     @Test func `the first commit already known is the one that counts while the repository has it`() async throws {
         let disk = try Disk()
         let (folder, first) = try await disk.repository("a"), (_, other) = try await disk.repository("b")

@@ -60,6 +60,8 @@ enum CanvasNotice: Equatable, Sendable {
     case newerLayout
     case listNotSaved
     case newerList
+    /// The folder the person chose was not opened.
+    case listFull
     case alreadyOpen(String)
     case folderLocated(path: String, restored: Bool)
     case damagedLayout
@@ -88,6 +90,7 @@ enum CanvasNotice: Equatable, Sendable {
             "Não foi possível salvar o layout de \(short(project.name)) neste Mac."
         case .listNotSaved: "Não foi possível salvar a lista de projetos neste Mac."
         case .newerList: "Esta lista de projetos é de uma versão mais nova do Nexo."
+        case .listFull: "A pasta não foi aberta. O limite é de mil projetos."
         case .alreadyOpen(let name): "\(short(name)) já está aberto."
         case .folderLocated(_, let restored): restored ? "Pasta localizada. Layout restaurado." : "Pasta localizada."
         case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
@@ -111,7 +114,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .reconnecting, .layout, .alreadyOpen: .neutral
         case .folderLocated: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
-             .otherLayoutNotSaved, .listNotSaved, .newerList, .textNotSaved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+             .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
         }
     }
 
@@ -122,7 +125,7 @@ enum CanvasNotice: Equatable, Sendable {
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout, .newerList, .damagedLayout,
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout, .newerList, .listFull, .damagedLayout,
              .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"

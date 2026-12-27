@@ -109,6 +109,23 @@ private func json(version: Int = 1, _ items: [String]) -> String {
         #expect(f.file.read() == .recovered(previous: WorkspaceList([first])))
     }
 
+    @Test(arguments: ["{broken", nil])
+    func `a previous copy of a newer version may be the only good one, and nothing changes`(current: String?) throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        let newer = #"{"version":2,"groups":[]}"#
+        try f.write(newer)
+        try FileManager.default.moveItem(at: f.current, to: f.previous)
+        if let current { try f.write(current) }
+        for _ in 0..<2 {
+            #expect(f.file.read() == .newerVersion)
+            #expect(throws: WorkspaceError.newerVersion) { try f.file.write(WorkspaceList([first])) }
+        }
+        #expect(try String(contentsOf: f.previous, encoding: .utf8) == newer)
+        #expect((try? String(contentsOf: f.current, encoding: .utf8)) == current)
+        #expect(!FileManager.default.fileExists(atPath: f.corrupted.path))
+    }
+
     @Test func `a newer version and a link are left alone`() throws {
         let f = Fixture()
         defer { f.cleanUp() }
@@ -185,6 +202,27 @@ private func json(version: Int = 1, _ items: [String]) -> String {
         #expect(list.isValid && list.workspaces.map(\.name) == ["a", "a"])
         list.relocate(list.workspaces[0].id, to: "/tmp/a")
         #expect(list.workspaces[0].folder == "/tmp/a")
+    }
+
+    @Test func `one project over the limit does not stop the list from being saved, nor takes the place of another`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        var list = WorkspaceList((1...999).map { Workspace(id: UUID(), folder: "/tmp/\($0)") })
+        #expect(!list.isFull)
+        list.open(folder: "/tmp/1000")
+        #expect(list.isFull && list.fitting(besides: nil) == list)
+        try f.file.write(list)
+
+        let saved = list, alive = UUID()
+        list.adopt(alive, folder: "/tmp/alive")
+        #expect(list.workspaces.count == 1001 && list.fitting(besides: saved) == saved)
+        // Also when it is the one in use.
+        list.touch(alive)
+        list.touch(saved.workspaces[999].id)
+        let fitting = list.fitting(besides: saved)
+        #expect(fitting.workspaces.map(\.id) == [saved.workspaces[999].id] + saved.workspaces.dropLast().map(\.id))
+        try f.file.write(fitting)
+        #expect(f.file.read() == .current(fitting))
     }
 
     @Test func `matching searches name and path without accents or case`() {

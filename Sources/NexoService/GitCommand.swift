@@ -37,7 +37,7 @@ struct GitCommand: Sendable {
         let deadline = ContinuousClock.now + timeout
         func git(_ arguments: String...) -> Answer? { run(arguments, in: folder, until: deadline) }
 
-        guard let head = git("symbolic-ref", "--quiet", "--short", "HEAD"), head.isYesOrNo,
+        guard let head = git("symbolic-ref", "--quiet", "HEAD"), head.isYesOrNo,
               let commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}"), commit.isYesOrNo
         else { return .unreadable }
 
@@ -48,11 +48,13 @@ struct GitCommand: Sendable {
             if known.code == 0 { firstCommit = knownCommit }
         }
         if firstCommit == nil, commit.code == 0 {
-            guard let roots = git("rev-list", "--max-parents=0", "HEAD") else { return .unreadable }
+            // The last argument says that `HEAD` is not a file: the repository may have one with this name.
+            guard let roots = git("rev-list", "--max-parents=0", "HEAD", "--"), roots.code == 0 else { return .unreadable }
             firstCommit = roots.text.split(separator: "\n").last.map(String.init).flatMap { Self.isCommit($0) ? $0 : nil }
         }
         return .repository(
-            branch: head.code == 0 ? head.text.trimmingCharacters(in: .newlines) : nil,
+            // Not the short name of Git, which changes when a tag has the same.
+            branch: head.code == 0 ? LocalGit.branchName(ofReference: head.text.trimmingCharacters(in: .newlines)) : nil,
             hasCommits: commit.code == 0, firstCommit: firstCommit
         )
     }
