@@ -52,13 +52,27 @@ enum AgentRecognizer {
 }
 
 /// What is in the foreground of the terminal.
-enum Foreground: Equatable, Sendable {
+public enum Foreground: Equatable, Sendable {
     case shell
     /// The name is missing when the system does not report it.
     case program(name: String?, agent: Agent?)
 
     /// There is something, or it was not possible to tell. Never taken for a free shell, which closes without a question.
-    static let unknown = Foreground.program(name: nil, agent: nil)
+    public static let unknown = Foreground.program(name: nil, agent: nil)
+
+    /// `shell` is the process the terminal opened, as `name`, and `group` asks which one the terminal has in front.
+    public static func read(shell: pid_t, openedAs name: String, group: () -> pid_t) -> Foreground {
+        for attempt in 0..<3 {
+            // The program may have just exited, and the shell takes the terminal back in a moment.
+            if attempt > 0 { usleep(1000) }
+            let group = group()
+            if group == shell { return ProgramName.occupant(of: shell, openedAs: name) }
+            let found = decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+            if found != .unknown { return found }
+        }
+        // A shell on its way out runs nothing anymore.
+        return getpgid(shell) < 0 ? .shell : .unknown
+    }
 
     /// `group` is what the terminal reports, zero or less when it reports nothing.
     static func decide(

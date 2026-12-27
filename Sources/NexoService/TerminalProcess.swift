@@ -1,5 +1,6 @@
 import CNexoPosix
 import Foundation
+import NexoProcess
 import NexoProtocol
 
 /// A shell and its PTY. Everything runs on the `ServiceCore` queue, callbacks included.
@@ -145,16 +146,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     }
 
     func foreground() -> Foreground {
-        for attempt in 0..<3 {
-            // The program may have just exited, and the shell takes the terminal back in a moment.
-            if attempt > 0 { usleep(1000) }
-            let group = nexo_foreground_group(master)
-            if group == pid { return occupant() }
-            let found = Foreground.decide(group: group, shell: pid, members: SeenProcess.members(of: group))
-            if found != .unknown { return found }
-        }
-        // A shell on its way out runs nothing anymore.
-        return getpgid(pid) < 0 ? .shell : .unknown
+        Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
     }
 
     /// The shell, or the program that took its place.

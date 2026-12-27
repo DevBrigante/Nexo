@@ -1,6 +1,7 @@
 #ifndef CNEXOPOSIX_H
 #define CNEXOPOSIX_H
 
+#include <mach/message.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
@@ -20,6 +21,18 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
                         const int *inherited, int count, pid_t *pid);
 
 int nexo_peer_uid(int descriptor, uid_t *uid);
+/// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
+int nexo_peer_token(int descriptor, audit_token_t *token);
+/// 1 also when the system does not tell.
+int nexo_is_traced(pid_t pid);
+/// Puts /dev/null in the place of 0, 1 and 2 when they are sockets, so that this process never uses one it did not open.
+int nexo_drop_standard_sockets(void);
+
+/// Fills `children` with the live processes this one started, whoever they run as. Fails when the system does not tell or
+/// when there are more than `capacity`: it never returns a part of them.
+int nexo_children(pid_t parent, pid_t *children, int capacity);
+/// The foreground group of the terminal of a process. Works for the processes of any user.
+pid_t nexo_foreground_group_of(pid_t pid);
 
 pid_t nexo_foreground_group(int master);
 /// Fills `members` with the processes of the group and returns how many. Those past `capacity` are left out.

@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProcess
 import NexoProtocol
 
 /// Connects the canvas to the service and to the layout file.
@@ -31,6 +32,8 @@ final class CanvasController {
         }
         /// For all that is asked of a service of another version after the person agrees to end it.
         var versionSwitchTimeout: Duration = .seconds(10)
+        /// What is open in a service that tells this window nothing.
+        var runningShells: @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary] = RunningShells.of
         /// macOS waits 3 s at the most when it is shutting down.
         var systemExitLimit: Duration = .milliseconds(2500)
         /// A service that stops again this soon is not started again by itself.
@@ -240,7 +243,9 @@ final class CanvasController {
         return await newAttempt.value
     }
 
-    private func tryConnecting() async -> NexoClient? {
+    /// With `mayReplace`, a service of another build with no shell open is replaced without a question. Only once: if the app
+    /// was changed on the disk with this window open, every service it starts is of another build.
+    private func tryConnecting(mayReplace: Bool = true) async -> NexoClient? {
         generation += 1
         let generation = generation
         let connect = environment.connect
@@ -278,9 +283,9 @@ final class CanvasController {
         switch greeting {
         case .otherVersion(let hello):
             finishLoading()
-            guard await replace(client, hello) else { return nil }
+            guard await replace(client, hello, mayReplace) else { return nil }
             if !model.document.nodes.isEmpty { beginLoading(expected: model.document.nodes.count) }
-            return await tryConnecting()
+            return await tryConnecting(mayReplace: false)
         case .session(let session):
             connection = .connected(client)
             dismiss(.noService)
@@ -296,79 +301,93 @@ final class CanvasController {
         case otherVersion(HelloResponse)
     }
 
-    /// Nothing else is asked of a service of another version.
+    /// Nothing else is asked of a service of another version, nor of one of another build with the same version.
     private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Greeting {
         let hello = try await client.hello()
-        guard hello.version == protocolVersion else { return .otherVersion(hello) }
+        guard client.otherProcess == nil, hello.version == protocolVersion else { return .otherVersion(hello) }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
         return .session(try await client.request(.list, as: Session.self))
     }
 
     /// Ends a service of another version, if the person agrees. True when the next connection finds one of this version.
-    private func replace(_ client: NexoClient, _ hello: HelloResponse) async -> Bool {
+    private func replace(_ client: NexoClient, _ hello: HelloResponse, _ mayReplace: Bool) async -> Bool {
         connection = .otherVersion
-        defer { client.close() }
-        guard let ended = await askToEnd(client, hello) else { return false }
+        let service: any OtherService
+        var known: HelloResponse? = hello
+        if let process = client.otherProcess, hello.version >= firstVersionCheckingPeers {
+            service = ProtectedService(
+                process, version: hello.version, connect: environment.connect, runningShells: environment.runningShells
+            ) { [weak self] in self?.otherServiceLeft() }
+            // It closes this connection after a while, and that says nothing about the service.
+            generation += 1
+            client.close()
+            known = nil
+        } else {
+            service = LegacyService(client: client)
+        }
+        defer { service.close() }
+        let generation = generation
+        let ended = await askToEnd(service, known, mayReplace)
+        guard let ended, generation == self.generation else { return false }
         connection = ended ? .disconnected : .noService
         if !ended { notify(.otherVersion) }
         return ended
     }
 
-    /// `nil` when the app is leaving instead, and false when the service does not answer.
-    private func askToEnd(_ client: NexoClient, _ hello: HelloResponse) async -> Bool? {
-        var known = hello
-        // Without terminals there is nothing to lose.
-        var agreed = known.terminals.isEmpty
+    /// `found` is what is open in the service, when it has just said it. `nil` when the app is leaving instead, and false when
+    /// the service does not answer.
+    private func askToEnd(_ service: any OtherService, _ found: HelloResponse?, _ mayReplace: Bool) async -> Bool? {
+        var known = found
+        // The person agreed to end what is in `known`.
+        var agreed = false
         while true {
-            var deadline = ContinuousClock.now + environment.versionSwitchTimeout
-            if !agreed {
-                switch await askAboutOtherVersion(.otherVersion(known, home: environment.home)) {
+            let deadline = ContinuousClock.now + environment.versionSwitchTimeout
+            if known == nil || agreed {
+                let latest: HelloResponse
+                switch await Self.race(environment.versionSwitchTimeout, { await Self.list(service) }) {
+                case .success(let answer): latest = answer
+                case .failure(.channelClosed): return true
+                case .failure, nil: return false
+                }
+                // The list itself and not its text, which leaves out idle shells, long names and what comes after the sixth
+                // program.
+                if latest.terminals != known?.terminals, !latest.terminals.isEmpty { agreed = false }
+                known = latest
+            }
+            guard let current = known else { return false }
+            if !agreed, !(current.terminals.isEmpty && mayReplace) {
+                switch await askAboutOtherVersion(.otherVersion(current, home: environment.home)) {
                 case nil: return nil
                 case 0:
                     environment.quit()
                     return nil
-                default: break
+                default: agreed = true
                 }
-                deadline = .now + environment.versionSwitchTimeout
-                guard let answer = await Self.race(environment.versionSwitchTimeout, { try? await client.hello() })
-                else { return false }
-                // It is already gone.
-                guard let latest = answer else { return true }
-                // The list itself and not its text, which leaves out idle shells, long names and what comes after the sixth
-                // program.
-                let changed = latest.terminals != known.terminals
-                known = latest
-                if changed, !known.terminals.isEmpty { continue }
+                continue
             }
-            switch await end(otherVersion: client, before: deadline) {
+            switch await Self.race(ContinuousClock.now.duration(to: deadline), { await service.end() }) {
             case .success, .failure(.channelClosed): return true
             case .failure(.storageFailed):
                 guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
-                agreed = answer == 1 || known.terminals.isEmpty
+                agreed = answer == 1 || current.terminals.isEmpty
             case .failure, nil: return false
             }
         }
+    }
+
+    private static func list(_ service: any OtherService) async -> Result<HelloResponse, NexoError> {
+        do throws(NexoError) { return .success(try await service.hello()) } catch { return .failure(error) }
+    }
+
+    /// There is nothing to ask anymore: going on finds that out, and the next one of this version.
+    private func otherServiceLeft() {
+        if isAskingAboutOtherVersion { answer(1) }
     }
 
     private func askAboutOtherVersion(_ content: DialogContent) async -> Int? {
         isAskingAboutOtherVersion = true
         defer { isAskingAboutOtherVersion = false }
         return await ask(content)
-    }
-
-    /// Waits until it is gone: on their way out, the versions before 7 still take connections. `nil` when it does not answer.
-    private func end(
-        otherVersion client: NexoClient, before deadline: ContinuousClock.Instant
-    ) async -> Result<Void, NexoError>? {
-        await Self.race(ContinuousClock.now.duration(to: deadline)) {
-            do {
-                _ = try await client.request(.shutdownService, as: Done.self)
-                await client.waitUntilClosed()
-                return .success(())
-            } catch {
-                return .failure(error as? NexoError ?? .invalidResponse)
-            }
-        }
     }
 
     /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
@@ -477,8 +496,7 @@ final class CanvasController {
         guard sourceGeneration == generation else { return }
         // It may come right behind the list, before the canvas has anything.
         if case .event(.storage(let saved)) = notice { return saved ? dismiss(.textNotSaved) : notify(.textNotSaved) }
-        // It left by itself, so there is nothing to ask: going on finds that out, and the next one of this version.
-        if case .disconnected = notice, isAskingAboutOtherVersion { return answer(1) }
+        if case .disconnected = notice, isAskingAboutOtherVersion { return otherServiceLeft() }
         guard case .connected = connection else { return }
         switch notice {
         case .snapshot(let id, let bytes):

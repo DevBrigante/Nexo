@@ -1,6 +1,7 @@
 import AppKit
 import CoreServices
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
@@ -242,6 +243,8 @@ struct QuitFlowTests {
         (5, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        // Another build with the same number.
+        (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (9, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {

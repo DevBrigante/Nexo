@@ -17,6 +17,7 @@ public enum NexoApp {
     }
 
     public static func run() {
+        guard PeerCheck.dropStandardSockets() else { exit(EX_OSERR) }
         // Holding a key repeats the letter instead of opening the accent list, as in every terminal.
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         Fonts.register()

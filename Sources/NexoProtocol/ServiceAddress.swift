@@ -90,13 +90,17 @@ public struct ServiceAddress: Sendable {
 public struct ServiceLauncher: Sendable {
     private let address: ServiceAddress
     private let executable: URL
+    private let check: PeerCheck
 
+    /// Whatever takes the place of `executable` later is not the service this window answers to.
     public init(address: ServiceAddress, executable: URL) {
         self.address = address
         self.executable = executable
+        check = PeerCheck(expected: .ofFile(executable))
     }
 
-    /// Keeps trying until it works or until whoever controls the timeout cancels the task.
+    /// Keeps trying until it works or until whoever controls the timeout cancels the task. With a service of another build,
+    /// the channel says so in `otherProcess`.
     public func connect() async throws -> Channel {
         try address.prepareFolder()
         var attempt = 0
@@ -106,12 +110,27 @@ public struct ServiceLauncher: Sendable {
                     close(descriptor)
                     throw NexoError.serviceUnavailable
                 }
-                return Channel(descriptor: descriptor, inputLimit: Frame.serviceToWindowLimit)
+                if let channel = await confirm(descriptor) { return channel }
+                // It was exiting, or had too many connections.
+                attempt = 0
+                try await Task.sleep(for: .milliseconds(50))
+                continue
             }
             // A service that was exiting may still hold the lock, and the new one gives up. Try another one every second.
             if attempt % 20 == 0 { try launch() }
             attempt += 1
             try await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    private func confirm(_ descriptor: Int32) async -> Channel? {
+        let limit = Frame.serviceToWindowLimit
+        switch try? await check.confirmAsWindow(descriptor) {
+        case .sameBuild: return Channel(descriptor: descriptor, inputLimit: limit)
+        case .other(let process): return Channel(descriptor: descriptor, inputLimit: limit, otherProcess: process)
+        case nil:
+            close(descriptor)
+            return nil
         }
     }
 

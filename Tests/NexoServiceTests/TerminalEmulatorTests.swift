@@ -1,5 +1,6 @@
 import CNexoPosix
 import Foundation
+@testable import NexoProcess
 import NexoProtocol
 @testable import NexoService
 import Testing

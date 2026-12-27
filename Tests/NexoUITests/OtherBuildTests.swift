@@ -1,0 +1,324 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+import NexoTestSupport
+@testable import NexoUI
+import Synchronization
+import Testing
+
+/// The window against the real service of another build, in another process. In the place of the socket, a connection arrives
+/// through one the service inherits.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct OtherBuildTests {
+    private static let title = "Os terminais abertos são de outra versão do Nexo"
+    private static let notice = "Os terminais abertos são de outra versão do Nexo."
+    private static let notSaved = "Não foi possível salvar o texto dos terminais"
+
+    /// Which side does not recognize the other. A change in the looks alone leaves the service the same.
+    enum Difference: CaseIterable { case both, onlyWindow }
+
+    /// Stands for the app on the disk: who the window finds, and what it starts when there is nobody.
+    private actor Mac {
+        let home: URL
+        /// The program of the tests is the window.
+        let window: CodeHash
+        let service: CodeHash
+        /// Of a program that is neither.
+        let stranger: CodeHash
+        private(set) var current: DetachedService?
+        private(set) var started = 0
+        /// What the next service answers to. Another build on the disk answers to another window.
+        var startsAnotherBuild = false
+
+        init(home: URL) throws {
+            self.home = home
+            window = try #require(CodeHash.ofSelf())
+            service = try #require(builtProgram("nexo-service").flatMap(CodeHash.ofFile))
+            stranger = try #require(builtProgram("fake-peer").flatMap(CodeHash.ofFile))
+        }
+
+        func start(answeringTo window: CodeHash) throws -> DetachedService {
+            let service = try DetachedService(home: home, trusting: window)
+            started += 1
+            current = service
+            return service
+        }
+
+        func put(_ service: DetachedService) { current = service }
+        func setStartsAnotherBuild(_ value: Bool) { startsAnotherBuild = value }
+
+        /// What the window expects of a service that is not running yet is always the one it starts.
+        func connect(_ difference: Difference) async throws -> Channel {
+            if current?.isRunning != true { _ = try start(answeringTo: startsAnotherBuild ? stranger : window) }
+            let isOld = started == 1 || startsAnotherBuild
+            return try await current!.connect(expecting: isOld && difference == .both ? stranger : service)
+        }
+    }
+
+    private final class Shells: Sendable {
+        let answer = Mutex<Result<[HelloResponse.Summary], NexoError>>(.success([]))
+        func set(_ programs: [String?]) {
+            answer.withLock { $0 = .success(programs.map { .init(program: $0, folder: "/tmp/api") }) }
+        }
+        func fail() { answer.withLock { $0 = .failure(.serviceUnavailable) } }
+        @Sendable func read(_ pid: pid_t) throws(NexoError) -> [HelloResponse.Summary] { try answer.withLock { $0 }.get() }
+    }
+
+    private func home() throws -> URL {
+        let home = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        return home
+    }
+
+    /// With `shells`, the test says what the system lists, except in a service this window started and knows.
+    private func scene(
+        _ mac: Mac, _ difference: Difference = .both, shells: Shells? = nil, versionSwitchTimeout: Duration = .seconds(60)
+    ) async -> Scene {
+        let scene = Scene(base: mac.home, versionSwitchTimeout: versionSwitchTimeout) { try await mac.connect(difference) }
+        if let shells { scene.controller.environment.runningShells = shells.read }
+        return scene
+    }
+
+    @Test(arguments: Difference.allCases)
+    func `with no shell open, the service is replaced without a question`(difference: Difference) async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home)
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, difference)
+        await scene.controller.start()
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(!old.isRunning && old.process.exitCode() == 0)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    @Test func `only one service is replaced without a question`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home)
+        let old = try await mac.start(answeringTo: mac.stranger)
+        await mac.setStartsAnotherBuild(true)
+        let scene = await scene(mac)
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        #expect(dialog.text.text == "Nenhum programa está rodando.")
+        #expect(!old.isRunning)
+        #expect(await mac.started == 2)
+
+        // Going on asks again, and never by itself.
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { await mac.started == 3 })
+        let another = try await scene.dialog(Self.title)
+        scene.click(another.buttons[0])
+        await start.value
+        #expect(scene.quitRequests == 1)
+        #expect(await mac.started == 3)
+        #expect(await mac.current?.isRunning == true)
+    }
+
+    @Test(arguments: Difference.allCases)
+    func `leaving ends nothing, and going on ends the service`(difference: Difference) async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep", nil])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let leaving = await scene(mac, difference, shells: shells)
+        let first = Task { await leaving.controller.start() }
+        var dialog = try await leaving.dialog(Self.title)
+        #expect(dialog.text.text == "Encerrar vai parar: sleep em api.")
+        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+        #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
+        leaving.click(dialog.buttons[0])
+        await first.value
+        #expect(leaving.quitRequests == 1)
+        leaving.controller.shutDown()
+        #expect(old.isRunning)
+
+        let scene = await scene(mac, difference, shells: shells)
+        let second = Task { await scene.controller.start() }
+        dialog = try await scene.dialog(Self.title)
+        // Something started meanwhile, so it asks again.
+        shells.set(["sleep", "tail"])
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: sleep em api e tail em api." })
+        #expect(old.isRunning)
+        scene.click(try #require(scene.canvas.dialog).buttons[1])
+        await second.value
+        #expect(!old.isRunning && old.process.exitCode() == 0)
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    @Test func `when the system does not say what is open, nothing ends`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.fail()
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells)
+        await scene.controller.start()
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == Self.notice)
+        #expect(old.isRunning)
+
+        shells.set(["sleep"])
+        scene.click(try #require(scene.canvas.notice?.button))
+        let dialog = try await scene.dialog(Self.title)
+        #expect(scene.canvas.notice == nil)
+
+        // The same between the question and the answer.
+        shells.fail()
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+        #expect(old.isRunning)
+        scene.controller.shutDown()
+    }
+
+    @Test func `a service that does not end is not killed`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells, versionSwitchTimeout: .seconds(1))
+        Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        old.process.signal(SIGSTOP)
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+        #expect(scene.canvas.dialog == nil && old.isRunning)
+        scene.controller.shutDown()
+    }
+
+    @Test func `another process in the place of the service gets no signal`() async throws {
+        let home = try home(), otherHome = try self.home()
+        defer { for folder in [home, otherHome] { try? FileManager.default.removeItem(at: folder) } }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells)
+        Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        let other = try DetachedService(home: otherHome, trusting: mac.stranger)
+        await mac.put(other)
+        scene.click(dialog.buttons[1])
+        // It starts over, and asks about the one that is there now.
+        #expect(await waitUntil { scene.canvas.dialog != nil && scene.canvas.dialog !== dialog })
+        #expect(scene.canvas.dialog?.title.text == Self.title)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(old.isRunning && other.isRunning)
+        scene.controller.shutDown()
+    }
+
+    @Test func `the question stays when the service lets the connection go, and leaves when the service does`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells)
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        // By then the window has let go of its connection.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(scene.canvas.dialog === dialog && old.isRunning)
+
+        old.process.signal(SIGKILL)
+        await start.value
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    @Test func `with the disk full, trying again looks at what is running before ending anything`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        // The service saves nothing before a window asks for the terminals.
+        old.confirmed.send(try Message.encode(.list, n: 1))
+        #expect(try await old.confirmed.next() != nil)
+        let folder = ServiceAddress(base: home).folder.path
+        #expect(await waitUntil { unlink(folder + "/terminals.json") == 0 })
+        chmod(folder, 0o500)
+
+        let scene = await scene(mac, shells: shells)
+        let start = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).buttons[1])
+        var dialog = try await scene.dialog(Self.notSaved)
+        #expect(dialog.titles == ["Voltar", "Tentar de novo"])
+        #expect(old.isRunning)
+
+        chmod(folder, 0o700)
+        shells.set(["sleep", "tail"])
+        scene.click(dialog.buttons[1])
+        dialog = try await scene.dialog(Self.title)
+        #expect(dialog.text.text == "Encerrar vai parar: sleep em api e tail em api.")
+        #expect(old.isRunning)
+
+        // It fails again, and this time nothing new starts.
+        unlink(folder + "/terminals.json")
+        chmod(folder, 0o500)
+        scene.click(dialog.buttons[1])
+        dialog = try await scene.dialog(Self.notSaved)
+        chmod(folder, 0o700)
+        scene.click(dialog.buttons[1])
+        await start.value
+        #expect(!old.isRunning && scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    /// The whole way, with real shells and what the system says about them.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), arguments: Difference.allCases)
+    func `the terminals come back where they were, with their text and without their programs`(difference: Difference) async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home)
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let text = Mutex("")
+        let client = NexoClient(channel: old.confirmed) { notice in
+            if case .output(_, let bytes) = notice { text.withLock { $0 += String(decoding: bytes, as: UTF8.self) } }
+        }
+        let id = TerminalID(), frame = CGRect(x: 200, y: 150, width: 540, height: 342)
+        let state = try await client.request(
+            .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
+            as: TerminalState.self
+        )
+        _ = try await client.request(.attach(id), as: TerminalState.self)
+        client.sendInput(id, Data("echo MARCA''-123; sleep 600\n".utf8))
+        #expect(await waitUntil { text.withLock { $0.contains("MARCA-123") } })
+        #expect(await waitUntil { (try? await client.hello().terminals.map(\.program)) == ["sleep"] })
+        client.close()
+
+        let document = CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame)])
+        let leaving = await scene(mac, difference)
+        try leaving.layoutFile.write(document)
+        let first = Task { await leaving.controller.start() }
+        var dialog = try await leaving.dialog(Self.title)
+        #expect(dialog.text.text == "Encerrar vai parar: sleep em tmp.")
+        leaving.click(dialog.buttons[0])
+        await first.value
+        leaving.controller.shutDown()
+        #expect(old.isRunning && kill(state.pid, 0) == 0)
+
+        let scene = await scene(mac, difference)
+        let second = Task { await scene.controller.start() }
+        dialog = try await scene.dialog(Self.title)
+        scene.click(dialog.buttons[1])
+        await second.value
+        #expect(!old.isRunning)
+        #expect(await waitUntil { kill(state.pid, 0) != 0 })
+        let frameView = try #require(scene.canvas.frameView(id))
+        #expect(scene.canvas.frameViews.count == 1 && frameView.frame == frame)
+        #expect(frameView.state.folder == "/private/tmp" && frameView.state.pid != state.pid && frameView.state.pid != 0)
+        #expect(await waitUntil { frameView.text.contains("MARCA-123") && frameView.text.contains("Sessão restaurada") })
+        #expect(frameView.state.program == nil)
+        scene.controller.shutDown()
+    }
+}

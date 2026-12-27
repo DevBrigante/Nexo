@@ -8,7 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/proc.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -120,6 +124,67 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
 int nexo_peer_uid(int descriptor, uid_t *uid) {
     gid_t group;
     return getpeereid(descriptor, uid, &group);
+}
+
+int nexo_peer_token(int descriptor, audit_token_t *token) {
+    socklen_t size = sizeof *token;
+    if (getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, token, &size) != 0) return -1;
+    return size == sizeof *token ? 0 : -1;
+}
+
+// Works for the processes of any user, as `ps` does.
+static int process_record(pid_t pid, struct kinfo_proc *info) {
+    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    size_t size = sizeof *info;
+    if (sysctl(query, 4, info, &size, NULL, 0) != 0) return -1;
+    if (size == sizeof *info) return 0;
+    errno = ESRCH;
+    return -1;
+}
+
+int nexo_is_traced(pid_t pid) {
+    struct kinfo_proc info;
+    return process_record(pid, &info) != 0 || (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+int nexo_drop_standard_sockets(void) {
+    for (int descriptor = 0; descriptor < 3; descriptor++) {
+        struct stat info;
+        if (fstat(descriptor, &info) != 0 || !S_ISSOCK(info.st_mode)) continue;
+        int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (null < 0) return -1;
+        int result = dup2(null, descriptor);
+        close(null);
+        if (result < 0) return -1;
+    }
+    return 0;
+}
+
+int nexo_children(pid_t parent, pid_t *children, int capacity) {
+    // `proc_listpids` answers zero both for no children and for an error: only errno tells.
+    errno = 0;
+    int bytes = proc_listpids(PROC_PPID_ONLY, (uint32_t)parent, children, capacity * (int)sizeof(pid_t));
+    if (bytes < 0 || (bytes == 0 && errno != 0)) return -1;
+    int count = bytes / (int)sizeof(pid_t), alive = 0;
+    if (count >= capacity) {
+        errno = E2BIG;
+        return -1;
+    }
+    for (int i = 0; i < count; i++) {
+        struct kinfo_proc info;
+        if (children[i] <= 0) continue;
+        if (process_record(children[i], &info) != 0) {
+            if (errno == ESRCH) continue;
+            return -1;
+        }
+        if (info.kp_proc.p_stat != SZOMB) children[alive++] = children[i];
+    }
+    return alive;
+}
+
+pid_t nexo_foreground_group_of(pid_t pid) {
+    struct kinfo_proc info;
+    return process_record(pid, &info) == 0 ? info.kp_eproc.e_tpgid : -1;
 }
 
 pid_t nexo_foreground_group(int master) {

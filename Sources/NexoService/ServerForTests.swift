@@ -1,0 +1,100 @@
+#if DEBUG
+import Dispatch
+import Foundation
+import NexoProtocol
+
+/// How the tests start the service. None of this exists in the app.
+extension Server {
+    /// `--descriptors 3,4` serves connections the service inherits, as from windows already confirmed. `--accept-from 5`
+    /// takes new ones through that descriptor, and stands for the socket where the system refuses one. Without either, the
+    /// service listens on the socket.
+    ///
+    /// `--trust <hash>` says which program is the window, in the place of the `Nexo` in the same folder.
+    /// `--store` keeps the terminals in the folder of `NEXO_HOME`, as the service of the app does. `--plugged-in` does not
+    /// depend on where the Mac is plugged. All of them come before `--shell`.
+    static func runForTests(_ arguments: [String]) -> Int32 {
+        let options = Array(arguments.prefix { $0 != "--shell" })
+        func value(of option: String) -> String? {
+            options.firstIndex(of: option).flatMap { options.dropFirst($0 + 1).first }
+        }
+        let window = value(of: "--trust").flatMap(CodeHash.init(hex:))
+        let inherited = value(of: "--descriptors")?.split(separator: ",").compactMap { Int32($0) } ?? []
+        let source = value(of: "--accept-from").flatMap { Int32($0) }
+        guard !inherited.isEmpty || source != nil else {
+            return options.contains("--trust") ? listen(expecting: window) : EX_USAGE
+        }
+
+        let address = ServiceAddress.standard()
+        var store: TerminalStore?
+        if options.contains("--store") {
+            if let failure = takeLock(address) { return failure }
+            store = TerminalStore(folder: address.folder)
+        }
+        let shell = shell(from: arguments)
+        let power = MacPower(assumesPluggedIn: options.contains("--plugged-in"))
+        let core = ServiceCore(shell: { shell }, store: store, onFinish: { exit(0) }, power: power)
+        let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
+        let signals = answerSignals(core, reception)
+        for descriptor in inherited {
+            let channel = Channel(descriptor: descriptor, inputLimit: Frame.windowToServiceLimit)
+            Task { await core.serve(channel) }
+        }
+        if let source {
+            if inherited.isEmpty { Task { await core.start() } }
+            Thread.detachNewThread {
+                while let descriptor = PassedDescriptor.receive(from: source) {
+                    Task { await reception.receive(descriptor) }
+                }
+            }
+        }
+        withExtendedLifetime(signals) { dispatchMain() }
+    }
+
+    /// `--shell` takes the rest of the line: the path and the options. The tests do not load the personal shell configuration.
+    static func shell(from arguments: [String]) -> UserShell {
+        var shell = UserShell.fromAccount()
+        guard let i = arguments.firstIndex(of: "--shell"), i + 1 < arguments.count else { return shell }
+        shell.path = arguments[i + 1]
+        shell.environment["SHELL"] = shell.path
+        shell.options = Array(arguments[(i + 2)...])
+        return shell
+    }
+}
+
+/// An open descriptor on its way to another process, through a socket.
+public enum PassedDescriptor {
+    /// `cmsghdr`, with its three numbers, and the descriptor.
+    private static let size = 4 * MemoryLayout<Int32>.size
+
+    /// `nil` when the other side closed.
+    static func receive(from socket: Int32) -> Int32? {
+        var control = [Int32](repeating: -1, count: 4)
+        guard exchange(&control, { recvmsg(socket, &$0, 0) }) == 1, control[1] == SOL_SOCKET, control[2] == SCM_RIGHTS
+        else { return nil }
+        return control[3]
+    }
+
+    public static func send(_ descriptor: Int32, to socket: Int32) -> Bool {
+        var control = [Int32(size), SOL_SOCKET, Int32(SCM_RIGHTS), descriptor]
+        return exchange(&control) { sendmsg(socket, &$0, 0) } == 1
+    }
+
+    /// A descriptor only travels along with at least one byte.
+    private static func exchange(_ control: inout [Int32], _ transfer: (inout msghdr) -> Int) -> Int {
+        var byte: UInt8 = 0
+        return withUnsafeMutableBytes(of: &byte) { byte in
+            control.withUnsafeMutableBytes { control in
+                var part = iovec(iov_base: byte.baseAddress, iov_len: 1)
+                return withUnsafeMutablePointer(to: &part) { part in
+                    var message = msghdr()
+                    message.msg_iov = part
+                    message.msg_iovlen = 1
+                    message.msg_control = control.baseAddress
+                    message.msg_controllen = socklen_t(size)
+                    return transfer(&message)
+                }
+            }
+        }
+    }
+}
+#endif

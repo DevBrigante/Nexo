@@ -39,6 +39,9 @@ public actor NexoClient {
         return try Message.readResponse(body, as: type)
     }
 
+    /// Who the service is, when it was not confirmed to be of the same build.
+    public nonisolated var otherProcess: ProcessToken? { channel.otherProcess }
+
     /// Program names and folders may come from a service of another version: they arrive without controls, and the names
     /// short.
     public func hello() async throws -> HelloResponse {

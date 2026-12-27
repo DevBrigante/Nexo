@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
@@ -9,6 +10,7 @@ import Testing
 /// Fake service speaking another protocol version, controllable by tests.
 private actor FakeOtherVersionService {
     let version: Int
+    private let otherProcess: ProcessToken?
     var terminals: [HelloResponse.Summary]
     var closeOnShutdown = true
     var holdShutdown = false
@@ -20,8 +22,10 @@ private actor FakeOtherVersionService {
     private var channels: [Channel] = []
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
 
-    init(version: Int = protocolVersion + 1, terminals: [HelloResponse.Summary]) {
+    /// As a real one, it is of another build. The process is the one of the tests, and nothing may be asked of it.
+    init(version: Int = protocolVersion + 1, isRecognized: Bool = true, terminals: [HelloResponse.Summary]) {
         self.version = version
+        otherProcess = isRecognized ? nil : ProcessToken(pid: getpid(), version: 1)
         self.terminals = terminals
     }
 
@@ -58,7 +62,7 @@ private actor FakeOtherVersionService {
     }
 
     func connect() throws -> Channel {
-        let (windowSide, serviceSide) = try TestService.pair()
+        let (windowSide, serviceSide) = try TestService.pair(otherProcess: otherProcess)
         channels.append(serviceSide)
         Task {
             while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
@@ -833,13 +837,15 @@ struct OtherVersionSwitchTests {
         #expect(fresh.shells.count == 1)
     }
 
-    /// What the person finds when updating: the service of the version before, with a terminal or without any.
-    @Test(arguments: [true, false], [true, false])
-    func `the service of the previous version only ends when the person says so, or with no terminal`(
-        hasTerminal: Bool, confirms: Bool
+    /// What the person finds when updating: a service from before the check between window and service, with a terminal or
+    /// without any. It gets neither the theme nor a request for the terminals.
+    @Test(arguments: [7, 8], [(true, true), (true, false), (false, true)])
+    func `the service of a previous version only ends when the person says so, or with no terminal`(
+        version: Int, _ choice: (hasTerminal: Bool, confirms: Bool)
     ) async throws {
+        let (hasTerminal, confirms) = choice
         let old = FakeOtherVersionService(
-            version: protocolVersion - 1, terminals: hasTerminal ? [.init(program: "npm", folder: "/tmp/api")] : []
+            version: version, isRecognized: false, terminals: hasTerminal ? [.init(program: "npm", folder: "/tmp/api")] : []
         )
         let fresh = TestService()
         let scene = Scene(service: fresh) {
@@ -851,7 +857,7 @@ struct OtherVersionSwitchTests {
         if hasTerminal {
             let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
             #expect(dialog.text.text == "Encerrar vai parar: npm em api.")
-            #expect(dialog.secondary.text == "Essa versão não guardava o texto, e os terminais abertos não voltam.")
+            #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
             #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
             #expect(await old.requests == [.hello(version: protocolVersion)])
             scene.click(confirms ? dialog.confirmButton : dialog.cancelButton)
@@ -865,7 +871,8 @@ struct OtherVersionSwitchTests {
             await starting.value
             #expect(fresh.connections == 1)
             #expect(scene.canvas.dialog == nil && scene.quitRequests == 0)
-            #expect(await old.requests.last == .shutdownService)
+            let hello = Request.hello(version: protocolVersion)
+            #expect(await old.requests == (hasTerminal ? [hello, hello, .shutdownService] : [hello, .shutdownService]))
         }
     }
 

@@ -1,6 +1,7 @@
 import CNexoPosix
 import Dispatch
 import Foundation
+import NexoProcess
 import NexoProtocol
 
 /// Owner of the terminals. Serves any number of windows and goes on with none. With a `TerminalStore`, the terminals left
@@ -779,6 +780,11 @@ public actor ServiceCore {
         _ = saveEverything()
         closeShells()
         await waitToExit()
+    }
+
+    /// A window of another build asked. False when something could not be saved, and then nothing ended.
+    func endForReplacement() -> Bool {
+        if case .success = end(saving: true) { true } else { false }
     }
 
     private let started = ContinuousClock.now

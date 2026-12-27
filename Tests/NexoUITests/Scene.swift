@@ -1,6 +1,7 @@
 import AppKit
 import IOKit.pwr_mgt
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
@@ -142,11 +143,12 @@ final class TestService: @unchecked Sendable {
         set { lock.withLock { _holdsOpening = newValue } }
     }
 
-    static func pair() throws -> (Channel, Channel) {
+    /// With `otherProcess`, the window did not recognize the service.
+    static func pair(otherProcess: ProcessToken? = nil) throws -> (Channel, Channel) {
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         return (
-            Channel(descriptor: ends[0], inputLimit: Frame.serviceToWindowLimit),
+            Channel(descriptor: ends[0], inputLimit: Frame.serviceToWindowLimit, otherProcess: otherProcess),
             Channel(descriptor: ends[1], inputLimit: Frame.windowToServiceLimit)
         )
     }

@@ -1,6 +1,7 @@
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 import Testing

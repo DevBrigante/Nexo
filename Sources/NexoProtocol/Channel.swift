@@ -7,6 +7,9 @@ import Foundation
 public final class Channel: @unchecked Sendable {
     private static let readAhead = 1 << 20
 
+    /// Who is on the other side, when it was not confirmed to be of the same build.
+    public let otherProcess: ProcessToken?
+
     private let descriptor: Int32
     private let queue = DispatchQueue(label: "nexo.channel")
 
@@ -37,8 +40,9 @@ public final class Channel: @unchecked Sendable {
     }
 
     /// Takes ownership of the descriptor. `inputLimit` is the largest body accepted from the other side.
-    public init(descriptor: Int32, inputLimit: Int) {
+    public init(descriptor: Int32, inputLimit: Int, otherProcess: ProcessToken? = nil) {
         self.descriptor = descriptor
+        self.otherProcess = otherProcess
         reader = FrameReader(limit: inputLimit)
 
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)

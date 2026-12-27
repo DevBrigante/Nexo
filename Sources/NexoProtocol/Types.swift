@@ -9,7 +9,12 @@ import Foundation
 /// 6: a new width leaves the cursor and the saved position on the same character, and the snapshot also has the
 /// saved position.
 /// 7: the service saves the terminals and brings them back, and `list` tells how that went.
-public let protocolVersion = 7
+/// 9: window and service answer only to each other's build, and `SIGUSR1` is how a window of another one ends the service.
+public let protocolVersion = 9
+
+/// From this one on, the service tells a window of another build nothing about its terminals. If the number above goes up
+/// before this one is in use, both go up together.
+public let firstVersionCheckingPeers = 9
 
 /// The services before this one keep no text, and what is open in them does not come back.
 public let firstVersionKeepingText = 7

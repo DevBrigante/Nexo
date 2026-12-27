@@ -2,6 +2,7 @@ import CNexoPosix
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Synchronization
 import Testing
 
@@ -42,8 +43,6 @@ private func isReady(_ text: String, after end: String) -> Bool {
     return text[last.upperBound...].contains(prompt)
 }
 
-private final class Marker {}
-
 /// The real `nexo-service` binary, detached, with a temporary base.
 final class RealService {
     let base: URL
@@ -51,21 +50,13 @@ final class RealService {
     private var reaped = false
     private let ownsBase: Bool
 
-    static let executable: URL? = {
-        var folder = Bundle(for: Marker.self).bundleURL
-        for _ in 0..<5 {
-            let candidate = folder.appending(path: "nexo-service")
-            if FileManager.default.isExecutableFile(atPath: candidate.path) { return candidate }
-            folder.deleteLastPathComponent()
-        }
-        return nil
-    }()
+    static let executable = builtProgram("nexo-service")
 
     /// `channels` are the service ends, which reach it as descriptors 3, 4... With a `store`, the terminals are kept there,
     /// and it outlives this service.
     init(
         executable: URL? = RealService.executable, channels: [Int32] = [], store: URL? = nil, options: [String] = [],
-        environment: [String: String] = [:], shell: [String] = ["/bin/zsh", "-f"]
+        trusting window: CodeHash? = nil, environment: [String: String] = [:], shell: [String] = ["/bin/zsh", "-f"]
     ) throws {
         ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
@@ -76,6 +67,8 @@ final class RealService {
             arguments += ["--descriptors", (0..<channels.count).map { String(3 + $0) }.joined(separator: ",")]
             if store != nil { arguments.append("--store") }
             arguments += options + ["--shell"] + shell
+        } else if let window {
+            arguments += ["--trust", window.hex]
         }
         var environment = ProcessInfo.processInfo.environment.merging(environment) { $1 }
         environment["NEXO_HOME"] = base.path
@@ -750,7 +743,7 @@ struct RealServiceTests {
 
     @Test(.enabled(if: isSupported, "the system refused the Unix socket"))
     func `a single service per user, in a closed folder, which exits when idle`() async throws {
-        let service = try RealService()
+        let service = try RealService(trusting: .ofSelf())
         let address = ServiceAddress(base: service.base)
         #expect(await waitUntil { (try? address.connect()).map { close($0) } != nil })
         #expect(try permissions(address.base) == 0o700)
@@ -762,8 +755,27 @@ struct RealServiceTests {
         let launcher = ServiceLauncher(address: address, executable: try #require(RealService.executable))
         let channel = try await launcher.connect()
         #expect(!service.hasExited())
+        // Each one confirmed the other.
+        #expect(channel.otherProcess == nil)
+        channel.send(try Message.encode(.list, n: 1))
+        #expect(try await channel.next()?.body == Message.encode(Result<Session, NexoError>.success(Session(terminals: [])), n: 1).body)
         channel.close()
         #expect(await waitUntil(.seconds(9)) { service.hasExited() })
+    }
+
+    @Test(.enabled(if: isSupported, "the system refused the Unix socket"))
+    func `through the real socket, a window of another build only gets the version`() async throws {
+        // Without `--trust`, the window is the `Nexo` in the same folder, and not this program.
+        let service = try RealService()
+        let address = ServiceAddress(base: service.base)
+        #expect(await waitUntil { (try? address.connect()).map { close($0) } != nil })
+        let launcher = ServiceLauncher(address: address, executable: try #require(RealService.executable))
+        let channel = try await launcher.connect()
+        #expect(channel.otherProcess?.pid == service.pid)
+        let client = NexoClient(channel: channel) { _ in }
+        #expect(try await client.hello() == HelloResponse(version: protocolVersion, terminals: []))
+        await #expect(throws: NexoError.versionMismatch) { try await client.request(.list, as: Session.self) }
+        client.close()
     }
 
     @Test func `the detached service serves inherited channels and exits when all of them close`() async throws {
