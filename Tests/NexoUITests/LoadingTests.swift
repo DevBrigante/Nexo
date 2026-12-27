@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -382,6 +383,7 @@ struct ScreenPolishTests {
             (.reconnecting, tokens.text, nil),
             (.layoutNotSaved, tokens.error, "Tentar de novo"),
             (.textNotSaved, tokens.error, nil),
+            (.textNotRemoved, tokens.error, "Voltar"),
         ]
         for (kind, expected, action) in cases {
             var clicked = 0
@@ -450,8 +452,7 @@ struct ScreenPolishTests {
         }
 
         // Two live terminals (reopen + background for dialogs and notices).
-        let tempRoot = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-            .appending(path: "nexo-capture-\(UUID())", directoryHint: .isDirectory)
+        let tempRoot = TestFolder.new("capture").resolvingSymlinksInPath()
         let filtros = tempRoot.appending(path: "app-pedidos/filtros", directoryHint: .isDirectory)
         let api = tempRoot.appending(path: "app-pedidos/api", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: filtros, withIntermediateDirectories: true)

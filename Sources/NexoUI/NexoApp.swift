@@ -16,6 +16,36 @@ public enum NexoApp {
         return missing.isEmpty ? 0 : 1
     }
 
+    /// `--check-service`: prints `ok` when this window and its service confirm each other, with the service of `NEXO_HOME`.
+    /// `EX_TEMPFAIL` is a Mac that refuses the socket, where nothing was proved. Opens no window.
+    public static func checkService() -> Never {
+        guard PeerCheck.dropStandardSockets() else { exit(EX_OSERR) }
+        let address = ServiceAddress.standard()
+        guard !address.refusesSocket else { exit(EX_TEMPFAIL) }
+        let launcher = ServiceLauncher(address: address, executable: serviceExecutable)
+        Task.detached {
+            try? await Task.sleep(for: .seconds(8))
+            fail()
+        }
+        Task.detached {
+            guard let channel = try? await launcher.connect(), channel.otherProcess == nil else { fail() }
+            print("ok")
+            exit(0)
+        }
+        dispatchMain()
+    }
+
+    private nonisolated static func fail() -> Never {
+        FileHandle.standardError.write(Data("service not confirmed\n".utf8))
+        exit(1)
+    }
+
+    /// The one next to this program.
+    private static var serviceExecutable: URL {
+        (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0]))
+            .resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "nexo-service")
+    }
+
     public static func run() {
         guard PeerCheck.dropStandardSockets() else { exit(EX_OSERR) }
         // Holding a key repeats the letter instead of opening the accent list, as in every terminal.
@@ -88,9 +118,7 @@ public enum NexoApp {
 
         func applicationDidFinishLaunching(_ notification: Notification) {
             let address = ServiceAddress.standard()
-            let executable = (Bundle.main.executableURL ?? URL(filePath: CommandLine.arguments[0]))
-                .resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "nexo-service")
-            let launcher = ServiceLauncher(address: address, executable: executable)
+            let launcher = ServiceLauncher(address: address, executable: serviceExecutable)
 
             let window = CanvasWindow()
             let controller = CanvasController(canvasView: window.canvasView, environment: .init(
@@ -99,6 +127,7 @@ public enum NexoApp {
                 project: project,
                 home: NSHomeDirectory(),
                 clipboard: SystemClipboard(),
+                secureInput: MacSecureInput(),
                 chooseFolder: { [weak window] in
                     guard let window else { return nil }
                     return await chooseFolder(over: window)

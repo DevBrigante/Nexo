@@ -4,6 +4,7 @@ import IOKit.pwr_mgt
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Testing
 
 /// A Mac whose power the test decides. It starts on battery.
@@ -280,7 +281,7 @@ struct PowerWithRealShellTests {
     }
 
     @Test func `the second program of a line holds the Mac awake after the window closed`() async throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
+        let file = TestFolder.new("power")
         defer { try? FileManager.default.removeItem(at: file) }
         let first = Connection(try connect(core))
         let state = try await open(first.client)
@@ -367,7 +368,7 @@ struct MacPowerTests {
 
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
     func `the service has a single assertion for two terminals, and none is left when it is killed`() async throws {
-        let base = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
+        let base = TestFolder.new("power")
         defer { try? FileManager.default.removeItem(at: base) }
         let (windowSide, serviceSide) = try socketPair()
         let service = try RealService(channels: [serviceSide], options: ["--plugged-in"])

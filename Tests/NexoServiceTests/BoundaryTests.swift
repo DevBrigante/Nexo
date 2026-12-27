@@ -1,4 +1,5 @@
 import Foundation
+import NexoTestSupport
 import Testing
 
 @Suite("Boundaries between modules")
@@ -10,7 +11,7 @@ struct BoundaryTests {
     /// no processor for the other tests.
     private func copy(_ names: [String]) throws -> URL {
         let fileManager = FileManager.default
-        let destination = fileManager.temporaryDirectory.appending(path: "nexo-boundaries-\(UUID().uuidString)")
+        let destination = TestFolder.new("boundaries")
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
         for name in names {
             try fileManager.copyItem(at: Self.root.appending(path: name), to: destination.appending(path: name))
@@ -18,31 +19,15 @@ struct BoundaryTests {
         return destination
     }
 
-    /// Waits outside the threads the async tests share: blocking those delays every other test, and some have a deadline.
-    private func run(_ folder: URL) async throws -> (code: Int32, output: String) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async { continuation.resume(with: Result { try Self.runBlocking(folder) }) }
-        }
-    }
-
-    private static func runBlocking(_ folder: URL) throws -> (code: Int32, output: String) {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(filePath: "/bin/bash")
-        process.arguments = [folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)]
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+    private func check(_ folder: URL) async throws -> (code: Int32, output: String) {
+        try await run("/bin/bash", [folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)])
     }
 
     @Test("an intact copy passes")
     func intact() async throws {
         let folder = try copy(["Sources", "scripts", "Package.swift"])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let result = try await run(folder)
+        let result = try await check(folder)
         #expect(result.code == 0, "\(result.output)")
     }
 
@@ -79,7 +64,7 @@ struct BoundaryTests {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "// header\n\(line)\n".write(to: target, atomically: true, encoding: .utf8)
 
-        let result = try await run(folder)
+        let result = try await check(folder)
         #expect(result.code != 0)
         #expect(result.output.contains("\(file):2:"), "\(result.output)")
         #expect(!result.output.contains(line))

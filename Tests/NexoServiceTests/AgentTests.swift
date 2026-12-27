@@ -3,6 +3,7 @@ import Foundation
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Testing
 
 /// Programs that stand for the agents, installed the way the real ones are. All of them are copies of `fake-agent`.
@@ -39,7 +40,7 @@ final class FakeAgents {
 
 /// Its real path, as the system reports the folder of a process.
 func temporaryFolder() throws -> String {
-    let url = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID().uuidString.prefix(8))")
+    let url = TestFolder.new()
     try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     let resolved = try #require(realpath(url.path, nil))
     defer { free(resolved) }

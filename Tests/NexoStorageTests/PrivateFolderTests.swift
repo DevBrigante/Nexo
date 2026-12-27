@@ -1,9 +1,10 @@
 import Foundation
 @testable import NexoStorage
+import NexoTestSupport
 import Testing
 
 private struct Fixture {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent("nexo-\(UUID())")
+    let base = TestFolder.new()
     var url: URL { base.appendingPathComponent("inner") }
     var folder: PrivateFolder { PrivateFolder(base).subfolder("inner") }
 
@@ -60,7 +61,9 @@ private func mode(_ url: URL) -> mode_t {
         let linked = PrivateFolder(f.base).subfolder("other")
         #expect(linked.read("target", limit: 100) == .unreadable)
         #expect(throws: PrivateFolder.WriteError.self) { try linked.write("target", Data()) }
-        linked.remove("target")
+        #expect(!linked.remove("target"))
+        linked.excludeFromBackup()
+        #expect(getxattr(f.url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) < 0)
         linked.removeLeftovers()
         #expect(f.folder.read("target", limit: 100) == .data(Data("untouched".utf8)))
     }
@@ -86,6 +89,19 @@ private func mode(_ url: URL) -> mode_t {
         try Data("fake text".utf8).write(to: f.file(".\(UUID().uuidString).tmp"))
         f.folder.removeLeftovers()
         #expect(f.folder.names() == ["a.txt"])
+    }
+
+    @Test func `removing tells whether the file is gone, and one that is not there is`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        #expect(f.folder.remove("a"))
+        try f.folder.write("a", Data("fake text".utf8))
+        chmod(f.url.path, 0o500)
+        #expect(!f.folder.remove("a"))
+        #expect(f.folder.names() == ["a"])
+        chmod(f.url.path, 0o700)
+        #expect(f.folder.remove("a") && f.folder.remove("a"))
+        #expect(f.folder.names() == [])
     }
 
     @Test func `a damaged file is set aside, closed to others`() throws {

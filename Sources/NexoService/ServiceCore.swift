@@ -183,6 +183,7 @@ public actor ServiceCore {
             send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), call.n, window)
             if phase != .readOnly { loaded = TerminalStore.Loaded() }
             if storageFailing { send(.storage(saved: false), window) }
+            if hasTextToRemove { send(.textRemoval(done: false), window) }
         case .appearance(let updated):
             send(apply(updated), call.n, window)
         case .inspect(let folder):
@@ -248,6 +249,8 @@ public actor ServiceCore {
         private(set) var emulator: TerminalEmulator!
         var state: TerminalState
         var checkScheduled = false
+        /// There was more output while the check waited.
+        var needsAnotherCheck = false
         /// The shell is over the text of the last one, and nobody has typed in it.
         var isUntouched = false
         /// The folder whose branch is being read now.
@@ -287,6 +290,7 @@ public actor ServiceCore {
                 // It belongs to the folder before. The one of the new folder comes with its reading.
                 state.branch = nil
             }
+            state.hidesInput = process.hidesInput()
             return state != before
         }
     }
@@ -383,6 +387,10 @@ public actor ServiceCore {
             phase = .readOnly
             return
         }
+        if loaded.hasTextToRemove {
+            hasTextToRemove = true
+            retryRemovals()
+        }
         for entry in loaded.entries {
             let terminal = add(entry.id, entry.folder, entry.grid)
             terminals[entry.id] = terminal
@@ -430,6 +438,7 @@ public actor ServiceCore {
         terminal.state.pid = 0
         terminal.state.program = nil
         terminal.state.agent = nil
+        terminal.state.hidesInput = false
         terminal.state.situation = .shellFailed
         let text = terminal.emulator.savedText(limit: TerminalStore.textLimit)
         terminal.resetEmulator(palette)
@@ -479,6 +488,11 @@ public actor ServiceCore {
         let forWindows = terminal.emulator.feed(bytes)
         send(output: forWindows, of: id)
         textChanged(terminal)
+        // Who asks for a password hides it before the question, and the window has to know before the first key.
+        if let hidesInput = terminal.process?.hidesInput(), hidesInput != terminal.state.hidesInput {
+            terminal.state.hidesInput = hidesInput
+            notify(.changed(terminal.state), about: id)
+        }
         scheduleCheck(terminal)
     }
 
@@ -570,15 +584,22 @@ public actor ServiceCore {
         return true
     }
 
-    /// Right after some output, because that is when a command usually starts or ends.
+    /// Right after some output, because that is when a command usually starts or ends. What changes a moment after the last
+    /// output is also found, since the last check always comes after it.
     private func scheduleCheck(_ terminal: LiveTerminal) {
-        guard !terminal.checkScheduled else { return }
+        guard !terminal.checkScheduled else {
+            terminal.needsAnotherCheck = true
+            return
+        }
         terminal.checkScheduled = true
+        terminal.needsAnotherCheck = false
         let id = terminal.state.id
         Task {
             try? await Task.sleep(for: .milliseconds(300))
-            terminals[id]?.checkScheduled = false
+            guard let terminal = terminals[id] else { return }
+            terminal.checkScheduled = false
             check([id])
+            if terminal.needsAnotherCheck { scheduleCheck(terminal) }
         }
     }
 
@@ -733,8 +754,41 @@ public actor ServiceCore {
     private func forget(_ ids: [TerminalID]) {
         guard persists else { return }
         saveList()
-        ids.forEach { store?.remove($0) }
+        for id in ids {
+            store?.remove(id) { done in
+                if !done { self.queue.async { self.assumeIsolated { $0.didFailToRemoveText() } } }
+            }
+        }
         reportStorage()
+    }
+
+    /// The text of a closed terminal is still on the disk.
+    private var hasTextToRemove = false
+    private var removalRetry: Task<Void, Never>?
+
+    /// Told for each terminal: the person may have dismissed the notice about another one.
+    private func didFailToRemoveText() {
+        hasTextToRemove = true
+        for window in windows.values { send(.textRemoval(done: false), window) }
+        retryRemovals()
+    }
+
+    private func retryRemovals() {
+        guard removalRetry == nil else { return }
+        removalRetry = Task {
+            try? await Task.sleep(for: timing.retry)
+            guard phase != .ending, let store else { return }
+            store.retryRemovals { done in
+                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done) } }
+            }
+        }
+    }
+
+    private func didRetryRemovals(_ done: Bool) {
+        removalRetry = nil
+        guard done else { return retryRemovals() }
+        hasTextToRemove = false
+        for window in windows.values { send(.textRemoval(done: true), window) }
     }
 
     private func forgetExited(_ ids: [TerminalID]) {
@@ -810,6 +864,8 @@ public actor ServiceCore {
     /// back.
     private func closeShells() {
         phase = .ending
+        // The last chance here. What is left is up to the next service, and is no reason to stay.
+        if hasTextToRemove { store?.retryRemovalsNow() }
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()

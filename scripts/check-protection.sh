@@ -1,0 +1,121 @@
+#!/bin/bash
+# Checks an assembled Nexo.app: no library of someone else loads in it, the service has no options, and only its own window
+# talks to it. Prints no path. Ends with 0 only when nothing failed; what this Mac could not prove is said, and is not a pass.
+set -euo pipefail
+export LC_ALL=C
+
+fail() {
+    echo "check-protection: $1" >&2
+    exit 1
+}
+
+[ $# -eq 1 ] && [ -d "$1" ] || fail "usage: check-protection.sh <Nexo.app>"
+app=$(cd "$1" && pwd)
+probes=$(cd "$(dirname "$0")/probes" && pwd)
+window="$app/Contents/MacOS/Nexo"
+service="$app/Contents/MacOS/nexo-service"
+
+# The path of a socket has at most 103 bytes, and the temporary folder may take most of them.
+temporary=${TMPDIR:-/tmp}
+temporary=${temporary%/}
+short=yes
+if [ ${#temporary} -gt 60 ]; then
+    if [ -w /tmp ]; then temporary=/tmp; else short=no; fi
+fi
+work=$(mktemp -d "$temporary/nexo-check.XXXXXX")
+running=
+finish() {
+    if [ -n "$running" ]; then kill -9 "$running" 2>/dev/null || true; fi
+    rm -rf "$work"
+}
+trap finish EXIT
+export NEXO_HOME="$work/h"
+
+# run <command>: its exit code goes to `code`, or `timeout` after 10 seconds. Descriptor 3 is there for whoever takes one.
+run() {
+    code=
+    "$@" >"$work/output" 2>/dev/null 3</dev/null &
+    running=$!
+    for ((i = 0; i < 200; i++)); do
+        if ! kill -0 "$running" 2>/dev/null; then
+            code=0
+            wait "$running" || code=$?
+            running=
+            return
+        fi
+        sleep 0.05
+    done
+    kill -9 "$running" 2>/dev/null || true
+    wait "$running" 2>/dev/null || true
+    running=
+    code=timeout
+}
+
+# 1. The signature.
+for program in "$window" "$service"; do
+    name=$(basename "$program")
+    codesign --verify --strict "$program" 2>/dev/null || fail "$name: invalid signature"
+    codesign -d --verbose=2 "$program" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
+        fail "$name: signed without the hardened runtime"
+    entitlements=$(codesign -d --entitlements - --xml "$program" 2>/dev/null) || fail "$name: unreadable entitlements"
+    [ -z "$entitlements" ] || fail "$name: has entitlements"
+done
+
+# 2. A real library. The same service without the protection loads it, or the test would prove nothing.
+xcrun clang -dynamiclib -o "$work/injected.dylib" "$probes/injected.c"
+cp "$service" "$work/unprotected"
+codesign -f -s - "$work/unprotected" 2>/dev/null
+# loads <command>: whether the library loads in it. The exit code stays in `code`.
+loads() {
+    rm -f "$work/mark"
+    run env DYLD_INSERT_LIBRARIES="$work/injected.dylib" NEXO_PROBE_MARK="$work/mark" "$@"
+    [ -e "$work/mark" ]
+}
+# An option makes the service leave at once, long after the libraries are in.
+loads "$work/unprotected" --probe || fail "the test library does not load even without the protection"
+if loads "$service" --probe; then fail "nexo-service: a library of someone else loads"; fi
+if loads "$window" --check-resources; then fail "Nexo: a library of someone else loads"; fi
+[ "$code" = 0 ] || fail "Nexo: does not start with DYLD_INSERT_LIBRARIES set"
+
+# 3. The options of the tests: with them, a program could have the real service open a shell of its own. 64 is a refusal.
+refuses() {
+    run "$service" "$@"
+    [ "$code" = 64 ] || fail "nexo-service: takes $1"
+}
+refuses --descriptors 3
+refuses --accept-from 3
+refuses --trust 00
+refuses --store
+refuses --plugged-in
+refuses --shell /usr/bin/false
+for option in --store --plugged-in "--trust 00" "--shell /usr/bin/false"; do
+    # shellcheck disable=SC2086
+    refuses $option --descriptors 3
+    # shellcheck disable=SC2086
+    refuses --descriptors 3 --accept-from 3 $option
+done
+
+# 4. The socket: the window and the service confirm each other, and another program only gets the version.
+if [ "$short" = no ]; then
+    code=75
+else
+    run "$window" --check-service
+fi
+case "$code" in
+    0) [ "$(cat "$work/output")" = ok ] || fail "Nexo: --check-service printed something else" ;;
+    75)
+        echo "check-protection: socket não provado aqui"
+        exit 0
+        ;;
+    *) fail "Nexo: does not confirm its own service" ;;
+esac
+xcrun clang -o "$work/stranger" "$probes/stranger.c"
+run "$work/stranger" "$NEXO_HOME/service/nexo.sock"
+[ "$code" = 0 ] || fail "nexo-service: did not answer another program"
+expected='{"body":{"ok":{"terminals":[],"version":N}},"n":1}
+{"body":{"error":"versionMismatch"},"n":1}
+{"body":{"error":"versionMismatch"},"n":1}
+closed'
+[ "$(sed -E 's/"version":[0-9]+/"version":N/' "$work/output")" = "$expected" ] ||
+    fail "nexo-service: another program gets more than the version"
+echo "protection: ok"

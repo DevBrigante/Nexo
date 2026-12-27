@@ -54,6 +54,8 @@ enum CanvasNotice: Equatable, Sendable {
     case otherVersion
     case layoutNotSaved
     case textNotSaved
+    /// Of a terminal that was closed. The service goes on trying, and it leaves by itself when that works.
+    case textNotRemoved
     case newerLayout
     case damagedLayout
     case placesLost(Int)
@@ -74,6 +76,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
         case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
+        case .textNotRemoved: "Não foi possível apagar o texto de um terminal fechado."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
         case .damagedLayout: "Não foi possível recuperar o layout. Os terminais ganharam lugares novos."
         case .placesLost(1): "Não foi possível recuperar o lugar de 1 terminal."
@@ -93,7 +96,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .folderMissing, .destinationChanged: .warning
         case .reconnecting, .layout: .neutral
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
-             .textNotSaved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+             .textNotSaved, .textNotRemoved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession,
+             .terminalsLost: .error
         }
     }
 
@@ -103,8 +107,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .otherVersion, .layoutNotSaved, .shellFailedToReopen: "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout, .damagedLayout, .placesLost,
-             .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .damagedLayout,
+             .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .layout(let message): message.action
         }
     }

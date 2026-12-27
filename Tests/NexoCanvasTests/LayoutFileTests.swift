@@ -1,9 +1,10 @@
 import Foundation
+import NexoTestSupport
 import Testing
 @testable import NexoCanvas
 
 private struct Fixture {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let base = TestFolder.new()
     let id = UUID()
     var layoutFile: LayoutFile { LayoutFile(base: base, id: id) }
     var folder: URL { base.appendingPathComponent("projects") }

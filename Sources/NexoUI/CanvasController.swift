@@ -15,6 +15,8 @@ final class CanvasController {
         var project: UUID
         var home: String
         var clipboard: any Clipboard
+        /// Without a default, so that no test holds the keyboard of the real Mac.
+        var secureInput: any SecureInputSystem
         /// The folder the person picks, or `nil` when they give up.
         var chooseFolder: @MainActor () async -> String? = { nil }
         /// Asks the app to quit, as ⌘Q does.
@@ -55,7 +57,8 @@ final class CanvasController {
     let canvasView: CanvasView
     var environment: Environment
     private let model: CanvasModel
-    private var connection = Connection.disconnected
+    private var connection = Connection.disconnected { didSet { updateSecureInput() } }
+    private let secureInput: SecureInput
     private var attempt: Task<NexoClient?, Never>?
     /// Each connection has a number: whatever still arrives from an old one is ignored.
     private var generation = 0
@@ -132,6 +135,7 @@ final class CanvasController {
     init(canvasView: CanvasView, environment: Environment) {
         self.canvasView = canvasView
         self.environment = environment
+        secureInput = SecureInput(system: environment.secureInput)
         model = CanvasModel(document: CanvasDocument(id: environment.project))
         canvasView.setPreviewDestination(folder: abbreviatedHome, branch: nil)
         canvasView.onDrawArea = { [weak self] frame in
@@ -476,6 +480,7 @@ final class CanvasController {
         if before.contains(where: { old in alive.contains { $0.id == old.id && $0.pid != old.pid } }) { notify(.serviceStopped) }
         tellWhatWasLost(session, before)
         showSituations()
+        updateSecureInput()
     }
 
     private func tellWhatWasLost(_ session: Session, _ before: [TerminalState]) {
@@ -496,6 +501,7 @@ final class CanvasController {
         guard sourceGeneration == generation else { return }
         // It may come right behind the list, before the canvas has anything.
         if case .event(.storage(let saved)) = notice { return saved ? dismiss(.textNotSaved) : notify(.textNotSaved) }
+        if case .event(.textRemoval(let done)) = notice { return done ? dismiss(.textNotRemoved) : notify(.textNotRemoved) }
         if case .disconnected = notice, isAskingAboutOtherVersion { return otherServiceLeft() }
         guard case .connected = connection else { return }
         switch notice {
@@ -507,7 +513,7 @@ final class CanvasController {
             receivedChange.insert(state.id)
             update(state)
         case .event(.ended(let id)): removeTerminal(id)
-        case .event(.storage): break
+        case .event(.storage), .event(.textRemoval): break
         case .disconnected: serviceDisconnected()
         }
     }
@@ -515,6 +521,7 @@ final class CanvasController {
     private func update(_ state: TerminalState) {
         canvasView.frameView(state.id)?.update(state)
         showSituations()
+        updateSecureInput()
     }
 
     private func serviceDisconnected() {
@@ -536,7 +543,7 @@ final class CanvasController {
         }
         notices.removeAll {
             switch $0 {
-            case .serviceStopped, .textNotSaved, .folderMissing, .shellFailedToReopen: true
+            case .serviceStopped, .textNotSaved, .textNotRemoved, .folderMissing, .shellFailedToReopen: true
             default: false
             }
         }
@@ -776,6 +783,20 @@ final class CanvasController {
         if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
     }
 
+    /// The window, the app or what has the keyboard in the window changed.
+    func keyboardMoved() { updateSecureInput() }
+
+    /// Always from the whole state, and never from what has just changed: a way out that was forgotten would leave the
+    /// protection on for the other apps.
+    private func updateSecureInput() {
+        let window = canvasView.window as? CanvasWindow
+        let typing = canvasView.frameViews.first { $0.surface.screen === window?.firstResponder }
+        var isConnected: Bool { if case .connected = connection { true } else { false } }
+        secureInput.set(
+            isConnected && window?.hasKeyboard == true && canvasView.dialog == nil && typing?.state.hidesInput == true
+        )
+    }
+
     /// The person chose these.
     private func pick(_ terminals: Set<UUID>) {
         keyboardChoice += 1
@@ -920,6 +941,7 @@ final class CanvasController {
         select([])
         self.onAnswer = onAnswer
         canvasView.show(dialog: DialogView(content, theme: canvasView.theme) { [weak self] in self?.answer($0) })
+        updateSecureInput()
     }
 
     /// The position of the button, or `nil` when the question went away or could not be asked.
@@ -943,6 +965,7 @@ final class CanvasController {
         inUseBeforeDialog = nil
         selectionBeforeDialog = []
         outlinedUnderDialog = nil
+        updateSecureInput()
         onAnswer(button)
     }
 
@@ -1051,6 +1074,7 @@ final class CanvasController {
         receivedChange.remove(id)
         if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
         canvasView.frameViews.removeAll { $0.id == id }
+        updateSecureInput()
         // Its undo would be of something else now.
         if layoutMessageTerminals.contains(id.value) { dropLayoutMessage() }
         if model.remove(id.value) { save() }

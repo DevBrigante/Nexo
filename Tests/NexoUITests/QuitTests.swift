@@ -4,12 +4,13 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
 /// The service of one folder. When it stops, the next connection starts another, as in the app.
 final class RestartingService: @unchecked Sendable {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    let folder = TestFolder.new()
     private let lock = NSLock()
     private var _services: [TestService] = []
     private var _isDown = false
@@ -19,7 +20,13 @@ final class RestartingService: @unchecked Sendable {
     /// The service stops reading at this point, and goes on from there when it is `nil` again.
     enum Stall: CaseIterable { case everything, quit }
 
-    init() { _services = [TestService(folder: folder)] }
+    private let timing: ServiceCore.Timing
+
+    init(timing: ServiceCore.Timing = .init()) {
+        self.timing = timing
+        _services = [TestService(folder: folder, timing: timing)]
+    }
+
     deinit {
         chmod(folder.path, 0o700)
         chmod(folder.appending(path: "text").path, 0o700)
@@ -53,7 +60,7 @@ final class RestartingService: @unchecked Sendable {
 
     /// The service dies, and the next one reads the disk.
     func crash(refusingToOpen: Bool = false) {
-        let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1))
+        let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1), timing: timing)
         next.refusesToOpen = refusingToOpen
         let old = lock.withLock {
             _services.append(next)

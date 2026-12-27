@@ -38,7 +38,7 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
-        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage"]),
+        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
         // Stands for the window or the service in the tests of the check between them, and never goes into the app either.
@@ -52,7 +52,7 @@ let package = Package(
                 "fake-peer",
             ]
         ),
-        .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
+        .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas", "NexoTestSupport"]),
         .testTarget(
             name: "NexoUITests",
             dependencies: [

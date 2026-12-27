@@ -106,6 +106,7 @@ public struct PrivateFolder: Sendable {
 
     /// Time Machine leaves the folder out. It has to exist.
     public func excludeFromBackup() {
+        guard !isLinked else { return }
         var folder = URL(fileURLWithPath: url.path, isDirectory: true)
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -118,9 +119,10 @@ public struct PrivateFolder: Sendable {
         if !isLinked, rename(path(name), corrupted) == 0 { Self.restrict(corrupted) }
     }
 
-    /// Removing what is not there is not a failure.
-    public func remove(_ name: String) {
-        if !isLinked { unlink(path(name)) }
+    /// False when it is still there, or may be. Removing what is not there is not a failure.
+    @discardableResult
+    public func remove(_ name: String) -> Bool {
+        !isLinked && (unlink(path(name)) == 0 || errno == ENOENT)
     }
 
     /// What an interrupted write left behind, which may have terminal text. Only while nobody else is writing here.

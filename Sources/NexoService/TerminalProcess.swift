@@ -11,6 +11,8 @@ protocol TerminalProcess: AnyObject {
     func send(_ bytes: Data)
     func resize(_ grid: Grid)
     func foreground() -> Foreground
+    /// Whether what is typed now is a line the program does not show.
+    func hidesInput() -> Bool
     func currentFolder() -> String?
     /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
     /// the system does not tell.
@@ -148,6 +150,8 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     func foreground() -> Foreground {
         Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
     }
+
+    func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
 
     /// The shell, or the program that took its place.
     private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }

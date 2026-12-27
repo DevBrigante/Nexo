@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -234,8 +235,7 @@ struct ServiceStopTests {
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct LastSessionTests {
     private let service = RestartingService()
-    private let folders = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-        .appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    private let folders = TestFolder.new().resolvingSymlinksInPath()
 
     private func folder(_ name: String) -> String { folders.appending(path: name).path }
     private func create(_ name: String) throws {

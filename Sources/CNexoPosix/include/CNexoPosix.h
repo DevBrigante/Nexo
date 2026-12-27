@@ -15,6 +15,10 @@ int nexo_open_pty(const char *path, char *const argv[], char *const envp[], cons
 
 int nexo_resize_pty(int master, uint16_t columns, uint16_t rows);
 
+/// 1 while the program reads whole lines and does not show what is typed, as when it asks for a password. An editor or the
+/// prompt of a shell reads key by key, and is not that.
+int nexo_hides_input(int master);
+
 /// Starts a process in its own session, with 0, 1 and 2 on /dev/null.
 /// The `inherited` descriptors become 3, 4, 5... in the child, and no other gets through.
 int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],

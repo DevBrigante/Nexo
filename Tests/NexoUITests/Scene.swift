@@ -4,6 +4,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -28,6 +29,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _folder: String
     private var _answerToTyping: String?
     private var _resizes = 0
+    private var _hidesInput = false
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -70,6 +72,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
+    /// As a program that asks for a password. The service looks at it with the next output.
+    var hidingInput: Bool {
+        get { lock.withLock { _hidesInput } }
+        set { lock.withLock { _hidesInput = newValue } }
+    }
+    func hidesInput() -> Bool { hidingInput }
     func hasPrograms() -> Bool { inForeground != .shell }
     var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
@@ -101,10 +109,13 @@ final class TestService: @unchecked Sendable {
     ///
     /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
     /// answer that there is no branch, which the preview does not ask again during a stroke.
-    init(folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30))) {
+    init(
+        folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30)),
+        timing: ServiceCore.Timing = .init()
+    ) {
         core = ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init), git: git,
-            power: BatteryPower()
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map { TerminalStore(folder: $0) },
+            timing: timing, git: git, power: BatteryPower()
         ) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
@@ -198,6 +209,24 @@ final class FakeClipboard: Clipboard {
     var text: String?
 }
 
+/// Counts what the real one would ask of macOS.
+@MainActor
+final class FakeSecureInput: SecureInputSystem {
+    private(set) var enables = 0
+    private(set) var disables = 0
+    var isOn: Bool { enables > disables }
+
+    func enable() -> Bool {
+        enables += 1
+        return true
+    }
+
+    func disable() -> Bool {
+        disables += 1
+        return true
+    }
+}
+
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
     enum Action { case move, zoom, minimize, comeToFront }
@@ -219,6 +248,7 @@ final class Scene {
     let base: URL
     let home: String
     let clipboard = FakeClipboard()
+    let secureInput = FakeSecureInput()
     let service: TestService
     let window: TestWindow
     let controller: CanvasController
@@ -250,14 +280,14 @@ final class Scene {
         Fonts.register()
         self.service = service
         self.home = home
-        self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        self.base = base ?? TestFolder.new()
         window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
         let person = Person()
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: home, clipboard: clipboard,
+            project: Self.project, home: home, clipboard: clipboard, secureInput: secureInput,
             chooseFolder: { person.scene?.chosenFolders.removeFirst() ?? nil },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, versionSwitchTimeout: versionSwitchTimeout, relapse: relapse,
@@ -291,6 +321,7 @@ final class Scene {
 
     /// Another app comes to the front. Only this window hears of it: the other tests may be in the middle of a gesture.
     func leaveFront() { notifications.post(name: NSApplication.didResignActiveNotification, object: nil) }
+    func comeToFront() { notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil) }
 
     // MARK: Gestures, in canvas points
 

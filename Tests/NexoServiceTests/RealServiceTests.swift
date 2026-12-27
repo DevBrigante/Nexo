@@ -60,7 +60,7 @@ final class RealService {
     ) throws {
         ownsBase = store == nil
         // Short, because the path of a Unix socket has at most 103 bytes.
-        base = store ?? URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory)
+        base = store ?? TestFolder.newForSocket()
         let executable = try #require(executable).path
         var arguments = [executable]
         if !channels.isEmpty {
@@ -493,7 +493,7 @@ struct RealServiceTests {
 
 /// The real binary that ends, and another one that finds its terminals.
 @Suite(.serialized, .timeLimit(.minutes(5))) final class RealSessionTests {
-    private let base = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    private let base = TestFolder.new()
     private var folder: URL { base.appending(path: "service", directoryHint: .isDirectory) }
     private var work: URL { base.appending(path: "work", directoryHint: .isDirectory) }
 
@@ -564,6 +564,42 @@ struct RealServiceTests {
         // The command that made the file did not run again.
         #expect(try String(contentsOf: work.appending(path: "api/made.txt"), encoding: .utf8) == "line\n")
         withExtendedLifetime(second) {}
+    }
+
+    /// As `sudo` and `ssh` do: the terminal goes on giving whole lines, without showing them.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `a password typed in a real terminal is hidden for the window, and is kept nowhere`() async throws {
+        let (service, window) = try start()
+        let id = try await open(window).id
+        func hides() async -> Bool { await window.inbox.states(id).last?.hidesInput == true }
+        // Typing a command, or reading one line that shows, is not that.
+        window.sendInput(id, "cat\n")
+        window.sendInput(id, "sho''wn\n")
+        try #require(await waitUntil { (try? await window.client.request(.list, as: Session.self).terminals.first?.program) == "cat" })
+        window.sendInput(id, "\u{4}")
+        // An editor takes each key as it comes.
+        _ = try await window.run(id, "/bin/sh -c 'm=$(stty -g); stty raw -echo; sleep 3; stty $m'")
+        #expect(await window.inbox.states(id).allSatisfy { !$0.hidesInput })
+
+        window.sendInput(id, "/bin/sh -c 'stty -echo; printf Sen\"\"ha:; read -r x; stty echo; echo f\"\"im'\n")
+        try #require(await window.saw(id, "Senha:"))
+        #expect(await waitUntil(.milliseconds(500)) { await hides() })
+        window.sendInput(id, "abc123\n")
+        try #require(await window.saw(id, "fim"))
+        #expect(await waitUntil(.milliseconds(500)) { await !hides() })
+
+        // The program says nothing when it hides, nor when it stops. A file tells the test.
+        window.sendInput(id, "/bin/sh -c 'sleep 1; stty -echo; : > on; sleep 4; stty echo; : > off; sleep 4'\n")
+        for (file, value) in [("on", true), ("off", false)] {
+            try #require(await waitUntil { FileManager.default.fileExists(atPath: self.work.appending(path: file).path) })
+            #expect(await waitUntil(.milliseconds(2500)) { await hides() == value })
+        }
+
+        #expect(try await window.client.request(.quit(confirmed: [id]), as: QuitResult.self) == .ended)
+        #expect(await waitUntil { service.hasExited() })
+        let told = await window.inbox.events.map { "\($0)" }.joined(), text = await window.text(id)
+        check(![told, text, savedText(id)].contains { $0.contains("abc123") }, "password-kept")
+        check(savedText(id).contains("Senha:"), "saved-text")
     }
 
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
@@ -729,7 +765,7 @@ struct RealServiceTests {
 @Suite(.serialized, .timeLimit(.minutes(2))) struct SocketTests {
     private static let isSupported: Bool = {
         if isGitHubActions { return true }
-        let address = ServiceAddress(base: URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory))
+        let address = ServiceAddress(base: TestFolder.newForSocket())
         defer { try? FileManager.default.removeItem(at: address.base) }
         guard (try? address.prepareFolder()) != nil, let descriptor = try? address.startListening() else { return false }
         close(descriptor)
@@ -794,7 +830,7 @@ struct RealServiceTests {
     }
 
     @Test func `the service folder loses access for others`() throws {
-        let base = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        let base = TestFolder.new()
         defer { try? FileManager.default.removeItem(at: base) }
         try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
         let address = ServiceAddress(base: base)

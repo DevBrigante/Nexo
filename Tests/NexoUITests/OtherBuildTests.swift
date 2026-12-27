@@ -66,7 +66,7 @@ struct OtherBuildTests {
     }
 
     private func home() throws -> URL {
-        let home = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        let home = TestFolder.new()
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         return home
     }

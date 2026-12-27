@@ -2,6 +2,7 @@ import Foundation
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Synchronization
 import Testing
 
@@ -9,7 +10,7 @@ import Testing
 @Suite(.timeLimit(.minutes(2))) final class SessionTests {
     private let folder = StoreFolder()
     /// Two folders the terminals may be in, and that a test may rename or delete.
-    private let place = FileManager.default.temporaryDirectory.appending(path: "nexo-place-\(UUID())", directoryHint: .isDirectory)
+    private let place = TestFolder.new("place")
     private var api: String { place.appending(path: "api").path }
     private var docs: String { place.appending(path: "docs").path }
 
@@ -484,6 +485,74 @@ import Testing
         #expect(await waitUntil { await told.events == [.storage(saved: false), .storage(saved: true)] })
         #expect(folder.text(id) == "important")
         #expect(try await quit(client) == .ended)
+    }
+
+    // MARK: Text of closed terminals
+
+    private func removals(_ inbox: Inbox) async -> [Bool] {
+        await inbox.events.compactMap { if case .textRemoval(let done) = $0 { done } else { nil } }
+    }
+
+    private func setTextsWritable(_ writable: Bool) { chmod(folder.texts.path, writable ? 0o700 : 0o500) }
+
+    @Test func `a text that cannot be deleted is told for each terminal, and once more when none is left`() async throws {
+        let service = Service(folder, timing: .init(retry: .milliseconds(300)))
+        let (client, inbox) = try service.window()
+        let ids = [try await open(client), try await open(client), try await open(client)]
+        try #require(await waitUntil { ids.allSatisfy { folder.exists(folder.textFile($0)) } })
+        setTextsWritable(false)
+        for (count, id) in ids.prefix(2).enumerated() {
+            #expect(try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+            #expect(await waitUntil { await removals(inbox).count == count + 1 })
+        }
+        // Another window hears of it right after the list, and the attempts in between say nothing.
+        let (other, told) = try service.window()
+        _ = try await list(other)
+        #expect(await waitUntil { await removals(told) == [false] })
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(await removals(inbox) == [false, false])
+
+        setTextsWritable(true)
+        #expect(await waitUntil(.seconds(12)) { await removals(inbox) == [false, false, true] })
+        #expect(await waitUntil { await removals(told) == [false, true] })
+        #expect(folder.exists(folder.textFile(ids[2])))
+        for id in ids.prefix(2) { #expect(!folder.exists(folder.textFile(id))) }
+        // It is over: a later window hears nothing.
+        let (late, silent) = try service.window()
+        _ = try await list(late)
+        _ = try await list(late)
+        #expect(await removals(silent).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `leaving with a text still to delete works, with one last attempt, and the next opening deletes it`(lastWorks: Bool) async throws {
+        let first = Service(folder, timing: .init(retry: .seconds(60)))
+        let (client, inbox) = try first.window()
+        let closed = try await open(client), stays = try await open(client)
+        try #require(await waitUntil { [closed, stays].allSatisfy { folder.exists(folder.textFile($0)) } })
+        setTextsWritable(false)
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(await waitUntil { await removals(inbox) == [false] })
+        if lastWorks { setTextsWritable(true) }
+        #expect(try await quit(client) == .ended)
+        await first.hasEnded()
+        #expect(folder.exists(folder.textFile(closed)) == !lastWorks)
+
+        // Still without permission, the next one says so.
+        if !lastWorks {
+            let second = Service(folder, timing: .init(retry: .seconds(60)))
+            let (window, told) = try second.window()
+            #expect(try await list(window).terminals.map(\.id) == [stays])
+            #expect(await waitUntil { await removals(told) == [false] })
+            setTextsWritable(true)
+            #expect(try await quit(window) == .ended)
+            await second.hasEnded()
+        }
+        let last = Service(folder)
+        let (window, told) = try last.window()
+        #expect(try await list(window).terminals.map(\.id) == [stays])
+        #expect(!folder.exists(folder.textFile(closed)) && folder.exists(folder.textFile(stays)))
+        #expect(await removals(told).isEmpty)
     }
 
     @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {

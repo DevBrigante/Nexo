@@ -27,6 +27,8 @@ final class TerminalStore: Sendable {
         var previous = Session.Previous.ok
         /// Terminals that were open and did not come back.
         var lost = 0
+        /// Some text of a closed terminal could not be deleted.
+        var hasTextToRemove = false
     }
 
     private static let version = 1
@@ -38,9 +40,14 @@ final class TerminalStore: Sendable {
     private let folder: PrivateFolder
     private let texts: PrivateFolder
     private let queue = DispatchQueue(label: "nexo.store")
+    private let delete: @Sendable (PrivateFolder, _ name: String) -> Bool
+    /// The texts that could not be deleted. Only used on the queue.
+    private nonisolated(unsafe) var toRemove: Set<String> = []
 
-    init(folder: URL) {
+    /// `delete` is only for tests.
+    init(folder: URL, delete: @escaping @Sendable (PrivateFolder, _ name: String) -> Bool = { $0.remove($1) }) {
         self.folder = PrivateFolder(folder)
+        self.delete = delete
         texts = self.folder.subfolder("text")
     }
 
@@ -57,6 +64,7 @@ final class TerminalStore: Sendable {
     /// Reads what the last service left, before anything is saved. Only the damaged records are lost.
     func load() -> Loaded {
         queue.sync {
+            folder.excludeFromBackup()
             folder.removeLeftovers()
             texts.removeLeftovers()
 
@@ -66,7 +74,7 @@ final class TerminalStore: Sendable {
                 let entries = records.compactMap(\.self), lost = records.count - entries.count
                 // The copy is older, and is only for a list that cannot be read at all: it does not fill in a record.
                 if lost == 0 { removeTexts(except: entries) } else { folder.setAside(Self.list) }
-                return Loaded(entries: entries, lost: lost)
+                return Loaded(entries: entries, lost: lost, hasTextToRemove: !toRemove.isEmpty)
             }
 
             let copy: [Entry]
@@ -127,7 +135,7 @@ final class TerminalStore: Sendable {
 
     private func removeTexts(except entries: [Entry]) {
         let known = Set(entries.map { Self.textFile($0.id) })
-        for name in texts.names() where name.hasSuffix(Self.textSuffix) && !known.contains(name) { texts.remove(name) }
+        for name in texts.names() where name.hasSuffix(Self.textSuffix) && !known.contains(name) { removeText(name) }
     }
 
     private static func textFile(_ id: TerminalID) -> String { id.value.uuidString.lowercased() + textSuffix }
@@ -142,9 +150,32 @@ final class TerminalStore: Sendable {
         queue.async { completion((try? self.write(text, of: id)) != nil) }
     }
 
-    /// Only the text. The list without it is saved by whoever closed the terminal.
-    func remove(_ id: TerminalID) {
-        queue.async { self.texts.remove(Self.textFile(id)) }
+    /// Only the text. The list without it is saved by whoever closed the terminal. When it is not `done`, `retryRemovals` goes
+    /// on trying.
+    func remove(_ id: TerminalID, completion: @escaping @Sendable (_ done: Bool) -> Void = { _ in }) {
+        queue.async { completion(self.removeText(Self.textFile(id))) }
+    }
+
+    /// `done` when no text is left to delete.
+    func retryRemovals(completion: @escaping @Sendable (_ done: Bool) -> Void) {
+        queue.async { completion(self.removeRemaining()) }
+    }
+
+    /// The same, for who is about to exit and waits.
+    func retryRemovalsNow() {
+        _ = queue.sync { removeRemaining() }
+    }
+
+    private func removeRemaining() -> Bool {
+        toRemove = toRemove.filter { !delete(texts, $0) }
+        return toRemove.isEmpty
+    }
+
+    @discardableResult
+    private func removeText(_ name: String) -> Bool {
+        let done = delete(texts, name) || delete(texts, name)
+        if done { toRemove.remove(name) } else { toRemove.insert(name) }
+        return done
     }
 
     /// Waits for the disk, and for what was already on its way there.
@@ -170,6 +201,8 @@ final class TerminalStore: Sendable {
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         let encoded = try encoder.encode(Contents(terminals: entries))
         guard encoded.count <= Self.listLimit else { throw NexoError.storageFailed }
+        try folder.prepare()
+        folder.excludeFromBackup()
         if case .records(let records, let data) = readList(Self.list) {
             if data == encoded { return }
             if !records.contains(nil) { try folder.write(Self.previousList, data) }
@@ -178,9 +211,9 @@ final class TerminalStore: Sendable {
     }
 
     private func write(_ text: Data, of id: TerminalID) throws {
+        // A terminal opened again with this id: the text is not of a closed one anymore.
+        toRemove.remove(Self.textFile(id))
         if readText(id) == text { return }
-        try texts.prepare()
-        texts.excludeFromBackup()
         try texts.write(Self.textFile(id), text)
     }
 }

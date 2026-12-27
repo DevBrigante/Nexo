@@ -48,7 +48,7 @@ import Testing
         let id = TerminalID()
         let state = TerminalState(
             id: id, pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
-            grid: Grid(columns: 62, rows: 13), situation: .folderMissing
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing, hidesInput: true
         )
         func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
@@ -60,7 +60,7 @@ import Testing
         for result in [QuitResult.ended, .busy([
             RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
         ])] { #expect(try roundTrip(result) == result) }
-        for event in [Event.storage(saved: false), .storage(saved: true), .changed(state)] {
+        for event in [Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true), .changed(state)] {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }
         #expect(throws: NexoError.storageFailed) {

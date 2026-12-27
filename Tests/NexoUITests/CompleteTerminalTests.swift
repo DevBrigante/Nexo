@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Synchronization
 import Testing
@@ -413,7 +414,7 @@ struct FrameContentTests {
     }
 
     @Test func `S6 footer tracks folder, branch, subfolder, worktree, detached HEAD, non-git and hostile names`() async throws {
-        let root = FileManager.default.temporaryDirectory.appending(path: "nexo-s6-\(UUID())", directoryHint: .isDirectory)
+        let root = TestFolder.new("s6")
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
 
@@ -638,7 +639,7 @@ struct FrameContentTests {
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct DestinationNoticeCloseTests {
     @Test func `S8 branch change during stroke refuses to open, while change before stroke or slow inspect opens`() async throws {
-        let repo = FileManager.default.temporaryDirectory.appending(path: "nexo-s8-\(UUID())", directoryHint: .isDirectory)
+        let repo = TestFolder.new("s8")
         defer { try? FileManager.default.removeItem(at: repo) }
         _ = try makeGitFolder(repo, head: "ref: refs/heads/main")
 
@@ -1007,8 +1008,8 @@ struct OtherVersionSwitchTests {
         // Default timeout matches the contract (10 s).
         let defaultEnv = CanvasController.Environment(
             connect: { try TestService().connect() },
-            layoutFile: LayoutFile(base: FileManager.default.temporaryDirectory, id: UUID()),
-            project: UUID(), home: Scene.home, clipboard: FakeClipboard()
+            layoutFile: LayoutFile(base: TestFolder.new(), id: UUID()),
+            project: UUID(), home: Scene.home, clipboard: FakeClipboard(), secureInput: FakeSecureInput()
         )
         #expect(defaultEnv.versionSwitchTimeout == .seconds(10))
 

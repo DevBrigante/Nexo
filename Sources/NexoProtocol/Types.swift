@@ -10,6 +10,7 @@ import Foundation
 /// saved position.
 /// 7: the service saves the terminals and brings them back, and `list` tells how that went.
 /// 9: window and service answer only to each other's build, and `SIGUSR1` is how a window of another one ends the service.
+/// The state of a terminal has `hidesInput`, and `textRemoval` tells of the text of a closed terminal still on the disk.
 public let protocolVersion = 9
 
 /// From this one on, the service tells a window of another build nothing about its terminals. If the number above goes up
@@ -132,10 +133,12 @@ public struct TerminalState: Codable, Equatable, Sendable {
     public var program: String?
     public var grid: Grid
     public var situation: Situation
+    /// The program is reading a line without showing it, as a password. Never what is typed.
+    public var hidesInput: Bool
 
     public init(
         id: TerminalID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?, program: String?, grid: Grid,
-        situation: Situation = .live
+        situation: Situation = .live, hidesInput: Bool = false
     ) {
         self.id = id
         self.pid = pid
@@ -146,6 +149,7 @@ public struct TerminalState: Codable, Equatable, Sendable {
         self.program = program
         self.grid = grid
         self.situation = situation
+        self.hidesInput = hidesInput
     }
 }
 
@@ -209,6 +213,8 @@ public enum Event: Codable, Equatable, Sendable {
     case ended(TerminalID)
     /// The list or some text could not be saved, or everything is saved again. Goes to every window.
     case storage(saved: Bool)
+    /// The text of a closed terminal could not be deleted, once for each terminal, or none is left. Goes to every window.
+    case textRemoval(done: Bool)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

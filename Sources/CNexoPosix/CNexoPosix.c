@@ -85,6 +85,11 @@ int nexo_resize_pty(int master, uint16_t columns, uint16_t rows) {
     return ioctl(master, TIOCSWINSZ, &size);
 }
 
+int nexo_hides_input(int master) {
+    struct termios mode;
+    return tcgetattr(master, &mode) == 0 && (mode.c_lflag & ICANON) != 0 && (mode.c_lflag & ECHO) == 0;
+}
+
 int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
                         const int *inherited, int count, pid_t *pid) {
     // To high numbers first: an inherited descriptor may sit exactly where another one has to go.
