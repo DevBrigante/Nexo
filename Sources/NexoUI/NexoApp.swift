@@ -9,6 +9,9 @@ public enum NexoApp {
 
     private static let delegate = AppDelegate()
 
+    /// For the first line of the program. `PeerCheck` tells why. False when the system refuses.
+    public static func dropInheritedSockets() -> Bool { PeerCheck.dropStandardSockets() }
+
     /// `--check-resources`: 0 when everything loads. Opens no window.
     public static func checkResources() -> Int32 {
         let missing = Resources.check()
@@ -19,7 +22,6 @@ public enum NexoApp {
     /// `--check-service`: prints `ok` when this window and its service confirm each other, with the service of `NEXO_HOME`.
     /// `EX_TEMPFAIL` is a Mac that refuses the socket, where nothing was proved. Opens no window.
     public static func checkService() -> Never {
-        guard PeerCheck.dropStandardSockets() else { exit(EX_OSERR) }
         let address = ServiceAddress.standard()
         guard !address.refusesSocket else { exit(EX_TEMPFAIL) }
         let launcher = ServiceLauncher(address: address, executable: serviceExecutable)
@@ -47,7 +49,6 @@ public enum NexoApp {
     }
 
     public static func run() {
-        guard PeerCheck.dropStandardSockets() else { exit(EX_OSERR) }
         // Holding a key repeats the letter instead of opening the accent list, as in every terminal.
         UserDefaults.standard.register(defaults: ["ApplePressAndHoldEnabled": false])
         Fonts.register()

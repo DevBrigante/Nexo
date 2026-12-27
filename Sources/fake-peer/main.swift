@@ -6,11 +6,14 @@ import NexoProtocol
 //
 // `window <hash>` and `service <hash>` confirm the other side. `traced <hash>` does what `window` does, under a debugger, and
 // exits with 3 when the system refuses one. `hold` never uses the socket. `write <text>` waits for a signal, writes the
-// text in the socket, and stays.
+// text in the socket, and stays. `inherited <text>` is the same, with the socket as whoever started it left it: all the others
+// take it as one they opened.
 
 let socket: Int32 = 3
 let arguments = CommandLine.arguments.dropFirst()
 let hash = arguments.last.flatMap(CodeHash.init(hex:))
+
+if arguments.first != "inherited" { _ = fcntl(socket, F_SETFD, FD_CLOEXEC) }
 
 func stay(keeping source: (any DispatchSourceSignal)? = nil) async -> Never {
     let parent = getppid()
@@ -40,7 +43,7 @@ case "traced":
     await leave { try await PeerCheck(expected: hash).confirmAsWindow(socket) }
 case "hold":
     await stay()
-case "write":
+case "write", "inherited":
     signal(SIGUSR2, SIG_IGN)
     let source = DispatchSource.makeSignalSource(signal: SIGUSR2, queue: .main)
     source.setEventHandler {

@@ -27,6 +27,7 @@ import Testing
         init() throws {
             var ends: [Int32] = [0, 0]
             try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+            for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
             (near, far) = (ends[0], ends[1])
         }
 
@@ -106,6 +107,28 @@ import Testing
         #expect(recv(other.near, &byte, 1, MSG_DONTWAIT) == 0)
     }
 
+    @Test func `a socket the program opened is told from one it was handed, even when it has both kinds`() async throws {
+        let pair = try Pair()
+        let own = try #require(ProcessToken(peerOf: pair.near))
+        #expect(own.opened(peerOf: pair.near))
+        // The program of the tests has both ends, and here only the other one matters.
+        _ = fcntl(pair.near, F_SETFD, 0)
+        #expect(own.opened(peerOf: pair.near))
+        let copy = dup(pair.far)
+        #expect(!own.opened(peerOf: pair.near))
+        close(copy)
+        #expect(own.opened(peerOf: pair.near))
+
+        // The same socket, in a process that was handed it and in one that does not have it.
+        let handed = try ChildProcess(program, ["inherited", ""], descriptors: [pair.far])
+        try await waitForUse(of: pair.near, by: handed)
+        #expect(try #require(ProcessToken(peerOf: pair.near)).opened(peerOf: pair.near) == false)
+        let without = try ChildProcess(program, ["hold"])
+        #expect(!ProcessToken(pid: without.pid, version: 0).opened(peerOf: pair.near))
+        pair.closeFar()
+        #expect(!own.opened(peerOf: pair.near))
+    }
+
     // MARK: Another program
 
     @Test func `the service refuses another program out loud, and the connection stays whole`() async throws {
@@ -165,7 +188,9 @@ import Testing
         try await waitForUse(of: pair.near, by: impostor)
         // The hardest moment: by the time the service looks, the program is already the expected one.
         let before = try #require(ProcessToken(peerOf: pair.near))
-        try #require(await waitUntil { CodeHash.isExpected(hash, at: pair.near) })
+        try #require(await waitUntil {
+            CodeHash.isExpected(hash, at: pair.near) && ProcessToken(peerOf: pair.near)?.opened(peerOf: pair.near) == true
+        })
         #expect(try #require(ProcessToken(peerOf: pair.near)).pid == before.pid)
 
         let result = Task { try await confirmAsService(pair, hash) }
@@ -204,6 +229,55 @@ import Testing
         let challenge = try await read(pair.far, 1 + PeerCheck.secretSize)
         write(pair.far, [UInt8](repeating: 7, count: PeerCheck.secretSize) + challenge.dropFirst() + [0])
         await #expect(throws: NexoError.invalidResponse) { try await result.value }
+    }
+
+    /// Whoever starts the real program can hand it a socket and have it write there: a warning, before its first line runs.
+    /// With no room left, or nothing to write, that leaves no bytes and still makes it the last to use the socket.
+    @Test func `a use that leaves no bytes, in a socket that was handed over, does not do for the service`() async throws {
+        let pair = try Pair()
+        let nexo = try ChildProcess(program, ["inherited", ""], descriptors: [pair.far])
+        try await waitForUse(of: pair.near, by: nexo)
+        let service = try ChildProcess(program, ["service", hash.hex], descriptors: [pair.near])
+        if let challenge = try await read(pair.far, 1 + PeerCheck.secretSize, unlessExited: service) {
+            let other = [UInt8](repeating: 7, count: PeerCheck.secretSize)
+            try await write(pair, other + challenge.dropFirst(), whileStopped: service, thenUseBy: nexo)
+        }
+        #expect(try await exitCode(service) == 2)
+    }
+
+    @Test func `a use that leaves no bytes, in a socket that was handed over, does not do for the window`() async throws {
+        let pair = try Pair()
+        let nexo = try ChildProcess(program, ["inherited", ""], descriptors: [pair.far])
+        try await waitForUse(of: pair.near, by: nexo)
+        _ = try await read(pair.near, 1)
+        let window = try ChildProcess(program, ["window", hash.hex], descriptors: [pair.near])
+        if try await read(pair.far, 1, unlessExited: window) != nil {
+            let secret = [UInt8](repeating: 7, count: PeerCheck.secretSize)
+            try await write(pair, [PeerCheck.call] + secret, whileStopped: window, thenUseBy: nexo)
+            if let answer = try await read(pair.far, 2 * PeerCheck.secretSize, unlessExited: window) {
+                try await write(pair, Array(answer.prefix(PeerCheck.secretSize)), whileStopped: window, thenUseBy: nexo)
+            }
+        }
+        #expect(try await exitCode(window) == 2)
+    }
+
+    /// `nil` when the process gave up before sending all of it.
+    private func read(_ descriptor: Int32, _ count: Int, unlessExited process: ChildProcess) async throws -> [UInt8]? {
+        let arrived = await waitUntil {
+            var available: Int32 = 0
+            return process.exitCode() != nil || ioctl(descriptor, Self.bytesToRead, &available) == 0 && available >= count
+        }
+        try #require(arrived)
+        return process.exitCode() == nil ? try await read(descriptor, count) : nil
+    }
+
+    /// Any program of the same user can stop and resume the others, and so choose the order of things.
+    private func write(_ pair: Pair, _ bytes: [UInt8], whileStopped victim: ChildProcess, thenUseBy nexo: ChildProcess) async throws {
+        victim.signal(SIGSTOP)
+        write(pair.far, bytes)
+        nexo.signal(SIGUSR2)
+        try await waitForUse(of: pair.near, by: nexo)
+        victim.signal(SIGCONT)
     }
 
     @Test func `a process under a debugger is refused`() async throws {

@@ -27,6 +27,9 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
 int nexo_peer_uid(int descriptor, uid_t *uid);
 /// Who used the other side of a Unix socket last, by reading or writing, as it is now. Fails when that process has exited.
 int nexo_peer_token(int descriptor, audit_token_t *token);
+/// 1 when `peer` opened the other side of the socket itself: it has it, and always to be closed by an exec. What a process
+/// receives from whoever started it never is, since it went through one. 0 also when the system does not tell.
+int nexo_peer_opened_socket(int descriptor, pid_t peer);
 /// 1 also when the system does not tell.
 int nexo_is_traced(pid_t pid);
 /// Puts /dev/null in the place of 0, 1 and 2 when they are sockets, so that this process never uses one it did not open.

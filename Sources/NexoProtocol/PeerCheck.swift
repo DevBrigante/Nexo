@@ -88,6 +88,9 @@ public struct ProcessToken: Equatable, Sendable {
         self.init(pid: pid_t(bitPattern: identity.val.5), version: identity.val.7)
     }
 
+    /// Whether this process opened the other side of the socket, and did not get it from whoever started it.
+    func opened(peerOf descriptor: Int32) -> Bool { nexo_peer_opened_socket(descriptor, pid) == 1 }
+
     /// Who used the other side of the socket last.
     public init?(peerOf descriptor: Int32) {
         var identity = audit_token_t()
@@ -104,6 +107,10 @@ public struct ProcessToken: Equatable, Sendable {
 ///
 /// The answer ends with the secret, and nothing may come after it. Otherwise a program could write the secret itself and
 /// have the real Nexo, sharing the socket, write anything later and pass for the author.
+///
+/// Not every use leaves something behind: a write with no room for it, or a reading, also counts as the last. And the
+/// libraries of the system write to the standard error before the first line of the program, when the environment asks. So
+/// each side also has to have opened its own end of the socket. Nexo hands it to nobody, and then nobody else has it.
 public struct PeerCheck: Sendable {
     public enum Result: Equatable, Sendable {
         case sameBuild
@@ -141,6 +148,8 @@ public struct PeerCheck: Sendable {
 
     /// It waits for the other side, so it never holds a thread that others share.
     private func run(_ descriptor: Int32, _ confirm: @escaping @Sendable (Exchange) throws -> Result) async throws -> Result {
+        // The other side looks for this, and no program started from now on gets the socket.
+        _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
         let exchange = Exchange(descriptor: descriptor, deadline: .now + limit)
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global().async { continuation.resume(with: Swift.Result { try confirm(exchange) }) }
@@ -158,7 +167,9 @@ public struct PeerCheck: Sendable {
         default: throw NexoError.invalidResponse
         }
         let theirs = try exchange.receive(Self.secretSize), mine = Self.secret()
-        guard ProcessToken(try exchange.peer()) == service else { throw NexoError.invalidResponse }
+        // Not before it answers: until the service takes the connection, no process has the other side.
+        guard ProcessToken(try exchange.peer()) == service, service.opened(peerOf: exchange.descriptor)
+        else { throw NexoError.invalidResponse }
         try exchange.send(mine + theirs)
         guard try exchange.receive(Self.secretSize) == mine, ProcessToken(try exchange.peer()) == service
         else { throw NexoError.invalidResponse }
@@ -175,6 +186,7 @@ public struct PeerCheck: Sendable {
             try exchange.send([Self.refusal])
             return .other(window)
         }
+        guard window.opened(peerOf: exchange.descriptor) else { throw NexoError.invalidResponse }
         let mine = Self.secret()
         try exchange.send([Self.call] + mine)
         let answer = try exchange.receive(2 * Self.secretSize)

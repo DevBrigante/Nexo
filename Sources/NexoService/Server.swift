@@ -7,10 +7,10 @@ import NexoProtocol
 public enum Server {
     /// Returns only on error or when another service is already up.
     public static func run(arguments: [String]) -> Int32 {
+        guard PeerCheck.dropStandardSockets() else { return EX_OSERR }
         // A window that vanishes in the middle of a write must not bring the terminals down.
         signal(SIGPIPE, SIG_IGN)
         signal(SIGHUP, SIG_IGN)
-        guard PeerCheck.dropStandardSockets() else { return EX_OSERR }
 
         #if DEBUG
         if arguments.count > 1 { return runForTests(arguments) }

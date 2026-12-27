@@ -56,7 +56,7 @@ let package = Package(
         .testTarget(
             name: "NexoUITests",
             dependencies: [
-                "NexoUI", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "nexo-service",
+                "NexoUI", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

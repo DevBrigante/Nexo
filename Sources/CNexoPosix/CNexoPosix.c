@@ -137,6 +137,39 @@ int nexo_peer_token(int descriptor, audit_token_t *token) {
     return size == sizeof *token ? 0 : -1;
 }
 
+static int socket_record(pid_t pid, int descriptor, struct socket_fdinfo *info) {
+    int size = proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, info, sizeof *info);
+    return size == sizeof *info ? 0 : -1;
+}
+
+int nexo_peer_opened_socket(int descriptor, pid_t peer) {
+    struct socket_fdinfo info;
+    if (socket_record(getpid(), descriptor, &info) != 0 || info.psi.soi_kind != SOCKINFO_UN) return 0;
+    uint64_t other = info.psi.soi_proto.pri_un.unsi_conn_so;
+    if (other == 0) return 0;
+
+    int bytes = proc_pidinfo(peer, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (bytes <= 0) return 0;
+    // Slack for descriptors opened between the two calls. A full list may be missing some.
+    int capacity = bytes + 64 * (int)sizeof(struct proc_fdinfo);
+    struct proc_fdinfo *list = malloc((size_t)capacity);
+    if (!list) return 0;
+    bytes = proc_pidinfo(peer, PROC_PIDLISTFDS, 0, list, capacity);
+    int found = 0, opened = bytes > 0 && bytes < capacity;
+    for (int i = 0; opened && i < bytes / (int)sizeof *list; i++) {
+        if (list[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        if (socket_record(peer, list[i].proc_fd, &info) != 0) {
+            // Closed in the meantime.
+            if (errno != EBADF) opened = 0;
+        } else if (info.psi.soi_so == other) {
+            found = 1;
+            if ((info.pfi.fi_status & PROC_FP_CLEXEC) == 0) opened = 0;
+        }
+    }
+    free(list);
+    return found && opened;
+}
+
 // Works for the processes of any user, as `ps` does.
 static int process_record(pid_t pid, struct kinfo_proc *info) {
     int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
