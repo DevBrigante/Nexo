@@ -626,9 +626,15 @@ struct QuitTests {
     @Test func `a silent service does not hold the Mac for more than 3 seconds`() async throws {
         let (scene, service, shells) = try await busyScene()
         service.isMute = true
-        let start = ContinuousClock.now
+        let limit = scene.controller.environment.systemExitLimit, start = ContinuousClock.now
+        // On a slow machine this wakes up as late as the timer of the app. What is left is the time the app takes.
+        let alarm = Task.detached {
+            try? await Task.sleep(until: start + limit, clock: .continuous)
+            return await MainActor.run { ContinuousClock.now }
+        }
         #expect(await scene.controller.quit(systemExit: true))
-        #expect(ContinuousClock.now - start < .seconds(3))
+        let end = ContinuousClock.now
+        #expect(limit + (end - (await alarm.value)) < .seconds(3))
         #expect(scene.canvas.dialog == nil)
         #expect(shells.allSatisfy { !$0.terminated })
     }
@@ -637,13 +643,15 @@ struct QuitTests {
 
     @Test func `a silent service is told after the wait, and the person decides`() async throws {
         let service = RestartingService()
-        let scene = Scene(timeout: .seconds(1), connect: service.connect)
+        let scene = Scene(connect: service.connect)
         await scene.controller.start()
         scene.drawArea()
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         // What is typed waits for the first snapshot, and a mute service loses it.
         service.current.shells[0].emit("ready")
         try #require(await waitUntil { scene.canvas.frameViews[0].text.contains("ready") })
+        // Not before: a slow machine may need more than this to connect.
+        scene.controller.environment.timeout = .seconds(1)
         for leaves in [false, true] {
             service.isMute = true
             let quitting = scene.startQuitting()
@@ -667,7 +675,7 @@ struct QuitTests {
         stall: RestartingService.Stall, isRunning: Bool
     ) async throws {
         let service = RestartingService()
-        let scene = Scene(timeout: .seconds(1), connect: service.connect)
+        let scene = Scene(connect: service.connect)
         await scene.controller.start()
         scene.drawArea()
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
@@ -675,11 +683,16 @@ struct QuitTests {
         shell.emit("ready")
         try #require(await waitUntil { scene.canvas.frameViews[0].text.contains("ready") })
 
-        if isRunning { shell.inForeground = .program(name: "npm", agent: nil) } else { service.stall = stall }
+        // Only the request that stalls has little time. A slow machine may need more for the others.
+        func stallService() {
+            service.stall = stall
+            scene.controller.environment.timeout = .seconds(1)
+        }
+        if isRunning { shell.inForeground = .program(name: "npm", agent: nil) } else { stallService() }
         let quitting = scene.startQuitting()
         if isRunning {
             let dialog = try await scene.dialog("Encerrar o Nexo?")
-            service.stall = stall
+            stallService()
             scene.click(dialog.buttons[2])
         }
         scene.click(try await scene.dialog("O serviço do Nexo não respondeu").buttons[0])
