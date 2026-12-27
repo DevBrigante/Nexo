@@ -436,6 +436,8 @@ struct RealServiceTests {
         ]
         for (index, (command, folder, branch)) in steps.enumerated() {
             window.sendInput(id, command + "\n")
+            // Git takes as long as the machine needs. The 3 s of Nexo count from the moment the branch is on the disk.
+            if let branch { check(await waitUntil { LocalGit.readHead(of: folder) == branch }, "git-\(index)") }
             let arrived = await waitUntil(.seconds(3)) {
                 await window.inbox.states(id).last.map { $0.folder == folder && $0.branch == branch } == true
             }
