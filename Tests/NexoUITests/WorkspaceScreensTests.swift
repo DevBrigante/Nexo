@@ -992,8 +992,9 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let scene = Scene(), projects = (0..<30).map { makeProject("/tmp/p\($0)") }
         let panel = showPanel(projects, in: scene)
-        for selected in [projects[0], projects[20], projects[29]] {
-            panel.model.selectedID = selected.id
+        for (delta, selected) in [(0, projects[0]), (20, projects[20]), (9, projects[29])] {
+            panel.model.moveSelection(delta: delta)
+            #expect(panel.model.selectedID == selected.id)
             scene.window.layoutIfNeeded()
             // Right below the list and right above it.
             #expect(cursor(scene, 170, 650) == .arrow && cursor(scene, 170, 199) == .arrow)
@@ -1457,6 +1458,11 @@ struct WorkspaceScreensTests {
     }
 
     private func place(in area: CGRect, _ image: NSBitmapImageRep, where matches: (ColorValue) -> Bool) throws -> CGRect {
+        let found = find(in: area, image, where: matches)
+        return try #require(found)
+    }
+
+    private func find(in area: CGRect, _ image: NSBitmapImageRep, where matches: (ColorValue) -> Bool) -> CGRect? {
         let scale = CGFloat(image.pixelsWide) / image.size.width
         var found = CGRect.null
         for y in Int(area.minY * scale)..<Int(area.maxY * scale) {
@@ -1464,8 +1470,7 @@ struct WorkspaceScreensTests {
                 found = found.union(CGRect(x: CGFloat(x) / scale, y: CGFloat(y) / scale, width: 1 / scale, height: 1 / scale))
             }
         }
-        try #require(!found.isNull)
-        return found
+        return found.isNull ? nil : found
     }
 
     /// The rounded corners and the edges between two pixels are off by less than this.
@@ -1606,6 +1611,54 @@ struct WorkspaceScreensTests {
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
         #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 403))
+    }
+
+    /// The list of the smallest window has no room for the message and for the projects in the background.
+    @Test func `another filter shows the list from the top, and the arrows bring the selected row`() throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(.light), scene = Scene()
+        scene.window.setContentSize(Metrics.minWindow)
+        let projects = ["/tmp/app-pedidos", "/tmp/São João", "/tmp/x/api", "/tmp/y/api"].map { makeProject($0) }
+        let panel = showPanel(projects, in: scene)
+        panel.model.terminalCounts = [projects[0].id: 1, projects[1].id: 2]
+        #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 403))
+        let list = CGRect(x: 20, y: 216, width: 420, height: 168)
+
+        func selectedRow() throws -> CGRect? {
+            scene.window.layoutIfNeeded()
+            return find(in: list, try scene.screenshot(pixelsPerPoint: 2)) { $0.isClose(tokens.selectedRowBackground) }
+        }
+        func expectMessage(_ filter: String) throws {
+            scene.window.layoutIfNeeded()
+            let image = try scene.screenshot(pixelsPerPoint: 2)
+            // As far from the top of the list as in the design, where the panel is taller.
+            let text = find(in: CGRect(x: 25, y: 216, width: 400, height: 84), image) { $0.isClose(tokens.text) }
+            #expect(text.map { abs($0.minX - 43) <= 1 && abs($0.minY - 265) <= 1 } == true, "\(filter): \(String(describing: text))")
+            let clear = find(in: CGRect(x: 25, y: 300, width: 400, height: 60), image) { $0.isClose(tokens.buttonBorder) }
+            #expect(clear.map { isAt($0, 42, 310, 140, 32) } == true, "\(filter): \(String(describing: clear))")
+        }
+
+        panel.model.query = "api"
+        #expect(isAt(try #require(try selectedRow()), 29, 221, 401, 57))
+        panel.model.query = "zzz"
+        try expectMessage("after another filter")
+        #expect(try selectedRow() == nil)
+
+        // The first one of the background was already selected, and was out of sight.
+        panel.model.moveSelection(delta: -1)
+        #expect(panel.model.selectedID == projects[0].id)
+        #expect(try #require(try selectedRow()).height >= 56)
+        panel.model.moveSelection(delta: 1)
+        #expect(panel.model.selectedID == projects[1].id)
+        #expect(try #require(try selectedRow()).height >= 56)
+
+        panel.model.query = "zzzz"
+        try expectMessage("after the arrows")
+        panel.model.query = "api"
+        for _ in 0..<3 { panel.model.moveSelection(delta: 1) }
+        #expect(try #require(try selectedRow()).minY > 278)
+        panel.model.query = "ap"
+        #expect(isAt(try #require(try selectedRow()), 29, 221, 401, 57))
     }
 
     @Test func `what the new screens share with the design is the same in the tokens`() {

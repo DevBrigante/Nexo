@@ -42,8 +42,21 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:]
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
-    var query = "" { didSet { syncSelection(reset: true) } }
+    var query = "" {
+        didSet {
+            syncSelection(reset: true)
+            // What a filter found, or that it found nothing, is at the top, whatever got selected.
+            scroll(to: isFiltering ? nil : selectedID)
+        }
+    }
     var selectedID: UUID?
+
+    /// Where the list was last asked to go: a project or, without one, the top. Each request counts, also to the same place.
+    struct Scroll: Equatable {
+        fileprivate(set) var count = 0
+        fileprivate(set) var project: UUID?
+    }
+    private(set) var scroll = Scroll()
 
     let onSelect: (UUID) -> Void
     let onOpenFolder: () -> Void
@@ -121,7 +134,13 @@ final class WorkspacePanelModel {
         return [parts.descriptor, parts.count].compactMap { $0 }.joined(separator: Self.subtitleSeparator)
     }
 
+    private func scroll(to project: UUID?) {
+        scroll.count += 1
+        scroll.project = project
+    }
+
     func moveSelection(delta: Int) {
+        defer { scroll(to: selectedID) }
         let items = visibleProjects
         guard !items.isEmpty else {
             selectedID = nil
@@ -282,6 +301,8 @@ private struct WorkspacePanelView: View {
         .padding(.bottom, shape.fieldBottom)
     }
 
+    private static let listTop = "top"
+
     private var listSection: some View {
         let results = model.results
         let background = model.backgroundProjects
@@ -318,9 +339,14 @@ private struct WorkspacePanelView: View {
                 .padding(.leading, shape.listLeading)
                 .padding(.trailing, shape.listTrailing)
                 .padding(.vertical, P.rowSpacing)
+                .id(Self.listTop)
             }
-            .onChange(of: model.selectedID) { _, id in
-                if let id { proxy.scrollTo(id) }
+            .onChange(of: model.scroll) { _, scroll in
+                if let project = scroll.project {
+                    proxy.scrollTo(project)
+                } else {
+                    proxy.scrollTo(Self.listTop, anchor: .top)
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
