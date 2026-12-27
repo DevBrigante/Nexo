@@ -12,7 +12,12 @@ trap 'rm -f "$output"' EXIT
 
 swift test --disable-sandbox "$@" 2>&1 | tee "$output"
 
-if ! LC_ALL=C grep -qE 'Test run with [0-9]+ tests? .*passed after' "$output"; then
-    echo "test.sh: the tests stopped before the end" >&2
+# Each test target may have a run of its own, and one that ended says nothing of the others.
+count() { LC_ALL=C grep -cE "$1" "$output" || true; }
+started=$(count 'Test run started\.')
+passed=$(count 'Test run with [0-9]+ tests? .*passed after')
+
+if [ "$started" -eq 0 ] || [ "$started" -ne "$passed" ]; then
+    echo "test.sh: $started test runs started and $passed reached the end with success" >&2
     exit 1
 fi
