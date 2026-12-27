@@ -885,6 +885,114 @@ struct WorkspaceStorageTests {
         #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == layouts)
     }
 
+    /// Two projects with what identifies them. With `hasCopy`, the list before knew only the first one, in another folder.
+    private func unreadableList(hasCopy: Bool) throws -> (file: URL, base: URL, a: Workspace, b: Workspace) {
+        var a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
+        let first = Scene(projects: nil)
+        if hasCopy { try first.listFile.write(WorkspaceList([Workspace(id: a.id, folder: folders.project("before").folder)])) }
+        a.firstCommit = String(repeating: "0a", count: 20)
+        b.firstCommit = String(repeating: "0b", count: 20)
+        try first.listFile.write(WorkspaceList([b, a]))
+        let file = first.base.appending(path: "workspaces.json")
+        try #require(chmod(file.path, 0) == 0)
+        return (file, first.base, a, b)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func `a list that could not be read for a while is not lost`(hasCopy: Bool, opensMeanwhile: Bool) async throws {
+        defer { folders.cleanUp() }
+        let (file, base, a, b) = try unreadableList(hasCopy: hasCopy), c = try folders.project("c"), d = try folders.project("d")
+        let scene = Scene(base: base)
+        await scene.controller.start()
+        #expect(scene.controller.list.workspaces.map(\.id) == (hasCopy ? [a.id] : []))
+        #expect(scene.canvas.notice?.notice == .listNotSaved)
+        if opensMeanwhile {
+            scene.picker.answers = [c.folder]
+            await scene.controller.chooseFolder()
+            #expect(scene.controller.list.workspaces.first?.name == "c")
+        }
+        try retry(scene)
+        #expect(scene.canvas.notice?.notice == .listNotSaved)
+
+        try #require(chmod(file.path, 0o600) == 0)
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+        // Without a project on the screen, the ones that are back are in reach.
+        let isWelcome = !hasCopy && !opensMeanwhile
+        #expect((scene.canvas.welcomeView?.model.mode == .recentOnly(scene.controller.list.workspaces)) == isWelcome)
+        scene.picker.answers = [d.folder]
+        await scene.controller.chooseFolder()
+        scene.controller.shutDown()
+
+        guard case .current(let saved) = scene.listFile.read() else {
+            Issue.record("the list is gone")
+            return
+        }
+        #expect(saved.workspaces.map(\.name) == ["d"] + (opensMeanwhile ? ["c"] : []) + ["site-pessoal", "app-pedidos"])
+        for project in [a, b] {
+            let kept = saved.workspace(project.id)
+            #expect(kept?.folder == project.folder && kept?.firstCommit == project.firstCommit)
+        }
+    }
+
+    @Test func `a project opened while the list could not be read stays, even in the folder of another`() async throws {
+        defer { folders.cleanUp() }
+        let (file, base, a, b) = try unreadableList(hasCopy: true), scene = Scene(base: base)
+        await scene.controller.start()
+        // Only the file knows whose folder this is.
+        scene.picker.answers = [b.folder]
+        await scene.controller.chooseFolder()
+        let new = try #require(scene.controller.list.workspaces.first?.id)
+        try #require(new != b.id && new != a.id)
+        try #require(chmod(file.path, 0o600) == 0)
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+
+        guard case .current(let saved) = scene.listFile.read() else {
+            Issue.record("the list is gone")
+            return
+        }
+        #expect(saved.workspaces.map(\.id) == [new, b.id, a.id])
+        #expect(saved.workspace(b.id) == b && saved.workspace(a.id)?.folder == a.folder)
+    }
+
+    @Test func `the next terminal starts in the folder of the list that could be read at last`() async throws {
+        defer { folders.cleanUp() }
+        let (file, base, a, _) = try unreadableList(hasCopy: true), scene = Scene(base: base)
+        await scene.controller.start()
+        #expect(scene.controller.document.id == a.id)
+        try #require(chmod(file.path, 0o600) == 0)
+        try retry(scene)
+        try await scene.open()
+        #expect(scene.service.shells.map(\.folder) == [a.folder])
+    }
+
+    @Test func `showing a folder checks the commit in the list that could be read at last`() async throws {
+        defer { folders.cleanUp() }
+        let (file, base, a, _) = try unreadableList(hasCopy: true), scene = Scene(base: base)
+        await scene.controller.start()
+        try #require(chmod(file.path, 0o600) == 0)
+        scene.picker.answers = [try folders.project("other").folder]
+        await scene.controller.locate(a.id)
+        #expect(scene.canvas.dialog?.title.text == "Esta pasta é de outro projeto")
+        #expect(scene.controller.list.workspace(a.id)?.folder == a.folder)
+    }
+
+    @Test func `leaving with a list that cannot be read asks first, and then leaves it alone`() async throws {
+        defer { folders.cleanUp() }
+        let (file, base, _, _) = try unreadableList(hasCopy: false), scene = Scene(base: base)
+        await scene.controller.start()
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Não foi possível salvar o layout")
+        // From here on it could be written, and the person says not to.
+        try #require(chmod(file.path, 0o600) == 0)
+        let before = try Data(contentsOf: file)
+        scene.click(dialog.buttons[1])
+        #expect(await quitting.value)
+        scene.controller.shutDown()
+        #expect(try Data(contentsOf: file) == before)
+    }
+
     @Test func `a list of a newer version is not overwritten`() async throws {
         defer { folders.cleanUp() }
         let a = try folders.project("a"), service = TestService()

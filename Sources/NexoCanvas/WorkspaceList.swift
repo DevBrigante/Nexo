@@ -50,9 +50,10 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
         return workspace
     }
 
-    /// The same project, now in this folder. The caller makes sure it is of no other.
+    /// The same project, now in this folder.
     public mutating func relocate(_ id: UUID, to folder: String) {
-        edit(id) { $0.folder = folder }
+        let free = free(folder, for: id)
+        edit(id) { $0.folder = free }
     }
 
     /// What Git said last. A first commit that is known stays, because it is what tells this project from another.
@@ -77,11 +78,15 @@ public struct WorkspaceList: Codable, Equatable, Sendable {
     /// Adds, at the end, a project that has terminals or a layout and is not in the list.
     public mutating func adopt(_ id: UUID, folder: String) {
         guard workspace(id) == nil else { return }
-        // Two projects never have the same folder in the list, and this one cannot be left out: nobody would see its
-        // terminals. One more slash is the same folder for macOS.
+        workspaces.append(Workspace(id: id, folder: free(folder, for: id)))
+    }
+
+    /// Two projects never have the same folder in the list, and none can be left out: nobody would see its terminals. One
+    /// more slash is the same folder for macOS.
+    private func free(_ folder: String, for id: UUID) -> String {
         var free = folder
-        while workspaces.contains(where: { $0.folder == free }) { free = "/" + free }
-        workspaces.append(Workspace(id: id, folder: free))
+        while workspaces.contains(where: { $0.id != id && $0.folder == free }) { free = "/" + free }
+        return free
     }
 
     /// Projects whose name or path matches `text`, ignoring case and accents.

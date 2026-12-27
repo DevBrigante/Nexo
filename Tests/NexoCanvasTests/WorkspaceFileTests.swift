@@ -78,6 +78,37 @@ private func json(version: Int = 1, _ items: [String]) -> String {
         #expect(!FileManager.default.fileExists(atPath: f.current.path))
     }
 
+    @Test func `a file that cannot be read now is not a damaged one, and nothing takes its place`() throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        try f.file.write(WorkspaceList([first]))
+        let bytes = try Data(contentsOf: f.current)
+        try #require(chmod(f.current.path, 0) == 0)
+        #expect(f.file.read() == .unreadable(previous: nil))
+        #expect(throws: WorkspaceError.noPermissionOrSpace) { try f.file.write(WorkspaceList([second])) }
+        try #require(chmod(f.current.path, 0o600) == 0)
+        #expect(try Data(contentsOf: f.current) == bytes)
+
+        try f.file.write(WorkspaceList([second]))
+        try #require(chmod(f.current.path, 0) == 0)
+        #expect(f.file.read() == .unreadable(previous: WorkspaceList([first])))
+        try #require(chmod(f.current.path, 0o600) == 0)
+        #expect(f.file.read() == .current(WorkspaceList([second])))
+    }
+
+    @Test(arguments: [true, false])
+    func `a previous copy that cannot be read now may be the only good one`(isDamaged: Bool) throws {
+        let f = Fixture()
+        defer { f.cleanUp() }
+        try f.file.write(WorkspaceList([first]))
+        try f.file.write(WorkspaceList([second]))
+        if isDamaged { try f.write("{broken") } else { try FileManager.default.removeItem(at: f.current) }
+        try #require(chmod(f.previous.path, 0) == 0)
+        for _ in 0..<2 { #expect(f.file.read() == .unreadable(previous: nil)) }
+        try #require(chmod(f.previous.path, 0o600) == 0)
+        #expect(f.file.read() == .recovered(previous: WorkspaceList([first])))
+    }
+
     @Test func `a newer version and a link are left alone`() throws {
         let f = Fixture()
         defer { f.cleanUp() }
@@ -146,6 +177,14 @@ private func json(version: Int = 1, _ items: [String]) -> String {
             #expect(try FileManager.default.contentsOfDirectory(atPath: workspace.folder)
                 == FileManager.default.contentsOfDirectory(atPath: "/private/tmp"))
         }
+    }
+
+    @Test func `a project that goes to the folder of another still fits in the list`() {
+        var list = WorkspaceList([Workspace(id: UUID(), folder: "/tmp/a"), Workspace(id: UUID(), folder: "/tmp/b")])
+        list.relocate(list.workspaces[1].id, to: "/tmp/a")
+        #expect(list.isValid && list.workspaces.map(\.name) == ["a", "a"])
+        list.relocate(list.workspaces[0].id, to: "/tmp/a")
+        #expect(list.workspaces[0].folder == "/tmp/a")
     }
 
     @Test func `matching searches name and path without accents or case`() {

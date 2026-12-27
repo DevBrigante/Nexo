@@ -152,12 +152,24 @@ struct ManyProjectsTests {
         })
     }
 
-    @Test func `a folder that is back in its place opens the project with new shells`() async throws {
+    enum WayBack: CaseIterable { case panel, menu, locate }
+
+    @Test(arguments: WayBack.allCases)
+    func `a folder that is back in its place opens the project with new shells`(way: WayBack) async throws {
         defer { cleanUp() }
         let a = try project("app-pedidos"), service = RestartingService()
+        let inside = URL(filePath: a.folder).appending(path: "api").path
+        try FileManager.default.createDirectory(atPath: inside, withIntermediateDirectories: true)
         let scene = Scene(projects: [a], connect: service.connect)
         await scene.controller.start()
-        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        for index in 0..<2 {
+            try await scene.openAny(CGRect(x: 100 + CGFloat(index) * 300, y: 100, width: 540, height: 342))
+            service.current.shells[index].emit("\r\nwork \(index)")
+            try #require(await waitUntil { scene.canvas.frameViews[index].text.contains("work \(index)") })
+        }
+        service.current.shells[1].folder = inside
+        try #require(await waitUntil { scene.controller.connection.terminals.last?.folder == inside })
+        let ids = scene.canvas.frameViews.map(\.id), frames = scene.canvas.frameViews.map(\.frame)
         #expect(await scene.controller.quit())
         scene.controller.shutDown()
         service.crash()
@@ -169,9 +181,44 @@ struct ManyProjectsTests {
         _ = try await again.dialog("Localizar app-pedidos")
         again.esc()
         try FileManager.default.moveItem(atPath: away, toPath: a.folder)
-        await again.controller.enter(a.id)
+        again.picker.answers = [a.folder]
+        switch way {
+        case .panel: await again.controller.enter(a.id)
+        case .menu: await again.controller.chooseFolder()
+        case .locate: await again.controller.locate(a.id)
+        }
+        #expect(await waitUntil { again.canvas.frameViews.map(\.state.situation) == [.live, .live] })
+        #expect(again.controller.list.workspaces.map(\.id) == [a.id])
+        #expect(again.canvas.frameViews.map(\.id) == ids && again.canvas.frameViews.map(\.frame) == frames)
+        // The disk may spell the path without its links.
+        let folders = service.current.shells.map(\.folder)
+        #expect(folders.count == 2 && folders[0].hasSuffix("/app-pedidos") && folders[1].hasSuffix("/app-pedidos/api"))
+        #expect(await waitUntil { again.canvas.frameViews.enumerated().allSatisfy { $1.text.contains("work \($0)") } })
+        #expect(again.canvas.welcomeView == nil)
+        #expect(again.canvas.notice?.text.text == (way == .locate ? "Pasta localizada. Layout restaurado." : nil))
+    }
+
+    @Test func `choosing the project on the screen also brings back the terminal whose folder returned`() async throws {
+        defer { cleanUp() }
+        let a = try project("app-pedidos"), service = RestartingService()
+        let inside = URL(filePath: a.folder).appending(path: "api").path
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.current.shells[0].folder = inside
+        try #require(await waitUntil { scene.controller.connection.terminals.last?.folder == inside })
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+
+        let again = Scene(base: scene.base, connect: service.connect)
+        await again.controller.start()
+        #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+        try FileManager.default.createDirectory(atPath: inside, withIntermediateDirectories: true)
+        again.picker.answers = [a.folder]
+        await again.controller.chooseFolder()
         #expect(await waitUntil { again.canvas.frameViews.map(\.state.situation) == [.live] })
-        #expect(again.canvas.notice == nil && again.canvas.welcomeView == nil)
+        #expect(await waitUntil { again.canvas.notice?.notice == .alreadyOpen("app-pedidos") })
     }
 
     // MARK: What the version before left

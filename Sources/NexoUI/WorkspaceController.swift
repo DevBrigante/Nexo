@@ -25,6 +25,8 @@ final class WorkspaceController {
     private var savedList: WorkspaceList?
     /// The file stays as it is: until it is read, or for the whole session.
     private var keepsListFile = true
+    /// Not `nil` while macOS does not let Nexo read a list that may be good. What changed meanwhile goes on top of it.
+    private var changesBeforeReading: [(inout WorkspaceList) -> Void]?
     /// Of the projects already visited by this window.
     private var canvases: [UUID: CanvasController] = [:]
     /// The project on the screen. Until `start` reads the list, the one in the home folder.
@@ -84,12 +86,15 @@ final class WorkspaceController {
         case .current(let saved):
             list = saved
             savedList = saved
-        case .recovered(previous: let previous?):
-            list = previous
+        case .recovered(previous: let previous):
+            list = previous ?? list
+        case .unreadable(previous: let previous):
+            list = previous ?? list
+            changesBeforeReading = []
         case .newerVersion:
             keepsListFile = true
             notices.notify(.newerList)
-        case .missing, .recovered(previous: nil):
+        case .missing:
             break
         }
         // Before there was a list, this was the only project, and its layout is still under this id.
@@ -178,6 +183,7 @@ final class WorkspaceController {
         choice += 1
         let choice = choice
         stopOpeningIndicator()
+        readListAgain()
         // Without the service, the same.
         guard await connection.connect() != nil, connection.client != nil, choice == self.choice, !isShowing(id),
               let workspace = list.workspace(id)
@@ -185,10 +191,7 @@ final class WorkspaceController {
         if !hasLiveTerminals(id) {
             guard let report = await inspect(workspace.folder, .presence), choice == self.choice else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(id) { return tell(problem, about: workspace) }
-            // The folder may be back in its place, and the terminals that waited for it get a shell.
-            if connection.terminals.contains(where: { $0.project == id && $0.situation == .folderMissing }) {
-                await connection.refreshTerminals()
-            }
+            await wakeTerminals(of: id)
         }
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         show(id)
@@ -207,7 +210,7 @@ final class WorkspaceController {
         active = canvas(of: workspace)
         active.activate()
         active.showTerminals()
-        list.touch(id)
+        change { $0.touch(id) }
         if let git { note(git, of: id) }
         syncWorkspaceUI()
         saveList()
@@ -219,6 +222,13 @@ final class WorkspaceController {
     /// One without its folder only has the text of before, and comes back when the person shows where the folder is.
     private func hasLiveTerminals(_ id: UUID) -> Bool {
         connection.terminals.contains { $0.project == id && $0.situation == .live }
+    }
+
+    /// A folder may be back in its place, and the terminals that waited for it get a shell. Every way into a project comes
+    /// through here.
+    private func wakeTerminals(of id: UUID) async {
+        guard connection.terminals.contains(where: { $0.project == id && $0.situation == .folderMissing }) else { return }
+        await connection.refreshTerminals()
     }
 
     // MARK: Welcome and panel
@@ -356,12 +366,15 @@ final class WorkspaceController {
             let problem = report == .denied ? FolderProblem.denied : .cannotOpen
             return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
         }
+        // The project of this folder may be in the list that could not be read.
+        readListAgain()
         let choice = choice, known = await project(in: path)
+        if let known { await wakeTerminals(of: known.id) }
         guard choice == self.choice, connection.client != nil else { return }
         if let known, isShowing(known.id) {
             return notices.notifyForAMoment(.alreadyOpen(known.name))
         }
-        let workspace = known ?? list.open(folder: path)
+        let workspace = known ?? add(path)
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         show(workspace.id, git: git)
     }
@@ -375,6 +388,8 @@ final class WorkspaceController {
     /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
     /// changes.
     func locate(_ id: UUID) async {
+        // What identifies the project may be only in the list that could not be read.
+        readListAgain()
         guard let workspace = list.workspace(id),
               let folder = await pick(message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar"),
               let report = await read(folder, .git(knownCommit: workspace.firstCommit))
@@ -397,7 +412,10 @@ final class WorkspaceController {
 
         // Before anything changes: the person may give up when the layout is damaged.
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
-        list.relocate(id, to: path)
+        // Those that were in another folder, or in this same one, which came back.
+        await wakeTerminals(of: id)
+        guard choice == self.choice, connection.client != nil else { return }
+        change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path)
         saidDenied.remove(id)
         if isShowing(id) {
@@ -493,13 +511,13 @@ final class WorkspaceController {
         case .notChecked: break
         case .none:
             noCommits.remove(id)
-            list.update(id, usesGit: false, branch: nil, firstCommit: nil)
+            change { $0.update(id, usesGit: false, branch: nil, firstCommit: nil) }
         case .unreadable:
             noCommits.remove(id)
-            list.update(id, usesGit: nil, branch: nil, firstCommit: nil)
+            change { $0.update(id, usesGit: nil, branch: nil, firstCommit: nil) }
         case .repository(let branch, let hasCommits, let firstCommit):
             if hasCommits { noCommits.remove(id) } else { noCommits.insert(id) }
-            list.update(id, usesGit: true, branch: branch, firstCommit: firstCommit)
+            change { $0.update(id, usesGit: true, branch: branch, firstCommit: firstCommit) }
         }
         syncWorkspaceUI()
     }
@@ -614,7 +632,8 @@ final class WorkspaceController {
     private func connected() {
         // No live terminal stays out of reach, even if the list was lost.
         for terminal in connection.terminals {
-            list.adopt(terminal.project, folder: terminal.project == firstProject ? environment.home : terminal.folder)
+            let folder = terminal.project == firstProject ? environment.home : terminal.folder
+            change { $0.adopt(terminal.project, folder: folder) }
         }
         saveList()
         // Otherwise the folder comes first. See `settle`.
@@ -624,9 +643,60 @@ final class WorkspaceController {
 
     // MARK: List and notices
 
+    private func change(_ change: @escaping (inout WorkspaceList) -> Void) {
+        change(&list)
+        changesBeforeReading?.append(change)
+    }
+
+    private func add(_ folder: String) -> Workspace {
+        let workspace = list.open(folder: folder)
+        // In the list still to be read this folder may be of another project, and both stay.
+        changesBeforeReading?.append {
+            $0.adopt(workspace.id, folder: folder)
+            $0.touch(workspace.id)
+        }
+        return workspace
+    }
+
+    /// True when the file is known, now or before. Until then nothing may take its place.
+    @discardableResult
+    private func readListAgain() -> Bool {
+        guard let changes = changesBeforeReading else { return true }
+        let result = file.read()
+        if case .unreadable = result { return false }
+        changesBeforeReading = nil
+        switch result {
+        case .current(let saved):
+            savedList = saved
+            list = changes.reduce(into: saved) { $1(&$0) }
+        case .recovered(previous: let previous?):
+            list = changes.reduce(into: previous) { $1(&$0) }
+        case .newerVersion:
+            keepsListFile = true
+            notices.dismiss(.listNotSaved)
+            notices.notify(.newerList)
+        case .missing, .recovered(previous: nil), .unreadable:
+            break
+        }
+        // The previous copy may have had an older folder.
+        for (id, canvas) in canvases {
+            if let folder = list.workspace(id)?.folder, folder != canvas.workspace.folder { canvas.move(to: folder) }
+        }
+        if canvasView.welcomeView?.model.mode == .firstLaunch, !list.workspaces.isEmpty {
+            showWelcome(.recentOnly(list.workspaces))
+        }
+        syncWorkspaceUI()
+        return true
+    }
+
     /// False when it could not be saved.
     @discardableResult
     private func saveList() -> Bool {
+        guard !keepsListFile else { return true }
+        guard readListAgain() else {
+            notices.notify(.listNotSaved)
+            return false
+        }
         guard !keepsListFile else { return true }
         guard list != savedList else {
             notices.dismiss(.listNotSaved)

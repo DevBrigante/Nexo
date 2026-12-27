@@ -6,6 +6,9 @@ public enum WorkspaceReadResult: Equatable, Sendable {
     case current(WorkspaceList)
     /// The file cannot be used. With the previous copy, when that one can.
     case recovered(previous: WorkspaceList?)
+    /// The system refused to read what may be a good list, so nothing is known of it yet. With the previous copy, when that
+    /// one can be read.
+    case unreadable(previous: WorkspaceList?)
     case newerVersion
 }
 
@@ -35,19 +38,26 @@ public struct WorkspaceFile: Sendable {
         case valid(WorkspaceList, Data)
     }
 
-    /// A damaged file goes away to `.corrupted`.
+    /// A damaged file goes away to `.corrupted`. A read failure does not prove damage, and that file stays where it is.
     public func read() -> WorkspaceReadResult {
-        switch examine(Self.current) {
-        case .missing:
-            if let list = previousCopy() { return .recovered(previous: list) }
-            return .missing
-        // A read failure does not prove damage: the file stays where it is.
-        case .unreadable: return .recovered(previous: previousCopy())
-        case .damaged:
-            folder.setAside(Self.current)
-            return .recovered(previous: previousCopy())
+        let current = examine(Self.current)
+        switch current {
         case .newer: return .newerVersion
         case .valid(let list, _): return .current(list)
+        case .damaged: folder.setAside(Self.current)
+        case .missing, .unreadable: break
+        }
+        let copy: WorkspaceList?
+        switch examine(Self.previous) {
+        case .valid(let list, _): copy = list
+        // It may be the only good one left.
+        case .unreadable: return .unreadable(previous: nil)
+        case .missing, .damaged, .newer: copy = nil
+        }
+        switch current {
+        case .unreadable: return .unreadable(previous: copy)
+        case .missing where copy == nil: return .missing
+        default: return .recovered(previous: copy)
         }
     }
 
@@ -75,10 +85,6 @@ public struct WorkspaceFile: Sendable {
     /// What an interrupted write left behind. Call it only before this window writes anything.
     public func removeLeftovers() {
         folder.removeLeftovers()
-    }
-
-    private func previousCopy() -> WorkspaceList? {
-        if case .valid(let list, _) = examine(Self.previous) { list } else { nil }
     }
 
     private func examine(_ name: String) -> Contents {
