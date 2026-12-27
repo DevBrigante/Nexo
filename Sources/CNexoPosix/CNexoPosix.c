@@ -137,9 +137,17 @@ int nexo_peer_token(int descriptor, audit_token_t *token) {
     return size == sizeof *token ? 0 : -1;
 }
 
+// libproc answers how much it read, and zero for an error. Part of a record is an error too, and must not leave in errno the
+// reason of an older one, which could say that something is gone.
+static int whole_record(int size, size_t expected) {
+    if (size == (int)expected) return 0;
+    if (size > 0 || errno == 0) errno = EIO;
+    return -1;
+}
+
 static int socket_record(pid_t pid, int descriptor, struct socket_fdinfo *info) {
-    int size = proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, info, sizeof *info);
-    return size == sizeof *info ? 0 : -1;
+    errno = 0;
+    return whole_record(proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, info, sizeof *info), sizeof *info);
 }
 
 int nexo_peer_opened_socket(int descriptor, pid_t peer) {
@@ -176,7 +184,8 @@ static int process_record(pid_t pid, struct kinfo_proc *info) {
     size_t size = sizeof *info;
     if (sysctl(query, 4, info, &size, NULL, 0) != 0) return -1;
     if (size == sizeof *info) return 0;
-    errno = ESRCH;
+    // Nothing at all is how the system says that there is no such process.
+    errno = size == 0 ? ESRCH : EIO;
     return -1;
 }
 
@@ -236,7 +245,8 @@ int nexo_group_members(pid_t group, pid_t *members, int capacity) {
 
 pid_t nexo_parent(pid_t pid) {
     struct proc_bsdshortinfo info;
-    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    errno = 0;
+    if (whole_record(proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info), sizeof info) != 0) return -1;
     return (pid_t)info.pbsi_ppid;
 }
 

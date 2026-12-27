@@ -72,7 +72,9 @@ final class ProtectedService: OtherService {
         let shells = await Task.detached { () -> Result<[HelloResponse.Summary], NexoError> in
             do throws(NexoError) { return .success(try runningShells(pid)) } catch { return .failure(error) }
         }.value
-        guard !isGone, kill(pid, 0) == 0 else { throw .channelClosed }
+        if isGone { throw .channelClosed }
+        // Any other failure does not say that it is gone.
+        if kill(pid, 0) != 0 { throw errno == ESRCH ? .channelClosed : .serviceUnavailable }
         return HelloResponse(version: version, terminals: try shells.get())
     }
 

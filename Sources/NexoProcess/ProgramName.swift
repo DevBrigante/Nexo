@@ -30,7 +30,7 @@ public enum ProgramName {
         let (read, systemName) = lookUp(pid)
         // It is exiting, and runs nothing anymore. The system still knows a process that only does not let itself be read,
         // such as the one of `exec sudo`.
-        if read == nil, getpgid(pid) < 0 { return .shell }
+        if read == nil, hasExited(pid) { return .shell }
         let invocation = read ?? [systemName ?? ""]
         if isShell(invocation: invocation, openedAs: shell) { return .shell }
         if let agent = AgentRecognizer.recognize(SeenProcess.members(of: pid), invokedName: invokedName) {
@@ -38,6 +38,9 @@ public enum ProgramName {
         }
         return .program(name: choose(invocation: invocation, systemName: systemName), agent: nil)
     }
+
+    /// False also when the system does not tell.
+    static func hasExited(_ pid: pid_t) -> Bool { getpgid(pid) < 0 && errno == ESRCH }
 
     /// On macOS, `python3` replaces itself with the executable inside its framework, called `Python`. Nobody typed that.
     private static func typed(_ name: String) -> String {

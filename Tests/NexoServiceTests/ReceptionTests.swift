@@ -244,6 +244,39 @@ import Testing
         // This one started nothing.
         #expect(try RunningShells.of(service: child.pid).isEmpty)
     }
+
+    @Test func `a shell the system fails to tell about is not one that has exited`() throws {
+        let child = try ChildProcess(URL(filePath: "/bin/sleep"), ["60"])
+        func shells(_ reason: Int32) throws -> [HelloResponse.Summary] {
+            try RunningShells.of(service: getpid()) { _ in
+                errno = reason
+                return -1
+            }
+        }
+        for reason in [EPERM, EIO, ENOMEM] { #expect(throws: NexoError.serviceUnavailable) { try shells(reason) } }
+        #expect(try shells(ESRCH).isEmpty)
+        #expect(child.exitCode() == nil)
+    }
+
+    @Test func `who has exited is told apart, also before anyone notices`() throws {
+        let child = try ChildProcess(URL(filePath: "/bin/sleep"), ["60"])
+        #expect(nexo_parent(child.pid) == getpid())
+        #expect(!ProgramName.hasExited(child.pid))
+        // Not through `signal`, which would notice it. From here to `exitCode`, the system still keeps its number.
+        kill(child.pid, SIGKILL)
+        var parent = nexo_parent(child.pid), reason = errno
+        for _ in 0..<1000 where parent >= 0 {
+            usleep(10_000)
+            parent = nexo_parent(child.pid)
+            reason = errno
+        }
+        #expect(parent == -1 && reason == ESRCH)
+        #expect(ProgramName.hasExited(child.pid))
+        #expect(child.exitCode() == -SIGKILL)
+        parent = nexo_parent(child.pid)
+        reason = errno
+        #expect(parent == -1 && reason == ESRCH)
+    }
 }
 
 enum ProtocolTestPalette {

@@ -44,7 +44,7 @@ pid_t nexo_foreground_group_of(pid_t pid);
 pid_t nexo_foreground_group(int master);
 /// Fills `members` with the processes of the group and returns how many. Those past `capacity` are left out.
 int nexo_group_members(pid_t group, pid_t *members, int capacity);
-/// Works for the processes of any user. Fails for one that has already exited.
+/// Works for the processes of any user. Only with ESRCH has the process exited, even if nobody has noticed it yet.
 pid_t nexo_parent(pid_t pid);
 int nexo_process_folder(pid_t pid, char *folder, size_t size);
 int nexo_system_name(pid_t pid, char *name, size_t size);

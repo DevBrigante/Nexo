@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 import NexoTestSupport
 @testable import NexoUI
@@ -213,6 +214,39 @@ struct OtherBuildTests {
         #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
         #expect(old.isRunning)
         scene.controller.shutDown()
+    }
+
+    /// The programs are listed for real, and only the question about the parent of each one fails.
+    @Test func `when the system does not say whose a program is, nothing ends`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac)
+        scene.controller.environment.runningShells = { _ throws(NexoError) in
+            try RunningShells.of(service: getpid()) { _ in
+                errno = EPERM
+                return -1
+            }
+        }
+        await scene.controller.start()
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == Self.notice)
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+        #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning })
+        #expect(program.exitCode() == nil)
+        #expect(await mac.started == 1)
+        scene.controller.shutDown()
+    }
+
+    @Test func `a service the system does not let this window reach is not one that is gone`() async throws {
+        // It runs on every Mac, and belongs to another user.
+        let service = ProtectedService(
+            ProcessToken(pid: 1, version: 0), version: protocolVersion, connect: { throw NexoError.serviceUnavailable },
+            runningShells: { _ in [] }, onExit: {}
+        )
+        defer { service.close() }
+        await #expect(throws: NexoError.serviceUnavailable) { try await service.hello() }
     }
 
     @Test func `a service that does not end is not killed`() async throws {

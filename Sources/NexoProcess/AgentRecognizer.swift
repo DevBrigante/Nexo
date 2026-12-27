@@ -71,7 +71,7 @@ public enum Foreground: Equatable, Sendable {
             if found != .unknown { return found }
         }
         // A shell on its way out runs nothing anymore.
-        return getpgid(shell) < 0 ? .shell : .unknown
+        return ProgramName.hasExited(shell) ? .shell : .unknown
     }
 
     /// `group` is what the terminal reports, zero or less when it reports nothing.

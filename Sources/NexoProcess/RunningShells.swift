@@ -10,6 +10,11 @@ public enum RunningShells {
     /// The same `hello` would answer, from the oldest to the newest. Throws when the system does not tell, which is never the
     /// same as nothing open: without shells the service ends with no question.
     public static func of(service: pid_t) throws(NexoError) -> [HelloResponse.Summary] {
+        try of(service: service, parent: nexo_parent)
+    }
+
+    /// `parent` is only for tests.
+    static func of(service: pid_t, parent: (pid_t) -> pid_t) throws(NexoError) -> [HelloResponse.Summary] {
         var children = [pid_t](repeating: 0, count: Int(capacity))
         let count = nexo_children(service, &children, capacity)
         guard count >= 0 else { throw .serviceUnavailable }
@@ -18,8 +23,10 @@ public enum RunningShells {
         for shell in children.prefix(Int(count)).sorted() {
             let foreground = Foreground.read(shell: shell, openedAs: name) { nexo_foreground_group_of(shell) }
             let folder = folder(of: shell)
+            let parent = parent(shell)
+            if parent < 0, errno != ESRCH { throw .serviceUnavailable }
             // It has just exited, and is not open anymore.
-            guard nexo_parent(shell) == service else { continue }
+            guard parent == service else { continue }
             switch foreground {
             case .shell: shells.append(.init(program: nil, folder: folder))
             case .unknown where nexo_foreground_group_of(shell) <= 0: throw .serviceUnavailable
