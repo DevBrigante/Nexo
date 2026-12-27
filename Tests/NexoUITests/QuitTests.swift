@@ -532,14 +532,16 @@ struct QuitTests {
 
     // MARK: Ways to leave
 
-    @Test func `the red button asks to leave, and the window stays`() {
+    @Test func `the red button asks to leave, and the window stays`() throws {
         let scene = Scene()
         var asked = 0
         scene.window.onClose = { asked += 1 }
         scene.window.orderFront(nil)
-        scene.window.standardWindowButton(.closeButton)?.performClick(nil)
-        scene.window.performClose(nil)
-        #expect(asked == 2)
+        // `performClick` and `performClose` wait in a loop of their own, which also stops the one of the tests: the process
+        // ends there, as if every test had passed.
+        let button = try #require(scene.window.standardWindowButton(.closeButton))
+        #expect(button.sendAction(button.action, to: button.target))
+        #expect(asked == 1)
         #expect(scene.window.isVisible)
         scene.window.orderOut(nil)
     }
