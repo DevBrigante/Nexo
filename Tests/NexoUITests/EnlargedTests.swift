@@ -437,17 +437,41 @@ struct EnlargedTests {
         }
     }
 
-    @Test func `when the service goes down the canvas comes back without terminals, and the file stays`() async throws {
-        let (scene, a, _) = try await scene()
+    @Test func `when the service goes down the canvas comes back, and then the terminals with their grid`() async throws {
+        let service = RestartingService()
+        let (scene, a, b) = try await scene(service.current, connect: service.connect)
         try await enlarge(scene, a)
         let before = try Data(contentsOf: scene.json)
-        scene.service.crash()
-        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.enlarged == nil && scene.canvas.exitButton.isHidden && !scene.canvas.toolbar.isHidden)
-        #expect(scene.canvas.notice?.notice == .serviceStopped)
-        try await Task.sleep(for: .milliseconds(700))
-        scene.controller.shutDown()
+        service.isDown = true
+        service.current.crash()
+        _ = try await scene.notice("Reconectando…")
+        #expect(isBack(scene) && scene.canvas.frameViews == [b, a] && a.frame == documentFrame)
+
+        // Nothing holds the frame that waits, and the one that takes its place is on the canvas.
+        scene.click(a.enlargeButton)
+        #expect(scene.canvas.enlarged === a)
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.notice == nil })
+        let returned = try #require(scene.canvas.frameView(a.id))
+        #expect(isBack(scene) && returned !== a && returned.frame == documentFrame && returned.state.pid == a.state.pid)
+        #expect(await waitUntil { returned.columns == 63 && returned.rows == 13 && returned.lastLine == 200 })
         #expect(try Data(contentsOf: scene.json) == before)
+    }
+
+    @Test func `ending everything enlarged brings the terminal back on the canvas, with its grid and its text`() async throws {
+        let service = RestartingService()
+        let (scene, a, _) = try await scene(service.current, connect: service.connect)
+        try await enlarge(scene, a)
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+        let reopened = Scene(base: scene.base, connect: service.connect)
+        await reopened.controller.start()
+        let frameView = try #require(reopened.canvas.frameView(a.id))
+        #expect(isBack(reopened) && frameView.frame == documentFrame && frameView.state.pid != a.state.pid)
+        #expect(await waitUntil {
+            frameView.columns == 63 && frameView.rows == 13 && frameView.lastLine == 200 && frameView.text.contains("Sessão restaurada")
+        })
     }
 
     /// Killed, the window has no time to ask for the old grid.

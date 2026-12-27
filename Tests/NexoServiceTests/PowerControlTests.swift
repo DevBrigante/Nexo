@@ -241,7 +241,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         var expected = busy
         expected.program = "sleep"
         #expect(await inbox.events == [.changed(expected)])
-        #expect(try await client.request(.list, as: [TerminalState].self).count == 2)
+        #expect(try await client.request(.list, as: Session.self).terminals.count == 2)
     }
 
     @Test func `only a Mac with every source on AC is plugged in`() {
@@ -273,7 +273,7 @@ struct PowerWithRealShellTests {
         core = ServiceCore(shell: { [shell] in shell }, power: power)
     }
 
-    private func end(_ id: TerminalID, _ session: Session) async throws {
+    private func end(_ id: TerminalID, _ session: Connection) async throws {
         _ = try await session.client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
         session.client.close()
     }
@@ -281,7 +281,7 @@ struct PowerWithRealShellTests {
     @Test func `the second program of a line holds the Mac awake after the window closed`() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
-        let first = Session(try connect(core))
+        let first = Connection(try connect(core))
         let state = try await open(first.client)
         first.sendInput(state.id, "sleep 4; /bin/sh -c 'echo $$ > \"$0\"; exec sleep 600' '\(file.path)'\n")
         try #require(await waitUntil { power.active == 1 })
@@ -301,13 +301,13 @@ struct PowerWithRealShellTests {
 
         kill(program, SIGTERM)
         #expect(await waitUntil { power.active == 0 })
-        let next = Session(try connect(core))
-        #expect(try await next.client.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+        let next = Connection(try connect(core))
+        #expect(try await next.client.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
         try await end(state.id, next)
     }
 
     @Test func `a job in the background or suspended does not count`() async throws {
-        let session = Session(try connect(core))
+        let session = Connection(try connect(core))
         let id = try await open(session.client).id
         session.sendInput(id, "sleep 600 &\n")
         session.sendInput(id, "echo laun''ched\n")
@@ -370,7 +370,7 @@ struct MacPowerTests {
         defer { try? FileManager.default.removeItem(at: base) }
         let (windowSide, serviceSide) = try socketPair()
         let service = try RealService(channels: [serviceSide], options: ["--plugged-in"])
-        let session = Session(windowSide)
+        let session = Connection(windowSide)
         var ids: [TerminalID] = []
         for name in ["projeto-a", "projeto-b"] {
             let folder = base.appending(path: name)
@@ -383,7 +383,7 @@ struct MacPowerTests {
         func run() async throws {
             for id in ids { session.sendInput(id, "sleep 600\n") }
             try #require(await waitUntil {
-                try await session.client.request(.list, as: [TerminalState].self).map(\.program) == ["sleep", "sleep"]
+                try await session.client.request(.list, as: Session.self).terminals.map(\.program) == ["sleep", "sleep"]
             })
             #expect(await waitUntil(.seconds(3)) { SystemAssertion.list(of: service.pid) == [.ours] })
         }

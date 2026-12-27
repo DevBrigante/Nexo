@@ -17,6 +17,7 @@ public actor NexoClient {
     private var lastNumber = 0
     private var waiters: [Int: CheckedContinuation<Data, any Error>] = [:]
     private var disconnected = false
+    private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The channel reads the next frame only after `receive` returns. That is what holds back a service faster than the screen.
     /// So `receive` must not wait for a `request`: the response would never arrive.
@@ -49,6 +50,18 @@ public actor NexoClient {
         return response
     }
 
+    /// Whoever asks stops waiting at `deadline`, but the request may stay in the queue of a service that stopped for a
+    /// while. So the service gets the deadline too, in its own clock: it may be in another computer. The time its answer took
+    /// to come only makes the deadline earlier.
+    public func quit(
+        confirmed: [TerminalID], saving: Bool, before deadline: ContinuousClock.Instant
+    ) async throws -> QuitResult {
+        let clock = try await request(.clock, as: Int.self)
+        let left = ContinuousClock.now.duration(to: deadline)
+        let until = clock + Int((left / .milliseconds(1)).rounded(.down))
+        return try await request(.quit(confirmed: confirmed, saving: saving, until: until), as: QuitResult.self)
+    }
+
     /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.
     public nonisolated func post(_ request: Request) {
         // Requests that wait start at 1.
@@ -69,6 +82,12 @@ public actor NexoClient {
         channel.close()
     }
 
+    /// Returns when the service, or this side, closes the connection.
+    public func waitUntilClosed() async {
+        guard !disconnected else { return }
+        await withCheckedContinuation { closeWaiters.append($0) }
+    }
+
     private func readLoop() async {
         while let frame = try? await channel.next() {
             if frame.kind == .control {
@@ -81,6 +100,8 @@ public actor NexoClient {
         disconnected = true
         for waiter in waiters.values { waiter.resume(throwing: NexoError.channelClosed) }
         waiters = [:]
+        closeWaiters.forEach { $0.resume() }
+        closeWaiters = []
         await receive(.disconnected)
     }
 

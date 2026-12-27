@@ -11,6 +11,11 @@ protocol TerminalProcess: AnyObject {
     func resize(_ grid: Grid)
     func foreground() -> Foreground
     func currentFolder() -> String?
+    /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
+    /// the system does not tell.
+    func hasPrograms() -> Bool
+    /// The shell and everything it started have exited.
+    var isGone: Bool { get }
     /// Asks the shell and the program to exit and, after the delay, kills whatever is left.
     func terminate()
 }
@@ -22,6 +27,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     private static let killDelay = DispatchTimeInterval.seconds(2)
 
     let pid: pid_t
+    private let shellName: String
     private let master: Int32
     private let queue: DispatchQueue
     private var readSource: (any DispatchSourceRead)?
@@ -34,6 +40,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     private var onFinish: (() -> Void)?
     private var terminating = false
     private var released = false
+    private var exited = false
 
     init(shell: UserShell, folder: String, grid: Grid, queue: DispatchQueue) throws(NexoError) {
         var arguments = shell.arguments.map { strdup($0) } + [nil]
@@ -47,6 +54,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         )
         guard master >= 0 else { throw .shellFailedToOpen }
         self.pid = pid
+        shellName = shell.name
         self.master = master
         self.queue = queue
     }
@@ -92,6 +100,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
 
     private func shellExited() {
         waitpid(pid, nil, 0)
+        exited = true
         exitSource?.cancel()
         exitSource = nil
         // The last thing the shell wrote may not have been read yet. The limit avoids getting stuck with a
@@ -140,17 +149,27 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
             // The program may have just exited, and the shell takes the terminal back in a moment.
             if attempt > 0 { usleep(1000) }
             let group = nexo_foreground_group(master)
-            let found = Foreground.decide(group: group, shell: pid, members: group == pid ? [] : SeenProcess.members(of: group))
+            if group == pid { return occupant() }
+            let found = Foreground.decide(group: group, shell: pid, members: SeenProcess.members(of: group))
             if found != .unknown { return found }
         }
-        return .unknown
+        // A shell on its way out runs nothing anymore.
+        return getpgid(pid) < 0 ? .shell : .unknown
     }
+
+    /// The shell, or the program that took its place.
+    private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }
 
     func currentFolder() -> String? {
         var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
         return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
     }
+
+    /// Once the shell exits, its number may belong to another process.
+    func hasPrograms() -> Bool { nexo_shell_has_programs(pid) != 0 || (!exited && occupant() != .shell) }
+
+    var isGone: Bool { exited && !hasPrograms() }
 
     func terminate() {
         guard !terminating else { return }

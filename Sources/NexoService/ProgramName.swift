@@ -7,9 +7,36 @@ enum ProgramName {
     /// `invocation` is the process arguments, starting with the name used to launch it.
     static func choose(invocation: [String], systemName: String?) -> String? {
         let invokedName = name(invocation.first ?? "")
-        let script = script(of: invokedName, arguments: invocation.dropFirst())
+        let script: String? = if case .script(let name) = source(of: invokedName, invocation.dropFirst()) { name } else { nil }
         let name = CleanName.clean(script ?? typed(invokedName.isEmpty ? systemName ?? "" : invokedName))
         return name.isEmpty ? nil : name
+    }
+
+    /// Whether this is a shell waiting for commands, and not one that runs a script or a line of code.
+    /// `shell` is how the terminal opened its own, which may be one nobody here has heard of.
+    static func isShell(invocation: [String], openedAs shell: String) -> Bool {
+        let invokedName = name(invocation.first ?? ""), opened = name(shell)
+        return switch source(of: invokedName, invocation.dropFirst()) {
+        case .input: invokedName == opened || interpreters[invokedName]?.isShell == true || otherShells.contains(invokedName)
+        // Some shells are scripts themselves, as xonsh is of Python.
+        case .script(let name): name == opened || otherShells.contains(name)
+        case .code: false
+        }
+    }
+
+    /// What is in the process the shell opened in. `exec` puts a program there, and the process stays the same. Another
+    /// shell is still a shell: a profile may end with `exec fish`.
+    static func occupant(of pid: pid_t, openedAs shell: String) -> Foreground {
+        let (read, systemName) = lookUp(pid)
+        // It is exiting, and runs nothing anymore. The system still knows a process that only does not let itself be read,
+        // such as the one of `exec sudo`.
+        if read == nil, getpgid(pid) < 0 { return .shell }
+        let invocation = read ?? [systemName ?? ""]
+        if isShell(invocation: invocation, openedAs: shell) { return .shell }
+        if let agent = AgentRecognizer.recognize(SeenProcess.members(of: pid), invokedName: invokedName) {
+            return .program(name: agent.displayName, agent: agent)
+        }
+        return .program(name: choose(invocation: invocation, systemName: systemName), agent: nil)
     }
 
     /// On macOS, `python3` replaces itself with the executable inside its framework, called `Python`. Nobody typed that.
@@ -28,14 +55,19 @@ enum ProgramName {
     }
 
     static func read(_ pid: pid_t) -> String? {
+        let (invocation, systemName) = lookUp(pid)
+        return choose(invocation: invocation ?? [], systemName: systemName)
+    }
+
+    private static func lookUp(_ pid: pid_t) -> (invocation: [String]?, systemName: String?) {
         let systemName = systemName(pid)
         // Reading may fail for a moment, and the system name may be a version number. It is used only
         // when the system never allows reading, as with another user's process.
         for _ in 0..<3 {
-            if let invocation = readInvocation(pid) { return choose(invocation: invocation, systemName: systemName) }
+            if let invocation = readInvocation(pid) { return (invocation, systemName) }
             usleep(1000)
         }
-        return choose(invocation: [], systemName: systemName)
+        return (nil, systemName)
     }
 
     /// Without the folder and up to the first space. A process that changes its own title puts the arguments in it:
@@ -63,6 +95,7 @@ enum ProgramName {
         /// The rest of the argument is the value, and the next argument never is.
         var takingAttachedValue: Set<Character> = []
         var longTakingValue: Set<String> = []
+        var longCode: Set<String> = []
         var isShell = false
     }
 
@@ -72,7 +105,10 @@ enum ProgramName {
             longTakingValue: ["--rcfile", "--init-file", "--emulate"], isShell: true
         )
         return [
-            "node": Options(code: ["e", "p"], takingValue: ["r", "C"], longTakingValue: nodeLongTakingValue),
+            "node": Options(
+                code: ["e", "p"], takingValue: ["r", "C"], longTakingValue: nodeLongTakingValue,
+                longCode: ["--eval", "--print", "--run"]
+            ),
             "python3": Options(
                 code: ["c", "m"], takingValue: ["W", "X"], longTakingValue: ["--check-hash-based-pycs"]
             ),
@@ -83,9 +119,25 @@ enum ProgramName {
             "perl": Options(
                 code: ["e", "E"], takingValue: ["I"], takingAttachedValue: ["M", "m", "i", "F", "x", "C", "D", "V"]
             ),
-            "sh": shell, "bash": shell, "zsh": shell,
+            "sh": shell, "bash": shell, "zsh": shell, "dash": shell, "ksh": shell, "csh": shell, "tcsh": shell,
+            "fish": Options(
+                code: ["c"], takingValue: ["C", "d", "f", "o", "p"],
+                longTakingValue: ["--init-command", "--debug", "--features", "--debug-output", "--profile", "--profile-startup"],
+                longCode: ["--command"], isShell: true
+            ),
+            "nu": Options(
+                code: ["c"], takingValue: ["e", "I", "m", "t"],
+                longTakingValue: [
+                    "--execute", "--include-path", "--table-mode", "--threads", "--config", "--env-config", "--plugin-config",
+                    "--plugins", "--log-level", "--log-target", "--error-style",
+                ],
+                longCode: ["--commands"], isShell: true
+            ),
         ]
     }()
+
+    /// Shells whose options are not read here.
+    private static let otherShells: Set<String> = ["elvish", "pwsh", "xonsh"]
 
     /// From `node --help` in version 26, plus the most used ones of V8.
     private static let nodeLongTakingValue: Set<String> = [
@@ -116,27 +168,35 @@ enum ProgramName {
         return isPython ? "python3" : interpreter
     }
 
-    /// The script file. Code passed on the command line may hold a secret and never becomes a name.
-    private static func script(of interpreter: String, arguments: ArraySlice<String>) -> String? {
+    /// Where an interpreter takes its commands from.
+    private enum Source {
+        /// Also of a program that is no interpreter.
+        case input
+        /// Passed on the command line. It may hold a secret and never becomes a name.
+        case code
+        case script(String)
+    }
+
+    private static func source(of interpreter: String, _ arguments: ArraySlice<String>) -> Source {
         let interpreter = withoutVersion(interpreter)
-        guard let options = interpreters[interpreter] else { return nil }
+        guard let options = interpreters[interpreter] else { return .input }
         var rest = arguments
         while let argument = rest.popFirst() {
-            if argument == "--" { return rest.first.map(lastComponent) }
+            if argument == "--" { return rest.first.map { .script(lastComponent($0)) } ?? .input }
             let isOption = argument.hasPrefix("-") || (options.isShell && argument.hasPrefix("+"))
             guard isOption, argument.count > 1 else {
-                return argument == "-" || argument.isEmpty ? nil : lastComponent(argument)
+                return argument == "-" || argument.isEmpty ? .input : .script(lastComponent(argument))
             }
             let effect = argument.hasPrefix("--")
                 ? effect(ofLong: argument, options, isNode: interpreter == "node")
                 : effect(ofShort: argument, options)
             switch effect {
-            case .code: return nil
+            case .code: return .code
             case .takesNext: rest = rest.dropFirst()
             case .plain: break
             }
         }
-        return nil
+        return .input
     }
 
     private enum Effect {
@@ -146,7 +206,7 @@ enum ProgramName {
     private static func effect(ofLong argument: String, _ options: Options, isNode: Bool) -> Effect {
         let typed = String(argument.prefix { $0 != "=" })
         let name = isNode ? typed.replacing("_", with: "-") : typed
-        if isNode, ["--eval", "--print", "--run"].contains(name) { return .code }
+        if options.longCode.contains(name) { return .code }
         return options.longTakingValue.contains(name) && typed == argument ? .takesNext : .plain
     }
 

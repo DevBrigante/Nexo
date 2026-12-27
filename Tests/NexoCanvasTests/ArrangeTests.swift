@@ -267,8 +267,18 @@ private func arrange(
         #expect(!m.canUndo && m.document.nodes.map(\.terminal) == [first])
 
         _ = m.apply([first: frames[1]], as: .move)
-        m.removeAll()
+        m.load(CanvasDocument(id: UUID()))
         #expect(!m.canUndo)
+    }
+
+    /// After the service stops, some terminals may not come back.
+    @Test func `a terminal that did not come back leaves the history, and undoing brings none`() {
+        let (m, first, second) = model()
+        _ = m.apply([first: frames[0].offsetBy(dx: 10, dy: 0), second: frames[1].offsetBy(dx: 10, dy: 0)], as: .move)
+        _ = m.apply([second: frames[1]], as: .move)
+        m.reconcile(alive: [(first, frames[0].size)], visibleArea: CGRect(x: 0, y: 0, width: 1120, height: 780))
+        #expect(m.undo()?.after == [first: frames[0]])
+        #expect(!m.canUndo && m.document.nodes == [CanvasNode(terminal: first, frame: frames[0])])
     }
 
     @Test func `the camera goes only as far as it takes to show a frame`() {

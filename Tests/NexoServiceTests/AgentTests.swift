@@ -153,6 +153,8 @@ private final class Group {
             let hasChild = arguments.contains("--child") || expected == .program(name: "Codex", agent: .codex)
             #expect(await waitUntil(.seconds(10)) { SeenProcess.members(of: group.id).count == (hasChild ? 2 : 1) }, "\(path)")
             #expect(await waitUntil(.seconds(10)) { group.foreground() == expected }, "\(arguments[0])")
+            // The same with `exec`, which leaves the program in the process of the shell.
+            #expect(ProgramName.occupant(of: group.id, openedAs: "zsh") == expected, "exec \(arguments[0])")
             #expect(!"\(SeenProcess.members(of: group.id)) \(group.foreground())".contains("made-up-argument"))
         }
     }

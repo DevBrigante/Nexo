@@ -69,6 +69,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
+    func hasPrograms() -> Bool { inForeground != .shell }
+    var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -87,21 +89,29 @@ final class TestService: @unchecked Sendable {
     private var _shells: [FakeProcess] = []
     private var _channels: [Channel] = []
     private var _refusesToOpen = false
+    private var _exitsAtOnce = false
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
     private var _holdsOpening = false
     private var core: ServiceCore!
 
+    /// With a folder, the terminals come back in the next service that uses it.
+    /// Each one with its own process ids.
+    ///
     /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
     /// answer that there is no branch, which the preview does not ask again during a stroke.
-    init(git: LocalGit = LocalGit(timeout: .seconds(30))) {
-        core = ServiceCore(shell: { UserShell(path: "/bin/zsh", environment: [:]) }, git: git, power: BatteryPower()) {
+    init(folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30))) {
+        core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init), git: git,
+            power: BatteryPower()
+        ) {
             [unowned self] _, folder, _, queue throws(NexoError) in
             if holdsOpening { gate.wait() }
             if refusesToOpen { throw .shellFailedToOpen }
             return lock.withLock {
-                let shell = FakeProcess(pid: pid_t(1000 + _shells.count), folder: folder, queue: queue)
+                let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                 _shells.append(shell)
+                if _exitsAtOnce { shell.exit() }
                 return shell
             }
         }
@@ -121,6 +131,11 @@ final class TestService: @unchecked Sendable {
     var refusesToOpen: Bool {
         get { lock.withLock { _refusesToOpen } }
         set { lock.withLock { _refusesToOpen = newValue } }
+    }
+    /// The shell opens and exits before anyone can type.
+    var exitsAtOnce: Bool {
+        get { lock.withLock { _exitsAtOnce } }
+        set { lock.withLock { _exitsAtOnce = newValue } }
     }
     var holdsOpening: Bool {
         get { lock.withLock { _holdsOpening } }
@@ -183,12 +198,17 @@ final class FakeClipboard: Clipboard {
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
-    enum Action { case move, zoom, minimize }
+    enum Action { case move, zoom, minimize, comeToFront }
     var actions: [Action] = []
+    /// Stands for the folder panel, which only opens over a window that is on a screen.
+    var folderPanel: NSWindow?
 
+    override var attachedSheet: NSWindow? { folderPanel }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
+    override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
 /// A window that never appears, a service and a temporary folder.
@@ -200,7 +220,10 @@ final class Scene {
     let service: TestService
     let window: TestWindow
     let controller: CanvasController
-    private(set) var quitCount = 0
+    /// How many times the window asked the app to quit.
+    private(set) var quitRequests = 0
+    /// What the person picks in the folder panel, one for each time it opens.
+    var chosenFolders: [String?] = []
     private var pressed: NSView?
     private let notifications = NotificationCenter()
     /// What VoiceOver was told.
@@ -213,11 +236,13 @@ final class Scene {
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
-    /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
-    /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
+    /// In the app the service has 5 seconds to answer and loading waits 250 ms. Here it shares the process with the heavy
+    /// tests, so only the tests about timeouts, relapses or loading pass short limits. The screen has room for any window,
+    /// unless the test says otherwise.
     init(
         service: TestService = TestService(), base: URL? = nil, home: String = Scene.home, timeout: Duration = .seconds(60),
-        versionSwitchTimeout: Duration = .seconds(10), screen: CGRect = .infinite,
+        versionSwitchTimeout: Duration = .seconds(60), relapse: Duration = .seconds(60),
+        loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2), screen: CGRect = .infinite,
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
@@ -226,17 +251,25 @@ final class Scene {
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
         window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
-        var onQuit: (@MainActor () -> Void)?
+        let person = Person()
         controller = CanvasController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: home, clipboard: clipboard, timeout: timeout,
-            versionSwitchTimeout: versionSwitchTimeout, quit: { onQuit?() }
+            project: Self.project, home: home, clipboard: clipboard,
+            chooseFolder: { person.scene?.chosenFolders.removeFirst() ?? nil },
+            quit: { person.scene?.quitRequests += 1 },
+            timeout: timeout, versionSwitchTimeout: versionSwitchTimeout, relapse: relapse,
+            loadingDelay: loadingDelay, loadingLimit: loadingLimit
         ))
-        onQuit = { [weak self] in self?.quitCount += 1 }
+        person.scene = self
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         controller.environment.announce = { [weak self] in self?.announcements.append($0) }
         window.layoutIfNeeded()
+    }
+
+    /// Who answers for the scene, which does not exist yet when the controller needs it.
+    private final class Person {
+        weak var scene: Scene?
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
@@ -434,6 +467,12 @@ extension ColorValue {
         func isClose(_ a: UInt8, _ b: UInt8) -> Bool { abs(Int(a) - Int(b)) <= 1 }
         return isClose(r, other.r) && isClose(g, other.g) && isClose(b, other.b)
     }
+}
+
+extension DialogView {
+    var cancelButton: ActionButton { buttons[0] }
+    var confirmButton: ActionButton { buttons[buttons.count - 1] }
+    var titles: [String] { buttons.map(\.label.text) }
 }
 
 extension TerminalFrameView {

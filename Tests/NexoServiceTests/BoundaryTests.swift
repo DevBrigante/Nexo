@@ -48,6 +48,7 @@ struct BoundaryTests {
 
     @Test("every violation is reported", arguments: [
         ("Sources/NexoService/Violation.swift", "import AppKit"),
+        ("Sources/NexoStorage/Violation.swift", "import AppKit"),
         ("Sources/NexoCanvas/Violation.swift", "@preconcurrency import SwiftUI"),
         ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),

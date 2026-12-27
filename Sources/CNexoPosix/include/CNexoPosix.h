@@ -32,6 +32,9 @@ int nexo_system_name(pid_t pid, char *name, size_t size);
 /// May contain secrets: the caller must erase `block` right after extracting the name.
 ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size);
 
+/// 1 if anything the shell started is alive, also in the background or suspended, or if the system does not tell.
+int nexo_shell_has_programs(pid_t shell);
+
 /// Sends the signal to every process of the session. Also works after the leader has exited.
 void nexo_signal_session(pid_t session, int number);
 

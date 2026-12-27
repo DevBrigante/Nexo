@@ -6,6 +6,8 @@ class CanvasWindow: NSWindow {
     let canvasView: CanvasView
     /// ⌘W closes the focused terminal, not the window.
     var onCloseTerminal: (() -> Void)?
+    /// The red button asks to leave, and the window stays until that is decided.
+    var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
     weak var controller: CanvasController?
     private var placingMacButtons = false
@@ -180,6 +182,7 @@ class CanvasWindow: NSWindow {
             canvasView.takesCommands
         case #selector(undoLayout): controller?.canUndoLayout == true
         case #selector(redoLayout): controller?.canRedoLayout == true
+        case #selector(closeTerminal): !canvasView.isCovered
         default: super.validateMenuItem(menuItem)
         }
     }
@@ -235,6 +238,12 @@ class CanvasWindow: NSWindow {
         // Fill or zoom. This window has no ideal size, so both take the whole screen, and the next one brings it back.
         default: zoom(nil)
         }
+    }
+
+    /// AppKit asks the window itself when it has no delegate.
+    @objc func windowShouldClose(_ sender: NSWindow) -> Bool {
+        onClose?()
+        return false
     }
 
     @objc func closeTerminal(_ sender: Any?) {

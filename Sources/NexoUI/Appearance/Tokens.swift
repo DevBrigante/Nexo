@@ -21,15 +21,17 @@ struct AlphaColor: Sendable, Equatable {
 }
 
 struct Tokens: Sendable {
-    /// `error` is for what failed, `warning` for what only has to be done again.
+    /// `error` is for what failed, `warning` for what the person has to put right or do again.
     let canvas, gridLines, text, secondary, blue, claude, error, warning: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
-    let buttonBackground, buttonBorder, buttonText, destructiveButtonBackground, destructiveButtonText: ColorValue
+    let buttonBackground, buttonBorder, buttonText: ColorValue
     let primaryButtonBackground, primaryButtonText: ColorValue
+    let destructiveButtonBackground, destructiveButtonText: ColorValue
+    let progressTrack: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
     let activeIconBackground: ColorValue
     let tipBackground, tipText: ColorValue
@@ -68,10 +70,11 @@ struct Tokens: Sendable {
             buttonBackground: color(0xFFFFFF, 0x27282B),
             buttonBorder: color(0xDADCE0, 0x3A3B40),
             buttonText: text,
+            primaryButtonBackground: color(0x076DD7, 0x076DD7),
+            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
             destructiveButtonBackground: color(0xB43225, 0xB43225),
             destructiveButtonText: color(0xFFFFFF, 0xFFFFFF),
-            primaryButtonBackground: color(0x076DD7, 0x146BD6),
-            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
+            progressTrack: color(0xDADCE0, 0x3A3B40),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),

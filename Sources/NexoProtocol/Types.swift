@@ -1,14 +1,18 @@
 import Foundation
 
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
-/// The cost: a new window cannot reach the terminals of that old service, and can only offer to close them.
+/// The cost: a new window cannot reach the terminals of that old service, and can only offer to end it.
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
 /// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
 /// 5: widening a terminal with wide characters no longer ends the service.
 /// 6: a new width leaves the cursor and the saved position on the same character, and the snapshot also has the
 /// saved position.
-public let protocolVersion = 6
+/// 7: the service saves the terminals and brings them back, and `list` tells how that went.
+public let protocolVersion = 7
+
+/// The services before this one keep no text, and what is open in them does not come back.
+public let firstVersionKeepingText = 7
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
@@ -89,6 +93,11 @@ public struct Palette: Codable, Equatable, Sendable {
     }
 }
 
+/// Without a shell, a terminal that came back from the disk only shows the text it had.
+public enum Situation: String, Codable, Sendable {
+    case live, folderMissing, shellFailed
+}
+
 /// The agents Nexo recognizes. Only information: being recognized gives no permission.
 public enum Agent: String, Codable, Sendable {
     case claudeCode, codex, antigravity
@@ -104,6 +113,7 @@ public enum Agent: String, Codable, Sendable {
 
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
+    /// Zero without a shell.
     public var pid: Int32
     public var folder: String
     /// Of `folder`, never of the one before it: `nil` outside Git and until it is read. With a detached HEAD, the start of
@@ -116,9 +126,11 @@ public struct TerminalState: Codable, Equatable, Sendable {
     /// With an agent, its display name. For the questions, never for the header.
     public var program: String?
     public var grid: Grid
+    public var situation: Situation
 
     public init(
-        id: TerminalID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?, program: String?, grid: Grid
+        id: TerminalID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?, program: String?, grid: Grid,
+        situation: Situation = .live
     ) {
         self.id = id
         self.pid = pid
@@ -128,7 +140,48 @@ public struct TerminalState: Codable, Equatable, Sendable {
         self.agent = agent
         self.program = program
         self.grid = grid
+        self.situation = situation
     }
+}
+
+/// Response to `list`: the open terminals, and how those of the last session came back from the disk.
+public struct Session: Codable, Equatable, Sendable {
+    public enum Previous: String, Codable, Sendable {
+        case ok
+        case unreadable
+        /// Written by a newer Nexo. The service saves nothing over it, and the window must not save the layout either.
+        case newerVersion
+    }
+
+    public var terminals: [TerminalState]
+    public var previous: Previous
+    /// How many did not come back because their record was damaged.
+    public var lost: Int
+
+    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0) {
+        self.terminals = terminals
+        self.previous = previous
+        self.lost = lost
+    }
+}
+
+public struct RunningProgram: Codable, Equatable, Sendable {
+    public var id: TerminalID
+    /// `nil` when the system does not report the name.
+    public var program: String?
+    public var folder: String
+
+    public init(id: TerminalID, program: String?, folder: String) {
+        self.id = id
+        self.program = program
+        self.folder = folder
+    }
+}
+
+public enum QuitResult: Codable, Equatable, Sendable {
+    case ended
+    /// Every program in the foreground. Nothing was ended.
+    case busy([RunningProgram])
 }
 
 /// Response to `inspect`.
@@ -149,6 +202,8 @@ public enum CloseResult: Codable, Equatable, Sendable {
 public enum Event: Codable, Equatable, Sendable {
     case changed(TerminalState)
     case ended(TerminalID)
+    /// The list or some text could not be saved, or everything is saved again. Goes to every window.
+    case storage(saved: Bool)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.
@@ -166,4 +221,7 @@ public enum NexoError: String, Error, Codable, Sendable {
     case invalidResponse
     case channelClosed
     case serviceUnavailable
+    case storageFailed
+    /// The request was only good until a moment that has passed, and nothing was done.
+    case tooLate
 }

@@ -100,3 +100,14 @@ public struct CellTextLimit: Sendable {
         return pendingWrap() ? under : before
     }
 }
+
+public extension ArraySlice<UInt8> {
+    /// How output goes to the engine: when it ends in a character of several bytes, the last byte goes on its own.
+    ///
+    /// The engine has a shortcut for a character on its own, and there it does not notice that the cursor stopped after
+    /// it. An emoji cut between two of its parts would stay in two cells.
+    var piecesForEngine: [ArraySlice<UInt8>] {
+        guard count > 1, let last, last >= 0x80 else { return [self] }
+        return [dropLast(), suffix(1)]
+    }
+}

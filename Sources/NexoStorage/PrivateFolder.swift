@@ -1,0 +1,147 @@
+import Foundation
+
+/// A folder only this user can open. Every file goes in whole or not at all, and a symbolic link is never followed.
+public struct PrivateFolder: Sendable {
+    public enum ReadResult: Equatable, Sendable {
+        case missing
+        /// The system refused. That does not prove damage.
+        case unreadable
+        /// A link, something that is not a file, or too large.
+        case invalid
+        case data(Data)
+    }
+
+    /// No path inside: the error may end up in a log or on the screen.
+    public struct WriteError: Error {}
+
+    private static let temporarySuffix = ".tmp"
+
+    private let url: URL
+    /// The folders above this one that are ours too, from the outside in, and this one.
+    private let chain: [String]
+
+    public init(_ url: URL) {
+        self.init(url, below: [])
+    }
+
+    private init(_ url: URL, below owners: [String]) {
+        self.url = url
+        chain = owners + [url.path]
+    }
+
+    public func subfolder(_ name: String) -> PrivateFolder {
+        PrivateFolder(url.appendingPathComponent(name, isDirectory: false), below: chain)
+    }
+
+    private func path(_ name: String) -> String { url.appendingPathComponent(name, isDirectory: false).path }
+
+    // MARK: Reading
+
+    public func read(_ name: String, limit: Int) -> ReadResult {
+        guard !isLinked else { return .unreadable }
+        // O_NONBLOCK: a FIFO in place of the file must not block the open.
+        let descriptor = open(path(name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else {
+            switch errno {
+            case ENOENT: return .missing
+            case ELOOP: return .invalid
+            default: return .unreadable
+            }
+        }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else { return .unreadable }
+        guard info.st_mode & S_IFMT == S_IFREG, info.st_size <= limit else { return .invalid }
+        do {
+            let data = try file.read(upToCount: limit + 1) ?? Data()
+            return data.count <= limit ? .data(data) : .invalid
+        } catch {
+            return .unreadable
+        }
+    }
+
+    /// The names of what is in the folder. Empty when it does not exist.
+    public func names() -> [String] {
+        isLinked ? [] : (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+    }
+
+    // MARK: Writing
+
+    public func write(_ name: String, _ data: Data) throws(WriteError) {
+        try prepare()
+        let temporary = path(".\(UUID().uuidString)\(Self.temporarySuffix)")
+        let descriptor = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        guard descriptor >= 0 else { throw WriteError() }
+        // After the rename the temporary file is gone, and the unlink does nothing.
+        defer { unlink(temporary) }
+        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        do {
+            try file.write(contentsOf: data)
+        } catch {
+            throw WriteError()
+        }
+        // The umask may have removed owner bits.
+        guard fchmod(descriptor, 0o600) == 0, fsync(descriptor) == 0, rename(temporary, path(name)) == 0
+        else { throw WriteError() }
+    }
+
+    /// Creates the folder with 0700. In one that already exists, only removes the access of others.
+    public func prepare() throws(WriteError) {
+        for folder in chain {
+            var info = stat()
+            if lstat(folder, &info) != 0 {
+                do {
+                    try FileManager.default.createDirectory(
+                        atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
+                    )
+                } catch {
+                    throw WriteError()
+                }
+                guard lstat(folder, &info) == 0 else { throw WriteError() }
+            }
+            guard info.st_mode & S_IFMT == S_IFDIR else { throw WriteError() }
+            Self.restrict(folder)
+        }
+    }
+
+    /// Time Machine leaves the folder out. It has to exist.
+    public func excludeFromBackup() {
+        var folder = URL(fileURLWithPath: url.path, isDirectory: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+    }
+
+    /// Keeps a damaged file next to the good ones, as `.corrupted`.
+    public func setAside(_ name: String) {
+        let corrupted = path(name + ".corrupted")
+        if !isLinked, rename(path(name), corrupted) == 0 { Self.restrict(corrupted) }
+    }
+
+    /// Removing what is not there is not a failure.
+    public func remove(_ name: String) {
+        if !isLinked { unlink(path(name)) }
+    }
+
+    /// What an interrupted write left behind, which may have terminal text. Only while nobody else is writing here.
+    public func removeLeftovers() {
+        for name in names() where name.hasSuffix(Self.temporarySuffix) { remove(name) }
+    }
+
+    // MARK: Links and permissions
+
+    /// A folder replaced by a link is left untouched.
+    private var isLinked: Bool {
+        chain.contains { path in
+            var info = stat()
+            return lstat(path, &info) == 0 && info.st_mode & S_IFMT == S_IFLNK
+        }
+    }
+
+    /// Only removes group and other bits; what the owner does not have stays that way.
+    private static func restrict(_ path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT != S_IFLNK, info.st_mode & 0o077 != 0 else { return }
+        chmod(path, info.st_mode & 0o7700)
+    }
+}

@@ -3,7 +3,8 @@ import Dispatch
 import Foundation
 import NexoProtocol
 
-/// Owner of the terminals. Serves any number of windows and goes on with none.
+/// Owner of the terminals. Serves any number of windows and goes on with none. With a `TerminalStore`, the terminals left
+/// open come back in the next service, with the text they had and a new shell.
 ///
 /// Runs on its own queue, the same one that reads the PTYs: output is handled in the order it arrives.
 public actor ServiceCore {
@@ -15,22 +16,66 @@ public actor ServiceCore {
 
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
+    private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
+    private let timing: Timing
+    private let now: @Sendable () -> Date
     private let onFinish: @Sendable () -> Void
     private let power: PowerControl
 
+    private var phase = Phase.pending
+    /// How the last session was read, until a window hears about it.
+    private var loaded = TerminalStore.Loaded()
     private var terminals: [TerminalID: LiveTerminal] = [:]
+    /// The shell exited by itself. When the Mac shuts down it kills the shells before the service, and those terminals must
+    /// come back: only after a while are they really closed.
+    private var exited: [TerminalID: LiveTerminal] = [:]
+    /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
+    private var terminating: [any TerminalProcess] = []
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
+    /// Since when nothing the shells started is alive, with no window.
+    private var quietSince: SuspendingClock.Instant?
 
-    /// `onFinish` is called when the service spends `idleTimeout` with no terminal and no window.
+    private enum Phase {
+        /// The last session is still on the disk, and nothing may be saved over it.
+        case pending
+        case loaded
+        /// The last session is of a newer version, and stays as it is.
+        case readOnly
+        /// Everything is saved and closed. Nothing else opens.
+        case ending
+    }
+
+    struct Timing: Sendable {
+        /// From the first output to the disk.
+        var firstSave = Duration.seconds(10)
+        /// Between two saves while the output goes on. With the time it takes to write, at most 30 s are ever lost.
+        var saveInterval = Duration.seconds(29)
+        var retry = Duration.seconds(10)
+        /// How long an `exit` waits for the Mac to be shutting down.
+        var exitDelay = Duration.seconds(3)
+        /// Programs have 2 s to exit before being killed, and only the service can do that.
+        var endLimit = Duration.milliseconds(2500)
+        /// Without a window and without programs, the shells are saved and closed after this long.
+        var quietLimit = Duration.seconds(30 * 60)
+        var quietCheck = Duration.seconds(60)
+    }
+
+    /// Without a `store`, everything stays in memory.
+    ///
+    /// `onFinish` is called when the service has to exit: a window asked, it spent `idleTimeout` with no shell and no
+    /// window, or half an hour with no program and no window.
     /// `power` has no default, so that no test keeps the real Mac awake without asking for it.
     init(
         shell: @escaping @Sendable () -> UserShell = { .fromAccount() },
+        store: TerminalStore? = nil,
         idleTimeout: Duration = .seconds(5),
+        timing: Timing = Timing(),
+        now: @escaping @Sendable () -> Date = { Date() },
         onFinish: @escaping @Sendable () -> Void = {},
         git: LocalGit = LocalGit(),
         power: any PowerSystem,
@@ -38,6 +83,9 @@ public actor ServiceCore {
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
+        self.store = store
+        self.timing = timing
+        self.now = now
         self.opener = opener
         self.git = git
         self.idleTimeout = idleTimeout
@@ -70,6 +118,8 @@ public actor ServiceCore {
 
     /// Serves a window until it closes. An invalid frame ends only this connection.
     public func serve(_ channel: Channel) async {
+        // The window tries again, and finds the next service.
+        guard phase != .ending else { return channel.close() }
         let key = ObjectIdentifier(channel)
         let window = Window(channel: channel)
         windows[key] = window
@@ -84,7 +134,10 @@ public actor ServiceCore {
                 guard let call = try? Message.readCall(frame.body) else { break }
                 respond(call, window)
             } else if frame.kind == .input, let (id, bytes) = frame.terminal {
-                if !window.versionMismatch { terminals[id]?.process.send(bytes) }
+                if !window.versionMismatch, let terminal = terminals[id], let process = terminal.process {
+                    if !Self.isFocusReport(bytes) { terminal.isUntouched = false }
+                    process.send(bytes)
+                }
             } else {
                 break
             }
@@ -105,6 +158,7 @@ public actor ServiceCore {
             default: return send(Result<Done, NexoError>.failure(.versionMismatch), call.n, window)
             }
         }
+        if phase == .ending { return send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, window) }
 
         switch request {
         case .hello(let version):
@@ -113,16 +167,21 @@ public actor ServiceCore {
                 HelloResponse.Summary(program: $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
-            for id in terminals.keys { remove(id, terminating: true) }
-            send(.success(Done()), call.n, window)
-            Task {
-                // Programs have 2 s to exit before being killed, and only the service can do that.
-                try? await Task.sleep(for: .seconds(3))
-                onFinish()
-            }
+            send(end(saving: true).map { _ in Done() }, call.n, window)
+        case .quit(let confirmed, let saving, let until):
+            send(quit(Set(confirmed), saving, until), call.n, window)
+        case .clock:
+            send(.success(clock), call.n, window)
+        case .systemExit:
+            send(end(saving: true, keepingExited: true), call.n, window)
         case .list:
+            restoreSession()
+            // Only the folder may have come back by itself.
+            for terminal in inOrder where terminal.state.situation == .folderMissing { startShell(terminal) }
             check(terminals.keys)
-            send(.success(inOrder.map(\.state)), call.n, window)
+            send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), call.n, window)
+            if phase != .readOnly { loaded = TerminalStore.Loaded() }
+            if storageFailing { send(.storage(saved: false), window) }
         case .appearance(let updated):
             send(apply(updated), call.n, window)
         case .inspect(let folder):
@@ -143,6 +202,8 @@ public actor ServiceCore {
             send(resize(id, grid), call.n, window)
         case .close(let id, let evenIfRunning):
             send(close(id, evenIfRunning), call.n, window)
+        case .reopen(let id, let folder):
+            send(reopen(id, folder), call.n, window)
         }
     }
 
@@ -151,9 +212,12 @@ public actor ServiceCore {
         window.channel.send(frame)
     }
 
+    private func send(_ event: Event, _ window: Window) {
+        if let frame = try? Message.encode(event) { window.channel.send(frame) }
+    }
+
     private func notify(_ event: Event, about id: TerminalID) {
-        guard let frame = try? Message.encode(event) else { return }
-        for window in windows.values where window.attached.contains(id) { window.channel.send(frame) }
+        for window in windows.values where window.attached.contains(id) { send(event, window) }
     }
 
     /// Those already waiting keep their place. One that ended may still have had output in the queue, but has no snapshot,
@@ -178,22 +242,36 @@ public actor ServiceCore {
 
     private final class LiveTerminal {
         let order: Int
-        let process: any TerminalProcess
-        let emulator: TerminalEmulator
+        /// `nil` when the terminal only shows its text.
+        var process: (any TerminalProcess)?
+        private(set) var emulator: TerminalEmulator!
         var state: TerminalState
         var checkScheduled = false
+        /// The shell is over the text of the last one, and nobody has typed in it.
+        var isUntouched = false
         /// The folder whose branch is being read now.
         var readingBranchOf: String?
 
-        init(order: Int, process: any TerminalProcess, emulator: TerminalEmulator, state: TerminalState) {
+        /// Goes up with the output. The text on the disk is the one of `savedRevision`.
+        var textRevision = 0
+        var savedRevision = 0
+        var lastSave: ContinuousClock.Instant?
+        var textSave: Task<Void, Never>?
+        var saveFailed = false
+
+        init(order: Int, state: TerminalState, palette: Palette?) {
             self.order = order
-            self.process = process
-            self.emulator = emulator
             self.state = state
+            resetEmulator(palette)
+        }
+
+        func resetEmulator(_ palette: Palette?) {
+            emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
         }
 
         /// Reads the folder and the program again. True if something changed.
         func refresh() -> Bool {
+            guard let process else { return false }
             let before = state
             switch process.foreground() {
             case .shell:
@@ -215,6 +293,15 @@ public actor ServiceCore {
     private var nextOrder = 0
     private var inOrder: [LiveTerminal] { terminals.values.sorted { $0.order < $1.order } }
 
+    private func add(_ id: TerminalID, _ folder: String, _ grid: Grid) -> LiveTerminal {
+        nextOrder += 1
+        let state = TerminalState(
+            id: id, pid: 0, folder: folder, branch: nil, shell: CleanName.clean(shell().name), agent: nil, program: nil,
+            grid: grid, situation: .shellFailed
+        )
+        return LiveTerminal(order: nextOrder, state: state, palette: palette)
+    }
+
     private static func isFolder(_ path: String) -> Bool {
         var isFolder: ObjCBool = false
         return path.hasPrefix("/") && !path.utf8.contains(0)
@@ -232,6 +319,8 @@ public actor ServiceCore {
         // What needs no reading is answered by `open` itself, with the error of always.
         if terminals[id] == nil, grid.isValid, Self.isFolder(folder) {
             let current = await git.head(of: folder)
+            // Everything may have been saved and closed while the branch was read.
+            guard phase != .ending else { return .failure(.serviceUnavailable) }
             // The same id may have opened meanwhile, and then there is nothing left to check.
             guard terminals[id] != nil || current == branch else { return .failure(.destinationChanged) }
         }
@@ -239,46 +328,162 @@ public actor ServiceCore {
     }
 
     private func open(_ id: TerminalID, _ folder: String, _ grid: Grid) -> Result<TerminalState, NexoError> {
+        restoreSession()
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
         guard Self.isFolder(folder) else { return .failure(.invalidFolder) }
+        if terminals.count + exited.count >= TerminalStore.maxTerminals { forgetExited(Array(exited.keys)) }
+        guard terminals.count < TerminalStore.maxTerminals else { return .failure(.shellFailedToOpen) }
 
-        let shell = shell()
-        let process: any TerminalProcess
+        let terminal = add(id, folder, grid)
         do {
-            process = try opener(shell, folder, grid, queue)
+            try run(shell(), in: terminal)
         } catch {
             return .failure(error)
         }
-        nextOrder += 1
-        let terminal = LiveTerminal(
-            order: nextOrder,
-            process: process,
-            emulator: TerminalEmulator(grid: grid, palette: palette) { [weak process] in process?.send($0) },
-            state: TerminalState(
-                id: id, pid: process.pid, folder: folder, branch: nil, shell: CleanName.clean(shell.name), agent: nil,
-                program: nil, grid: grid
-            )
-        )
+        // One with this id may have just exited. Both would write to the same text, and that one is over.
+        forgetExited([id])
         terminals[id] = terminal
+        // The previous copy of the list brings back only what has a text, so there is always one, even if empty.
+        saveText(terminal)
+        saveList()
         // The window may have left while the branch was read, and then the service was already on its way out.
         checkIdle()
         pollProcesses()
         readBranch(terminal)
-        process.monitor(
-            onOutput: { bytes in self.assumeIsolated { $0.didOutput(bytes, from: id) } },
-            onFinish: { self.assumeIsolated { $0.remove(id, terminating: false) } }
-        )
         return .success(terminal.state)
     }
+
+    /// `prepare` runs with the shell already there and before anything it prints.
+    private func run(_ shell: UserShell, in terminal: LiveTerminal, prepare: () -> Void = {}) throws(NexoError) {
+        let id = terminal.state.id
+        let process = try opener(shell, terminal.state.folder, terminal.state.grid, queue)
+        terminal.process = process
+        terminal.state.pid = process.pid
+        terminal.state.shell = CleanName.clean(shell.name)
+        terminal.state.situation = .live
+        prepare()
+        process.monitor(
+            onOutput: { bytes in self.assumeIsolated { $0.didOutput(bytes, from: id) } },
+            onFinish: { self.assumeIsolated { $0.shellExited(id) } }
+        )
+    }
+
+    // MARK: Terminals of the last session
+
+    /// Only when the first window asks for the terminals. By then the theme has arrived, and a shell that asks for the
+    /// colors gets them.
+    private func restoreSession() {
+        guard phase == .pending else { return }
+        phase = .loaded
+        guard let store else { return }
+        loaded = store.load()
+        guard loaded.previous != .newerVersion else {
+            phase = .readOnly
+            return
+        }
+        for entry in loaded.entries {
+            let terminal = add(entry.id, entry.folder, entry.grid)
+            terminals[entry.id] = terminal
+            showAlone(store.text(entry.id), in: terminal)
+            startShell(terminal)
+        }
+        saveList()
+    }
+
+    /// The text of a shell that ended, with no other below it.
+    private func showAlone(_ text: Data?, in terminal: LiveTerminal) {
+        if let text { _ = terminal.emulator.showPrevious(text) }
+        _ = terminal.emulator.feed(Self.hideCursor)
+    }
+
+    /// Below the text of the shell that ended. Without its folder, or without a shell, the text stays alone: no other folder
+    /// takes its place.
+    private func startShell(_ terminal: LiveTerminal) {
+        let id = terminal.state.id, before = terminal.state
+        if Self.isFolder(terminal.state.folder) {
+            do {
+                try run(shell(), in: terminal) {
+                    let mark = terminal.emulator.feed(Self.showCursor) + terminal.emulator.markRestored(at: time())
+                    send(output: mark, of: id)
+                    textChanged(terminal)
+                }
+                terminal.isUntouched = true
+            } catch {
+                terminal.state.situation = .shellFailed
+            }
+        } else {
+            terminal.state.situation = .folderMissing
+        }
+        if terminal.state != before { notify(.changed(terminal.state), about: id) }
+    }
+
+    /// With an `exit`, the person closed the terminal. A shell that exits before anyone types did not stay open, as when its
+    /// configuration fails, and must not take the last session away. Nothing it left on, as the alternate screen or the
+    /// mouse, goes to the next shell.
+    private func shellExited(_ id: TerminalID) {
+        guard let terminal = terminals[id] else { return }
+        guard terminal.isUntouched else { return remove(id, terminating: false) }
+        terminal.isUntouched = false
+        terminal.process = nil
+        terminal.state.pid = 0
+        terminal.state.program = nil
+        terminal.state.agent = nil
+        terminal.state.situation = .shellFailed
+        let text = terminal.emulator.savedText(limit: TerminalStore.textLimit)
+        terminal.resetEmulator(palette)
+        showAlone(text, in: terminal)
+        updatePower()
+        notify(.changed(terminal.state), about: id)
+        for window in windows.values { sendSnapshots(of: [id], window) }
+        checkIdle()
+    }
+
+    /// The window sends these by itself when the keyboard comes or goes, if the program asked for them.
+    private static func isFocusReport(_ input: Data) -> Bool {
+        input.elementsEqual("\u{1B}[I".utf8) || input.elementsEqual("\u{1B}[O".utf8)
+    }
+
+    private static let hideCursor = Data("\u{1B}[?25l".utf8)
+    private static let showCursor = Data("\u{1B}[?25h".utf8)
+
+    /// "09:18"
+    private func time() -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        // The service may live through a trip.
+        formatter.timeZone = .autoupdatingCurrent
+        formatter.dateFormat = "HH:mm"
+        return formatter.string(from: now())
+    }
+
+    private func reopen(_ id: TerminalID, _ folder: String) -> Result<TerminalState, NexoError> {
+        guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
+        guard terminal.process == nil else { return .success(terminal.state) }
+        guard Self.isFolder(folder) else { return .failure(.invalidFolder) }
+        if folder != terminal.state.folder {
+            terminal.state.folder = folder
+            terminal.state.branch = nil
+        }
+        startShell(terminal)
+        readBranch(terminal)
+        saveList()
+        return terminal.process == nil ? .failure(.shellFailedToOpen) : .success(terminal.state)
+    }
+
+    // MARK: Changes in a terminal
 
     private func didOutput(_ bytes: Data, from id: TerminalID) {
         guard let terminal = terminals[id] else { return }
         let forWindows = terminal.emulator.feed(bytes)
+        send(output: forWindows, of: id)
+        textChanged(terminal)
         scheduleCheck(terminal)
-        guard !forWindows.isEmpty else { return }
+    }
 
-        let frame = Frame(kind: .output, terminal: id, bytes: forWindows)
+    private func send(output bytes: Data, of id: TerminalID) {
+        guard !bytes.isEmpty else { return }
+        let frame = Frame(kind: .output, terminal: id, bytes: bytes)
         for window in windows.values where window.attached.contains(id) && !window.awaitingSnapshot.contains(id) {
             window.channel.send(frame)
             if window.channel.queuedBytes > Self.outputQueueLimit {
@@ -291,9 +496,10 @@ public actor ServiceCore {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard grid.isValid else { return .failure(.invalidGrid) }
         if grid != terminal.state.grid {
-            terminal.process.resize(grid)
+            terminal.process?.resize(grid)
             terminal.emulator.resize(grid)
             terminal.state.grid = grid
+            saveList()
             notify(.changed(terminal.state), about: id)
         }
         return .success(terminal.state)
@@ -320,7 +526,17 @@ public actor ServiceCore {
 
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
-        if terminating { terminal.process.terminate() }
+        terminal.textSave?.cancel()
+        if terminating {
+            terminate(terminal)
+            forget([id])
+        } else if persists {
+            exited[id] = terminal
+            Task {
+                try? await Task.sleep(for: timing.exitDelay)
+                forgetExited([id])
+            }
+        }
         updatePower()
         notify(.ended(id), about: id)
         for window in windows.values {
@@ -330,7 +546,28 @@ public actor ServiceCore {
         checkIdle()
     }
 
+    private func terminate(_ terminal: LiveTerminal) {
+        guard let process = terminal.process else { return }
+        process.terminate()
+        terminating.append(process)
+        let key = ObjectIdentifier(process)
+        Task {
+            // By then it was killed, and its number may already belong to another process.
+            try? await Task.sleep(for: timing.endLimit, clock: .suspending)
+            terminating.removeAll { ObjectIdentifier($0) == key }
+        }
+    }
+
     // MARK: Folder, branch and program in use
+
+    /// True if something changed.
+    @discardableResult
+    private func refresh(_ terminal: LiveTerminal) -> Bool {
+        let folder = terminal.state.folder
+        guard terminal.refresh() else { return false }
+        if terminal.state.folder != folder { saveList() }
+        return true
+    }
 
     /// Right after some output, because that is when a command usually starts or ends.
     private func scheduleCheck(_ terminal: LiveTerminal) {
@@ -349,7 +586,7 @@ public actor ServiceCore {
     private func pollProcesses() {
         guard polling == nil else { return }
         polling = Task {
-            while !windows.isEmpty || (power.isPluggedIn && !terminals.isEmpty) {
+            while !windows.isEmpty || (power.isPluggedIn && hasShell) {
                 check(terminals.keys)
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -361,7 +598,8 @@ public actor ServiceCore {
     private func check(_ ids: some Sequence<TerminalID>) {
         for id in ids {
             guard let terminal = terminals[id] else { continue }
-            if terminal.refresh() { notify(.changed(terminal.state), about: id) }
+            if refresh(terminal) { notify(.changed(terminal.state), about: id) }
+            if terminal.state.program != nil { quietSince = nil }
             // Without a window, only the program matters, and it is no reason to keep going to the disk.
             if !windows.isEmpty { readBranch(terminal) }
         }
@@ -396,15 +634,245 @@ public actor ServiceCore {
         pollProcesses()
     }
 
+    // MARK: What goes to the disk
+
+    private var persists: Bool { store != nil && phase == .loaded }
+
+    private var listRevision = 0
+    private var savedListRevision = 0
+    private var listRetry: Task<Void, Never>?
+    private var listFailed = false
+    /// What the windows know.
+    private var storageFailing = false
+
+    private var entries: [TerminalStore.Entry] {
+        (Array(terminals.values) + Array(exited.values)).sorted { $0.order < $1.order }.map {
+            TerminalStore.Entry(id: $0.state.id, folder: $0.state.folder, grid: $0.state.grid)
+        }
+    }
+
+    private func saveList() {
+        guard persists else { return }
+        listRevision += 1
+        writeList()
+    }
+
+    private func writeList() {
+        guard persists, let store else { return }
+        let revision = listRevision
+        store.save(entries: entries) { saved in
+            self.queue.async { self.assumeIsolated { $0.didSaveList(revision, saved) } }
+        }
+    }
+
+    private func didSaveList(_ revision: Int, _ saved: Bool) {
+        guard persists else { return }
+        if saved { savedListRevision = max(savedListRevision, revision) }
+        listFailed = !saved && savedListRevision < listRevision
+        if listFailed { retryList() }
+        reportStorage()
+    }
+
+    private func retryList() {
+        guard listRetry == nil else { return }
+        listRetry = Task {
+            try? await Task.sleep(for: timing.retry)
+            listRetry = nil
+            if listFailed { writeList() }
+        }
+    }
+
+    private func textChanged(_ terminal: LiveTerminal) {
+        terminal.textRevision += 1
+        scheduleSave(terminal)
+    }
+
+    /// Nothing runs while a terminal is still.
+    private func scheduleSave(_ terminal: LiveTerminal) {
+        guard persists, terminal.textSave == nil, terminal.savedRevision != terminal.textRevision else { return }
+        let elapsed = terminal.lastSave.map { ContinuousClock.now - $0 }
+        let delay = terminal.saveFailed
+            ? timing.retry : max(timing.firstSave, elapsed.map { timing.saveInterval - $0 } ?? .zero)
+        let id = terminal.state.id
+        terminal.textSave = Task {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let terminal = terminals[id] else { return }
+            terminal.lastSave = .now
+            saveText(terminal)
+        }
+    }
+
+    private func saveText(_ terminal: LiveTerminal) {
+        guard persists, let store else { return }
+        let id = terminal.state.id, revision = terminal.textRevision
+        store.save(text: terminal.emulator.savedText(limit: TerminalStore.textLimit), of: id) { saved in
+            self.queue.async { self.assumeIsolated { $0.didSaveText(of: id, revision, saved) } }
+        }
+    }
+
+    private func didSaveText(of id: TerminalID, _ revision: Int, _ saved: Bool) {
+        guard persists, let terminal = terminals[id] else { return }
+        terminal.textSave?.cancel()
+        terminal.textSave = nil
+        terminal.saveFailed = !saved
+        // A failure to create the empty file counts too, and there is no output yet to try again.
+        terminal.savedRevision = saved ? revision : -1
+        scheduleSave(terminal)
+        reportStorage()
+    }
+
+    private func reportStorage() {
+        let failing = listFailed || terminals.values.contains(where: \.saveFailed)
+        guard failing != storageFailing else { return }
+        storageFailing = failing
+        for window in windows.values { send(.storage(saved: !failing), window) }
+    }
+
+    /// The list goes first: with a text and no record, the next service deletes the text.
+    private func forget(_ ids: [TerminalID]) {
+        guard persists else { return }
+        saveList()
+        ids.forEach { store?.remove($0) }
+        reportStorage()
+    }
+
+    private func forgetExited(_ ids: [TerminalID]) {
+        let ids = ids.filter { exited.removeValue(forKey: $0) != nil }
+        if !ids.isEmpty { forget(ids) }
+    }
+
+    /// Waits for the disk. False when something could not be saved, and then it is tried again as usual.
+    private func saveEverything() -> Bool {
+        guard persists, let store else { return true }
+        let unsaved = (Array(terminals.values) + Array(exited.values)).filter { $0.savedRevision != $0.textRevision }
+        let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
+        do {
+            try store.saveAll(entries, texts: Dictionary(uniqueKeysWithValues: texts))
+        } catch {
+            listFailed = true
+            retryList()
+            for terminal in unsaved {
+                terminal.saveFailed = true
+                terminal.textSave?.cancel()
+                terminal.textSave = nil
+                scheduleSave(terminal)
+            }
+            reportStorage()
+            return false
+        }
+        savedListRevision = listRevision
+        listFailed = false
+        for terminal in unsaved {
+            terminal.savedRevision = terminal.textRevision
+            terminal.saveFailed = false
+        }
+        reportStorage()
+        return true
+    }
+
     // MARK: End of the service
+
+    /// The Mac is shutting down. There is no time to ask nor to try again, and a shell that has just exited was closed by it.
+    /// Everything is saved before waiting for the shells, in case the Mac does not wait.
+    public func prepareToExit() async {
+        for terminal in terminals.values { refresh(terminal) }
+        _ = saveEverything()
+        closeShells()
+        await waitToExit()
+    }
+
+    private let started = ContinuousClock.now
+    private var clock: Int { Int((ContinuousClock.now - started) / .milliseconds(1)) }
+
+    private func quit(_ confirmed: Set<TerminalID>, _ saving: Bool, _ until: Int?) -> Result<QuitResult, NexoError> {
+        if let running = running(besides: confirmed) { return .success(.busy(running)) }
+        return end(saving: saving, confirmed: confirmed, until: until)
+    }
+
+    /// All the programs in use now, if any is in a terminal the person did not see in the question.
+    private func running(besides confirmed: Set<TerminalID>) -> [RunningProgram]? {
+        check(terminals.keys)
+        let running = inOrder.compactMap { terminal in
+            terminal.state.program.map {
+                RunningProgram(id: terminal.state.id, program: $0.isEmpty ? nil : $0, folder: terminal.state.folder)
+            }
+        }
+        return running.allSatisfy { confirmed.contains($0.id) } ? nil : running
+    }
+
+    /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
+    /// back.
+    private func closeShells() {
+        phase = .ending
+        for terminal in terminals.values {
+            terminate(terminal)
+            terminal.textSave?.cancel()
+        }
+        terminals = [:]
+        exited = [:]
+        updatePower()
+    }
+
+    /// Until no process is left, also of the terminals closed just before, and the windows got their responses.
+    private func waitToExit() async {
+        let deadline = ContinuousClock.now + timing.endLimit
+        while ContinuousClock.now < deadline,
+              !terminating.allSatisfy(\.isGone) || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+    }
+
+    /// Nothing ends when saving fails, takes longer than `until`, or gives time for a program to start in a terminal that is
+    /// not `confirmed`. Without `confirmed` there was no question, and programs end too.
+    private func end(
+        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil
+    ) -> Result<QuitResult, NexoError> {
+        guard phase != .ending else { return .success(.ended) }
+        if saving {
+            if !keepingExited { forgetExited(Array(exited.keys)) }
+            check(terminals.keys)
+            guard saveEverything() else { return .failure(.storageFailed) }
+            if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
+        }
+        if let until, clock >= until { return .failure(.tooLate) }
+        closeShells()
+        Task {
+            await waitToExit()
+            onFinish()
+        }
+        return .success(.ended)
+    }
 
     private func checkIdle() {
         idleCountdown?.cancel()
         idleCountdown = nil
-        guard terminals.isEmpty, windows.isEmpty else { return }
-        idleCountdown = Task {
-            try? await Task.sleep(for: idleTimeout)
-            if !Task.isCancelled { onFinish() }
+        guard windows.isEmpty else {
+            quietSince = nil
+            return
         }
+        guard phase != .ending else { return }
+        idleCountdown = Task {
+            var delay = hasShell ? .zero : idleTimeout
+            while true {
+                // With the Mac asleep no time passes here, so that opening the lid does not end everything.
+                try? await Task.sleep(for: delay, clock: .suspending)
+                if Task.isCancelled { return }
+                if !hasShell || isQuiet(), case .success = end(saving: true) { return }
+                delay = timing.quietCheck
+            }
+        }
+    }
+
+    private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
+
+    /// Nobody is watching, so anything alive counts as a program, even an agent waiting in its own prompt.
+    private func isQuiet() -> Bool {
+        guard !terminals.values.contains(where: { $0.process?.hasPrograms() == true }) else {
+            quietSince = nil
+            return false
+        }
+        let since = quietSince ?? .now
+        quietSince = since
+        return .now - since >= timing.quietLimit
     }
 }

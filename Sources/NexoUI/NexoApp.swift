@@ -78,9 +78,12 @@ public enum NexoApp {
         return menuBar
     }
 
-    private final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
         private var window: CanvasWindow?
-        private var controller: CanvasController?
+        var controller: CanvasController?
+        /// What to do once it may leave. The app asks again, and this time goes.
+        var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+        private var mayLeave = false
 
         func applicationDidFinishLaunching(_ notification: Notification) {
             let address = ServiceAddress.standard()
@@ -94,9 +97,17 @@ public enum NexoApp {
                 layoutFile: LayoutFile(base: address.base, id: project),
                 project: project,
                 home: NSHomeDirectory(),
-                clipboard: SystemClipboard()
+                clipboard: SystemClipboard(),
+                chooseFolder: { [weak window] in
+                    guard let window else { return nil }
+                    return await chooseFolder(over: window)
+                },
+                quit: { NSApplication.shared.terminate(nil) },
+                activate: { NSApplication.shared.activate() }
             ))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+            // The red button is equivalent to ⌘Q.
+            window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window
             self.controller = controller
             window.makeKeyAndOrderFront(nil)
@@ -104,11 +115,48 @@ public enum NexoApp {
             Task { await controller.start() }
         }
 
-        /// The red button is equivalent to ⌘Q.
-        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+        func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+            // The folder panel would stay over the question.
+            (window?.attachedSheet as? NSSavePanel)?.cancel(nil)
+            return reply(systemExit: isSystemExit(NSAppleEventManager.shared().currentAppleEvent)) {
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+
+        /// The question is drawn on the canvas, and waiting for it inside AppKit would hold its clicks. So the first answer
+        /// is no, and the app asks again when it may leave. Only macOS itself waits, and then there is no question.
+        func reply(systemExit: Bool, whenReady: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
+            guard let controller, !mayLeave else { return .terminateNow }
+            Task {
+                guard await controller.quit(systemExit: systemExit) else { return }
+                mayLeave = true
+                if systemExit { whenReady() } else { terminate() }
+            }
+            return systemExit ? .terminateLater : .terminateCancel
+        }
 
         func applicationWillTerminate(_ notification: Notification) {
             controller?.shutDown()
         }
+    }
+
+    /// macOS says why it asks the app to quit when it is shutting down, restarting or logging out.
+    static func isSystemExit(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication else { return false }
+        let key = AEKeyword(kAEQuitReason)
+        guard let reason = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key)
+        else { return false }
+        let reasons = [
+            kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown,
+        ].map { OSType($0) }
+        return reasons.contains(reason.typeCodeValue) || reasons.contains(reason.enumCodeValue)
+    }
+
+    private static func chooseFolder(over window: NSWindow) async -> String? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.prompt = "Localizar"
+        return await panel.beginSheetModal(for: window) == .OK ? panel.url?.path : nil
     }
 }

@@ -36,7 +36,7 @@ struct Contents: Equatable {
     let height: Int
 
     init(_ emulator: TerminalEmulator, grid: Grid, onlyScreen: Bool = false) throws {
-        let terminal = try #require(Mirror(reflecting: emulator).descendant("terminal") as? SwiftTerm.Terminal)
+        let terminal = try #require(Mirror(reflecting: emulator).descendant("main") as? SwiftTerm.Terminal)
         // The lines are numbered from the start of the session, and a full history no longer has the first ones.
         let first = terminal.buffer.totalLinesTrimmed, top = first + terminal.getTopVisibleRow()
         rows = ((onlyScreen ? top : first)..<(top + terminal.rows)).compactMap(terminal.getScrollInvariantLine).map { line in

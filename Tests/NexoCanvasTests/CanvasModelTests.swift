@@ -68,7 +68,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.document.nodes == [CanvasNode(terminal: terminal, frame: terminalRect(0, 62))])
     }
 
-    @Test func drawingOrderRemovalAndClearing() {
+    @Test func drawingOrderAndRemoval() {
         let m = model([terminalRect(0, 62), terminalRect(20, 82), terminalRect(40, 102)])
         let ids = m.document.nodes.map(\.terminal)
         let alreadyInFront = m.bringToFront(ids[2])
@@ -80,8 +80,6 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         let removedAgain = m.remove(ids[2])
         #expect(removed && !removedAgain)
         #expect(m.document.nodes.map(\.terminal) == [ids[1], ids[0]])
-        m.removeAll()
-        #expect(m.document.nodes.isEmpty)
     }
 
     @Test func reconcileRemovesTheDeadAndKeepsTheLiving() {

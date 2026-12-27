@@ -222,6 +222,23 @@ struct CursorResizeTests {
         _ = try both.contents()
     }
 
+    /// The position is the one of the ordinary screen, also while a program uses the alternate one.
+    @Test(arguments: [
+        rows("AB", first, second, save) + move(1, 3), rows("AB" + save, first, second, "fim") + move(4, 1), rows("AB", first, second),
+    ], [("\u{1B}[?47h", "\u{1B}[?47l"), ("\u{1B}[?1049h", "\u{1B}[?1049l")])
+    func `a window that got a snapshot of a full-screen program stays equal to the service`(output: String, screen: (enter: String, leave: String)) throws {
+        let both = BothSides(13, 5, output)
+        // The saved position ends up outside the screen.
+        both.resize(10, 5)
+        both.print(screen.enter + "menu")
+        both.window.show(snapshot: both.service.snapshot())
+        both.print(screen.leave)
+        _ = try both.contents()
+        both.resize(13, 5)
+        both.print(restore + "Z")
+        _ = try both.contents()
+    }
+
     /// Like text, a painted row goes up instead of being dropped, whether or not the line of the cursor wraps.
     @Test(arguments: [("", 2), (save, 2), ("", 3)], [false, true])
     func `a row with only a background is not dropped`(last: (save: String, cursorRow: Int), isEditing: Bool) throws {
@@ -232,7 +249,7 @@ struct CursorResizeTests {
         let isCut = isEditing && last.cursorRow == 3
         #expect(contents.history == (isCut ? ["h"] : ["h", "top"]))
         #expect(contents.screen == (isCut ? ["top", "AB", "abcdefghij", "fim", ""] : ["AB", "abcdefghij", "klm", "fim", ""]))
-        let terminal = try #require(Mirror(reflecting: both.service).descendant("terminal") as? SwiftTerm.Terminal)
+        let terminal = try #require(Mirror(reflecting: both.service).descendant("main") as? SwiftTerm.Terminal)
         let line = try #require(terminal.getLine(row: 4)), row = try #require(both.window.terminalContentSnapshot(region: .all)?.rows.last)
         #expect((0..<10).allSatisfy { line[$0].attribute.bg == .ansi256(code: 4) && row.cells[$0].attribute.bg == .ansi256(code: 4) })
         guard !last.save.isEmpty else { return }

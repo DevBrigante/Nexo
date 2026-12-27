@@ -27,6 +27,8 @@ struct ContrastTests {
         #expect(palette.isValid)
         #expect(Contrast.ratio(palette.text, palette.background) >= 4.5)
         #expect(Contrast.ratio(palette.cursor, palette.background) >= 4.5)
+        // C16 a: restored text uses ANSI 8.
+        #expect(Contrast.ratio(palette.ansi[8], palette.background) >= 4.5, "restored text")
         for (index, color) in palette.ansi.enumerated() where !(theme == .dark && index == 0) {
             #expect(Contrast.ratio(color, palette.background) >= 4.5, "ANSI \(index)")
         }
@@ -46,7 +48,10 @@ struct ContrastTests {
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
             ("button", t.buttonText, t.buttonBackground),
+            ("primary button", t.primaryButtonText, t.primaryButtonBackground),
             ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
+            ("loading title", t.text, t.canvas),
+            ("loading subtitle", t.secondary, t.canvas),
             ("tip", t.tipText, t.tipBackground),
             ("zoom percentage", t.text, t.toolbarBackground),
             ("show items", t.primaryButtonText, t.primaryButtonBackground),
@@ -67,6 +72,7 @@ struct ContrastTests {
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
+            ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
@@ -128,7 +134,9 @@ struct FontTests {
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
-        #expect(Fonts.secondaryText.familyName?.hasPrefix("Inter") == true)
+        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
+            #expect(font.familyName?.hasPrefix("Inter") == true)
+        }
         #expect(Fonts.terminal.familyName == "JetBrains Mono")
         for font in [Fonts.terminal, terminalBold] {
             let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL

@@ -620,8 +620,10 @@ struct SavedCameraTests {
     }
 
     /// Two live terminals, and the layout that has them in these places.
-    private func layout(_ frames: [CGRect] = frames, camera: SavedCamera? = saved) async throws -> (Scene, CanvasDocument) {
-        let scene = Scene()
+    private func layout(
+        _ frames: [CGRect] = frames, camera: SavedCamera? = saved, service: TestService = TestService()
+    ) async throws -> (Scene, CanvasDocument) {
+        let scene = Scene(service: service)
         await scene.controller.start()
         for _ in frames { try await scene.open() }
         let ids = scene.canvas.frameViews.map(\.id.value)
@@ -746,17 +748,56 @@ struct SavedCameraTests {
         #expect(try Data(contentsOf: scene.json) == newer)
     }
 
-    @Test func `when the service goes down the file stays as it was, and the camera too`() async throws {
+    @Test func `while the service is down the camera moves, and goes to the file once the terminals are back`() async throws {
+        let service = RestartingService()
+        let (first, document) = try await layout(service: service.current)
+        first.controller.shutDown()
+        try first.layoutFile.write(document)
+        let scene = await first.reopen(connect: service.connect)
+        let before = try Data(contentsOf: scene.json), camera = scene.canvas.camera
+        service.isDown = true
+        service.current.crash()
+        _ = try await scene.notice("Reconectando…")
+        #expect(scene.canvas.camera == camera && scene.canvas.frameViews.map(\.frame) == Self.frames)
+        scene.scroll(-40, 30)
+        let moved = scene.canvas.camera
+        #expect(moved != camera)
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(try Data(contentsOf: scene.json) == before)
+
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.notice == nil })
+        #expect(scene.canvas.camera == moved)
+        #expect(try savedDocument(scene).camera?.camera == moved)
+        #expect(try savedDocument(scene).nodes == document.nodes)
+    }
+
+    @Test func `quitting right after a movement keeps it`() async throws {
         let (first, document) = try await layout()
         let scene = try await first.reopen(with: document)
-        let before = try Data(contentsOf: scene.json)
         scene.scroll(-40, 30)
-        let camera = scene.canvas.camera
-        scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.camera == camera)
-        scene.scroll(5, 5)
+        #expect(await scene.controller.quit())
+        #expect(try savedDocument(scene).camera?.camera == scene.canvas.camera)
+    }
+
+    /// Only the first answer of the service tells that the session is of a newer version.
+    @Test func `a movement before the service answers does not reach a file that must stay`() async throws {
+        let service = RestartingService()
+        try FileManager.default.createDirectory(at: service.folder, withIntermediateDirectories: true)
+        try Data(#"{"version":99}"#.utf8).write(to: service.folder.appending(path: "terminals.json"))
+        service.isDown = true
+        let scene = Scene(connect: service.connect)
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: Self.frames[0])], camera: Self.saved
+        ))
+        let before = try Data(contentsOf: scene.json)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.camera == Self.saved.camera })
+        scene.scroll(-40, 30)
         try await Task.sleep(for: .milliseconds(700))
+        service.isDown = false
+        await start.value
+        _ = try await scene.notice("Os terminais anteriores são de uma versão mais nova do Nexo.")
         scene.controller.shutDown()
         #expect(try Data(contentsOf: scene.json) == before)
     }

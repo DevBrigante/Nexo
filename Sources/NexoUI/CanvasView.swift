@@ -10,6 +10,8 @@ final class CanvasView: NSView {
     var onDrawArea: ((CGRect) -> Void)?
     var onToolChange: ((Bool) -> Void)?
     var onStartDrawing: (() -> Void)?
+    /// The person clicked the empty canvas, and no terminal has the keyboard any more.
+    var onEmptyClick: (() -> Void)?
     var onThemeChange: ((Theme) -> Void)?
     var onCamera: ((CameraChange) -> Void)?
     /// The canvas has a new size. While the person drags the window edge, it comes only at the end.
@@ -36,6 +38,7 @@ final class CanvasView: NSView {
     private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var notice: NoticeView?
+    private(set) var loading: LoadingView?
     private(set) var dialog: DialogView?
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
@@ -208,10 +211,14 @@ final class CanvasView: NSView {
         enlarged == nil ? camera.aligned(toPixelsPerPoint: window?.backingScaleFactor ?? 1) : Camera()
     }
 
-    /// Neither while drawing, moving or resizing, which would slip from under the pointer, nor behind the question.
+    /// Behind the question, the loading screen or the folder panel. The menu still works then, and nothing it does may reach
+    /// the canvas.
+    var isCovered: Bool { dialog != nil || loading != nil || window?.attachedSheet != nil }
+
+    /// Neither while drawing, moving or resizing, which would slip from under the pointer, nor while covered.
     private var takesGestures: Bool {
         if case .drawing = press { return false }
-        return !isArranging && dialog == nil
+        return !isArranging && !isCovered
     }
 
     /// Whether the commands of the canvas work: the tool, the camera, undo and redo.
@@ -283,7 +290,7 @@ final class CanvasView: NSView {
     }
 
     private func addShowItems(_ text: String) {
-        let button = ActionButton(text, style: .primary, theme: theme)
+        let button = ActionButton(text, style: .canvasPrimary, theme: theme)
         button.onClick = { [weak self] in self?.request(.fitAll) }
         overlayLayer.addSubview(button, positioned: .below, relativeTo: toolbar)
         showItems = button
@@ -301,17 +308,38 @@ final class CanvasView: NSView {
         )
     }
 
-    // MARK: Notice and dialog
+    // MARK: Notice, loading and dialog
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
         notice?.removeFromSuperview()
         notice = replacement.map { NoticeView($0, theme: theme, onAction: onAction) }
         if let notice {
-            overlayLayer.addSubview(notice, positioned: .below, relativeTo: dialog)
+            if let above = loading ?? dialog {
+                overlayLayer.addSubview(notice, positioned: .below, relativeTo: above)
+            } else {
+                overlayLayer.addSubview(notice)
+            }
             notice.place(in: bounds)
         }
         contentChanged()
+    }
+
+    func show(loading replacement: LoadingView?) {
+        defer { contentChanged() }
+        loading?.removeFromSuperview()
+        loading = replacement
+        guard let replacement else { return }
+        cancelArranging()
+        deactivateTool()
+        replacement.frame = bounds
+        replacement.autoresizingMask = [.width, .height]
+        if let dialog {
+            overlayLayer.addSubview(replacement, positioned: .below, relativeTo: dialog)
+        } else {
+            overlayLayer.addSubview(replacement)
+        }
+        if dialog == nil, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
     }
 
     func show(dialog replacement: DialogView?) {
@@ -386,7 +414,7 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             cancelArranging()
             press = .none
-            guard dialog == nil else { return false }
+            guard dialog == nil, loading == nil else { return false }
             if event.clickCount < 2 { changedMode = false }
             if changedMode {
                 press = .cancelled
@@ -416,7 +444,7 @@ final class CanvasView: NSView {
                 arrange.pressGrid(at: point, adding: isAdding)
                 onGesture?()
                 // As any click on the empty canvas.
-                if !isAdding { window?.makeFirstResponder(self) }
+                if !isAdding { mouseDown(with: event) }
             } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
                 forward(event, to: target)
             } else {
@@ -512,7 +540,7 @@ final class CanvasView: NSView {
 
     /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.
     @discardableResult
-    private func cancelArranging() -> ArrangeGesture.Kind? {
+    func cancelArranging() -> ArrangeGesture.Kind? {
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
         return arrange.cancel()
@@ -622,7 +650,8 @@ final class CanvasView: NSView {
 
     /// The free strip at the top, which works as the title bar of the window.
     func isTitleBar(_ point: CGPoint) -> Bool {
-        point.y < CanvasMetrics.topInset && view(at: point) === self
+        let target = view(at: point)
+        return point.y < CanvasMetrics.topInset && (target === self || target === loading)
     }
 
     // MARK: Theme
@@ -642,8 +671,15 @@ final class CanvasView: NSView {
         arrange.apply(newTheme)
         tip?.apply(newTheme)
         notice?.apply(newTheme)
+        loading?.apply(newTheme)
         dialog?.apply(newTheme)
         onThemeChange?(newTheme)
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        if let dialog { return [dialog] }
+        if let loading { return [loading] }
+        return super.accessibilityChildren()
     }
 
     // MARK: Drawing
@@ -684,21 +720,7 @@ final class CanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let tokens = Tokens.of(theme)
-        tokens.canvas.ns.setFill()
-        dirtyRect.fill()
-
-        tokens.gridLines.ns.setStroke()
-        let lines = NSBezierPath()
-        lines.lineWidth = Metrics.gridThickness
-        for x in Self.gridLines(from: shownCamera.origin.x, scale: shownCamera.scale, length: bounds.width) {
-            lines.move(to: CGPoint(x: x, y: 0))
-            lines.line(to: CGPoint(x: x, y: bounds.height))
-        }
-        for y in Self.gridLines(from: shownCamera.origin.y, scale: shownCamera.scale, length: bounds.height) {
-            lines.move(to: CGPoint(x: 0, y: y))
-            lines.line(to: CGPoint(x: bounds.width, y: y))
-        }
-        lines.stroke()
+        drawCanvasGrid(in: dirtyRect, camera: shownCamera, tokens: tokens)
 
         tokens.previousPlace.ns.setStroke()
         for place in arrange.previousPlaces {
@@ -731,6 +753,7 @@ final class CanvasView: NSView {
     /// Clicking the empty canvas takes the keyboard away from the terminal.
     override func mouseDown(with event: NSEvent) {
         window?.makeFirstResponder(self)
+        onEmptyClick?()
     }
 
     /// Without a focused terminal, most keys have nowhere to go, and the Mac does not need to beep.

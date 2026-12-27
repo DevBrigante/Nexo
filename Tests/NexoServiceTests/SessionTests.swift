@@ -1,0 +1,910 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import Synchronization
+import Testing
+
+/// What a service leaves on the disk and the next one brings back, with fake shells.
+@Suite(.timeLimit(.minutes(2))) final class SessionTests {
+    private let folder = StoreFolder()
+    /// Two folders the terminals may be in, and that a test may rename or delete.
+    private let place = FileManager.default.temporaryDirectory.appending(path: "nexo-place-\(UUID())", directoryHint: .isDirectory)
+    private var api: String { place.appending(path: "api").path }
+    private var docs: String { place.appending(path: "docs").path }
+
+    init() throws {
+        for path in [api, docs] { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+    }
+
+    deinit {
+        folder.cleanUp()
+        try? FileManager.default.removeItem(at: place)
+    }
+
+    /// 09:18 in this Mac's time zone.
+    private static let morning = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 24, hour: 9, minute: 18))!
+
+    private final class Shells: @unchecked Sendable {
+        let factory = Factory()
+        private let lock = NSLock()
+        private var _refuses = false
+        var refuses: Bool {
+            get { lock.withLock { _refuses } }
+            set { lock.withLock { _refuses = newValue } }
+        }
+        private var _exitsAtOnce = false
+        /// The shell opens, complains and exits, as one whose configuration ends with an `exec` that fails.
+        var exitsAtOnce: Bool {
+            get { lock.withLock { _exitsAtOnce } }
+            set { lock.withLock { _exitsAtOnce = newValue } }
+        }
+        var created: [FakeProcess] { factory.created }
+    }
+
+    /// One life of the service.
+    private struct Service {
+        let core: ServiceCore
+        let store: TerminalStore
+        let shells = Shells()
+        let ended: AsyncStream<Void>
+
+        init(
+            _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(),
+            power: FakePower = FakePower()
+        ) {
+            let (ended, notify) = AsyncStream.makeStream(of: Void.self)
+            self.ended = ended
+            let shells = shells
+            store = TerminalStore(folder: folder.url)
+            core = ServiceCore(
+                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
+                idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power
+            ) { _, path, _, queue throws(NexoError) in
+                if shells.refuses { throw .shellFailedToOpen }
+                let shell = shells.factory.create(queue, folder: path)
+                if shells.exitsAtOnce {
+                    shell.emit("no server running\r\n")
+                    shell.exit()
+                }
+                return shell
+            }
+        }
+
+        func window() throws -> (client: NexoClient, inbox: Inbox) {
+            let (windowSide, serviceSide) = try socketPair()
+            let core = core
+            Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+            let inbox = Inbox()
+            let channel = Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)
+            return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
+        }
+
+        func hasEnded() async { for await _ in ended { break } }
+    }
+
+    private func list(_ client: NexoClient) async throws -> Session {
+        try await client.request(.list, as: Session.self)
+    }
+
+    private func open(_ client: NexoClient, _ path: String? = nil, _ grid: Grid = defaultGrid) async throws -> TerminalID {
+        let id = TerminalID()
+        _ = try await client.request(.open(id: id, folder: path ?? api, expectedBranch: nil, grid: grid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: TerminalState.self)
+        return id
+    }
+
+    private func attach(_ client: NexoClient, _ ids: [TerminalID]) async throws {
+        for id in ids { _ = try await client.request(.attach(id), as: TerminalState.self) }
+    }
+
+    private func quit(_ client: NexoClient, _ confirmed: [TerminalID] = [], saving: Bool = true) async throws -> QuitResult {
+        try await client.request(.quit(confirmed: confirmed, saving: saving), as: QuitResult.self)
+    }
+
+    /// Prints and waits until the service has read it.
+    private func emit(_ text: String, _ shell: FakeProcess, _ inbox: Inbox, _ id: TerminalID) async throws {
+        shell.emit(text)
+        let last = try #require(text.split(whereSeparator: \.isNewline).last)
+        try #require(await waitUntil { await inbox.text[id]?.contains(last) == true })
+    }
+
+    /// What the terminal shows, line by line, and the cells that are not in the gray of the restored text.
+    private func lines(_ inbox: Inbox, _ id: TerminalID, _ grid: Grid = defaultGrid) async -> [String] {
+        let screen = TerminalEmulator(grid: grid, palette: nil) { _ in }
+        _ = screen.feed(Data((await inbox.text[id] ?? "").utf8))
+        return String(decoding: screen.savedText(), as: UTF8.self).components(separatedBy: "\n")
+    }
+
+    // MARK: Quit and come back
+
+    @Test func `after quitting, each terminal comes back with its folder, its text in gray, the mark and a new shell`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let wide = try await open(client, api, Grid(columns: 80, rows: 24)), narrow = try await open(client, docs, Grid(columns: 30, rows: 10))
+        try await emit("\u{1B}[32mgreen\u{1B}[m\r\nlast one", first.shells.created[0], inbox, wide)
+        // A `cd` the window never saw.
+        first.shells.created[0].folder = docs
+        #expect(try await quit(client) == .ended)
+        #expect(first.shells.created.allSatisfy { $0.terminated })
+        await first.hasEnded()
+        // The window must keep the places of terminals that are coming back.
+        #expect(await inbox.events.contains(.ended(wide)) == false)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        let session = try await list(again)
+        #expect(session.previous == .ok && session.lost == 0)
+        #expect(session.terminals.map(\.id) == [wide, narrow])
+        #expect(session.terminals.map(\.folder) == [docs, docs])
+        #expect(session.terminals.map(\.grid) == [Grid(columns: 80, rows: 24), Grid(columns: 30, rows: 10)])
+        #expect(session.terminals.map(\.situation) == [.live, .live])
+        #expect(session.terminals.map(\.pid) == second.shells.created.map(\.pid))
+
+        try await attach(again, [wide, narrow])
+        #expect(await waitUntil { await shown.snapshots.count == 2 })
+        #expect(await lines(shown, wide) == [
+            "green", "last one", "", "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12),
+        ])
+        #expect(await lines(shown, narrow, Grid(columns: 30, rows: 10)) == ["", "── Sessão restaurada  ·  09:18"])
+        let bytes = try #require(await shown.text[wide])
+        #expect(bytes.contains("90mgreen") && !bytes.contains("32m"))
+        // Nothing is typed in the new shell.
+        #expect(second.shells.created.allSatisfy { $0.typed.isEmpty })
+    }
+
+    @Test func `quitting stops for a program that was not confirmed, and lists all of them`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let a = try await open(client, api), b = try await open(client, docs), c = try await open(client, docs)
+        let shells = service.shells.created
+        shells[0].inForeground = .program(name: "claude", agent: nil)
+        shells[1].inForeground = .unknown
+        // In the background it does not count.
+        shells[2].inBackground = true
+        let running = [
+            RunningProgram(id: a, program: "claude", folder: api), RunningProgram(id: b, program: nil, folder: docs),
+        ]
+        #expect(try await quit(client) == .busy(running))
+
+        shells[2].inForeground = .program(name: "vim", agent: nil)
+        #expect(try await quit(client, [a, b]) == .busy(running + [RunningProgram(id: c, program: "vim", folder: docs)]))
+        #expect(shells.allSatisfy { !$0.terminated })
+        #expect(try await list(client).terminals.count == 3)
+
+        // The name may change; what counts is the terminal.
+        shells[0].inForeground = .program(name: "node", agent: nil)
+        #expect(try await quit(client, [a, b, c]) == .ended)
+        #expect(shells.allSatisfy { $0.terminated })
+        await service.hasEnded()
+    }
+
+    /// Saving may take a while, and what starts meanwhile was not in the question.
+    @Test func `a program that starts while the disk is busy stops the end, and nothing ends`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let a = try await open(client, api), b = try await open(client, docs)
+        let shells = service.shells.created
+        shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await emit("important", shells[1], inbox, b)
+
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: b) { _ in disk.wait() }
+        let checks = shells[1].checks
+        let quitting = Task { try await client.quit(confirmed: [a], saving: true, before: .now + .seconds(60)) }
+        // One for the answer about what is running, and one right before saving.
+        try #require(await waitUntil { shells[1].checks >= checks + 2 })
+        shells[1].inForeground = .program(name: "vim", agent: nil)
+        disk.signal()
+        let running = [
+            RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
+        ]
+        #expect(try await quitting.value == .busy(running))
+        #expect(shells.allSatisfy { !$0.terminated })
+        #expect(try await list(client).terminals.map(\.id) == [a, b])
+        #expect(folder.text(b) == "important")
+
+        #expect(try await quit(client, [a, b]) == .ended)
+        #expect(shells.allSatisfy { $0.terminated })
+    }
+
+    /// macOS gives no time for a question.
+    @Test(arguments: [Request.systemExit, .shutdownService])
+    func `without a question, a program that starts while the disk is busy ends with the others`(request: Request) async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: id) { _ in disk.wait() }
+        let checks = shell.checks
+        let ending = Task { try await client.request(request, as: IgnoredBody.self) }
+        try #require(await waitUntil { shell.checks > checks })
+        shell.inForeground = .program(name: "vim", agent: nil)
+        disk.signal()
+        _ = try await ending.value
+        #expect(shell.terminated)
+        await service.hasEnded()
+    }
+
+    /// Whatever the service answers, as long as it is not an error.
+    private struct IgnoredBody: Decodable {
+        init(from decoder: any Decoder) {}
+    }
+
+    /// The window has already told the person that the service did not answer.
+    @Test(arguments: [true, false])
+    func `after the time the window gave it, quitting ends nothing`(saving: Bool) async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await emit("important", shell, inbox, id)
+        shell.inForeground = .program(name: "npm", agent: nil)
+        // It was waiting in the queue.
+        let clock = try await client.request(.clock, as: Int.self)
+        await #expect(throws: NexoError.tooLate) {
+            try await client.request(.quit(confirmed: [id], saving: saving, until: clock), as: QuitResult.self)
+        }
+        if saving {
+            // It arrived in time, and the disk took too long.
+            let disk = DispatchSemaphore(value: 0)
+            shell.emit("\r\nand more")
+            service.store.save(text: Data(), of: id) { _ in disk.wait() }
+            let limit = ContinuousClock.now + .seconds(1)
+            let quitting = Task { try await client.quit(confirmed: [id], saving: true, before: limit) }
+            try await Task.sleep(until: limit + .milliseconds(100))
+            disk.signal()
+            await #expect(throws: NexoError.tooLate) { try await quitting.value }
+            #expect(folder.text(id) == "important\nand more")
+        }
+        #expect(!shell.terminated)
+        #expect(try await list(client).terminals.map(\.id) == [id])
+
+        #expect(try await client.quit(confirmed: [id], saving: saving, before: .now + .seconds(60)) == .ended)
+        #expect(shell.terminated)
+    }
+
+    @Test func `while it ends, the service opens nothing and refuses new windows`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        _ = try await open(client)
+        #expect(try await quit(client) == .ended)
+        await #expect(throws: NexoError.serviceUnavailable) { try await self.open(client) }
+        let (late, inbox) = try service.window()
+        await #expect(throws: NexoError.channelClosed) { try await self.list(late) }
+        #expect(await waitUntil { await inbox.disconnected })
+        #expect(folder.listed.count == 1)
+    }
+
+    /// How the service ends right after a terminal was closed.
+    enum Ending: CaseIterable {
+        case quit, signal, signalWhileQuitting
+    }
+
+    /// Only the service kills what ignores the request to exit, and it cannot do that after it has exited.
+    @Test(arguments: Ending.allCases)
+    func `the service waits for a terminal closed just before it ends`(ending: Ending) async throws {
+        // Far longer than the test: only the closed terminal may end the wait.
+        let service = Service(folder, timing: .init(endLimit: .seconds(600)))
+        let (client, _) = try service.window()
+        let closed = try await open(client), stays = try await open(client)
+        let stubborn = service.shells.created[0]
+        stubborn.ignoresHangUp = true
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+
+        if ending != .signal { #expect(try await quit(client) == .ended) }
+        let hasLeft = Mutex(false)
+        async let leaving: Void = {
+            if ending == .quit { await service.hasEnded() } else { await service.core.prepareToExit() }
+            hasLeft.withLock { $0 = true }
+        }()
+        #expect(await waitUntil { service.shells.created[1].terminated })
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!hasLeft.withLock { $0 })
+        stubborn.ignoresHangUp = false
+        await leaving
+        #expect(folder.listed == [stays])
+    }
+
+    @Test func `a closed terminal that never exits does not hold the service`() async throws {
+        let service = Service(folder, timing: .init(endLimit: .milliseconds(200)))
+        let (client, _) = try service.window()
+        let closed = try await open(client)
+        service.shells.created[0].ignoresHangUp = true
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(try await quit(client) == .ended)
+        await service.hasEnded()
+    }
+
+    @Test func `the request every version understands also saves before ending`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("to keep", first.shells.created[0], inbox, id)
+        first.shells.created[0].inForeground = .program(name: "npm", agent: nil)
+        _ = try await client.request(.shutdownService, as: Done.self)
+        await first.hasEnded()
+        #expect(folder.text(id) == "to keep")
+        #expect(folder.listed == [id])
+    }
+
+    @Test func `opening before asking for the list keeps the last session`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let old = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        // One that nobody asked anything leaves the disk alone.
+        let ignored = Service(folder)
+        await ignored.core.prepareToExit()
+        #expect(folder.listed == [old])
+
+        let second = Service(folder)
+        let (again, _) = try second.window()
+        let new = try await open(again)
+        #expect(try await list(again).terminals.map(\.id) == [old, new])
+        #expect(await waitUntil { self.folder.listed == [old, new] })
+    }
+
+    // MARK: Closed terminals
+
+    @Test func `a closed terminal leaves the disk at once, and one that exited a little later`() async throws {
+        let service = Service(folder, timing: .init(exitDelay: .milliseconds(400)))
+        let (client, inbox) = try service.window()
+        let closed = try await open(client), exited = try await open(client), stays = try await open(client)
+        #expect(await waitUntil { self.folder.listed == [closed, exited, stays] })
+        // There is a text from the start, even without output.
+        #expect(folder.text(closed) == "")
+        #expect(try await client.request(.close(closed, evenIfRunning: false), as: CloseResult.self) == .closed)
+        #expect(await waitUntil { self.folder.listed == [exited, stays] && self.folder.text(closed) == nil })
+
+        service.shells.created[1].exit()
+        #expect(await waitUntil { await inbox.events.contains(.ended(exited)) })
+        #expect(try await list(client).terminals.map(\.id) == [stays])
+        #expect(folder.listed == [exited, stays])
+        #expect(await waitUntil { self.folder.listed == [stays] && self.folder.text(exited) == nil })
+    }
+
+    /// The window makes a new id for each terminal, but nothing obliges a client to. Neither the wait after the `exit` nor
+    /// the Mac shutting down during it may take the new terminal for the old one.
+    @Test(arguments: [true, false])
+    func `a terminal that opens with the id of one that has just exited keeps its own text`(shutsDown: Bool) async throws {
+        let exitDelay = Duration.seconds(shutsDown ? 60 : 1)
+        let service = Service(folder, timing: .init(firstSave: .milliseconds(shutsDown ? 60_000 : 50), exitDelay: exitDelay))
+        let (client, inbox) = try service.window()
+        let id = try await open(client, api)
+        try await emit("old text", service.shells.created[0], inbox, id)
+        service.shells.created[0].exit()
+        try #require(await waitUntil { await inbox.events.contains(.ended(id)) })
+
+        let state = try await client.request(.open(id: id, folder: docs, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
+        _ = try await client.request(.attach(id), as: TerminalState.self)
+        try await emit("new text", service.shells.created[1], inbox, id)
+        if shutsDown {
+            await service.core.prepareToExit()
+        } else {
+            #expect(await waitUntil { self.folder.text(id) == "new text" })
+            try await Task.sleep(for: exitDelay + .milliseconds(200))
+            #expect(try await list(client).terminals.map(\.pid) == [state.pid])
+        }
+        #expect(folder.listed == [id])
+        #expect(folder.text(id) == "new text")
+    }
+
+    /// The Mac shuts down through the window, when it is open, and through a signal to the service.
+    enum ExitCause: CaseIterable {
+        case systemExit, signal, quit
+    }
+
+    @Test(arguments: ExitCause.allCases)
+    func `after an exit, shutting down the Mac keeps the terminal and quitting does not`(cause: ExitCause) async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let exited = try await open(client), stays = try await open(client)
+        try await emit("end of the work", service.shells.created[0], inbox, exited)
+        service.shells.created[0].exit()
+        try #require(await waitUntil { await inbox.events.contains(.ended(exited)) })
+        if cause != .quit {
+            if cause == .signal {
+                await service.core.prepareToExit()
+            } else {
+                service.shells.created[1].inForeground = .program(name: "npm", agent: nil)
+                #expect(try await client.request(.systemExit, as: QuitResult.self) == .ended)
+                await service.hasEnded()
+            }
+            #expect(folder.listed == [exited, stays])
+            #expect(folder.text(exited) == "end of the work")
+        } else {
+            #expect(try await quit(client) == .ended)
+            #expect(folder.listed == [stays])
+            #expect(await waitUntil { self.folder.text(exited) == nil })
+        }
+    }
+
+    // MARK: Saving while in use
+
+    @Test func `the text is saved while the output goes on, and a still terminal is not`() async throws {
+        let timing = ServiceCore.Timing(firstSave: .milliseconds(100), saveInterval: .milliseconds(300))
+        let service = Service(folder, timing: timing)
+        let (client, _) = try service.window()
+        let busy = try await open(client), still = try await open(client)
+        var line = 0
+        for wanted in [1, 20, 40] {
+            #expect(await waitUntil {
+                line += 1
+                service.shells.created[0].emit("line-\(line)\r\n")
+                return self.folder.text(busy)?.contains("line-\(wanted)\n") == true
+            })
+        }
+        #expect(folder.text(still) == "")
+        // The last line goes too, with no other output after it.
+        service.shells.created[0].emit("the end")
+        #expect(await waitUntil { self.folder.text(busy)?.hasSuffix("the end") == true })
+    }
+
+    @Test func `when the Mac shuts down everything the service read is saved`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        service.shells.created[0].inForeground = .program(name: "npm", agent: nil)
+        // What a full-screen program shows goes below the ordinary text.
+        try await emit("one\r\n\u{1B}[?1049h\u{1B}[Htwo", service.shells.created[0], inbox, id)
+        await service.core.prepareToExit()
+        #expect(folder.text(id) == "one\ntwo")
+        #expect(folder.listed == [id])
+        #expect(service.shells.created[0].terminated)
+        // The shell exits now, and the window must keep its place.
+        service.shells.created[0].exit()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await inbox.events.contains(.ended(id)) == false)
+    }
+
+    @Test func `a failure to save ends nothing, is told to the windows, and recovers by itself`() async throws {
+        let timing = ServiceCore.Timing(firstSave: .milliseconds(50), saveInterval: .milliseconds(50), retry: .milliseconds(100))
+        let service = Service(folder, timing: timing)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        #expect(await waitUntil { self.folder.text(id) == "" && self.folder.listed == [id] })
+        folder.setWritable(false)
+        try await emit("important", service.shells.created[0], inbox, id)
+        #expect(await waitUntil { await inbox.events.contains(.storage(saved: false)) })
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(client) }
+        await #expect(throws: NexoError.storageFailed) { try await client.request(.shutdownService, as: Done.self) }
+        #expect(!service.shells.created[0].terminated)
+        #expect(try await list(client).terminals.map(\.id) == [id])
+
+        // A window that arrives later hears about it too.
+        let (other, told) = try service.window()
+        _ = try await list(other)
+        #expect(await waitUntil { await told.events == [.storage(saved: false)] })
+
+        folder.setWritable(true)
+        #expect(await waitUntil { await inbox.events.last == .storage(saved: true) })
+        #expect(await waitUntil { await told.events == [.storage(saved: false), .storage(saved: true)] })
+        #expect(folder.text(id) == "important")
+        #expect(try await quit(client) == .ended)
+    }
+
+    @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {
+        let service = Service(folder, timing: .init(retry: .milliseconds(50)))
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        try #require(await waitUntil { self.folder.text(id) == "" && self.folder.listed == [id] })
+        chmod(folder.texts.path, 0o500)
+        try await emit("important", service.shells.created[0], inbox, id)
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(client) }
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(await inbox.events.filter { if case .storage = $0 { true } else { false } } == [.storage(saved: false)])
+        chmod(folder.texts.path, 0o700)
+        #expect(await waitUntil { await inbox.events.last == .storage(saved: true) })
+        #expect(folder.text(id) == "important")
+    }
+
+    @Test func `quitting without saving keeps what was already on the disk`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        try #require(await waitUntil { self.folder.text(id) == "" && self.folder.listed == [id] })
+        let before = try Data(contentsOf: folder.list)
+        folder.setWritable(false)
+        try await emit("to lose", service.shells.created[0], inbox, id)
+        service.shells.created[0].inForeground = .program(name: "npm", agent: nil)
+        #expect(try await quit(client, saving: false) == .busy([RunningProgram(id: id, program: "npm", folder: api)]))
+        #expect(try await quit(client, [id], saving: false) == .ended)
+        await service.hasEnded()
+        #expect(service.shells.created[0].terminated)
+        #expect(try Data(contentsOf: folder.list) == before)
+        #expect(folder.text(id) == "")
+    }
+
+    // MARK: Folder or shell missing
+
+    @Test func `a terminal that comes back has the branch of its folder, and of the one it moves to`() async throws {
+        func setBranch(_ name: String, _ path: String) throws {
+            let git = URL(filePath: path).appending(path: ".git")
+            try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+            try Data("ref: refs/heads/\(name)\n".utf8).write(to: git.appending(path: "HEAD"))
+        }
+        try setBranch("main", api)
+        try setBranch("fix/timeout", docs)
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let kept = try await open(client, api), lost = try await open(client, docs)
+        #expect(try await quit(client) == .ended)
+        let moved = place.appending(path: "docs-new").path
+        try FileManager.default.moveItem(atPath: docs, toPath: moved)
+        try setBranch("feature/login", moved)
+
+        let (again, shown) = try Service(folder).window()
+        func branch(_ id: TerminalID) async throws -> String? {
+            try await list(again).terminals.first { $0.id == id }?.branch
+        }
+        #expect(await waitUntil { (try? await branch(kept)) == "main" })
+        #expect(try await branch(lost) == nil)
+        try await attach(again, [kept, lost])
+        let state = try await again.request(.reopen(lost, folder: moved), as: TerminalState.self)
+        #expect(state.situation == .live)
+        #expect(await waitUntil { await shown.states(lost).last?.branch == "feature/login" })
+    }
+
+    @Test func `without its folder a terminal shows only the text until it gets one`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let lost = try await open(client, api), kept = try await open(client, docs)
+        try await emit("from before", first.shells.created[0], inbox, lost)
+        #expect(try await quit(client) == .ended)
+        let moved = place.appending(path: "api-new").path
+        try FileManager.default.moveItem(atPath: api, toPath: moved)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        let session = try await list(again)
+        #expect(session.terminals.map(\.situation) == [.folderMissing, .live])
+        #expect(session.terminals[0].pid == 0 && session.terminals[0].folder == api)
+        #expect(second.shells.created.map(\.folder) == [docs])
+        try await attach(again, [lost])
+        #expect(await waitUntil { await shown.snapshots[lost] == 1 })
+        #expect(await lines(shown, lost) == ["from before"])
+        #expect(await shown.text[lost]?.contains("\u{1B}[?25l") == true)
+
+        // It still takes a new size, and typing goes nowhere.
+        again.sendInput(lost, Data("x".utf8))
+        let grid = Grid(columns: 40, rows: 10)
+        #expect(try await again.request(.resize(lost, grid), as: TerminalState.self).grid == grid)
+        await #expect(throws: NexoError.invalidFolder) {
+            try await again.request(.reopen(lost, folder: self.api), as: TerminalState.self)
+        }
+        let state = try await again.request(.reopen(lost, folder: moved), as: TerminalState.self)
+        #expect(state.situation == .live && state.folder == moved && state.pid == second.shells.created[1].pid)
+        #expect(await waitUntil { await shown.events.contains(.changed(state)) })
+        #expect(await waitUntil { await shown.text[lost]?.contains("Sessão restaurada  ·  09:18") == true })
+        #expect(await shown.text[lost]?.contains("\u{1B}[?25h") == true)
+        #expect(second.shells.created[1].typed.isEmpty)
+        // With a shell, asking again changes nothing.
+        #expect(try await again.request(.reopen(lost, folder: docs), as: TerminalState.self) == state)
+        await #expect(throws: NexoError.unknownTerminal) {
+            try await again.request(.reopen(TerminalID(), folder: self.docs), as: TerminalState.self)
+        }
+
+        #expect(try await quit(again) == .ended)
+        let third = Service(folder)
+        #expect(try await list(try third.window().client).terminals.map(\.folder) == [moved, docs])
+        #expect(folder.listed == [lost, kept])
+    }
+
+    @Test func `a folder that comes back opens the shell on the next list, and closing without one works`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let a = try await open(client), b = try await open(client)
+        #expect(try await quit(client) == .ended)
+        try FileManager.default.removeItem(atPath: api)
+
+        let second = Service(folder)
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing, .folderMissing])
+        #expect(try await again.request(.close(b, evenIfRunning: false), as: CloseResult.self) == .closed)
+        try FileManager.default.createDirectory(atPath: api, withIntermediateDirectories: true)
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        #expect(await waitUntil { self.folder.listed == [a] })
+    }
+
+    @Test func `when the shell does not open the text stays, and trying again opens it`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("from before", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        second.shells.refuses = true
+        let (again, shown) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.shellFailed])
+        await #expect(throws: NexoError.shellFailedToOpen) {
+            try await again.request(.reopen(id, folder: self.api), as: TerminalState.self)
+        }
+        try await attach(again, [id])
+        #expect(await waitUntil { await shown.snapshots[id] == 1 })
+        #expect(await lines(shown, id) == ["from before"])
+        second.shells.refuses = false
+        #expect(try await again.request(.reopen(id, folder: api), as: TerminalState.self).situation == .live)
+        #expect(folder.text(id) == "from before")
+    }
+
+    @Test func `a shell that exits by itself over the last session takes no terminal away`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        var ids: [TerminalID] = []
+        for index in 0..<3 {
+            ids.append(try await open(client))
+            try await emit("work \(index)", first.shells.created[index], inbox, ids[index])
+        }
+        #expect(try await quit(client) == .ended)
+
+        let timing = ServiceCore.Timing(firstSave: .milliseconds(20), saveInterval: .milliseconds(20), exitDelay: .milliseconds(50))
+        let second = Service(folder, timing: timing)
+        second.shells.exitsAtOnce = true
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        #expect(await waitUntil { (try? await self.list(again).terminals.map(\.situation)) == [.shellFailed, .shellFailed, .shellFailed] })
+        // The window that attaches only now still has the answer that said it was alive.
+        for id in ids {
+            let state = try await again.request(.attach(id), as: TerminalState.self)
+            #expect(state.situation == .shellFailed && state.pid == 0 && state.program == nil)
+        }
+        #expect(await waitUntil { await shown.snapshots.count == 3 })
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        #expect(await lines(shown, ids[0]) == ["work 0", "", mark, "", "no server running"])
+        #expect(await shown.text[ids[0]]?.contains("\u{1B}[?25l") == true)
+
+        // Trying again with the same shell changes nothing, and typing where there is none does not count.
+        _ = try await again.request(.reopen(ids[0], folder: api), as: TerminalState.self)
+        #expect(await waitUntil { (try? await self.list(again).terminals.first?.situation) == .shellFailed })
+        again.sendInput(ids[0], Data("x".utf8))
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(await !shown.events.contains { if case .ended = $0 { true } else { false } })
+        #expect(folder.listed == ids)
+        #expect(ids.indices.allSatisfy { folder.text(ids[$0])?.hasPrefix("work \($0)\n") == true })
+
+        second.shells.exitsAtOnce = false
+        let state = try await again.request(.reopen(ids[0], folder: api), as: TerminalState.self)
+        #expect(state.situation == .live && state.pid == second.shells.created.last?.pid)
+        #expect(try await quit(again) == .ended)
+        #expect(try await list(try Service(folder).window().client).terminals.map(\.situation) == [.live, .live, .live])
+    }
+
+    @Test func `what a shell leaves on when it exits by itself does not reach the next one`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id])
+        let shell = second.shells.created[0]
+        shell.inForeground = .program(name: "tool", agent: nil)
+        try await emit("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?2004hfull screen", shell, shown, id)
+        #expect(try await list(again).terminals.first?.program == "tool")
+        // The window sends these by itself when it gets or loses the keyboard. They are not typing.
+        again.sendInput(id, Data("\u{1B}[I".utf8))
+        again.sendInput(id, Data("\u{1B}[O".utf8))
+        #expect(await waitUntil { shell.typed == "\u{1B}[I\u{1B}[O" })
+        shell.exit()
+        #expect(await waitUntil { await shown.snapshots[id] == 2 })
+        #expect(await lines(shown, id).last == "full screen")
+        let bytes = try #require(await shown.text[id])
+        #expect(!["\u{1B}[?1049h", "\u{1B}[?47h", "\u{1B}[?1000h", "\u{1B}[?2004h"].contains { bytes.contains($0) })
+        // Nothing is running there anymore.
+        #expect(try await quit(again) == .ended)
+        #expect(folder.listed == [id])
+    }
+
+    @Test func `an exit typed in a restored terminal closes it, also after a shell that did not stay`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client), other = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder, timing: .init(exitDelay: .milliseconds(50)))
+        second.shells.exitsAtOnce = true
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id, other])
+        #expect(await waitUntil { (try? await self.list(again).terminals.map(\.situation)) == [.shellFailed, .shellFailed] })
+        second.shells.exitsAtOnce = false
+        _ = try await again.request(.reopen(id, folder: api), as: TerminalState.self)
+        again.sendInput(id, Data("exit\r".utf8))
+        let shell = try #require(second.shells.created.last)
+        #expect(await waitUntil { shell.typed == "exit\r" })
+        shell.exit()
+        #expect(await waitUntil { await shown.events.contains(.ended(id)) })
+        #expect(await waitUntil { self.folder.listed == [other] && self.folder.text(id) == nil })
+    }
+
+    @Test func `without a window, a service whose shells all exited by themselves does not stay`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder, idleTimeout: .milliseconds(100))
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        again.close()
+        try await Task.sleep(for: .milliseconds(200))
+        second.shells.created[0].exit()
+        await second.hasEnded()
+        #expect(folder.listed == [id])
+    }
+
+    // MARK: Damaged, edited or newer
+
+    @Test func `a session that cannot be read is told once`() async throws {
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        try Data("{".utf8).write(to: folder.list)
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        #expect(try await list(client) == Session(terminals: [], previous: .unreadable))
+        #expect(try await list(client) == Session(terminals: []))
+        // The next service finds a good list.
+        #expect(await waitUntil { self.folder.exists(self.folder.list) })
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded())
+    }
+
+    @Test func `the terminals whose records are good come back, and the window hears how many did not`() async throws {
+        let id = UUID()
+        let good = #"{"id":"\#(id)","folder":"\#(docs)","grid":{"columns":62,"rows":13}}"#
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        try Data(#"{"version":1,"terminals":[{"id":"x"},\#(good),7]}"#.utf8).write(to: folder.list)
+        let session = try await list(try Service(folder).window().client)
+        #expect(session.terminals.map(\.id) == [TerminalID(id)])
+        #expect(session.previous == .ok && session.lost == 2)
+    }
+
+    @Test func `a session of a newer version is never written, not even with terminals in use`() async throws {
+        try FileManager.default.createDirectory(at: folder.texts, withIntermediateDirectories: true)
+        let newer = Data(#"{"version":99,"terminals":"other"}"#.utf8), text = folder.textFile(TerminalID())
+        try newer.write(to: folder.list)
+        try Data("old".utf8).write(to: text)
+        let timing = ServiceCore.Timing(firstSave: .milliseconds(10), saveInterval: .milliseconds(10), exitDelay: .milliseconds(10))
+        let service = Service(folder, timing: timing)
+        let (client, inbox) = try service.window()
+        for _ in 1...2 { #expect(try await list(client).previous == .newerVersion) }
+        let closed = try await open(client), id = try await open(client)
+        _ = try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self)
+        try await emit("new", service.shells.created[1], inbox, id)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await quit(client) == .ended)
+        #expect(try Data(contentsOf: folder.list) == newer)
+        #expect(try Data(contentsOf: text) == Data("old".utf8))
+        #expect(try FileManager.default.contentsOfDirectory(atPath: folder.texts.path).count == 1)
+    }
+
+    @Test func `an edited text is only text, and a missing one leaves only the mark`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let edited = try await open(client), missing = try await open(client)
+        #expect(try await quit(client) == .ended)
+        try Data("hi\u{1B}]11;?\u{07}\u{1B}[6n\u{1B}[31mred\u{1B}]8;;https://example.com\u{07}link\u{03}".utf8).write(to: folder.textFile(edited))
+        try FileManager.default.removeItem(at: folder.textFile(missing))
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await again.request(.appearance(light), as: Done.self)
+        _ = try await list(again)
+        try await attach(again, [edited, missing])
+        #expect(await waitUntil { await shown.snapshots.count == 2 })
+        let bytes = try #require(await shown.text[edited])
+        #expect(bytes.contains("90mhi") && !bytes.contains("\u{1B}[31m") && !bytes.contains("\u{1B}]"))
+        #expect(await lines(shown, missing).count == 2)
+        #expect(second.shells.created.allSatisfy { $0.typed.isEmpty })
+    }
+
+    @Test func `there are at most 256 terminals, counting those that have just exited`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let first = try await open(client)
+        for _ in 1..<256 {
+            let request = Request.open(id: TerminalID(), folder: api, expectedBranch: nil, grid: Grid(columns: 20, rows: 5))
+            _ = try await client.request(request, as: TerminalState.self)
+        }
+        await #expect(throws: NexoError.shellFailedToOpen) { try await self.open(client) }
+        #expect(try await list(client).terminals.count == 256)
+        #expect(service.shells.created.allSatisfy { !$0.terminated })
+
+        service.shells.created[0].exit()
+        try #require(await waitUntil { await inbox.events.contains(.ended(first)) })
+        let last = try await open(client)
+        #expect(await waitUntil { self.folder.listed.count == 256 && self.folder.listed.last == last })
+        #expect(TerminalStore(folder: folder.url).load().entries.count == 256)
+    }
+
+    // MARK: Ending by itself
+
+    @Test func `with no window and no program for long enough, the service saves and ends`() async throws {
+        let service = Service(folder, timing: .init(quietLimit: .milliseconds(600), quietCheck: .milliseconds(50)))
+        let finished = Task { await service.hasEnded(); return ContinuousClock.now }
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await emit("the work", shell, inbox, id)
+        // With a window it never counts.
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(!shell.terminated)
+
+        shell.inBackground = true
+        client.close()
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(!shell.terminated)
+        let quiet = ContinuousClock.now
+        shell.inBackground = false
+        #expect(await finished.value >= quiet + .milliseconds(550))
+        #expect(shell.terminated)
+        #expect(folder.text(id) == "the work" && folder.listed == [id])
+    }
+
+    @Test func `without being able to save, it does not end by itself and tries later`() async throws {
+        let service = Service(folder, timing: .init(quietLimit: .milliseconds(100), quietCheck: .milliseconds(50)))
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        try #require(await waitUntil { self.folder.text(id) == "" && self.folder.listed == [id] })
+        folder.setWritable(false)
+        try await emit("the work", service.shells.created[0], inbox, id)
+        client.close()
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!service.shells.created[0].terminated)
+        folder.setWritable(true)
+        await service.hasEnded()
+        #expect(folder.text(id) == "the work")
+    }
+
+    @Test func `a terminal without a shell does not keep the service, and stays on the disk`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+        try FileManager.default.removeItem(atPath: api)
+
+        let second = Service(folder, idleTimeout: .milliseconds(100))
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing])
+        again.close()
+        await second.hasEnded()
+        #expect(folder.listed == [id])
+    }
+
+    // MARK: Power
+
+    @Test func `a program in a terminal that came back holds the Mac awake, and quitting lets go`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let id = try await open(client)
+        #expect(try await quit(client) == .ended)
+
+        let power = FakePower(pluggedIn: true), second = Service(folder, power: power)
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        second.shells.created[0].inForeground = .program(name: "sleep", agent: nil)
+        #expect(await waitUntil { power.active == 1 })
+        #expect(try await quit(again) == .busy([RunningProgram(id: id, program: "sleep", folder: api)]))
+        #expect(power.active == 1)
+        #expect(try await quit(again, [id]) == .ended)
+        #expect(power.active == 0)
+    }
+
+    @Test func `without a window, a terminal without a shell is not checked, not even with the Mac plugged in`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        _ = try await open(client)
+        #expect(try await quit(client) == .ended)
+        try FileManager.default.removeItem(atPath: api)
+
+        let second = Service(folder, power: FakePower(pluggedIn: true))
+        let (again, _) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing])
+        #expect(await second.core.polling != nil)
+        again.close()
+        #expect(await waitUntil(.seconds(20)) { await second.core.polling == nil })
+    }
+}

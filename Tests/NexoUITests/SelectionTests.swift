@@ -198,8 +198,9 @@ struct SelectionTests {
 
         scene.select(c)
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.actions == nil && scene.box == nil)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 && !scene.canvas.frameViews.contains(c) })
+        #expect(scene.selected == [c.id] && scene.actions == nil && scene.box == nil)
+        #expect(scene.window.firstResponder === scene.canvas)
     }
 }
 
@@ -316,20 +317,21 @@ struct GroupTests {
         #expect(scene.service.shells.allSatisfy { $0.typed.isEmpty })
     }
 
-    @Test func `when the service goes down in the middle, nothing stays selected and the file has the old places`() async throws {
+    @Test func `when the service goes down in the middle, the group comes back selected and in the old places`() async throws {
         let (scene, frames) = try await openScene(pair, Camera(scale: 0.8)), (a, b) = (frames[0], frames[1])
         scene.dragAndDrop(scene.header(a), by: 40, 0)
         #expect(scene.canDo("Desfazer"))
         scene.select(a, b)
         let saved = try Data(contentsOf: scene.json), point = scene.drag(scene.header(a), by: 70, 50)
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 && !scene.canvas.frameViews.contains(a) })
         scene.mouse(.leftMouseDragged, point.x + 50, point.y + 50)
         scene.release(point)
-        #expect(scene.notice == "O serviço parou e os terminais foram encerrados.")
-        #expect(scene.selected.isEmpty && scene.box == nil && scene.actions == nil && scene.canvas.arrange.previousPlaces.isEmpty)
-        #expect(!scene.canDo("Desfazer") && !scene.canDo("Refazer"))
+        #expect(scene.selected == [a.id, b.id] && scene.box != nil && scene.canvas.arrange.previousPlaces.isEmpty)
         #expect(try Data(contentsOf: scene.json) == saved)
+        #expect(scene.canvas.frameViews.map(\.frame) == scene.savedFrames)
+        scene.shortcut("Desfazer")
+        #expect(scene.canvas.frameViews.count == 2 && Set(scene.savedFrames?.map(\.minX) ?? []) == Set(pair.map(\.minX)))
     }
 
     @Test func `the bar aligns, distributes and undoes`() async throws {
@@ -598,10 +600,10 @@ struct KeyboardTests {
         scene.service.shells[1].exit()
         try #require(await waitUntil { scene.canvas.frameViews == [c] })
         #expect(c.isFocused && scene.selected.isEmpty)
-        // With all of them gone at once, the keys still have where to go.
+        // When the service goes down, it gets the keyboard back with the others.
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.window.firstResponder === scene.canvas)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 && scene.canvas.frameViews != [c] })
+        #expect(scene.canvas.frameViews[0].id == c.id && scene.canvas.frameViews[0].isFocused)
     }
 
     enum CanvasUse: CaseIterable { case oneSelected, group, anotherSelected, nothingSelected, enlarged }

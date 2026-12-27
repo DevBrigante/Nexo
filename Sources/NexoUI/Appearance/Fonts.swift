@@ -29,7 +29,9 @@ enum Fonts {
     }
     static var dialogTitle: NSFont { inter(18, weight: 630) }
     static var dialogText: NSFont { inter(15, weight: 550) }
+    static var alertText: NSFont { inter(14, weight: 500) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
+    static var loadingTitle: NSFont { inter(19, weight: 600) }
     static var button: NSFont { inter(13, weight: 550) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }

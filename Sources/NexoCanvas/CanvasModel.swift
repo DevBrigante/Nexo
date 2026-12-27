@@ -116,12 +116,6 @@ public final class CanvasModel {
         return true
     }
 
-    public func removeAll() {
-        document.nodes.removeAll()
-        selection = []
-        history = LayoutHistory()
-    }
-
     // MARK: Arrange
 
     public var canUndo: Bool { !history.done.isEmpty }
@@ -180,8 +174,8 @@ public final class CanvasModel {
         let area = CGRect(
             x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
         )
-        document.nodes.removeAll { !existing.contains($0.terminal) }
-        selection.formIntersection(existing)
+        // As when each one closes, so that no step to undo is left about a terminal that did not come back.
+        for node in before where !existing.contains(node.terminal) { remove(node.terminal) }
         for (terminal, size) in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
             let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
             add(terminal, at: frame)

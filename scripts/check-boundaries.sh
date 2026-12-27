@@ -10,6 +10,9 @@ violations=0
 # check <file> <reason> <expression>
 check() {
     local numbers number
+    # Almost every file is clean, and one process is enough to tell. The tests run many copies of this script at once, and
+    # with the whole pipeline for each rule and file they took the processor from all the others.
+    grep -qE -e "$3" "$1" || return 0
     numbers=$({ grep -nE -e "$3" "$1" || true; } | { grep -vE '^[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1)
     for number in $numbers; do
         printf '%s:%s: %s\n' "$1" "$number" "$2"
@@ -41,13 +44,13 @@ measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|heig
 
 while IFS= read -r file; do
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoStorage/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             check "$file" "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}"
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/* | Sources/NexoStorage/*)
             check "$file" "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}"
             ;;
     esac

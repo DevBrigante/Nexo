@@ -802,17 +802,22 @@ struct LayoutMessageTests {
         #expect(a.frame == place && scene.savedFrames == [other, place])
     }
 
-    @Test func `when the service goes down the gesture and the history end, and the file stays`() async throws {
+    /// The terminals come back where they were, so what was done to them can still be undone.
+    @Test func `when the service goes down the gesture ends, and undoing neither brings nor doubles a terminal`() async throws {
         let (scene, frames) = try await openScene(), a = frames[0]
         scene.dragAndDrop(scene.header(a), by: 20, 20)
         let before = try Data(contentsOf: scene.json)
         let point = scene.drag(scene.header(a), by: 50, 50)
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.notice?.notice == .serviceStopped && !scene.canDo("Desfazer") && !scene.canDo("Refazer"))
+        try #require(await waitUntil { scene.canvas.frameViews.first.map { $0 !== a } == true })
+        let back = scene.canvas.frameViews, moved = place.offsetBy(dx: 20, dy: 20)
+        #expect(back.map(\.id) == [a.id] && back[0].frame == moved)
         scene.release(point)
-        #expect(!scene.canDo("Desfazer") && scene.canvas.notice?.notice == .serviceStopped)
+        #expect(back[0].frame == moved)
         #expect(try Data(contentsOf: scene.json) == before)
+        scene.shortcut("Desfazer")
+        #expect(scene.canvas.frameViews == back && back[0].frame == place && scene.savedFrames == [place])
+        #expect(!scene.canDo("Desfazer") && scene.canDo("Refazer"))
     }
 
     @Test(arguments: Theme.allCases)

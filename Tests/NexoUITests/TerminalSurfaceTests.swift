@@ -440,7 +440,7 @@ struct TerminalSurfaceTests {
         }
         surface.onInput = { client.sendInput(id, $0) }
         _ = try await client.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: Self.grid), as: TerminalState.self)
-        _ = try await client.request(.attach(id), as: Done.self)
+        _ = try await client.request(.attach(id), as: TerminalState.self)
         client.sendInput(id, Data("PS1='rea''dy> '\n".utf8))
         try #require(await waitUntil { text().hasSuffix("ready>") && screen.terminalInputStateSnapshot()?.bracketedPasteMode == true })
 
@@ -590,6 +590,36 @@ struct TerminalSurfaceTests {
         reopen(after: output)
         #expect(cells() == live)
         #expect(live.last?.filter { $0.attribute.bg != .defaultColor }.count == 4)
+    }
+
+    /// `SnapshotFidelityTests` looks closer, into the engine. Here the output goes through the view.
+    @Test func `reopening after any byte of a full-screen program shows the same`() {
+        let output = RecordedOutput.bytes
+        func service() -> TerminalEmulator { TerminalEmulator(grid: Self.grid, palette: TerminalPalette.of(.light)) { _ in } }
+        surface.show(output: service().feed(Data(output)))
+        let live = cells(), modes = screen.terminalInputStateSnapshot(), caret = screen.caretFrame
+        #expect(modes?.isAlternateBuffer == true && modes?.focusReportingEnabled == true)
+        #expect(live.joined().map(\.text).joined().contains("last ç"))
+
+        let original = service()
+        var pieces = output.map { original.feed(Data([$0])) }[...]
+        let following = service()
+        for cut in output.indices {
+            surface.show(snapshot: following.snapshot())
+            surface.show(output: Data(pieces.joined()))
+            #expect(cells() == live, "\(cut)")
+            #expect(screen.terminalInputStateSnapshot() == modes, "\(cut)")
+            #expect(screen.caretFrame == caret, "\(cut)")
+            _ = following.feed(Data([output[cut]]))
+            pieces.removeFirst()
+        }
+    }
+
+    @Test func `a snapshot over a full-screen program starts from the top`() {
+        show("\u{1B}[?1049;1004h\u{1B}[8;20Heditor")
+        reopen(after: "shell")
+        #expect(screen.visibleRowsText(0..<2) == ["shell", ""])
+        #expect(screen.terminalInputStateSnapshot()?.focusReportingEnabled == false)
     }
 
     // MARK: Mouse

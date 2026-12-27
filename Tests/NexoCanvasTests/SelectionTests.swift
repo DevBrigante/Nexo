@@ -34,7 +34,7 @@ private extension CanvasModel {
         m.select(Set(ids))
         m.reconcile(alive: [(ids[1], frames[1].size)], visibleArea: CGRect(origin: .zero, size: window))
         #expect(m.selection == [ids[1]])
-        m.removeAll()
+        m.load(CanvasDocument(id: UUID()))
         #expect(m.selection.isEmpty)
     }
 
@@ -185,7 +185,7 @@ private extension CanvasModel {
         m.setCamera(Camera(origin: CGPoint(x: 9000, y: 0)), viewport: window)
         #expect(m.next(after: nil, forward: true, viewport: window) == ids[2])
         #expect(m.neighbor(of: UUID(), to: .left, viewport: window) == ids[2])
-        m.removeAll()
+        m.load(CanvasDocument(id: UUID()))
         #expect(m.next(after: nil, forward: true, viewport: window) == nil)
         #expect(m.neighbor(of: nil, to: .up, viewport: window) == nil)
     }

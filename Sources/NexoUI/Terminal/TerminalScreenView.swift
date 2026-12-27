@@ -63,8 +63,9 @@ final class TerminalScreenView: TerminalView {
         return size
     }()
 
-    /// A full reset. By itself, the library would keep the cursor hidden.
-    private static let reset = Array("\u{1B}c\u{1B}[?25h\u{1B}[0 q".utf8)
+    /// A full reset. By itself, the library would keep the cursor hidden, or where it was on the alternate screen, and some
+    /// modes on. The service does the same.
+    nonisolated static let reset = Array("\u{1B}c\u{1B}[H\u{1B}[?25h\u{1B}[0 q\u{1B}[?45;1004;1045l".utf8)
 
     private struct Engine: @unchecked Sendable {
         /// Used only while holding its own lock.

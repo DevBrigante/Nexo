@@ -14,14 +14,17 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
-    private var _folder = "/private/tmp"
+    private var _inBackground = false
+    private var _ignoresHangUp = false
+    private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
     private var _checks = 0
     private var _failsNextCheck = false
 
-    init(pid: pid_t, queue: DispatchQueue) {
+    init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
+        _folder = folder
         self.queue = queue
     }
 
@@ -36,6 +39,16 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
                 _noticedAfter = nil
             }
         }
+    }
+    /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
+    var inBackground: Bool {
+        get { lock.withLock { _inBackground } }
+        set { lock.withLock { _inBackground = newValue } }
+    }
+    /// Asked to exit, it stays until this is false again, as if killed then.
+    var ignoresHangUp: Bool {
+        get { lock.withLock { _ignoresHangUp } }
+        set { lock.withLock { _ignoresHangUp = newValue } }
     }
     var folder: String {
         get { lock.withLock { _folder } }
@@ -71,6 +84,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         }
     }
     func currentFolder() -> String? { folder }
+    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
+    var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -79,9 +94,9 @@ final class Factory: @unchecked Sendable {
     private var _created: [FakeProcess] = []
     var created: [FakeProcess] { lock.withLock { _created } }
 
-    func create(_ queue: DispatchQueue) -> FakeProcess {
+    func create(_ queue: DispatchQueue, folder: String = "/private/tmp") -> FakeProcess {
         lock.withLock {
-            let process = FakeProcess(pid: pid_t(1000 + _created.count), queue: queue)
+            let process = FakeProcess(pid: pid_t(1000 + _created.count), folder: folder, queue: queue)
             _created.append(process)
             return process
         }
@@ -174,7 +189,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
     let state = try await client.request(
         .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
     )
-    _ = try await client.request(.attach(id), as: Done.self)
+    _ = try await client.request(.attach(id), as: TerminalState.self)
     return state
 }
 
@@ -199,7 +214,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(first == second)
         #expect(first.shell == "zsh")
         #expect(factory.created.count == 1)
-        #expect(try await client.request(.list, as: [TerminalState].self).count == 1)
+        #expect(try await client.request(.list, as: Session.self).terminals.count == 1)
     }
 
     @Test func `what is typed or printed in one terminal does not reach the other`() async throws {
@@ -224,7 +239,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
 
         let (second, inbox) = try window(core)
         #expect(await waitUntil {
-            _ = try? await second.request(.attach(state.id), as: Done.self)
+            _ = try? await second.request(.attach(state.id), as: TerminalState.self)
             return await inbox.text[state.id]?.contains("while it was closed") == true
         })
         #expect(!factory.created[0].terminated)
@@ -249,7 +264,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(try await client.request(.close(state.id, evenIfRunning: true), as: CloseResult.self) == .closed)
         #expect(factory.created[0].terminated)
         #expect(await waitUntil { await inbox.events.contains(.ended(state.id)) })
-        #expect(try await client.request(.list, as: [TerminalState].self).isEmpty)
+        #expect(try await client.request(.list, as: Session.self).terminals.isEmpty)
     }
 
     @Test func `when the shell exits on its own the window is told`() async throws {
@@ -258,7 +273,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         factory.created[0].exit()
         #expect(await waitUntil { await inbox.events.contains(.ended(state.id)) })
         await #expect(throws: NexoError.unknownTerminal) {
-            try await client.request(.attach(state.id), as: Done.self)
+            try await client.request(.attach(state.id), as: TerminalState.self)
         }
     }
 
@@ -345,7 +360,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
         )
         // Read before attaching, so no event tells it.
-        try #require(await waitUntil { try await client.request(.list, as: [TerminalState].self).first?.branch == "main" })
+        try #require(await waitUntil { try await client.request(.list, as: Session.self).terminals.first?.branch == "main" })
         #expect(await inbox.events.isEmpty)
         #expect(try await client.request(.attach(id), as: TerminalState.self).branch == "main")
 
@@ -360,7 +375,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
         let first = NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }
         let id = try await open(first).id
-        try #require(await waitUntil { try await first.request(.list, as: [TerminalState].self).first?.branch == "main" })
+        try #require(await waitUntil { try await first.request(.list, as: Session.self).terminals.first?.branch == "main" })
         first.close()
         await serving.value
 
@@ -496,7 +511,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
                     try await client.request(.resize(state.id, grid), as: TerminalState.self)
                 }
             }
-            #expect(try await client.request(.list, as: [TerminalState].self).map(\.grid) == [defaultGrid])
+            #expect(try await client.request(.list, as: Session.self).terminals.map(\.grid) == [defaultGrid])
             // Attaching again brings the text, with the cursor after it.
             let before = await inbox.snapshots[state.id] ?? 0
             _ = try await client.request(.attach(state.id), as: Done.self)
@@ -535,7 +550,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             }
         }
 
-        #expect(try await client.request(.list, as: [TerminalState].self).map(\.grid) == [defaultGrid])
+        #expect(try await client.request(.list, as: Session.self).terminals.map(\.grid) == [defaultGrid])
         factory.created[0].emit("\u{1B}]11;?\u{07}")
         #expect(await waitUntil { factory.created[0].typed == "\u{1B}]11;rgb:ffff/ffff/ffff\u{07}" })
     }
@@ -562,7 +577,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
 
         let (second, inbox) = try window(core)
         _ = try await second.request(.appearance(light), as: Done.self)
-        _ = try await second.request(.attach(state.id), as: Done.self)
+        _ = try await second.request(.attach(state.id), as: TerminalState.self)
         #expect(await waitUntil { await inbox.text[state.id]?.contains("11;rgb:1212/3434/5656") == true })
         factory.created[0].emit("\u{1B}]11;?\u{07}")
         #expect(await waitUntil { factory.created[0].typed == redefined + redefined })
@@ -584,7 +599,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(write(bad, bytes, bytes.count) == bytes.count)
         var byte: UInt8 = 0
         #expect(read(bad, &byte, 1) == 0)
-        #expect(try await good.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+        #expect(try await good.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
     }
 
     @Test func `an unknown request gets an error and the connection goes on`() async throws {
@@ -670,9 +685,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         while snapshots.count < ids.count, snapshots.values.allSatisfy({ $0 < 4 }) {
             // Before each read, the service queues all it has to send, and only then the first terminal prints more.
             try await Task.sleep(for: .milliseconds(20))
-            _ = try await other.request(.list, as: [TerminalState].self)
+            _ = try await other.request(.list, as: Session.self).terminals
             factory.created[0].emit("more\r\n")
-            _ = try await other.request(.list, as: [TerminalState].self)
+            _ = try await other.request(.list, as: Session.self).terminals
             let frame = try #require(try await slow.next())
             guard frame.kind == .snapshot, let (id, bytes) = frame.terminal else { continue }
             #expect(bytes.count > 3 << 20)
@@ -788,6 +803,22 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(exits.count.withLock { $0 } == 0)
         factory.created[0].exit()
         #expect(await waitUntil { exits.count.withLock { $0 } == 1 })
+    }
+
+    @Test func `no shell opens when everything ended while the branch was read`() async throws {
+        let branches = FakeBranches(["/private/tmp": "main"], stuck: ["/private/tmp"])
+        let core = core(git: branches.git())
+        let (client, _) = try window(core), (other, _) = try window(core)
+        let opening = Task {
+            try await client.request(
+                .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
+            )
+        }
+        try #require(await waitUntil { branches.readings == 1 })
+        #expect(try await other.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        branches.release()
+        await #expect(throws: NexoError.serviceUnavailable) { try await opening.value }
+        #expect(factory.created.isEmpty)
     }
 
     @Test func `a shell that opens after its window left still keeps the Mac awake while busy`() async throws {

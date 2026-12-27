@@ -116,28 +116,56 @@ enum Metrics {
 
     enum Dialog {
         static let size = CGSize(width: 460, height: 222)
+        static let alertSize = CGSize(width: 490, height: 258)
         static let radius: CGFloat = 17
         static let header: CGFloat = 56
         static let margin: CGFloat = 23
         static let titleY: CGFloat = 18
-        static let titleGap: CGFloat = 12
         static let close: CGFloat = 18
         /// From the left edge of the X to the right edge of the dialog.
         static let closeInset: CGFloat = 38
         static let closeY: CGFloat = 20
         static let textY: CGFloat = 78
+        static let alertTextY: CGFloat = 86
         static let textLines = 3
+        /// For a list of programs, all with long names.
+        static let listLines = 12
         static let secondaryY: CGFloat = 109
-        static let textSpacing: CGFloat = 6
+        static let alertSecondaryY: CGFloat = 116
+        static let textSpacing: CGFloat = 8
+        /// At the least.
+        static let textToButtons: CGFloat = 24
+        /// From the end of a title that takes the whole line to the right edge.
+        static let titleToEdge: CGFloat = 54
         static let buttonSpacing: CGFloat = 12
-        static let buttonPadding: CGFloat = 16
-        static let buttonsGap: CGFloat = 20
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
         static let cancelWidth: CGFloat = 111
         static let closeWidth: CGFloat = 157
+        static let alertBackWidth: CGFloat = 110
+        static let alertPrimaryWidth: CGFloat = 204
+        static let quitCancelWidth: CGFloat = 100
+        static let quitLeaveWidth: CGFloat = 140
+        static let quitEndWidth: CGFloat = 130
+        static let saveWithoutWidth: CGFloat = 140
+        static let saveRetryWidth: CGFloat = 140
+        static let minButtonWidth: CGFloat = 100
+        static let buttonPadding: CGFloat = 18
         static let buttonsBottom: CGFloat = 23
+        static let alertButtonsRight: CGFloat = 25
+        static let alertButtonsBottom: CGFloat = 33
+    }
+
+    enum Loading {
+        static let textWidth: CGFloat = 540
+        static let margin: CGFloat = 24
+        static let titleOffsetY: CGFloat = -69
+        static let barWidth: CGFloat = 322
+        static let barHeight: CGFloat = 4
+        static let barRadius: CGFloat = 2
+        static let barOffsetY: CGFloat = 1
+        static let subtitleOffsetY: CGFloat = 34
     }
 
     enum Notice {
@@ -153,6 +181,8 @@ enum Metrics {
         static let slack: CGFloat = 90
         /// From the estimated end of the action to the right edge.
         static let actionInset: CGFloat = 22
+        /// At the least, between the text and the action.
+        static let actionGap: CGFloat = 12
         static let shadow: CGFloat = 14
     }
 

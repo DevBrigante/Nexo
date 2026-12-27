@@ -115,7 +115,7 @@ private actor AttachRaceService {
                 case .appearance:
                     if let f = try? Message.encode(Result<Done, NexoError>.success(Done()), n: call.n) { serviceSide.send(f) }
                 case .list:
-                    if let f = try? Message.encode(Result<[TerminalState], NexoError>.success([]), n: call.n) { serviceSide.send(f) }
+                    if let f = try? Message.encode(Result<Session, NexoError>.success(Session(terminals: [])), n: call.n) { serviceSide.send(f) }
                 case .inspect:
                     if let f = try? Message.encode(Result<FolderInfo, NexoError>.success(FolderInfo(branch: nil)), n: call.n) { serviceSide.send(f) }
                 case .open(let id, let folder, _, let grid):
@@ -805,7 +805,15 @@ struct DestinationNoticeCloseTests {
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
-struct OtherVersionTests {
+struct OtherVersionSwitchTests {
+    private static let title = "Os terminais abertos são de outra versão do Nexo"
+
+    /// It goes on until the question is answered.
+    private func start(_ scene: Scene) async throws -> DialogView {
+        Task { await scene.controller.start() }
+        return try await scene.dialog(Self.title)
+    }
+
     @Test func `S11a empty old-version service is replaced without asking`() async throws {
         let old = FakeOtherVersionService(terminals: [])
         let fresh = TestService()
@@ -838,21 +846,25 @@ struct OtherVersionTests {
             let isReplaced = await old.requests.contains(.shutdownService)
             return isReplaced ? try fresh.connect() : try await old.connect()
         }
-        await scene.controller.start()
+        // It goes on only after the answer.
+        let starting = Task { await scene.controller.start() }
         if hasTerminal {
-            let dialog = try #require(scene.canvas.dialog)
+            let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
             #expect(dialog.text.text == "Encerrar vai parar: npm em api.")
+            #expect(dialog.secondary.text == "Essa versão não guardava o texto, e os terminais abertos não voltam.")
             #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
             #expect(await old.requests == [.hello(version: protocolVersion)])
             scene.click(confirms ? dialog.confirmButton : dialog.cancelButton)
         }
         if hasTerminal && !confirms {
-            #expect(scene.quitCount == 1)
+            await starting.value
+            #expect(scene.quitRequests == 1)
             #expect(await old.requests == [.hello(version: protocolVersion)])
             #expect(fresh.connections == 0)
         } else {
-            try #require(await waitUntil { fresh.connections == 1 })
-            #expect(scene.canvas.dialog == nil && scene.quitCount == 0)
+            await starting.value
+            #expect(fresh.connections == 1)
+            #expect(scene.canvas.dialog == nil && scene.quitRequests == 0)
             #expect(await old.requests.last == .shutdownService)
         }
     }
@@ -868,11 +880,9 @@ struct OtherVersionTests {
             let oldNow = useOld.withLock { $0 }
             return oldNow ? try await old.connect() : try fresh.connect()
         }
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.title.text == "Os terminais abertos são de outra versão do Nexo")
+        let dialog = try await start(scene)
         #expect(dialog.text.text == "Encerrar vai parar: npm em api e vim em web.")
-        #expect(dialog.secondary.text == "Os terminais abertos serão fechados.")
+        #expect(dialog.secondary.text == "Este Nexo é mais antigo, e os terminais podem não voltar.")
         #expect(dialog.cancelButton.label.text == "Sair")
         #expect(dialog.confirmButton.label.text == "Encerrar e continuar")
 
@@ -882,32 +892,34 @@ struct OtherVersionTests {
             .init(program: nil, folder: "/tmp/web"),
         ])
         scene.click(dialog.confirmButton)
-        #expect(await waitUntil { dialog.text.text == "Encerrar vai parar: npm em api." })
-        #expect(scene.canvas.dialog === dialog)
+        #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: npm em api." })
         #expect(!(await old.requests).contains(.shutdownService))
 
         // Second click shuts down the old service and connects to the new one with an empty canvas.
         useOld.withLock { $0 = false }
-        scene.click(dialog.confirmButton)
+        scene.click(try #require(scene.canvas.dialog).confirmButton)
         #expect(await waitUntil { scene.canvas.dialog == nil && fresh.connections == 1 })
         #expect(scene.canvas.frameViews.isEmpty)
         #expect((await old.requests).contains(.shutdownService))
     }
 
-    /// The text names three programs, cuts long names and skips idle shells: in each case it stays the same, and the list
+    /// The text names six programs, cuts long names and skips idle shells: in each case it stays the same, and the list
     /// does not.
     @Test(arguments: [
-        (3, .init(program: "vim", folder: "/tmp/four")),
-        (4, .init(program: nil, folder: "/tmp/five")),
+        (6, .init(program: "vim", folder: "/tmp/seven")),
+        (7, .init(program: nil, folder: "/tmp/eight")),
         (0, .init(program: "npm", folder: "/tmp/other/api")),
-        (1, .init(program: "abcdefghi-changed-qrstuvwx", folder: "/tmp/web")),
+        (1, .init(program: "abcdefghijklmnopqrstuvwxyz-changed", folder: "/tmp/web")),
     ] as [(Int, HelloResponse.Summary)])
     func `S11 a list that changed asks again even when the text is the same`(index: Int, change: HelloResponse.Summary) async throws {
         var terminals: [HelloResponse.Summary] = [
             .init(program: "npm", folder: "/tmp/api"),
-            .init(program: "abcdefghijklmnopqrstuvwx", folder: "/tmp/web"),
+            .init(program: "abcdefghijklmnopqrstuvwxyz", folder: "/tmp/web"),
             .init(program: "top", folder: "/tmp/worker"),
             .init(program: "sleep", folder: "/tmp/four"),
+            .init(program: "less", folder: "/tmp/five"),
+            .init(program: "man", folder: "/tmp/six"),
+            .init(program: "ssh", folder: "/tmp/seven"),
         ]
         let old = FakeOtherVersionService(terminals: terminals)
         let fresh = TestService()
@@ -916,18 +928,19 @@ struct OtherVersionTests {
             let oldNow = useOld.withLock { $0 }
             return oldNow ? try await old.connect() : try fresh.connect()
         }
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
-        let shown = "Encerrar vai parar: npm em api, abcdefghi…qrstuvwx em web, top em worker e mais 1."
+        let dialog = try await start(scene)
+        let shown = "Encerrar vai parar: npm em api, abcdefghijklmnopqrstuvw… em web, top em worker, sleep em four, "
+            + "less em five, man em six e mais 1."
         #expect(dialog.text.text == shown)
 
         if index < terminals.count { terminals[index] = change } else { terminals.append(change) }
-        #expect(DialogView.describeOtherVersion(terminals, home: Scene.home) == shown)
+        let changed = HelloResponse(version: protocolVersion + 1, terminals: terminals)
+        #expect(DialogContent.otherVersion(changed, home: Scene.home).text == shown)
         await old.setTerminals(terminals)
         useOld.withLock { $0 = false }
-        // A click during a check does nothing, so the requests tell how many checks came before the shutdown.
+        // The question leaves during a check, so the requests tell how many checks came before the shutdown.
         #expect(await waitUntil {
-            if scene.canvas.dialog === dialog { scene.click(dialog.confirmButton) }
+            if let dialog = scene.canvas.dialog { scene.click(dialog.confirmButton) }
             return fresh.connections == 1
         })
         let hello = Request.hello(version: protocolVersion)
@@ -942,43 +955,13 @@ struct OtherVersionTests {
             let oldNow = useOld.withLock { $0 }
             return oldNow ? try await old.connect() : try fresh.connect()
         }
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
+        let dialog = try await start(scene)
 
         await old.setTerminals([])
         useOld.withLock { $0 = false }
         scene.click(dialog.confirmButton)
         #expect(await waitUntil { scene.canvas.dialog == nil && fresh.connections == 1 })
         #expect((await old.requests).contains(.shutdownService))
-    }
-
-    @Test func `S11c and S11d format five programs with unreadable and long names, and idle shells`() {
-        let five: [HelloResponse.Summary] = [
-            .init(program: "", folder: "/tmp/api"),
-            .init(program: "abcdefghijklmnopqrstuvwx", folder: "/tmp/web"),
-            .init(program: "npm", folder: "/tmp/worker"),
-            .init(program: "vim", folder: "/tmp/four"),
-            .init(program: "top", folder: "/tmp/five"),
-        ]
-        let text = DialogView.describeOtherVersion(five, home: Scene.home)
-        #expect(text == "Encerrar vai parar: um programa em api, abcdefghi…qrstuvwx em web, npm em worker e mais 2.")
-
-        let idle: [HelloResponse.Summary] = [
-            .init(program: nil, folder: "/tmp/a"),
-            .init(program: nil, folder: "/tmp/b"),
-        ]
-        #expect(DialogView.describeOtherVersion(idle, home: Scene.home) == "Nenhum programa está rodando.")
-
-        // The version dialog fits without overlaps even in the smallest window with three max-length items.
-        let dialog = DialogView.otherVersion(terminals: five, home: Scene.home, theme: .light, onCancel: {}, onConfirm: {})
-        dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
-        dialog.layout()
-        #expect(dialog.bounds.contains(dialog.card.frame))
-        #expect(dialog.title.frame.maxX <= dialog.closeButton.frame.minX)
-        #expect(dialog.secondary.frame.minY >= dialog.text.frame.maxY)
-        #expect(dialog.secondary.frame.maxY <= dialog.confirmButton.frame.minY)
-        #expect(dialog.cancelButton.frame.maxX < dialog.confirmButton.frame.minX)
-        #expect(dialog.confirmButton.label.naturalWidth <= dialog.confirmButton.frame.width)
     }
 
     enum ExitTrigger: CaseIterable {
@@ -995,21 +978,20 @@ struct OtherVersionTests {
         try scene.layoutFile.write(document)
         let layoutBefore = try Data(contentsOf: scene.json)
 
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
+        let dialog = try await start(scene)
         #expect(scene.window.firstResponder === dialog.cancelButton)
 
         // (d) Return does not confirm or shut down.
         scene.key("\r", code: 36)
         #expect(scene.canvas.dialog === dialog)
-        #expect(scene.quitCount == 0)
+        #expect(scene.quitRequests == 0)
 
         switch trigger {
         case .button: scene.click(dialog.cancelButton)
         case .esc: scene.esc()
         case .closeX: scene.click(dialog.closeButton)
         }
-        #expect(scene.quitCount == 1)
+        #expect(await waitUntil { scene.quitRequests == 1 })
         #expect(await old.requests == [.hello(version: protocolVersion)])
         #expect(try Data(contentsOf: scene.json) == layoutBefore)
     }
@@ -1026,8 +1008,7 @@ struct OtherVersionTests {
         let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
         await old.setCloseOnShutdown(false)
         let scene = Scene(versionSwitchTimeout: .milliseconds(150)) { try await old.connect() }
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
+        let dialog = try await start(scene)
 
         scene.click(dialog.confirmButton)
         try #require(await waitUntil { scene.canvas.notice != nil })
@@ -1044,8 +1025,7 @@ struct OtherVersionTests {
     @Test func `S12e an old service that stops answering the second check turns into the retryable notice`() async throws {
         let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
         let scene = Scene(versionSwitchTimeout: .milliseconds(150)) { try await old.connect() }
-        await scene.controller.start()
-        let dialog = try #require(scene.canvas.dialog)
+        let dialog = try await start(scene)
 
         await old.setSilent(true)
         scene.click(dialog.confirmButton)
@@ -1073,10 +1053,10 @@ struct OtherVersionTests {
             let oldNow = useOld.withLock { $0 }
             return oldNow ? try await old.connect() : try fresh.connect()
         }
-        let start = Task { await scene.controller.start() }
         if hasTerminal {
-            await start.value
-            scene.click(try #require(scene.canvas.dialog?.confirmButton))
+            scene.click(try await start(scene).confirmButton)
+        } else {
+            Task { await scene.controller.start() }
         }
         try #require(await waitUntil { scene.canvas.notice != nil })
         #expect(await old.requests.last == .shutdownService)
@@ -1101,8 +1081,7 @@ struct OtherVersionTests {
             let isOld = useOld1.withLock { $0 }
             return isOld ? try await old1.connect() : try fresh1.connect()
         }
-        await scene1.controller.start()
-        try #require(scene1.canvas.dialog != nil)
+        _ = try await start(scene1)
 
         useOld1.withLock { $0 = false }
         await old1.crash()
@@ -1117,8 +1096,7 @@ struct OtherVersionTests {
             let isOld = useOld2.withLock { $0 }
             return isOld ? try await old2.connect() : try fresh2.connect()
         }
-        await scene2.controller.start()
-        let dialog2 = try #require(scene2.canvas.dialog)
+        let dialog2 = try await start(scene2)
         useOld2.withLock { $0 = false }
         scene2.click(dialog2.confirmButton)
         try #require(await waitUntil { scene2.canvas.dialog == nil })

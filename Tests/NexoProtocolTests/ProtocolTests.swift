@@ -13,16 +13,16 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 6)
+        #expect(protocolVersion == 7)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
             == bytes(#"{"body":{"shutdownService":{}},"n":2}"#))
-        let response = HelloResponse(version: 1, terminals: [
+        let response = HelloResponse(version: 4, terminals: [
             .init(program: "claude", folder: "/tmp/api"), .init(program: nil, folder: "/tmp"),
         ])
         #expect(try Message.encode(.success(response), n: 1).encoded == bytes(
-            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":1}},"n":1}"#
+            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":4}},"n":1}"#
         ))
     }
 
@@ -34,12 +34,51 @@ import Testing
             .open(id: id, folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
             .open(id: id, folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
             .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+            .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
+            .reopen(id, folder: "/tmp/naïve folder"),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
             #expect(call.n == 7)
             #expect(call.request == request)
         }
+    }
+
+    @Test func `what the service answers and tells comes back equal after encoding`() throws {
+        let id = TerminalID()
+        let state = TerminalState(
+            id: id, pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing
+        )
+        func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
+            try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
+        }
+        for previous in [Session.Previous.ok, .unreadable, .newerVersion] {
+            let session = Session(terminals: [state], previous: previous, lost: 2)
+            #expect(try roundTrip(session) == session)
+        }
+        for result in [QuitResult.ended, .busy([
+            RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
+        ])] { #expect(try roundTrip(result) == result) }
+        for event in [Event.storage(saved: false), .storage(saved: true), .changed(state)] {
+            #expect(try Message.readEvent(Message.encode(event).body) == event)
+        }
+        #expect(throws: NexoError.storageFailed) {
+            try Message.readResponse(Message.encode(Result<Done, NexoError>.failure(.storageFailed), n: 1).body, as: Done.self)
+        }
+    }
+
+    @Test func `the names a service of another version sends arrive without controls`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        async let hello = client.hello()
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(HelloResponse(version: 9, terminals: [
+            .init(program: "cla\u{1B}ude", folder: "/tmp/\u{202E}ap\u{07}i"),
+        ])), n: call.n))
+        #expect(try await hello.terminals == [.init(program: "claude", folder: "/tmp/api")])
+        client.close()
+        service.close()
     }
 
     @Test func `an unknown request is read without a request, and broken JSON is refused`() throws {
@@ -55,6 +94,15 @@ import Testing
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         return (ends[0], Channel(descriptor: ends[1], inputLimit: limit))
+    }
+
+    /// A service on its way out closes each connection at once. Without care, macOS ends whoever writes to it.
+    @Test func `writing to a side that closed before the channel existed only closes the channel`() async throws {
+        var ends: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        close(ends[0])
+        let client = NexoClient(channel: Channel(descriptor: ends[1], inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        await #expect(throws: NexoError.channelClosed) { try await client.hello() }
     }
 
     @Test func `a frame split byte by byte arrives whole, and so does the next one`() async throws {

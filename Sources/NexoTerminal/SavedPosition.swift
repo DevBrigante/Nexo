@@ -10,9 +10,9 @@ import SwiftTerm
 /// only looks for it in a snapshot, never in what a program writes.
 extension Terminal {
     /// Empty when no program saved one.
-    public var savedPosition: Data {
-        guard buffer.hasSavedPosition, !isCurrentBufferAlternate else { return Data() }
-        return Data("\u{1B}[>\(max(-buffer.savedY, 0));\(max(buffer.savedY, 0));\(buffer.savedX)s".utf8)
+    public var savedPosition: String {
+        guard buffer.hasSavedPosition, !isCurrentBufferAlternate else { return "" }
+        return "\u{1B}[>\(max(-buffer.savedY, 0));\(max(buffer.savedY, 0));\(buffer.savedX)s"
     }
 
     /// After reading the snapshot, which may save another position on the way to a pending wrap.
@@ -24,9 +24,18 @@ extension Terminal {
                 numbers = sequence.dropFirst(3).dropLast().split(separator: ";").compactMap { Int($0) }
             }
         }
-        buffer.hasSavedPosition = numbers.count == 3
-        guard buffer.hasSavedPosition else { return }
-        buffer.savedY = numbers[1] - numbers[0]
-        buffer.savedX = numbers[2]
+        // Each screen has its own, and this is the one of the ordinary screen.
+        guard let main = isCurrentBufferAlternate ? hiddenMain : buffer else { return }
+        main.hasSavedPosition = numbers.count == 3
+        guard main.hasSavedPosition else { return }
+        main.savedY = numbers[1] - numbers[0]
+        main.savedX = numbers[2]
+    }
+
+    /// The library does not hand the ordinary screen while the alternate one is in use. In a window, the engine is of a
+    /// class derived from this one.
+    private var hiddenMain: Buffer? {
+        sequence(first: Mirror(reflecting: self), next: \.superclassMirror).lazy
+            .compactMap { $0.descendant("normalBuffer") as? Buffer }.first
     }
 }
