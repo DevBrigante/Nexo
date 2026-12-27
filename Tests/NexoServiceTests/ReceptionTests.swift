@@ -185,13 +185,17 @@ import Testing
     }
 
     @Test func `a stranger who does not read its answers is let go`() async throws {
-        let reception = reception(core())
+        // Longer than this waits, so that it is not the time that closes the connection.
+        let reception = reception(core(), limit: .seconds(120))
         let descriptor = try connect(reception)
         defer { close(descriptor) }
         let hello = Array(try Message.encode(.hello(version: 8), n: 1).encoded)
         #expect(await waitUntil {
-            _ = send(descriptor, hello + hello + hello, hello.count * 3, MSG_DONTWAIT | Int32(MSG_NOSIGNAL))
-            return errno == EPIPE
+            // Many at a time, so that a busy machine gets there too.
+            for _ in 0..<500 {
+                if send(descriptor, hello, hello.count, MSG_DONTWAIT | Int32(MSG_NOSIGNAL)) < 0 { return errno == EPIPE }
+            }
+            return false
         })
     }
 

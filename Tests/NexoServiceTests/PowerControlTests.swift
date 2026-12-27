@@ -108,7 +108,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
             return power.changedAt - start
         }
         // As in the test of folder and program changes: the heavy tests can hold every thread for seconds.
-        let deadline = ContinuousClock.now + .seconds(45)
+        let deadline = SuspendingClock.now + .seconds(45)
         var held: Duration, released: Duration
         repeat {
             held = try await delay(.program(name: "sleep", agent: nil), 1)
@@ -117,7 +117,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
             // The same one goes on: it is not created again at each check.
             #expect(power.requests == requests && power.active == 1)
             released = try await delay(.shell, 0)
-        } while max(held, released) >= .seconds(3) && ContinuousClock.now < deadline
+        } while max(held, released) >= .seconds(3) && SuspendingClock.now < deadline
         #expect(held < .seconds(3))
         #expect(released < .seconds(3))
         client.close()

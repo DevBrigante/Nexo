@@ -627,9 +627,9 @@ struct QuitTests {
     @Test func `a silent service does not hold the Mac for more than 3 seconds`() async throws {
         let (scene, service, shells) = try await busyScene()
         service.isMute = true
-        let start = ContinuousClock.now
+        let start = SuspendingClock.now
         #expect(await scene.controller.quit(systemExit: true))
-        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(SuspendingClock.now - start < .seconds(3))
         #expect(scene.canvas.dialog == nil)
         #expect(shells.allSatisfy { !$0.terminated })
     }

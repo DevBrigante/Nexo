@@ -159,7 +159,7 @@ struct LoadingTests {
 
         // The heavy tests can hold the main thread for seconds, and then the loading screen comes and goes unseen or leaves
         // late. Another try finds them done, but does not help a limit that is wrong by itself.
-        let deadline = ContinuousClock.now + .seconds(45)
+        let deadline = SuspendingClock.now + .seconds(45)
         var wasShown: Bool, elapsed: Duration
         repeat {
             let gate = SnapshotGate()
@@ -178,7 +178,7 @@ struct LoadingTests {
             if wasShown { #expect(elapsed >= .seconds(2)) }
             #expect(reopened.canvas.frameViews.count == 2)
             reopened.controller.shutDown()
-        } while (!wasShown || elapsed >= .seconds(4)) && ContinuousClock.now < deadline
+        } while (!wasShown || elapsed >= .seconds(4)) && SuspendingClock.now < deadline
         #expect(wasShown)
         #expect(elapsed < .seconds(4))
     }

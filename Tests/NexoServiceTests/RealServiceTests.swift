@@ -575,10 +575,10 @@ struct RealServiceTests {
         #expect(nexo_shell_has_programs(background.pid) == 1)
         #expect(nexo_shell_has_programs(idle.pid) == 0)
 
-        let start = ContinuousClock.now
+        let start = SuspendingClock.now
         #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
         #expect(await waitUntil { service.hasExited() && [idle.pid, background.pid, stubborn].allSatisfy { !isAlive($0) } })
-        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(SuspendingClock.now - start < .seconds(3))
 
         let (second, again) = try self.start()
         #expect(try await again.client.request(.list, as: Session.self).terminals.map(\.id) == [idle.id, background.id])
@@ -593,7 +593,7 @@ struct RealServiceTests {
         // When this fails, nothing of the test stays in the Mac.
         defer { if isAlive(stubborn) { kill(stubborn, SIGKILL) } }
 
-        let start = ContinuousClock.now
+        let start = SuspendingClock.now
         #expect(try await window.client.request(.close(closed.id, evenIfRunning: true), as: CloseResult.self) == .closed)
         if bySignal {
             kill(service.pid, SIGTERM)
@@ -603,7 +603,7 @@ struct RealServiceTests {
         #expect(await waitUntil(.seconds(3)) {
             service.hasExited() && [closed.pid, stays.pid, stubborn].allSatisfy { !isAlive($0) }
         })
-        #expect(ContinuousClock.now - start < .seconds(3))
+        #expect(SuspendingClock.now - start < .seconds(3))
     }
 
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))

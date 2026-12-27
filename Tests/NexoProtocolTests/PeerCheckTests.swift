@@ -41,9 +41,10 @@ import Testing
         }
     }
 
+    /// The time the Mac spends asleep does not count.
     private func waitUntil(_ condition: () throws -> Bool) async rethrows -> Bool {
-        let deadline = ContinuousClock.now + .seconds(60)
-        while ContinuousClock.now < deadline {
+        let deadline = SuspendingClock.now + .seconds(60)
+        while SuspendingClock.now < deadline {
             if try condition() { return true }
             try? await Task.sleep(for: .milliseconds(5))
         }

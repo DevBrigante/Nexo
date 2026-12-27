@@ -136,9 +136,10 @@ actor Inbox {
 
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
 /// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
+/// The time the Mac spends asleep does not count: nothing runs then, and everything waiting would fail at once.
 func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws -> Bool) async rethrows -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    let deadline = SuspendingClock.now + timeout
+    while SuspendingClock.now < deadline {
         if try await condition() { return true }
         try? await Task.sleep(for: .milliseconds(20))
     }
@@ -295,13 +296,13 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         _ = try await change(to: "npm")
         // The heavy tests share this process, unlike in the app, and can hold every thread for seconds. Another try finds
         // them done, but does not help a service that takes too long by itself.
-        let deadline = ContinuousClock.now + .seconds(45)
+        let deadline = SuspendingClock.now + .seconds(45)
         var attempts = 0
         var delay: Duration
         repeat {
             attempts += 1
             delay = try await change(to: "program-\(attempts)")
-        } while delay >= .seconds(3) && ContinuousClock.now < deadline
+        } while delay >= .seconds(3) && SuspendingClock.now < deadline
         #expect(delay < .seconds(3))
     }
 

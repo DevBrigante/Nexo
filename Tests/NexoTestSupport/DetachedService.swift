@@ -50,8 +50,8 @@ public final class DetachedService: @unchecked Sendable {
         let (windowSide, serviceSide) = try Self.pair()
         let sent = PassedDescriptor.send(serviceSide, to: feed)
         close(serviceSide)
-        let deadline = ContinuousClock.now + .seconds(30)
-        while sent, ContinuousClock.now < deadline, isRunning {
+        let deadline = SuspendingClock.now + .seconds(30)
+        while sent, SuspendingClock.now < deadline, isRunning {
             // `nil` when the service has already closed it.
             guard let user = ProcessToken(peerOf: windowSide), user.pid != pid else { return windowSide }
             try await Task.sleep(for: .milliseconds(5))

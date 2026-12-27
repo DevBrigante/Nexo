@@ -279,6 +279,12 @@ struct OtherBuildTests {
     func `the terminals come back where they were, with their text and without their programs`(difference: Difference) async throws {
         let home = try home()
         defer { try? FileManager.default.removeItem(at: home) }
+        // As the system tells it, without links. Not the home of the scene, which shows as `~`.
+        let api = home.appending(path: "api")
+        try FileManager.default.createDirectory(at: api, withIntermediateDirectories: false)
+        let resolved = try #require(realpath(api.path, nil))
+        defer { free(resolved) }
+        let folder = String(cString: resolved)
         let mac = try Mac(home: home)
         let old = try await mac.start(answeringTo: mac.stranger)
         let text = Mutex("")
@@ -287,7 +293,7 @@ struct OtherBuildTests {
         }
         let id = TerminalID(), frame = CGRect(x: 200, y: 150, width: 540, height: 342)
         let state = try await client.request(
-            .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
+            .open(id: id, folder: folder, expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
             as: TerminalState.self
         )
         _ = try await client.request(.attach(id), as: TerminalState.self)
@@ -301,7 +307,7 @@ struct OtherBuildTests {
         try leaving.layoutFile.write(document)
         let first = Task { await leaving.controller.start() }
         var dialog = try await leaving.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar: sleep em tmp.")
+        #expect(dialog.text.text == "Encerrar vai parar: sleep em api.")
         leaving.click(dialog.buttons[0])
         await first.value
         leaving.controller.shutDown()
@@ -316,7 +322,9 @@ struct OtherBuildTests {
         #expect(await waitUntil { kill(state.pid, 0) != 0 })
         let frameView = try #require(scene.canvas.frameView(id))
         #expect(scene.canvas.frameViews.count == 1 && frameView.frame == frame)
-        #expect(frameView.state.folder == "/private/tmp" && frameView.state.pid != state.pid && frameView.state.pid != 0)
+        // Apart from the macro, which would write the folders of this Mac in the log.
+        let isSameFolder = frameView.state.folder == folder
+        #expect(isSameFolder && frameView.state.pid != state.pid && frameView.state.pid != 0)
         #expect(await waitUntil { frameView.text.contains("MARCA-123") && frameView.text.contains("Sessão restaurada") })
         #expect(frameView.state.program == nil)
         scene.controller.shutDown()

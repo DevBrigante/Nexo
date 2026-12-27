@@ -504,10 +504,11 @@ extension TerminalScreenView {
 
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
 /// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
+/// The time the Mac spends asleep does not count: nothing runs then, and everything waiting would fail at once.
 @MainActor
 func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    let deadline = SuspendingClock.now + timeout
+    while SuspendingClock.now < deadline {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
