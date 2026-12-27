@@ -56,13 +56,50 @@ struct OtherBuildTests {
         }
     }
 
+    /// Stands between the window and the service in the connection that asks it to end, and keeps its answers until released.
+    private actor LateAnswer {
+        private var connections = 0
+        private var released = false
+        private(set) var isHolding = false
+        private(set) var windowLeft = false
+
+        func release() { released = true }
+
+        func connect(to mac: Mac) async throws -> Channel {
+            let far = try await mac.connect(.both)
+            connections += 1
+            guard connections == 2 else { return far }
+            let (windowSide, near) = try TestService.pair(otherProcess: far.otherProcess)
+            Task {
+                while let frame = try? await near.next() { far.send(frame) }
+                windowLeft = true
+            }
+            Task {
+                while let frame = try? await far.next() {
+                    isHolding = true
+                    while !released { try? await Task.sleep(for: .milliseconds(10)) }
+                    near.send(frame)
+                }
+                near.close()
+            }
+            return windowSide
+        }
+    }
+
     private final class Shells: Sendable {
         let answer = Mutex<Result<[HelloResponse.Summary], NexoError>>(.success([]))
+        /// The system takes this long to say what is open.
+        let isHeld = Mutex(false)
+        let isReading = Mutex(false)
         func set(_ programs: [String?]) {
             answer.withLock { $0 = .success(programs.map { .init(program: $0, folder: "/tmp/api") }) }
         }
         func fail() { answer.withLock { $0 = .failure(.serviceUnavailable) } }
-        @Sendable func read(_ pid: pid_t) throws(NexoError) -> [HelloResponse.Summary] { try answer.withLock { $0 }.get() }
+        @Sendable func read(_ pid: pid_t) throws(NexoError) -> [HelloResponse.Summary] {
+            isReading.withLock { $0 = true }
+            while isHeld.withLock({ $0 }) { usleep(10_000) }
+            return try answer.withLock { $0 }.get()
+        }
     }
 
     private func home() throws -> URL {
@@ -192,6 +229,47 @@ struct OtherBuildTests {
         #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
         #expect(scene.canvas.dialog == nil && old.isRunning)
         scene.controller.shutDown()
+    }
+
+    /// By then the window has said that the switch failed, and the person may have gone back to work.
+    @Test func `an answer that comes after the time is over ends nothing`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells(), late = LateAnswer()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = Scene(base: home, versionSwitchTimeout: .seconds(2)) { try await late.connect(to: mac) }
+        scene.controller.environment.runningShells = shells.read
+        let start = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).buttons[1])
+        #expect(await waitUntil { await late.isHolding })
+        #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+        await start.value
+        #expect(await waitUntil(.seconds(5)) { await late.windowLeft })
+
+        await late.release()
+        #expect(await !waitUntil(.seconds(1)) { !old.isRunning })
+        #expect(await mac.started == 1)
+        scene.controller.shutDown()
+    }
+
+    @Test func `a window that left while the system was listing the programs ends nothing`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells)
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        shells.isReading.withLock { $0 = false }
+        shells.isHeld.withLock { $0 = true }
+        scene.click(dialog.buttons[1])
+        #expect(await waitUntil { shells.isReading.withLock { $0 } })
+        scene.controller.shutDown()
+        shells.isHeld.withLock { $0 = false }
+        await start.value
+        #expect(await !waitUntil(.seconds(1)) { !old.isRunning })
     }
 
     @Test func `another process in the place of the service gets no signal`() async throws {

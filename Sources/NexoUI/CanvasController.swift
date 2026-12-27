@@ -341,6 +341,7 @@ final class CanvasController {
     /// `found` is what is open in the service, when it has just said it. `nil` when the app is leaving instead, and false when
     /// the service does not answer.
     private func askToEnd(_ service: any OtherService, _ found: HelloResponse?, _ mayReplace: Bool) async -> Bool? {
+        let generation = generation
         var known = found
         // The person agreed to end what is in `known`.
         var agreed = false
@@ -369,6 +370,9 @@ final class CanvasController {
                 }
                 continue
             }
+            // Ending cannot be taken back, so nothing asks for it after the window left or the time was over.
+            guard generation == self.generation else { return nil }
+            guard ContinuousClock.now < deadline else { return false }
             switch await Self.race(ContinuousClock.now.duration(to: deadline), { await service.end() }) {
             case .success, .failure(.channelClosed): return true
             case .failure(.storageFailed):

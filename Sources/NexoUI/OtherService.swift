@@ -88,7 +88,13 @@ final class ProtectedService: OtherService {
         // Another one took its place, and that one was not in the question.
         guard channel.otherProcess == process else { return .failure(.channelClosed) }
         // After the answer, the service knows whom to tell that it could not save.
-        guard (try? await client.hello()) != nil, !isGone, kill(process.pid, SIGUSR1) == 0 else {
+        let answered = await withTaskCancellationHandler {
+            (try? await client.hello()) != nil
+        } onCancel: {
+            client.close()
+        }
+        // The answer may come after the window has given up, and by then the person went back to those terminals.
+        guard answered, !Task.isCancelled, !isGone, kill(process.pid, SIGUSR1) == 0 else {
             return .failure(isGone ? .channelClosed : .serviceUnavailable)
         }
         while !Task.isCancelled {
