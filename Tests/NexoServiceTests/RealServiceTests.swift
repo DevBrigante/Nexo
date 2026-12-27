@@ -43,6 +43,12 @@ private func isReady(_ text: String, after end: String) -> Bool {
     return text[last.upperBound...].contains(prompt)
 }
 
+private let lastMark = Atomic(1000)
+
+/// The number in the markers of one command. It never repeats: with a repeated one, the end of the earlier command would
+/// pass for the end of this one, and its output for the answer. Four digits, so that a marker fits the narrowest grid.
+private func nextMark() -> Int { lastMark.add(1, ordering: .relaxed).newValue }
+
 /// The real `nexo-service` binary, detached, with a temporary base.
 final class RealService {
     let base: URL
@@ -138,7 +144,7 @@ struct Connection {
     /// Runs and returns the output between two markers, which do not appear whole in the command echo. Waits for the
     /// prompt, so that the next command is not typed while this one is still ending.
     func run(_ id: TerminalID, _ command: String) async throws -> String {
-        let n = Int.random(in: 1000...9999)
+        let n = nextMark()
         sendInput(id, "echo sta''rt-\(n); \(command); echo e''nd-\(n)\n")
         try #require(await waitUntil { isReady(await text(id), after: "end-\(n)") })
         let found = output(in: await text(id), from: "start-\(n)\r\n", to: "end-\(n)")
@@ -738,6 +744,10 @@ struct RealServiceTests {
         let restored = "ready> pwd\r\n── Sessão restaurada ──\r\n\r\nmac% "
         #expect(!isReady(restored, after: "Sessão restaurada"))
         #expect(isReady(restored + "PS1='rea''dy> '\r\nready> ", after: "Sessão restaurada"))
+    }
+
+    @Test func `no two commands share a marker`() {
+        #expect(Set((0..<1000).map { _ in nextMark() }).count == 1000)
     }
 
     @Test func `a failed check writes its code and none of the values`() {
