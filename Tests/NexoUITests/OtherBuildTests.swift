@@ -352,6 +352,51 @@ struct OtherBuildTests {
         scene.controller.shutDown()
     }
 
+    enum Back: CaseIterable { case button, esc, closeButton }
+
+    /// The disk has room again by the time of the answer, so asking the service once more would end it. In the first service
+    /// nobody was asked yet, and in the second the person had agreed.
+    @Test(arguments: Back.allCases, [true, false])
+    func `with no shell open and the disk full, going back ends nothing`(way: Back, isFirst: Bool) async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), folder = ServiceAddress(base: home).folder.path
+        func fillDisk(of service: DetachedService) async throws {
+            // The service saves nothing before a window asks for the terminals.
+            service.confirmed.send(try Message.encode(.list, n: 1))
+            #expect(try await service.confirmed.next() != nil)
+            #expect(await waitUntil { unlink(folder + "/terminals.json") == 0 })
+            chmod(folder, 0o500)
+        }
+
+        var service = try await mac.start(answeringTo: mac.stranger)
+        if isFirst { try await fillDisk(of: service) }
+        await mac.setStartsAnotherBuild(!isFirst)
+        let scene = await scene(mac)
+        let start = Task { await scene.controller.start() }
+        if !isFirst {
+            let question = try await scene.dialog(Self.title)
+            service = try #require(await mac.current)
+            try await fillDisk(of: service)
+            scene.click(question.buttons[1])
+        }
+        let failure = try await scene.dialog(Self.notSaved)
+        chmod(folder, 0o700)
+        switch way {
+        case .button: scene.click(failure.buttons[0])
+        case .esc: scene.esc()
+        case .closeButton: scene.click(failure.closeButton)
+        }
+
+        let question = try await scene.dialog(Self.title)
+        #expect(question.text.text == "Nenhum programa está rodando.")
+        #expect(await !waitUntil(.milliseconds(500)) { !service.isRunning || scene.canvas.dialog !== question })
+        scene.click(question.buttons[0])
+        await start.value
+        #expect(scene.quitRequests == 1 && service.isRunning)
+        #expect(await mac.started == (isFirst ? 1 : 2))
+    }
+
     /// The whole way, with real shells and what the system says about them.
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"), arguments: Difference.allCases)
     func `the terminals come back where they were, with their text and without their programs`(difference: Difference) async throws {

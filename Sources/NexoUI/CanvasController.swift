@@ -342,7 +342,7 @@ final class CanvasController {
     /// the service does not answer.
     private func askToEnd(_ service: any OtherService, _ found: HelloResponse?, _ mayReplace: Bool) async -> Bool? {
         let generation = generation
-        var known = found
+        var known = found, mayReplace = mayReplace
         // The person agreed to end what is in `known`.
         var agreed = false
         while true {
@@ -377,7 +377,9 @@ final class CanvasController {
             case .success, .failure(.channelClosed): return true
             case .failure(.storageFailed):
                 guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
-                agreed = answer == 1 || current.terminals.isEmpty
+                agreed = answer == 1
+                // Going back takes the agreement away, and then only the person starts it again, even with no shell open.
+                mayReplace = false
             case .failure, nil: return false
             }
         }
