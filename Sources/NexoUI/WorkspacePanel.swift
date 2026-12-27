@@ -92,11 +92,12 @@ final class WorkspacePanelModel {
 
     func displayName(of workspace: Workspace) -> String { CleanName.clean(workspace.name) }
 
+    static let noGit = "Sem Git"
     static let detachedHead = "HEAD destacado"
 
     static func branchLabel(of workspace: Workspace) -> String? {
         guard let usesGit = workspace.usesGit else { return nil }
-        guard usesGit else { return "Sem Git" }
+        guard usesGit else { return noGit }
         return workspace.branch.map(CleanName.clean) ?? detachedHead
     }
 

@@ -229,6 +229,22 @@ struct WorkspaceScreensTests {
         scene.esc()
     }
 
+    /// Only the name of a branch still says something when shortened.
+    @Test(arguments: ["Sem Git", "HEAD destacado"])
+    func `the preview shows what is not a branch whole, or only the folder`(label: String) {
+        defer { disk.cleanUp() }
+        let preview = TerminalPreviewView(theme: .light, folder: "~/Projetos/biblioteca", branch: label)
+        var shown: Set<Bool> = []
+        for width in 60...400 {
+            preview.frame = CGRect(x: 0, y: 0, width: width, height: 110)
+            preview.layout()
+            shown.insert(!preview.branch.isHidden)
+            #expect(preview.branch.isHidden || preview.branch.text == label, "\(width): \(preview.branch.text)")
+        }
+        #expect(shown == [true, false])
+        #expect(!preview.branch.isHidden && preview.folder.text == "~/Projetos/biblioteca")
+    }
+
     // MARK: S2(f) & S8 · Opening card after 300 ms and cancellation
 
     @Test func `a slow folder shows Lendo o projeto after the delay and Esc or Cancelar aborts it`() async throws {
