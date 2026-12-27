@@ -55,3 +55,5 @@ jobs:
           key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
       - name: Build the app
         run: bash scripts/build-app.sh
+      - name: Compare with the old emulator
+        run: swift test --disable-sandbox -c release -Xswiftc -enable-testing --filter OldAndNewTests
