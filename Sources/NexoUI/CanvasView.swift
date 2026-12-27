@@ -213,7 +213,7 @@ final class CanvasView: NSView {
             replacement.isEnlarged = true
             replacement.surface.screen.wasUsed = false
         }
-        changedMode = true
+        ignoresSecondClick = true
         updateChromeVisibility()
         hideOtherFrames()
         applyCamera()
@@ -392,6 +392,7 @@ final class CanvasView: NSView {
     /// none, whoever had the keyboard asks for it back.
     private func changeCards(_ change: () -> Void) {
         let hadCard = hasCard
+        if hadCard { ignoresSecondClick = true }
         change()
         if hasCard, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
         takeLostKeyboard()
@@ -466,7 +467,12 @@ final class CanvasView: NSView {
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
         notice?.removeFromSuperview()
-        notice = replacement.map { NoticeView($0, theme: theme, onAction: onAction) }
+        notice = replacement.map {
+            NoticeView($0, theme: theme) { [weak self] in
+                self?.ignoresSecondClick = true
+                onAction()
+            }
+        }
         if let notice {
             noticeLayer.addSubview(notice)
             placeNotice()
@@ -485,6 +491,7 @@ final class CanvasView: NSView {
 
     func show(dialog replacement: DialogView?) {
         defer { contentChanged() }
+        if dialog != nil || replacement != nil { ignoresSecondClick = true }
         dialog?.removeFromSuperview()
         dialog = replacement
         guard let replacement else { return takeLostKeyboard() }
@@ -557,6 +564,11 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             cancelArranging()
             press = .none
+            if event.clickCount < 2 { ignoresSecondClick = false }
+            if ignoresSecondClick {
+                press = .cancelled
+                return true
+            }
             guard dialog == nil, loading == nil else { return false }
             if let openingView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
@@ -568,10 +580,7 @@ final class CanvasView: NSView {
                 return true
             }
             if welcomeView != nil { return false }
-            if event.clickCount < 2 { changedMode = false }
-            if changedMode {
-                press = .cancelled
-            } else if isControl(point) {
+            if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
                 press = .drawing(AreaDrawing(
@@ -657,9 +666,9 @@ final class CanvasView: NSView {
         return true
     }
 
-    /// The first click of a double one enlarged a terminal or brought the canvas back. The second would land on whatever
-    /// came under the pointer.
-    private var changedMode = false
+    /// The first click of a double one enlarged a terminal, brought the canvas back or took away what covered it. The second
+    /// would land on whatever came under the pointer.
+    private var ignoresSecondClick = false
     /// Whether the last key was not for a terminal.
     private var tookKey = false
 

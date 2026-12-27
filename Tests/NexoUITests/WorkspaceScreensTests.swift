@@ -1312,6 +1312,110 @@ struct WorkspaceScreensTests {
         #expect(scene.window.validateMenuItem(try switchItem()))
     }
 
+    // MARK: The second click of a double one
+
+    enum Under: CaseIterable { case header, grid, text }
+
+    /// The click that chooses a project takes its card away, and the second one finds the canvas of that project.
+    @Test(arguments: [true, false], Under.allCases)
+    func `a double click on a project only switches to it`(inPanel: Bool, under: Under) async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
+        let gone = makeProject(disk.base + "/sumiu"), first = makeScene(projects: [b, a, gone])
+        await first.controller.start()
+        let point = inPanel ? CGPoint(x: 170, y: 240) : CGPoint(x: 560, y: 390)
+        let id = switch under {
+        case .header: try await first.open(at: point.x - 110, point.y - 17).id
+        case .grid: try await first.open(at: point.x + 10, point.y - 100).id
+        case .text: try await first.open(at: point.x - 110, point.y - 100).id
+        }
+        let shell = first.service.shells[0]
+        shell.emit("\u{1B}[?1000h\u{1B}[?1006hready")
+        try #require(await waitUntil { first.canvas.frameView(id)?.text.contains("ready") == true })
+
+        var scene = first
+        if inPanel {
+            await scene.controller.enter(a.id)
+            scene.window.switchProject(nil)
+        } else {
+            first.controller.shutDown()
+            try first.listFile.write(WorkspaceList([gone, b, a]))
+            scene = await first.reopen()
+            scene.esc()
+            try #require(scene.canvas.dialog == nil && scene.canvas.welcomeView != nil)
+        }
+        scene.window.layoutIfNeeded()
+        let card: NSView? = inPanel ? scene.canvas.workspacePanel : scene.canvas.welcomeView
+        try #require(reaches(card, scene, point))
+        // SwiftUI does not take clicks in a window that never appeared.
+        scene.click(at: point)
+        if inPanel { scene.canvas.workspacePanel?.model.onSelect(b.id) } else { scene.canvas.welcomeView?.model.onSelectProject(b.id) }
+        try #require(await waitUntil { scene.controller.document.id == b.id && scene.canvas.frameView(id)?.isFocused == true })
+        let frameView = try #require(scene.canvas.frameView(id))
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        scene.click(at: point, clicks: 2)
+        #expect(scene.canvas.enlarged == nil)
+        try #require(frameView.isFocused)
+        // What is typed goes to the terminal in front, and a click for its program would have come before.
+        scene.key("k")
+        #expect(await waitUntil { shell.typed.contains("k") })
+        #expect(shell.typed == "k")
+
+        // The next click counts again.
+        switch under {
+        case .header:
+            scene.doubleClick(point)
+            #expect(scene.canvas.enlarged === frameView)
+        case .grid:
+            scene.click(at: point)
+            #expect(!frameView.isFocused)
+        case .text:
+            scene.click(at: point)
+            #expect(await waitUntil { shell.typed.hasPrefix("k\u{1B}[<0;") })
+        }
+    }
+
+    enum Leaving: CaseIterable { case closePanel, clickOutside, cancelReading, answer, notice }
+
+    @Test(arguments: Leaving.allCases)
+    func `a double click on what leaves the canvas does not get to what was behind it`(leaving: Leaving) async throws {
+        defer { disk.cleanUp() }
+        let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos")), makeProject(disk.base + "/sumiu")])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 700, 100)
+        let point: CGPoint
+        switch leaving {
+        case .closePanel:
+            scene.window.switchProject(nil)
+            point = CGPoint(x: 296, y: 91)
+            scene.canvas.workspacePanel?.model.onClose()
+        case .clickOutside:
+            scene.window.switchProject(nil)
+            point = CGPoint(x: 500, y: 600)
+            scene.click(at: point)
+        case .cancelReading:
+            scene.canvas.show(opening: openingCard())
+            point = CGPoint(x: 560, y: 500)
+            scene.canvas.show(opening: nil)
+        case .answer:
+            await scene.controller.enter(scene.controller.list.workspaces[1].id)
+            let button = try #require(scene.canvas.dialog?.buttons.first)
+            point = scene.center(button)
+            scene.click(at: point)
+        case .notice:
+            scene.canvas.show(notice: .listNotSaved) { scene.canvas.show(notice: nil) }
+            let button = try #require(scene.canvas.notice?.button)
+            point = scene.center(button)
+            scene.click(at: point)
+        }
+        try #require(!scene.canvas.hasCard && scene.canvas.notice == nil && frameView.isFocused)
+        try #require(hit(scene, point) === scene.canvas)
+        scene.click(at: point, clicks: 2)
+        #expect(frameView.isFocused)
+        scene.click(at: point)
+        #expect(!frameView.isFocused)
+    }
+
     // MARK: Where the design has each thing
 
     /// The smallest rectangle with everything of this color in `area`, in canvas points.
