@@ -102,13 +102,15 @@ final class TestService: @unchecked Sendable {
     /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
     /// more time to answer, and the list waits for it. `inspectFolder` stands for it and for `git`.
     init(
-        folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30)),
+        folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
         inspectFolder: FolderInspecting? = nil
     ) {
-        let inspector = FolderInspector(git: GitCommand(), presenceTimeout: .seconds(60))
+        // Away from the settings of whoever runs the tests, which `git` may not even be allowed to read.
+        let git = GitCommand(home: FileManager.default.temporaryDirectory.path)
+        let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60))
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init),
-            timing: .init(listLimit: .seconds(60)), git: git, power: BatteryPower(),
+            timing: .init(listLimit: .seconds(60)), git: branches, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
                 if refusesToOpen { throw .shellFailedToOpen }

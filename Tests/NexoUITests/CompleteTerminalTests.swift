@@ -146,9 +146,12 @@ private actor AttachRaceService {
     }
 }
 
+/// The least that `git` takes for a repository.
 private func makeGitFolder(_ root: URL, head: String) throws -> URL {
     let git = root.appending(path: ".git", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+    for name in ["objects", "refs"] {
+        try FileManager.default.createDirectory(at: git.appending(path: name), withIntermediateDirectories: true)
+    }
     try Data((head + "\n").utf8).write(to: git.appending(path: "HEAD"))
     return root
 }
@@ -684,7 +687,8 @@ struct DestinationNoticeCloseTests {
             return "main"
         }
         defer { gate.signal(); gate.signal(); gate.signal() }
-        let sceneC = Scene(service: TestService(git: slowGit), home: repo.path)
+        let service = TestService(git: slowGit, inspectFolder: { folder, _ in .ready(path: folder, git: .notChecked) })
+        let sceneC = Scene(service: service, home: repo.path)
         await sceneC.controller.start()
         sceneC.pickTool()
         sceneC.mouse(.leftMouseDown, 200, 200)

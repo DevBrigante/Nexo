@@ -229,6 +229,39 @@ struct WorkspaceScreensTests {
         scene.esc()
     }
 
+    /// The service also reads the branch from the files of Git, which works without `git`. That is only for the terminals.
+    @Test(arguments: ["missing", "stuck"])
+    func `the preview says nothing of a branch that Git did not confirm`(git: String) async throws {
+        defer { disk.cleanUp() }
+        let (folder, _) = try await disk.repository("app-pedidos")
+        var command: GitCommand?
+        if git == "stuck" {
+            let script = disk.base + "/git"
+            try "#!/bin/sh\nexec /bin/sleep 600\n".write(toFile: script, atomically: true, encoding: .utf8)
+            try #require(chmod(script, 0o700) == 0)
+            command = GitCommand(executable: script, home: disk.base)
+        }
+        let inspector = FolderInspector(git: command, presenceTimeout: .seconds(60), gitTimeout: .seconds(5))
+        let scene = Scene(service: TestService(inspectFolder: { await inspector.inspect($0, $1) }), projects: nil)
+        await scene.controller.start()
+        scene.picker.answers = [folder]
+        await scene.controller.chooseFolder()
+        try #require(scene.canvas.workspaceBar.name.text == "app-pedidos")
+
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 100, 100)
+        scene.mouse(.leftMouseDragged, 640, 442)
+        // Time for the branch of the files to arrive.
+        #expect(await !waitUntil(.seconds(1)) { scene.canvas.previewBranch != nil })
+        let preview = try #require(scene.canvas.preview)
+        preview.layoutSubtreeIfNeeded()
+        #expect(preview.branch.isHidden && !preview.folder.text.isEmpty)
+
+        // The files do say `main`, and the terminal shows it.
+        scene.mouse(.leftMouseUp, 640, 442)
+        #expect(await waitUntil { scene.canvas.frameViews.first?.branch.text == "main" })
+    }
+
     /// Only the name of a branch still says something when shortened.
     @Test(arguments: ["Sem Git", "HEAD destacado"])
     func `the preview shows what is not a branch whole, or only the folder`(label: String) {

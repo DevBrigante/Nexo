@@ -15,7 +15,8 @@ final class CanvasController {
     var onLocateProject: (() async -> Void)?
     /// The tool is on, and the next terminal is about to start in the folder of the project.
     var onToolActivate: (() -> Void)?
-    /// What Git says of the folder of the project, as the preview shows it. A reading of its own may be newer.
+    /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
+    /// branch may be newer in a reading of the preview.
     var gitLabel: String? { didSet { if isActive, gitLabel != oldValue { showDestination() } } }
 
     private let canvasView: CanvasView
@@ -316,9 +317,10 @@ final class CanvasController {
 
     private func showDestination() {
         let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: environment().home))
-        // Without a branch, the reading of the terminals answers with the start of the commit.
-        let isDetached = gitLabel == WorkspacePanelModel.detachedHead
-        canvasView.setPreviewDestination(folder: folder, branch: isDetached ? gitLabel : destinationBranch ?? gitLabel)
+        // The reading of the terminals only looks at a file. It may have a newer name for the branch, but Git is who says
+        // that there is one: the file is there even when Git cannot be read, and without a branch it has the commit.
+        let isOnBranch = ![nil, WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(gitLabel)
+        canvasView.setPreviewDestination(folder: folder, branch: isOnBranch ? destinationBranch ?? gitLabel : gitLabel)
     }
 
     private func toolChanged(_ active: Bool) {
