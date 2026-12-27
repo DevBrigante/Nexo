@@ -136,9 +136,13 @@ import Testing
             let pair = try Pair()
             let window = try ChildProcess(program, ["window", ownHash.hex], descriptors: [pair.far])
             let result = try await confirmAsService(pair, expected)
-            #expect(result == .other(try #require(ProcessToken(peerOf: pair.near))) || window.exitCode() != nil)
-            #expect(result != .sameBuild)
+            // Once refused, the window leaves, and the socket may no longer tell who it was.
             #expect(try await exitCode(window) == 1)
+            guard case .other(let token) = result else {
+                Issue.record("accepted")
+                continue
+            }
+            #expect(token.pid == window.pid)
         }
     }
 
