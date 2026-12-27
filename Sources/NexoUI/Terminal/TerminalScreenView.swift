@@ -37,7 +37,7 @@ final class TerminalScreenView: TerminalView {
     var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
     /// Whether the pointer gets to the text here, with nothing on top.
     var pointerReaches: ((TerminalScreenView) -> Bool)?
-    /// Whether something over the terminals takes the shortcuts away from them. See `CanvasView.coversTerminals`.
+    /// Whether something over the terminals takes the shortcuts away from them. See `CanvasView.isCovered`.
     var isCovered: (() -> Bool)?
 
     private(set) var colors: TerminalColors
