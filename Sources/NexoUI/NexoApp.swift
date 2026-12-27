@@ -4,9 +4,6 @@ import NexoProtocol
 
 @MainActor
 public enum NexoApp {
-    /// The one in the home folder, which was the only project before there was a list of them.
-    static let homeProject = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
-
     private static let delegate = AppDelegate()
 
     /// `--check-resources`: 0 when everything loads. Opens no window.
@@ -39,6 +36,18 @@ public enum NexoApp {
         let plusWithoutShift = NSMenuItem(title: "Aproximar", action: #selector(CanvasWindow.zoomCanvasIn), keyEquivalent: "=")
         plusWithoutShift.isHidden = true
         plusWithoutShift.allowsKeyEquivalentWhenHidden = true
+        let redo = NSMenuItem(title: "Refazer", action: #selector(CanvasWindow.redoLayout), keyEquivalent: "z")
+        redo.keyEquivalentModifierMask = [.command, .shift]
+        let neighbors = [
+            ("Terminal à esquerda", #selector(CanvasWindow.focusTerminalToTheLeft), .left),
+            ("Terminal à direita", #selector(CanvasWindow.focusTerminalToTheRight), .right),
+            ("Terminal acima", #selector(CanvasWindow.focusTerminalAbove), .up),
+            ("Terminal abaixo", #selector(CanvasWindow.focusTerminalBelow), .down),
+        ].map { (title: String, action: Selector, direction: Direction) in
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: direction.key)
+            item.keyEquivalentModifierMask = [.command, .option]
+            return item
+        }
         let menuBar = NSMenu()
         menuBar.addItem(submenu("Nexo", [
             NSMenuItem(title: "Ocultar Nexo", action: #selector(NSApplication.hide), keyEquivalent: "h"),
@@ -55,8 +64,12 @@ public enum NexoApp {
         ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
-        ]))
+            .separator(),
+        ] + neighbors))
         menuBar.addItem(submenu("Editar", [
+            NSMenuItem(title: "Desfazer", action: #selector(CanvasWindow.undoLayout), keyEquivalent: "z"),
+            redo,
+            .separator(),
             NSMenuItem(title: "Copiar", action: #selector(TerminalScreenView.copy(_:)), keyEquivalent: "c"),
             NSMenuItem(title: "Colar", action: #selector(TerminalScreenView.paste(_:)), keyEquivalent: "v"),
         ]))
@@ -70,9 +83,12 @@ public enum NexoApp {
         return menuBar
     }
 
-    private final class AppDelegate: NSObject, NSApplicationDelegate {
+    @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
         private var window: CanvasWindow?
-        private var controller: WorkspaceController?
+        var controller: WorkspaceController?
+        /// What to do once it may leave. The app asks again, and this time goes.
+        var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
+        private var mayLeave = false
 
         func applicationDidFinishLaunching(_ notification: Notification) {
             let address = ServiceAddress.standard()
@@ -86,13 +102,17 @@ public enum NexoApp {
                 base: address.base,
                 home: NSHomeDirectory(),
                 clipboard: SystemClipboard(),
-                folderPicker: SystemFolderPicker(window: window)
+                folderPicker: SystemFolderPicker(window: window),
+                quit: { NSApplication.shared.terminate(nil) },
+                activate: { NSApplication.shared.activate() }
             ))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
             window.onOpenFolder = { [weak controller] in
                 Task { await controller?.chooseFolder() }
             }
             window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+            // The red button is equivalent to ⌘Q.
+            window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window
             self.controller = controller
             window.makeKeyAndOrderFront(nil)
@@ -100,11 +120,40 @@ public enum NexoApp {
             Task { await controller.start() }
         }
 
-        /// The red button is equivalent to ⌘Q.
-        func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+        func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+            // The folder panel would stay over the question.
+            (window?.attachedSheet as? NSSavePanel)?.cancel(nil)
+            return reply(systemExit: isSystemExit(NSAppleEventManager.shared().currentAppleEvent)) {
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+
+        /// The question is drawn on the canvas, and waiting for it inside AppKit would hold its clicks. So the first answer
+        /// is no, and the app asks again when it may leave. Only macOS itself waits, and then there is no question.
+        func reply(systemExit: Bool, whenReady: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
+            guard let controller, !mayLeave else { return .terminateNow }
+            Task {
+                guard await controller.quit(systemExit: systemExit) else { return }
+                mayLeave = true
+                if systemExit { whenReady() } else { terminate() }
+            }
+            return systemExit ? .terminateLater : .terminateCancel
+        }
 
         func applicationWillTerminate(_ notification: Notification) {
             controller?.shutDown()
         }
+    }
+
+    /// macOS says why it asks the app to quit when it is shutting down, restarting or logging out.
+    static func isSystemExit(_ event: NSAppleEventDescriptor?) -> Bool {
+        guard let event, event.eventClass == kCoreEventClass, event.eventID == kAEQuitApplication else { return false }
+        let key = AEKeyword(kAEQuitReason)
+        guard let reason = event.attributeDescriptor(forKeyword: key) ?? event.paramDescriptor(forKeyword: key)
+        else { return false }
+        let reasons = [
+            kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown,
+        ].map { OSType($0) }
+        return reasons.contains(reason.typeCodeValue) || reasons.contains(reason.enumCodeValue)
     }
 }

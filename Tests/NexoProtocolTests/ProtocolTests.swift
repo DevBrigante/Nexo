@@ -13,16 +13,16 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 4)
+        #expect(protocolVersion == 8)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
             == bytes(#"{"body":{"shutdownService":{}},"n":2}"#))
-        let response = HelloResponse(version: 1, terminals: [
+        let response = HelloResponse(version: 4, terminals: [
             .init(program: "claude", folder: "/tmp/api"), .init(program: nil, folder: "/tmp"),
         ])
         #expect(try Message.encode(.success(response), n: 1).encoded == bytes(
-            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":1}},"n":1}"#
+            #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":4}},"n":1}"#
         ))
     }
 
@@ -30,8 +30,12 @@ import Testing
         let id = TerminalID()
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
-            .open(id: id, project: UUID(), folder: "/tmp/naïve folder", grid: Grid(columns: 62, rows: 13)),
+            .inspect(folder: "/tmp/naïve folder"),
+            .open(id: id, project: UUID(), folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
+            .open(id: id, project: UUID(), folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+            .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
+            .reopen(id, folder: "/tmp/naïve folder"),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
         ]
@@ -64,6 +68,43 @@ import Testing
         #expect(try JSONDecoder().decode(FolderReport.self, from: Data(json.utf8)) == report)
     }
 
+    @Test func `what the service answers and tells comes back equal after encoding`() throws {
+        let id = TerminalID()
+        let state = TerminalState(
+            id: id, project: UUID(), pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing
+        )
+        func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
+            try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
+        }
+        for previous in [Session.Previous.ok, .unreadable, .newerVersion] {
+            let session = Session(terminals: [state], previous: previous, lost: 2)
+            #expect(try roundTrip(session) == session)
+        }
+        for result in [QuitResult.ended, .busy([
+            RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
+        ])] { #expect(try roundTrip(result) == result) }
+        for event in [Event.storage(saved: false), .storage(saved: true), .changed(state)] {
+            #expect(try Message.readEvent(Message.encode(event).body) == event)
+        }
+        #expect(throws: NexoError.storageFailed) {
+            try Message.readResponse(Message.encode(Result<Done, NexoError>.failure(.storageFailed), n: 1).body, as: Done.self)
+        }
+    }
+
+    @Test func `the names a service of another version sends arrive without controls`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        async let hello = client.hello()
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(HelloResponse(version: 9, terminals: [
+            .init(program: "cla\u{1B}ude", folder: "/tmp/\u{202E}ap\u{07}i"),
+        ])), n: call.n))
+        #expect(try await hello.terminals == [.init(program: "claude", folder: "/tmp/api")])
+        client.close()
+        service.close()
+    }
+
     @Test func `an unknown request is read without a request, and broken JSON is refused`() throws {
         let unknown = try Message.readCall(Data(#"{"n":3,"body":{"nonexistent":{}}}"#.utf8))
         #expect(unknown.n == 3)
@@ -77,6 +118,15 @@ import Testing
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         return (ends[0], Channel(descriptor: ends[1], inputLimit: limit))
+    }
+
+    /// A service on its way out closes each connection at once. Without care, macOS ends whoever writes to it.
+    @Test func `writing to a side that closed before the channel existed only closes the channel`() async throws {
+        var ends: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        close(ends[0])
+        let client = NexoClient(channel: Channel(descriptor: ends[1], inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        await #expect(throws: NexoError.channelClosed) { try await client.hello() }
     }
 
     @Test func `a frame split byte by byte arrives whole, and so does the next one`() async throws {
@@ -170,8 +220,8 @@ import Testing
         var short = Self.palette
         short.ansi.removeLast()
         #expect(Self.palette.isValid && !short.isValid)
-        #expect(Grid(columns: 20, rows: 5).isValid && Grid(columns: 500, rows: 300).isValid)
-        for (columns, rows) in [(19, 13), (501, 13), (62, 4), (62, 301)] {
+        #expect(Grid(columns: 2, rows: 1).isValid && Grid(columns: 500, rows: 300).isValid)
+        for (columns, rows) in [(1, 1), (2, 0), (-1, 5), (501, 30), (80, 301)] {
             #expect(!Grid(columns: columns, rows: rows).isValid)
         }
     }

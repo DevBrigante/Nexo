@@ -67,8 +67,9 @@ final class TerminalScreenView: TerminalView {
         return size
     }()
 
-    /// A full reset. By itself, the library would keep the cursor hidden.
-    private static let reset = Array("\u{1B}c\u{1B}[?25h\u{1B}[0 q".utf8)
+    /// A full reset. By itself, the library would keep the cursor hidden, or where it was on the alternate screen, and some
+    /// modes on. The service does the same.
+    nonisolated static let reset = Array("\u{1B}c\u{1B}[H\u{1B}[?25h\u{1B}[0 q\u{1B}[?45;1004;1045l".utf8)
 
     private struct Engine: @unchecked Sendable {
         /// Used only while holding its own lock.
@@ -125,6 +126,7 @@ final class TerminalScreenView: TerminalView {
         scrollToEnd()
         deliver(Self.reset[...])
         read(snapshot)
+        withEngine { $0.restoreSavedPosition(from: snapshot) }
         // The snapshot may bring no color, and those of before must not stay.
         showColors()
         releaseHeld()
@@ -185,7 +187,7 @@ final class TerminalScreenView: TerminalView {
         let isAtEnd = history == nil
         // Only the service tells the program its size.
         whileReading {
-            withEngine { $0.wrapCursorLine(columns: grid.columns) }
+            withEngine { $0.changeWidth(columns: grid.columns, rows: grid.rows) }
             setFrameSize(CGSize(width: Self.cell.width * CGFloat(grid.columns), height: Self.cell.height * CGFloat(grid.rows)))
             // While the person drags the edge of the window, the library leaves it for later, and the next output already
             // counts on this grid.

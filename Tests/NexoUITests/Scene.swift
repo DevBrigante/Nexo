@@ -69,6 +69,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
+    func hasPrograms() -> Bool { inForeground != .shell }
+    var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
 }
 
@@ -87,23 +89,33 @@ final class TestService: @unchecked Sendable {
     private var _shells: [FakeProcess] = []
     private var _channels: [Channel] = []
     private var _refusesToOpen = false
+    private var _exitsAtOnce = false
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
     private var _holdsOpening = false
     private var core: ServiceCore!
 
-    /// `inspectFolder` stands for the disk and Git. Without it, they are the ones of this Mac, and the disk has more time to
-    /// answer than in the app: see `Scene`.
-    init(inspectFolder: FolderInspecting? = nil) {
-        let inspector = FolderInspector(git: LocalGit(), presenceTimeout: .seconds(60))
+    /// With a folder, the terminals come back in the next service that uses it.
+    /// Each one with its own process ids.
+    ///
+    /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
+    /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
+    /// more time to answer. `inspectFolder` stands for it and for `git`.
+    init(
+        folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30)),
+        inspectFolder: FolderInspecting? = nil
+    ) {
+        let inspector = FolderInspector(git: GitCommand(), presenceTimeout: .seconds(60))
         core = ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: BatteryPower(),
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init), git: git,
+            power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
                 if refusesToOpen { throw .shellFailedToOpen }
                 return lock.withLock {
-                    let shell = FakeProcess(pid: pid_t(1000 + _shells.count), folder: folder, queue: queue)
+                    let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                     _shells.append(shell)
+                    if _exitsAtOnce { shell.exit() }
                     return shell
                 }
             },
@@ -125,6 +137,11 @@ final class TestService: @unchecked Sendable {
     var refusesToOpen: Bool {
         get { lock.withLock { _refusesToOpen } }
         set { lock.withLock { _refusesToOpen = newValue } }
+    }
+    /// The shell opens and exits before anyone can type.
+    var exitsAtOnce: Bool {
+        get { lock.withLock { _exitsAtOnce } }
+        set { lock.withLock { _exitsAtOnce = newValue } }
     }
     var holdsOpening: Bool {
         get { lock.withLock { _holdsOpening } }
@@ -153,7 +170,7 @@ final class TestService: @unchecked Sendable {
 
 /// Git for the repositories of a test, which does not know the settings of whoever runs it. Waits outside the main thread,
 /// which every test of the window needs.
-func runGit(_ git: LocalGit, home: String, in folder: String, _ arguments: [String]) async throws -> String {
+func runGit(_ git: GitCommand, home: String, in folder: String, _ arguments: [String]) async throws -> String {
     let (code, output) = try await withCheckedThrowingContinuation { continuation in
         DispatchQueue.global().async {
             continuation.resume(with: Result {
@@ -221,31 +238,39 @@ final class FakeFolderPicker: FolderPicker {
 
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
-    enum Action { case move, zoom, minimize }
+    enum Action { case move, zoom, minimize, comeToFront }
     var actions: [Action] = []
     /// The pixels per point of its screen, when the test does not leave it to the machine.
     var scale: CGFloat?
-    /// Stands for the folder picker of the Mac, which hangs from the window.
-    var pickerSheet: NSWindow?
+    /// Stands for the folder panel, which only opens over a window that is on a screen.
+    var folderPanel: NSWindow?
 
-    override var attachedSheet: NSWindow? { pickerSheet ?? super.attachedSheet }
+    override var attachedSheet: NSWindow? { folderPanel }
     override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
+    override func makeKeyAndOrderFront(_ sender: Any?) {}
+    override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
 /// A window that never appears, a service and a temporary folder, with one project unless the test says otherwise.
 @MainActor
 final class Scene {
     let base: URL
+    let home: String
     let clipboard = FakeClipboard()
     let picker = FakeFolderPicker()
     private(set) var revealedFolders: [String] = []
     let service: TestService
     let window: TestWindow
     let controller: WorkspaceController
+    /// How many times the window asked the app to quit.
+    private(set) var quitRequests = 0
     private var pressed: NSView?
+    private let notifications = NotificationCenter()
+    /// What VoiceOver was told.
+    private(set) var announcements: [String] = []
     static let home = "/private/tmp"
     static let project = UUID()
 
@@ -255,39 +280,55 @@ final class Scene {
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
-    /// In the app the service has 5 seconds to answer. Here it shares the process with the heavy tests, and only the tests
-    /// about a silent service need a short limit. The screen has room for any window, unless the test says otherwise.
-    /// `projects` go to the list of a new folder. With `base`, the files there stay as they are.
+    /// In the app the service has 5 seconds to answer and loading waits 250 ms. Here it shares the process with the heavy
+    /// tests, so only the tests about timeouts, relapses or loading pass short limits. The screen has room for any window,
+    /// unless the test says otherwise. `projects` go to the list of a new folder, and `nil` leaves it without a list. With
+    /// `base`, the files there stay as they are. `Scene.project` is always in `home`.
     init(
-        service: TestService = TestService(), base: URL? = nil, timeout: Duration = .seconds(60),
-        openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5),
-        screen: CGRect = .infinite, projects: [Workspace]? = [Workspace(id: project, folder: home)],
+        service: TestService = TestService(), base: URL? = nil, home: String = Scene.home, timeout: Duration = .seconds(60),
+        versionSwitchTimeout: Duration = .seconds(60), relapse: Duration = .seconds(60),
+        loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
+        openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
+        projects: [Workspace]? = [Workspace(id: project, folder: home)],
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
+        self.home = home
         self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
-        window = TestWindow(screenArea: screen)
+        window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
-        var reveal: ((String) -> Void)?
+        let person = Person()
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            base: self.base, home: Self.home, clipboard: clipboard, folderPicker: picker,
-            revealFolder: { reveal?($0) },
-            timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration
+            base: self.base, home: home, clipboard: clipboard, folderPicker: picker,
+            revealFolder: { person.scene?.revealedFolders.append($0) },
+            quit: { person.scene?.quitRequests += 1 },
+            timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
+            versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
+            loadingLimit: loadingLimit
         ))
-        reveal = { [weak self] folder in self?.revealedFolders.append(folder) }
-        if base == nil, let projects { try! listFile.write(WorkspaceList(projects)) }
+        person.scene = self
+        if base == nil || !FileManager.default.fileExists(atPath: self.base.path) {
+            let inPlace = projects?.map { $0.id == Self.project ? Workspace(id: Self.project, folder: home) : $0 }
+            if let inPlace { try! listFile.write(WorkspaceList(inPlace)) }
+        }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
+        controller.environment.announce = { [weak self] in self?.announcements.append($0) }
         window.layoutIfNeeded()
+    }
+
+    /// Who answers for the scene, which does not exist yet when the controller needs it.
+    private final class Person {
+        weak var scene: Scene?
     }
 
     /// Closes this window and opens another, with the same service and the same folder.
     func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base, screen: screen, connect: connect)
+        let reopened = Scene(service: service, base: base, home: home, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
     }
@@ -299,13 +340,18 @@ final class Scene {
         return await reopen(screen: screen)
     }
 
+    /// Another app comes to the front. Only this window hears of it: the other tests may be in the middle of a gesture.
+    func leaveFront() { notifications.post(name: NSApplication.didResignActiveNotification, object: nil) }
+
     // MARK: Gestures, in canvas points
 
     /// AppKit does not dispatch clicks in a window that never appeared. What the window does not keep goes straight to the
     /// view under the pointer, and stays with it until released, as in a visible window.
-    func mouse(_ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1) {
+    func mouse(
+        _ kind: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat, clicks: Int = 1, _ modifiers: NSEvent.ModifierFlags = []
+    ) {
         let event = NSEvent.mouseEvent(
-            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: [], timestamp: 0,
+            with: kind, location: canvas.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
         )!
         window.layoutIfNeeded()
@@ -476,6 +522,14 @@ extension ColorValue {
     }
 }
 
+extension DialogView {
+    var cancelButton: ActionButton { buttons[0] }
+    var confirmButton: ActionButton { buttons[buttons.count - 1] }
+    var titles: [String] { buttons.map(\.label.text) }
+    /// What it says between the title and the buttons.
+    var lines: [TextLabel] { [text, secondary, note].compactMap(\.self).filter { !$0.text.isEmpty } }
+}
+
 extension TerminalFrameView {
     var text: String { surface.screen.accessibilityValue() as? String ?? "" }
     var columns: Int { surface.screen.terminalDimensions.cols }
@@ -501,14 +555,6 @@ extension TerminalScreenView {
     }
 }
 
-/// How long `work` keeps the processor. On a busy machine the clock on the wall also counts the wait for it, which says
-/// nothing about the work.
-func processorTime(_ work: () -> Void) -> Duration {
-    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
-    work()
-    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
-}
-
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
 /// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
 @MainActor
@@ -519,4 +565,12 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool
         try? await Task.sleep(for: .milliseconds(10))
     }
     return await condition()
+}
+
+/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
+func processorTime(_ work: () -> Void) -> Duration {
+    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
+    let start = now()
+    work()
+    return .nanoseconds(Int64(now() - start))
 }

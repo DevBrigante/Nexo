@@ -29,12 +29,15 @@ enum Fonts {
     }
     static var dialogTitle: NSFont { inter(18, weight: 630) }
     static var dialogText: NSFont { inter(15, weight: 550) }
-    static var folderText: NSFont { inter(14, weight: 500) }
     static var locateText: NSFont { inter(14, weight: 550) }
+    static var alertText: NSFont { inter(14, weight: 500) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
+    static var loadingTitle: NSFont { inter(19, weight: 600) }
     static var button: NSFont { inter(13, weight: 550) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
+    static var selectionCount: NSFont { inter(13, weight: 600) }
+    static var selectionAction: NSFont { inter(13, weight: 400) }
     static var zoom: NSFont { inter(13, weight: 500) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 450) }
@@ -54,6 +57,7 @@ enum Fonts {
     static var emptyHint: NSFont { inter(14, weight: 400) }
     static var emptyFootnote: NSFont { inter(13, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 550) }
+    static var sizeTag: NSFont { mono(12, weight: 500) }
 
     private struct Key: Hashable {
         let file: String

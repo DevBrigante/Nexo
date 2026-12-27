@@ -1,12 +1,23 @@
 import Foundation
 
 /// Goes up with every change in service behavior. Without it, a new window would talk to an old service still alive.
-/// The cost: a new window cannot reach the terminals of that old service, and only says so.
+/// The cost: a new window cannot reach the terminals of that old service, and can only offer to end it.
 ///
 /// 3: `resize` wraps the line of the cursor instead of cutting it, so enlarging a terminal and going back keeps its text.
-/// 4: each terminal belongs to a project, `detach`, `inspectFolder`, and every window is told what changes in every
+/// 4: the agent and the branch of each terminal, `inspect`, `expectedBranch` in `open`, and grids down to 2 × 1.
+/// 5: widening a terminal with wide characters no longer ends the service.
+/// 6: a new width leaves the cursor and the saved position on the same character, and the snapshot also has the
+/// saved position.
+/// 7: the service saves the terminals and brings them back, and `list` tells how that went.
+/// 8: each terminal belongs to a project, `detach`, `inspectFolder`, and every window is told what changes in every
 /// terminal.
-public let protocolVersion = 4
+public let protocolVersion = 8
+
+/// The services before this one keep no text, and what is open in them does not come back.
+public let firstVersionKeepingText = 7
+
+/// The only project there was before the terminals had one: those saved without a project belong to it.
+public let firstProject = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
@@ -37,8 +48,9 @@ public struct Grid: Codable, Equatable, Sendable {
         self.rows = rows
     }
 
-    public static let columnLimits = 20...500
-    public static let rowLimits = 5...300
+    /// What the engine can take. The smallest size of a frame is up to the window.
+    public static let columnLimits = 2...500
+    public static let rowLimits = 1...300
 
     public var isValid: Bool {
         Self.columnLimits.contains(columns) && Self.rowLimits.contains(rows)
@@ -86,26 +98,106 @@ public struct Palette: Codable, Equatable, Sendable {
     }
 }
 
+/// Without a shell, a terminal that came back from the disk only shows the text it had.
+public enum Situation: String, Codable, Sendable {
+    case live, folderMissing, shellFailed
+}
+
+/// The agents Nexo recognizes. Only information: being recognized gives no permission.
+public enum Agent: String, Codable, Sendable {
+    case claudeCode, codex, antigravity
+
+    public var displayName: String {
+        switch self {
+        case .claudeCode: "Claude Code"
+        case .codex: "Codex"
+        case .antigravity: "Antigravity"
+        }
+    }
+}
+
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
     /// The one it was opened in. Nothing changes it.
     public var project: UUID
+    /// Zero without a shell.
     public var pid: Int32
     public var folder: String
-    /// "zsh". The only name shown in the frame header.
+    /// Of `folder`, never of the one before it: `nil` outside Git and until it is read. With a detached HEAD, the start of
+    /// the commit.
+    public var branch: String?
+    /// "zsh". Shown in the frame header when no agent is in use.
     public var shell: String
-    /// `nil` when only the shell is in use; empty when there is a program without a readable name.
+    public var agent: Agent?
+    /// `nil` when only the shell is in use; empty when there is a program without a readable name, or no way to tell.
+    /// With an agent, its display name. For the questions, never for the header.
     public var program: String?
     public var grid: Grid
+    public var situation: Situation
 
-    public init(id: TerminalID, project: UUID, pid: Int32, folder: String, shell: String, program: String?, grid: Grid) {
+    public init(
+        id: TerminalID, project: UUID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?,
+        program: String?, grid: Grid, situation: Situation = .live
+    ) {
         self.id = id
         self.project = project
         self.pid = pid
         self.folder = folder
+        self.branch = branch
         self.shell = shell
+        self.agent = agent
         self.program = program
         self.grid = grid
+        self.situation = situation
+    }
+}
+
+/// Response to `list`: the open terminals, and how those of the last session came back from the disk.
+public struct Session: Codable, Equatable, Sendable {
+    public enum Previous: String, Codable, Sendable {
+        case ok
+        case unreadable
+        /// Written by a newer Nexo. The service saves nothing over it, and the window must not save the layout either.
+        case newerVersion
+    }
+
+    public var terminals: [TerminalState]
+    public var previous: Previous
+    /// How many did not come back because their record was damaged.
+    public var lost: Int
+
+    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0) {
+        self.terminals = terminals
+        self.previous = previous
+        self.lost = lost
+    }
+}
+
+public struct RunningProgram: Codable, Equatable, Sendable {
+    public var id: TerminalID
+    /// `nil` when the system does not report the name.
+    public var program: String?
+    public var folder: String
+
+    public init(id: TerminalID, program: String?, folder: String) {
+        self.id = id
+        self.program = program
+        self.folder = folder
+    }
+}
+
+public enum QuitResult: Codable, Equatable, Sendable {
+    case ended
+    /// Every program in the foreground. Nothing was ended.
+    case busy([RunningProgram])
+}
+
+/// Response to `inspect`.
+public struct FolderInfo: Codable, Equatable, Sendable {
+    public var branch: String?
+
+    public init(branch: String?) {
+        self.branch = branch
     }
 }
 
@@ -119,6 +211,8 @@ public enum CloseResult: Codable, Equatable, Sendable {
 public enum Event: Codable, Equatable, Sendable {
     case changed(TerminalState)
     case ended(TerminalID)
+    /// The list or some text could not be saved, or everything is saved again. Goes to every window.
+    case storage(saved: Bool)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.
@@ -128,10 +222,15 @@ public enum NexoError: String, Error, Codable, Sendable {
     case invalidGrid
     case invalidPalette
     case invalidFolder
+    /// The folder is not on the branch the person saw. Nothing was opened.
+    case destinationChanged
     case shellFailedToOpen
     case unknownTerminal
     case invalidFrame
     case invalidResponse
     case channelClosed
     case serviceUnavailable
+    case storageFailed
+    /// The request was only good until a moment that has passed, and nothing was done.
+    case tooLate
 }

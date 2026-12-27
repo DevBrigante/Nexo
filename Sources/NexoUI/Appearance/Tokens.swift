@@ -21,34 +21,43 @@ struct AlphaColor: Sendable, Equatable {
 }
 
 struct Tokens: Sendable {
-    let canvas, gridLines, text, secondary, blue, error, success: ColorValue
+    /// `error` is for what failed, `warning` for what the person has to put right or do again.
+    let canvas, gridLines, text, secondary, blue, claude, error, warning, success: ColorValue
     /// `toolbarBorder` also outlines the notice.
     let toolbarBackground, toolbarBorder: ColorValue
     let dialogBackground, dialogBorder: ColorValue
     let frameHeader, frameFooter, frameBorder, frameTitle, frameIcons, frameFooterText: ColorValue
     let terminalSelection: ColorValue
-    let buttonBackground, buttonBorder, buttonText, destructiveButtonBackground, destructiveButtonText: ColorValue
+    let buttonBackground, buttonBorder, buttonText: ColorValue
     let primaryButtonBackground, primaryButtonText: ColorValue
+    let destructiveButtonBackground, destructiveButtonText: ColorValue
+    let progressTrack: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
     let activeIconBackground, selectedRowBackground: ColorValue
     let fieldBackground, fieldBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
     let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
+    /// Where a frame that is being moved came from.
+    let previousPlace: AlphaColor
+    /// Inside the box around the group, and inside the lasso.
+    let groupFill, lassoFill: AlphaColor
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
         @inline(never) func color(_ light: UInt32, _ dark: UInt32) -> ColorValue {
             ColorValue(theme == .light ? light : dark)
         }
-        let text = color(0x202124, 0xF1F2F4)
+        let text = color(0x202124, 0xF1F2F4), blue = color(0x076DD7, 0x7DB5FB)
         return Tokens(
             canvas: color(0xFCFCFB, 0x141518),
             gridLines: color(0xEDEEEF, 0x1F2024),
             text: text,
             secondary: color(0x65696F, 0xACAFB6),
-            blue: color(0x076DD7, 0x7DB5FB),
+            blue: blue,
+            claude: color(0xBF5C2B, 0xF29568),
             error: color(0xB43225, 0xFFA3A0),
+            warning: color(0x9D4A00, 0xFFBD81),
             success: color(0x16724D, 0x92DFA1),
             toolbarBackground: color(0xFFFFFF, 0x27282B),
             toolbarBorder: color(0xE6E7E9, 0x3A3B40),
@@ -64,10 +73,11 @@ struct Tokens: Sendable {
             buttonBackground: color(0xFFFFFF, 0x27282B),
             buttonBorder: color(0xDADCE0, 0x3A3B40),
             buttonText: text,
+            primaryButtonBackground: color(0x076DD7, 0x076DD7),
+            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
             destructiveButtonBackground: color(0xB43225, 0xB43225),
             destructiveButtonText: color(0xFFFFFF, 0xFFFFFF),
-            primaryButtonBackground: color(0x076DD7, 0x146BD6),
-            primaryButtonText: color(0xFFFFFF, 0xFFFFFF),
+            progressTrack: color(0xDADCE0, 0x3A3B40),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
             selectedRowBackground: color(0xE6F1FF, 0x2A3B52),
             fieldBackground: color(0xFFFFFF, 0x1C1D20),
@@ -80,7 +90,10 @@ struct Tokens: Sendable {
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
             previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
-            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16)
+            shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
+            previousPlace: AlphaColor(color: blue, alpha: 0.4),
+            groupFill: AlphaColor(color: blue, alpha: 0.024),
+            lassoFill: AlphaColor(color: blue, alpha: 0.086)
         )
     }
 }

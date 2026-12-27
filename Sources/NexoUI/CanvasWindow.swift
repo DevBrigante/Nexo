@@ -10,14 +10,18 @@ class CanvasWindow: NSWindow {
     var onOpenFolder: (() -> Void)?
     /// ⇧⌘O
     var onSwitchProject: (() -> Void)?
+    /// The red button asks to leave, and the window stays until that is decided.
+    var onClose: (() -> Void)?
+    /// Has the history of the layout, and who is next to whom.
+    weak var controller: CanvasController?
     private var placingMacButtons = false
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
     private let fixedScreenArea: CGRect?
 
-    init(screenArea: CGRect? = nil) {
+    init(screenArea: CGRect? = nil, notifications: NotificationCenter = .default) {
         fixedScreenArea = screenArea
-        canvasView = CanvasView(theme: Theme(NSApplication.shared.effectiveAppearance))
+        canvasView = CanvasView(theme: Theme(NSApplication.shared.effectiveAppearance), notifications: notifications)
         super.init(
             contentRect: CGRect(origin: .zero, size: Metrics.window),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -143,34 +147,60 @@ class CanvasWindow: NSWindow {
             return true
         }
         guard event.type == .keyDown else { return false }
-        return isMenuShortcut(event) || (firstResponder as? TerminalScreenView)?.takes(event) == true
+        if isCanvasShortcut(event) {
+            canvasView.shortcutUsed()
+            return true
+        }
+        return (firstResponder as? TerminalScreenView)?.takes(event) == true
     }
 
-    // MARK: Zoom
+    // MARK: Commands
 
-    @objc func zoomCanvasIn(_ sender: Any?) { canvasView.request(.zoomIn) }
-    @objc func zoomCanvasOut(_ sender: Any?) { canvasView.request(.zoomOut) }
-    @objc func showActualSize(_ sender: Any?) { canvasView.request(.actualSize) }
-    @objc func fitAll(_ sender: Any?) { canvasView.request(.fitAll) }
+    @objc func zoomCanvasIn(_ sender: Any?) { change(.zoomIn) }
+    @objc func zoomCanvasOut(_ sender: Any?) { change(.zoomOut) }
+    @objc func showActualSize(_ sender: Any?) { change(.actualSize) }
+    @objc func fitAll(_ sender: Any?) { change(.fitAll) }
+
+    private func change(_ camera: CameraChange) {
+        canvasView.shortcutUsed()
+        canvasView.request(camera)
+    }
+
+    // Not `undo` and `redo`, which AppKit gives to whatever text is being edited.
+    @objc func undoLayout(_ sender: Any?) { run { $0.undoLayout() } }
+    @objc func redoLayout(_ sender: Any?) { run { $0.redoLayout() } }
+
+    @objc func focusTerminalToTheLeft(_ sender: Any?) { run { $0.focusNeighbor(.left) } }
+    @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
+    @objc func focusTerminalAbove(_ sender: Any?) { run { $0.focusNeighbor(.up) } }
+    @objc func focusTerminalBelow(_ sender: Any?) { run { $0.focusNeighbor(.down) } }
+
+    private func run(_ command: (CanvasController) -> Void) {
+        canvasView.shortcutUsed()
+        if let controller { command(controller) }
+    }
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
             canvasView.canMoveCamera
-        case #selector(openFolder):
-            canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
-        case #selector(switchProject):
-            canvasView.dialog == nil && attachedSheet == nil && canvasView.canSwitchProject
-        case #selector(closeTerminal):
-            canvasView.terminalToClose != nil
+        case #selector(focusTerminalToTheLeft), #selector(focusTerminalToTheRight), #selector(focusTerminalAbove),
+             #selector(focusTerminalBelow):
+            canvasView.takesCommands
+        case #selector(undoLayout): controller?.canUndoLayout == true
+        case #selector(redoLayout): controller?.canRedoLayout == true
+        case #selector(openFolder): canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(switchProject): canvasView.canSwitchProject
+        case #selector(closeTerminal): controller?.canCloseTerminal == true
         default: super.validateMenuItem(menuItem)
         }
     }
 
     /// The menu takes these first. One that gets here was refused by it, and is still not for the program.
-    private func isMenuShortcut(_ event: NSEvent) -> Bool {
-        event.modifierFlags.intersection([.command, .option, .control]) == .command
-            && ["+", "=", "-", "0", "9", "w", "v", "o"].contains(event.charactersIgnoringModifiers?.lowercased())
+    private func isCanvasShortcut(_ event: NSEvent) -> Bool {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control])
+        if modifiers == [.command, .option], !event.modifierFlags.contains(.shift) { return Direction(event) != nil }
+        return modifiers == .command && ["+", "=", "-", "0", "9", "z", "w", "v", "o"].contains(event.charactersIgnoringModifiers?.lowercased())
     }
 
     // MARK: Title bar
@@ -219,15 +249,24 @@ class CanvasWindow: NSWindow {
         }
     }
 
+    /// AppKit asks the window itself when it has no delegate.
+    @objc func windowShouldClose(_ sender: NSWindow) -> Bool {
+        onClose?()
+        return false
+    }
+
     @objc func closeTerminal(_ sender: Any?) {
+        canvasView.shortcutUsed()
         onCloseTerminal?()
     }
 
     @objc func openFolder(_ sender: Any?) {
+        canvasView.shortcutUsed()
         onOpenFolder?()
     }
 
     @objc func switchProject(_ sender: Any?) {
+        canvasView.shortcutUsed()
         onSwitchProject?()
     }
 }

@@ -87,30 +87,29 @@ private extension CGRect {
 final class TerminalPreviewView: NSView {
     let folder: TextLabel
     let branch: TextLabel
-    private let fullFolder: String
     private var tokens: Tokens
+    private var fullFolder: String
+    private var fullBranch: String?
+    private(set) var showsIcon = false
 
-    /// `folder` is where the terminal will start, as it shows. `branch` is the Git branch, "Sem Git", "HEAD destacado", or nil.
-    init(folder text: String, branch branchText: String? = nil, theme: Theme) {
-        fullFolder = text
+    init(theme: Theme, folder: String = "~", branch: String? = nil) {
         tokens = .of(theme)
-        folder = TextLabel(text, font: Fonts.preview, color: tokens.blue.ns)
-        branch = TextLabel(branchText ?? "", font: Fonts.preview, color: tokens.blue.ns)
+        fullFolder = folder
+        fullBranch = branch
+        self.folder = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
+        self.branch = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
         super.init(frame: .zero)
-        branch.isHidden = branch.text.isEmpty
-        addSubview(folder)
-        addSubview(branch)
+        addSubview(self.folder)
+        addSubview(self.branch)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var branchText: String? {
-        get { branch.text.isEmpty ? nil : branch.text }
-        set {
-            branch.text = newValue ?? ""
-            needsLayout = true
-        }
+    func update(folder: String, branch: String?) {
+        fullFolder = folder
+        fullBranch = branch
+        placeTexts()
     }
 
     func apply(_ theme: Theme) {
@@ -124,41 +123,67 @@ final class TerminalPreviewView: NSView {
 
     private var folderLineY: CGFloat { bounds.height - Metrics.TerminalPreview.textBase + Metrics.TerminalPreview.icon / 2 }
 
+    private func placeTexts() {
+        typealias P = Metrics.TerminalPreview
+        guard bounds.height >= P.minHeightForText else {
+            hideDestination()
+            return
+        }
+        let charWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
+        let available = bounds.width - P.textX - P.rightMargin
+        let columns = charWidth > 0 ? Int(available / charWidth) : 0
+        guard let fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
+            hideDestination()
+            return
+        }
+        if !showsIcon {
+            showsIcon = true
+            needsDisplay = true
+        }
+        folder.isHidden = false
+        folder.text = fitted.folder
+        branch.isHidden = fitted.branch == nil
+        branch.text = fitted.branch ?? ""
+        placeDestination(
+            folder: folder, branch: branch, charWidth: charWidth, midY: folderLineY,
+            from: P.textX, to: bounds.width - P.rightMargin, branchX: bounds.width - P.branchInset
+        )
+    }
+
+    private func hideDestination() {
+        folder.text = ""
+        branch.text = ""
+        folder.isHidden = true
+        branch.isHidden = true
+        if showsIcon {
+            showsIcon = false
+            needsDisplay = true
+        }
+    }
+
     override func layout() {
         super.layout()
-        typealias P = Metrics.TerminalPreview
-        let available = max(0, bounds.width - P.textX - P.rightMargin)
-        let folderWidth: CGFloat
-        if !branch.text.isEmpty, available >= P.minFolderWidth + P.branchGap + branch.naturalWidth {
-            let branchWidth = branch.naturalWidth
-            branch.isHidden = false
-            branch.place(x: bounds.width - P.rightMargin - branchWidth, midY: folderLineY, width: branchWidth)
-            folderWidth = available - branchWidth - P.branchGap
-        } else {
-            branch.isHidden = true
-            folderWidth = available
-        }
-        folder.place(x: P.textX, midY: folderLineY, width: folderWidth)
-        let characterWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
-        if characterWidth > 0 {
-            folder.text = truncateMiddle(fullFolder, to: Int(folderWidth / characterWidth))
-        }
+        placeTexts()
     }
 
     override func draw(_ dirtyRect: NSRect) {
         typealias P = Metrics.TerminalPreview
-        let outline = NSBezierPath(
-            roundedRect: bounds.insetBy(dx: P.thickness / 2, dy: P.thickness / 2), xRadius: P.radius, yRadius: P.radius
-        )
+        let insetX = min(P.thickness / 2, bounds.width / 2)
+        let insetY = min(P.thickness / 2, bounds.height / 2)
+        let rect = bounds.insetBy(dx: insetX, dy: insetY)
+        let radius = min(P.radius, min(rect.width, rect.height) / 2)
+        let outline = NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius)
         tokens.previewFill.ns.setFill()
         outline.fill()
         outline.lineWidth = P.thickness
         outline.setLineDash(P.dash, count: P.dash.count, phase: 0)
         tokens.blue.ns.setStroke()
         outline.stroke()
-        Icon.folder.draw(
-            in: CGRect(x: P.iconX, y: folderLineY - P.icon / 2, width: P.icon, height: P.icon), color: tokens.blue.ns
-        )
+        if showsIcon {
+            Icon.folder.draw(
+                in: CGRect(x: P.iconX, y: folderLineY - P.icon / 2, width: P.icon, height: P.icon), color: tokens.blue.ns
+            )
+        }
     }
 }
 

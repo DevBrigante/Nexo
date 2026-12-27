@@ -13,7 +13,7 @@ struct TestPowerTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         try #require(await waitUntil { frameView.state.program == "sleep" })
         // The answer comes after the service finished the check that saw the program.
         scene.window.closeTerminal(nil)
@@ -21,7 +21,7 @@ struct TestPowerTests {
 
         // Another test in this process may hold a real one for an instant. One of this shell would stay while it is busy.
         #expect(await waitUntil(.seconds(10)) { hasAssertion() == false })
-        #expect(scene.service.shells[0].inForeground == .program("sleep"))
+        #expect(scene.service.shells[0].inForeground == .program(name: "sleep", agent: nil))
     }
 }
 

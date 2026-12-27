@@ -84,7 +84,7 @@ private func json(version: Int = 1, _ items: [String]) -> String {
         let newer = #"{"version":2,"groups":[]}"#
         try f.write(newer)
         #expect(f.file.read() == .newerVersion)
-        #expect(throws: StoredFileError.newerVersion) { try f.file.write(WorkspaceList([first])) }
+        #expect(throws: WorkspaceError.newerVersion) { try f.file.write(WorkspaceList([first])) }
         #expect(try String(contentsOf: f.current, encoding: .utf8) == newer)
 
         let target = f.base.appendingPathComponent("target")

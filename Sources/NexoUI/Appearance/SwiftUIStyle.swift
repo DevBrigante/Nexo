@@ -24,7 +24,7 @@ struct SwiftUIIcon: View {
         Path { path in
             path.addPath(Path(icon.path(in: CGRect(x: 0, y: 0, width: size, height: size))))
         }
-        .stroke(color.swiftUI, style: StrokeStyle(lineWidth: Icon.stroke, lineCap: .round, lineJoin: .round))
+        .stroke(color.swiftUI, style: StrokeStyle(lineWidth: icon.strokeWidth, lineCap: .round, lineJoin: .round))
         .frame(width: size, height: size)
         .accessibilityHidden(true)
     }

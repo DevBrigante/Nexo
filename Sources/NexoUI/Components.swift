@@ -1,8 +1,11 @@
 import AppKit
+import NexoCanvas
 
 /// Text at an exact position. The AppKit text field adds margins of its own.
 final class TextLabel: NSView {
     var text: String { didSet { textChanged() } }
+    /// Full text for VoiceOver when `text` is shortened for display.
+    var accessibleText: String? { didSet { updateAccessibilityValue() } }
     var color: NSColor { didSet { needsDisplay = true } }
     var font: NSFont { didSet { needsDisplay = true } }
     private let lines: Int
@@ -24,8 +27,12 @@ final class TextLabel: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     private func textChanged() {
-        setAccessibilityValue(text)
+        updateAccessibilityValue()
         needsDisplay = true
+    }
+
+    private func updateAccessibilityValue() {
+        setAccessibilityValue(accessibleText ?? text)
     }
 
     private var attributes: [NSAttributedString.Key: Any] {
@@ -165,19 +172,17 @@ final class IconButton: Clickable {
 
 final class ActionButton: Clickable {
     enum Style {
-        case normal, destructive
-        /// Goes on with what the dialog offers, and destroys nothing.
-        case confirm
-        /// Looks like `normal`, but on the canvas.
-        case canvas
-        /// Alone on the canvas.
-        case primary
+        case normal, primary, destructive
+        /// Look like `normal` and `primary`, but on the canvas.
+        case canvas, canvasPrimary
         /// Only the blue text, as in the notices.
         case link
+        /// Only the text, in the selection bar. The one that undoes is blue.
+        case selection, selectionUndo
     }
 
     let label: TextLabel
-    private let style: Style
+    let style: Style
     private var tokens: Tokens
     private let focusOutline: FocusOutline
     private lazy var face = FaceView { [unowned self] in drawFace() }
@@ -186,33 +191,37 @@ final class ActionButton: Clickable {
         self.style = style
         tokens = .of(theme)
         label = TextLabel(
-            text, font: style == .link ? Fonts.noticeAction : Fonts.button,
-            color: Self.textColor(style, tokens), centered: true
+            text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
-        focusOutline = FocusOutline(color: Self.ringColor(style, tokens), radius: Metrics.Dialog.buttonRadius)
+        focusOutline = FocusOutline(
+            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius, gap: style == .primary ? Metrics.border : 0
+        )
         super.init(label: text)
         focusOutline.isHidden = true
         for view in [focusOutline, face, label] { addSubview(view) }
     }
 
-    private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
+    private static func font(_ style: Style) -> NSFont {
         switch style {
-        case .normal, .canvas: tokens.buttonText.ns
-        case .destructive: tokens.destructiveButtonText.ns
-        case .confirm, .primary: tokens.primaryButtonText.ns
-        case .link: tokens.blue.ns
+        case .normal, .destructive, .canvas, .primary, .canvasPrimary: Fonts.button
+        case .link: Fonts.noticeAction
+        case .selection, .selectionUndo: Fonts.selectionAction
         }
     }
 
-    /// Around a blue button, a blue ring would not show.
-    private static func ringColor(_ style: Style, _ tokens: Tokens) -> NSColor {
-        (style == .confirm ? tokens.text : tokens.blue).ns
+    private static func textColor(_ style: Style, _ tokens: Tokens) -> NSColor {
+        switch style {
+        case .normal, .canvas, .selection: tokens.buttonText.ns
+        case .primary, .canvasPrimary: tokens.primaryButtonText.ns
+        case .destructive: tokens.destructiveButtonText.ns
+        case .link, .selectionUndo: tokens.blue.ns
+        }
     }
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         label.color = Self.textColor(style, tokens)
-        focusOutline.color = Self.ringColor(style, tokens)
+        focusOutline.color = tokens.blue.ns
         face.needsDisplay = true
     }
 
@@ -226,7 +235,7 @@ final class ActionButton: Clickable {
     // MARK: Keyboard
 
     /// Only in the dialog. The buttons of the canvas must not take the keyboard from the terminal.
-    override var acceptsFirstResponder: Bool { [.normal, .destructive, .confirm].contains(style) }
+    override var acceptsFirstResponder: Bool { [.normal, .primary, .destructive].contains(style) }
 
     /// What the ring says, to VoiceOver.
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
@@ -250,9 +259,9 @@ final class ActionButton: Clickable {
     private func drawFace() {
         switch style {
         case .normal, .canvas: tokens.buttonBackground.ns.setFill()
+        case .primary, .canvasPrimary: tokens.primaryButtonBackground.ns.setFill()
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
-        case .confirm, .primary: tokens.primaryButtonBackground.ns.setFill()
-        case .link: return
+        case .link, .selection, .selectionUndo: return
         }
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
@@ -266,30 +275,41 @@ final class ActionButton: Clickable {
 
 /// The ring around whoever has the keyboard. It sits outside, and does not change the size of what it surrounds.
 ///
-/// It is solid, and what it surrounds covers the middle. With a hole in the ring, the two curves would only touch, and
-/// what is behind would show between them.
+/// Without a gap it is solid, and what it surrounds covers the middle: with a hole, two touching curves would let what is
+/// behind show between them. With a gap, the hole lets the card background separate a blue button from the blue ring.
 final class FocusOutline: NSView {
     var color: NSColor { didSet { needsDisplay = true } }
     /// Of the corners of what is inside.
     private let radius: CGFloat
+    private let gap: CGFloat
 
-    init(color: NSColor, radius: CGFloat) {
+    init(color: NSColor, radius: CGFloat, gap: CGFloat = 0) {
         self.color = color
         self.radius = radius
+        self.gap = gap
         super.init(frame: .zero)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    func surround(_ area: CGRect) { frame = area.insetBy(dx: -Metrics.focus, dy: -Metrics.focus) }
+    func surround(_ area: CGRect) {
+        let expansion = Metrics.focus + gap
+        frame = area.insetBy(dx: -expansion, dy: -expansion)
+    }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let outer = radius + Metrics.focus
+        let outer = radius + gap + Metrics.focus
+        let path = NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer)
+        if gap > 0 {
+            let inner = bounds.insetBy(dx: Metrics.focus, dy: Metrics.focus)
+            path.append(NSBezierPath(roundedRect: inner, xRadius: radius + gap, yRadius: radius + gap))
+            path.windingRule = .evenOdd
+        }
         color.setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: outer, yRadius: outer).fill()
+        path.fill()
     }
 }
 
@@ -320,6 +340,25 @@ extension NSView {
         outline.fill()
         border.setStroke()
         outline.stroke()
+    }
+
+    /// The background of the canvas, as this camera shows it.
+    func drawCanvasGrid(in dirtyRect: NSRect, camera: Camera, tokens: Tokens) {
+        tokens.canvas.ns.setFill()
+        dirtyRect.fill()
+
+        tokens.gridLines.ns.setStroke()
+        let lines = NSBezierPath()
+        lines.lineWidth = Metrics.gridThickness
+        for x in CanvasView.gridLines(from: camera.origin.x, scale: camera.scale, length: bounds.width) {
+            lines.move(to: CGPoint(x: x, y: 0))
+            lines.line(to: CGPoint(x: x, y: bounds.height))
+        }
+        for y in CanvasView.gridLines(from: camera.origin.y, scale: camera.scale, length: bounds.height) {
+            lines.move(to: CGPoint(x: 0, y: y))
+            lines.line(to: CGPoint(x: bounds.width, y: y))
+        }
+        lines.stroke()
     }
 
     func applyShadow(_ tokens: Tokens, _ size: CGFloat) {

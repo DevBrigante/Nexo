@@ -246,7 +246,7 @@ struct SwitchTests {
         let other = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { other.close() }
         let grid = Grid(columns: 62, rows: 13)
-        _ = try await other.request(.open(id: TerminalID(), project: a.id, folder: a.folder, grid: grid), as: TerminalState.self)
+        _ = try await other.request(.open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: grid), as: TerminalState.self)
         await scene.controller.start()
         await scene.enter(b)
         await scene.enter(a)
@@ -254,8 +254,8 @@ struct SwitchTests {
         scene.service.shells[0].emit("back")
         try #require(await waitUntil { back.text.contains("back") })
         // By now the window knows it is attached, and any request for another size goes ahead of this one.
-        let states = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
-        #expect(states?.map(\.grid) == [grid] && scene.service.shells[0].resizes == 0)
+        let states = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        #expect(states?.terminals.map(\.grid) == [grid] && scene.service.shells[0].resizes == 0)
     }
 
     @Test func `the grid left by an enlarged terminal is put right even if the project leaves the screen at once`() async throws {
@@ -299,7 +299,6 @@ struct SwitchTests {
         #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains(scene.shownFrame($0)) })
     }
 
-    /// `reabrir-fiel` makes the snapshot keep both screens. When this stops failing, the mark has to go.
     @Test func `a program with a screen of its own is found as it was, and leaves the text of before`() async throws {
         defer { folders.cleanUp() }
         let (scene, a, b) = try await twoProjects()
@@ -313,8 +312,46 @@ struct SwitchTests {
         #expect(back.text.hasPrefix("line 50") && !back.text.contains("before-less"))
         shell.emit("\u{1B}[?1049lready")
         try #require(await waitUntil { back.text.contains("ready") })
-        withKnownIssue("the snapshot does not keep the other screen yet") {
-            #expect(back.text.contains("before-less") && !back.text.contains("line 50"))
+        #expect(back.text.contains("before-less") && !back.text.contains("line 50"))
+    }
+
+    /// The same with the program of the Mac, which draws and moves in its own way.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `less is found where it was, and leaves the text of before`() async throws {
+        defer { folders.cleanUp() }
+        let (scene, a, b) = try await twoProjects(TestService(realShell: ()))
+        let id = scene.canvas.frameViews[1].id, pid = scene.canvas.frameViews[1].state.pid
+        let file = folders.base.appending(path: "lines.txt")
+        try (1...200).map { "line \($0)\n" }.joined().write(to: file, atomically: true, encoding: .utf8)
+        func text() -> String { scene.canvas.frameView(id)?.text ?? "" }
+        func lines() -> [String] { text().split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) } }
+
+        // On its header. Without the prompt, which has the name of this Mac, the lines are only what is printed.
+        scene.click(at: CGPoint(x: 700, y: 317))
+        scene.type("PS1=")
+        // The quotes tell what was typed from what was printed.
+        scene.type("echo before-''less")
+        try #require(await waitUntil { lines().contains("before-less") })
+        scene.type("less '\(file.path)'")
+        try #require(await waitUntil { lines().first == "line 1" })
+        scene.key("50g")
+        try #require(await waitUntil { lines().first == "line 50" && lines().contains("line 60") })
+        let screen = lines()
+        #expect(!screen.contains("before-less"))
+
+        await scene.enter(b)
+        await scene.enter(a)
+        #expect(await waitUntil { lines() == screen })
+        #expect(scene.focused == id)
+
+        scene.key("q")
+        try #require(await waitUntil { lines().contains("before-less") })
+        #expect(!lines().contains { $0.hasPrefix("line ") })
+        scene.type("echo o''k")
+        #expect(await waitUntil { lines().contains("ok") })
+        #expect(scene.canvas.frameView(id)?.state.pid == pid)
+        for state in scene.controller.connection.terminals {
+            scene.controller.connection.client?.post(.close(state.id, evenIfRunning: true))
         }
     }
 
@@ -346,10 +383,10 @@ struct SwitchTests {
         try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before") } })
         await scene.enter(b)
         // The answer comes after what was sent before it.
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         await relay.forgetTexts()
         for shell in scene.service.shells { shell.emit(" and after") }
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(await relay.texts.isEmpty)
         await scene.enter(a)
         #expect(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("before and after") } })
@@ -387,7 +424,7 @@ struct SwitchTests {
         let shell = scene.service.shells[0], id = scene.canvas.frameViews[0].id
         await scene.enter(b)
         // The answer comes after everything of the first visit.
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         await relay.holdAll()
         await scene.enter(a)
         try #require(await waitUntil { await relay.snapshots(of: id) == 1 })
@@ -445,11 +482,11 @@ struct SwitchTests {
         #expect(zip(typed, expected).allSatisfy { typed, expected in typed.allSatisfy(expected.contains) })
 
         // The answer comes after all the requests of the switches.
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         await relay.forgetTexts()
         for shell in scene.service.shells { shell.emit("\r\nto everyone") }
         #expect(await waitUntil { scene.canvas.frameViews[0].text.contains("to everyone") })
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(await Set(relay.texts.keys) == [mine.id])
         #expect(scene.service.shells.allSatisfy { !$0.terminated })
     }
@@ -457,8 +494,10 @@ struct SwitchTests {
     @Test func `of two choices waiting for the service the last one counts, and going back to the same project is one`() async throws {
         defer { folders.cleanUp() }
         let (scene, a, b) = try await twoProjects()
+        let first = try #require(scene.controller.connection.client)
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        // It may already be on the next one.
+        try #require(await waitUntil { scene.controller.connection.client !== first })
         // Each one starts right away, in this order, and waits for the connection.
         let choices = [b, a].map { project in Task.immediate { await scene.enter(project) } }
         for choice in choices { await choice.value }
@@ -541,7 +580,7 @@ struct SwitchTests {
         // Typed text waits for the snapshot, which comes before this.
         scene.service.shells.forEach { $0.emit("ready") }
         try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("ready") } })
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(scene.service.shells.map(\.typed) == ["ab", "", ""])
         #expect(scene.canvas.frameViews.last?.frame == frame(700, 80, 400, 260))
     }
@@ -564,7 +603,7 @@ struct SwitchTests {
         scene.fingers(0, 40, at: CGPoint(x: 50, y: 700), [], inertia: .changed)
         #expect(scene.canvas.camera == camera)
 
-        scene.service.shells[1].inForeground = .program("sleep")
+        scene.service.shells[1].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         await scene.enter(b)
@@ -627,11 +666,11 @@ struct SwitchTests {
         // Typed text waits for the snapshot, which comes before this.
         scene.service.shells.forEach { $0.emit("ready") }
         try #require(await waitUntil { scene.canvas.frameViews.allSatisfy { $0.text.contains("ready") } })
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(scene.service.shells.allSatisfy { $0.typed.isEmpty })
 
         if above == .reading { scene.canvas.show(opening: nil) } else { scene.esc() }
-        #expect(!scene.canvas.coversTerminals && scene.focused == late.id)
+        #expect(!scene.canvas.isCovered && scene.focused == late.id)
         scene.key("x")
         #expect(await waitUntil { scene.service.shells[2].typed == "x" })
     }
@@ -642,7 +681,7 @@ struct SwitchTests {
         let other = NexoClient(channel: try service.connect()) { _ in }
         defer { other.close() }
         _ = try await other.request(
-            .open(id: TerminalID(), project: a.id, folder: a.folder, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
         )
         let scene = Scene(service: service, projects: [a]) {
             await gate.pass()
@@ -657,7 +696,7 @@ struct SwitchTests {
         try #require(scene.canvas.frameViews.count == 1)
         for letter in ["c", "d"] { scene.key(letter) }
         #expect(panel.model.query == "abcd" && scene.focused == nil)
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(service.shells[0].typed.isEmpty)
         scene.esc()
         #expect(scene.focused == scene.canvas.frameViews[0].id)
@@ -687,7 +726,7 @@ struct SwitchTests {
         await scene.enter(b)
         func programs() -> [String?] { scene.controller.connection.terminals.map(\.program) }
         #expect(programs() == [nil, nil])
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         #expect(await waitUntil { programs() == ["sleep", nil] })
         scene.service.shells[0].inForeground = .shell
         #expect(await waitUntil { programs() == [nil, nil] })
@@ -698,25 +737,18 @@ struct SwitchTests {
         #expect(scene.savedNodes(of: a)?.map(\.terminal) == [ids[0].value])
     }
 
-    @Test func `when the service stops, the layout of every project stays in the file`() async throws {
+    @Test func `when the service stops, the terminals of every project come back where they were`() async throws {
         defer { folders.cleanUp() }
         let (scene, a, b) = try await twoProjects()
         await scene.enter(b)
         try await scene.open(at: 200, 200)
         let before = try [a, b].map { try Data(contentsOf: scene.json(of: $0)) }
         scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.notice?.notice == .serviceStopped)
-        #expect(scene.controller.connection.terminals.isEmpty)
-        #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == before)
-
-        // The service of these tests goes on after the connection drops. What counts from here on is in the file.
-        guard case .current(var document) = scene.layout(of: a).read() else { return #expect(Bool(false), "no layout") }
-        document.nodes[0].frame = frame(140, 120)
-        try scene.layout(of: a).write(document)
+        try #require(await waitUntil { scene.service.connections == 2 && scene.controller.connection.terminals.count == 3 })
+        #expect(scene.canvas.frameViews.map(\.frame) == [frame(200, 200, 540, 342)])
         await scene.enter(a)
-        #expect(scene.service.connections == 2)
-        #expect(scene.canvas.frameViews.map(\.frame) == [frame(140, 120), frame(400, 300)])
+        #expect(scene.canvas.frameViews.map(\.frame) == [frame(100, 100), frame(400, 300)])
+        #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == before)
     }
 }
 
@@ -859,7 +891,7 @@ struct WorkspaceStorageTests {
         let client = NexoClient(channel: try service.connect()) { _ in }
         defer { client.close() }
         _ = try await client.request(
-            .open(id: TerminalID(), project: a.id, folder: a.folder, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
+            .open(id: TerminalID(), project: a.id, folder: a.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)), as: TerminalState.self
         )
         let first = Scene(service: service)
         let file = first.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
@@ -895,7 +927,7 @@ struct WorkspaceStorageTests {
     // MARK: Projects that were not in the list
 
     @Test func `the only project of before becomes the first of the list, as it was`() async throws {
-        let first = Scene(projects: [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
+        let first = Scene(projects: [Workspace(id: firstProject, folder: Scene.home)])
         await first.controller.start()
         let pid = try await first.open(at: 300, 200).state.pid
         first.pinch(to: 1.56, at: CGPoint(x: 500, y: 400))
@@ -906,8 +938,8 @@ struct WorkspaceStorageTests {
         }
 
         let scene = await first.reopen()
-        #expect(scene.controller.list.workspaces == [Workspace(id: NexoApp.homeProject, folder: Scene.home)])
-        #expect(list(scene) == [NexoApp.homeProject])
+        #expect(scene.controller.list.workspaces == [Workspace(id: firstProject, folder: Scene.home)])
+        #expect(list(scene) == [firstProject])
         #expect(scene.canvas.camera == camera)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)] && scene.canvas.frameViews.map(\.state.pid) == [pid])
     }
@@ -935,26 +967,26 @@ struct WorkspaceStorageTests {
     func `without the service, or with one of another version, the switch does not happen`(otherVersion: Bool) async throws {
         defer { folders.cleanUp() }
         let a = try folders.project("a"), b = try folders.project("b"), service = TestService(), broken = Broken(otherVersion)
-        let scene = Scene(service: service, timeout: .seconds(2), projects: [a, b]) {
+        let scene = Scene(service: service, versionSwitchTimeout: .milliseconds(200), projects: [a, b]) {
             if broken.isOn { try broken.channel() } else { try service.connect() }
         }
-        scene.controller.connection.timeout = .seconds(60)
         await scene.controller.start()
         try await scene.open(at: 100, 100)
         try scene.layout(of: b).write(CanvasDocument(id: b.id, nodes: [CanvasNode(terminal: UUID(), frame: frame(300, 200))]))
         let before = try [a, b].map { try Data(contentsOf: scene.json(of: $0)) }
         broken.isOn = true
         // The other version does answer, and on a busy machine that may take a while.
-        if !otherVersion { scene.controller.connection.timeout = .seconds(2) }
+        if !otherVersion { scene.controller.environment.timeout = .seconds(2) }
         service.crash()
-        try #require(await waitUntil { scene.canvas.notice?.notice == .serviceStopped })
+        // It looks for another by itself, and only once.
+        try #require(await waitUntil { scene.canvas.notice?.notice == (otherVersion ? .otherVersion : .noService) })
 
         for _ in 0..<2 {
             await scene.enter(b)
             #expect(scene.controller.document.id == a.id)
             #expect(scene.canvas.notice?.notice == (otherVersion ? .otherVersion : .noService))
         }
-        // As with drawing an area, the second choice does not try on its own.
+        // As with drawing an area, a choice does not try on its own.
         #expect(broken.attempts == 1)
         scene.controller.shutDown()
         #expect(try [a, b].map { try Data(contentsOf: scene.json(of: $0)) } == before)

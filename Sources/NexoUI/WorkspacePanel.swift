@@ -92,10 +92,12 @@ final class WorkspacePanelModel {
 
     func displayName(of workspace: Workspace) -> String { CleanName.clean(workspace.name) }
 
+    static let detachedHead = "HEAD destacado"
+
     static func branchLabel(of workspace: Workspace) -> String? {
         guard let usesGit = workspace.usesGit else { return nil }
         guard usesGit else { return "Sem Git" }
-        return workspace.branch.map(CleanName.clean) ?? "HEAD destacado"
+        return workspace.branch.map(CleanName.clean) ?? detachedHead
     }
 
     /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.

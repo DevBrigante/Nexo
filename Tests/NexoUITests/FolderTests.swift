@@ -9,7 +9,7 @@ import Testing
 private final class Disk: @unchecked Sendable {
     /// Without links, as in the list.
     let base: String
-    private let git: LocalGit
+    private let git: GitCommand
     private let inspector: FolderInspector
     private let lock = NSLock()
     private var _answers: [String: FolderReport] = [:]
@@ -22,7 +22,7 @@ private final class Disk: @unchecked Sendable {
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }
         base = String(cString: resolved)
-        git = try #require(LocalGit(home: base))
+        git = try #require(GitCommand(home: base))
         inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
     }
 
@@ -192,8 +192,8 @@ struct OpenFolderTests {
         scene.drawArea()
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         // What macOS says of the process.
-        let states = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
-        #expect(states?.map(\.folder) == [folder])
+        let states = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        #expect(states?.terminals.map(\.folder) == [folder])
         let id = scene.canvas.frameViews[0].id
         _ = try await scene.controller.connection.client?.request(.close(id, evenIfRunning: true), as: CloseResult.self)
     }
@@ -336,7 +336,7 @@ struct FolderProblemTests {
         let client = NexoClient(channel: try service.connect()) { _ in }
         defer { client.close() }
         _ = try await client.request(
-            .open(id: TerminalID(), project: project.id, folder: project.folder, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
             as: TerminalState.self
         )
     }
@@ -431,7 +431,7 @@ struct FolderProblemTests {
         await scene.controller.enter(denied.id)
         // Whatever the second reading had to say comes before this.
         _ = try await scene.controller.connection.client?.request(.inspectFolder(denied.folder, .git(knownCommit: nil)), as: FolderReport.self)
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(scene.canvas.dialog == nil && scene.controller.document.id == denied.id)
     }
 
@@ -622,14 +622,14 @@ struct FolderDialogTests {
     func `the words fit above the buttons, in a small window too`(problem: FolderProblem, name: String) {
         Fonts.register()
         let content = problem.dialog(project: name, folder: "/tmp/x/" + String(repeating: "W/", count: 300) + name, home: "/tmp/x")
-        let dialog = DialogView(content, theme: .light, onCancel: {}, onConfirm: {})
+        let dialog = DialogView(content, theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
         dialog.layout()
         #expect(dialog.bounds.contains(dialog.card.frame))
         #expect(zip(dialog.lines, dialog.lines.dropFirst()).allSatisfy { $0.frame.maxY <= $1.frame.minY })
         #expect(dialog.lines.last!.frame.maxY <= dialog.confirmButton.frame.minY)
         for button in [dialog.cancelButton, dialog.confirmButton] { #expect(button.label.naturalWidth < button.frame.width) }
-        for text in [content.title, content.confirm] + content.lines {
+        for text in [content.title, content.text, content.secondary, content.note ?? ""] + content.buttons.map(\.title) {
             #expect(!text.lowercased().contains("nota") && CleanName.withoutControls(text) == text)
         }
     }
@@ -641,7 +641,7 @@ struct FolderDialogTests {
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let content = FolderProblem.volumeMissing.dialog(project: "biblioteca", folder: "/Volumes/a/biblioteca", home: "/")
         var confirmed = 0
-        let dialog = DialogView(content, theme: scene.canvas.theme, onCancel: {}, onConfirm: { confirmed += 1 })
+        let dialog = DialogView(content, theme: scene.canvas.theme) { if $0 == 1 { confirmed += 1 } }
         scene.canvas.show(dialog: dialog)
         let tokens = Tokens.of(theme)
         func ring() throws -> ColorValue {
@@ -652,7 +652,7 @@ struct FolderDialogTests {
         #expect(try ring().isClose(tokens.dialogBackground))
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.confirmButton)
-        #expect(try ring().isClose(tokens.text))
+        #expect(try ring().isClose(tokens.blue))
         scene.key("\r", code: 36)
         #expect(confirmed == 0)
         scene.key(" ", code: 49)

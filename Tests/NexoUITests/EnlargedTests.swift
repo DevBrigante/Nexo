@@ -9,7 +9,7 @@ private let enlargedFrame = CGRect(x: 42, y: 76, width: 1036, height: 658)
 private let documentFrame = CGRect(x: 100, y: 200, width: 540, height: 342)
 
 /// Stands between the window and the service, and decides what happens to the requests for another size.
-private actor ResizeRelay {
+actor ResizeRelay {
     enum Answer { case pass, hold, refuse }
     private var answer = Answer.pass
     private var held: [Frame] = []
@@ -131,6 +131,24 @@ struct EnlargedTests {
         #expect(a.lastLine == 200 && a.surface.historyBar.isHidden)
         #expect(shell.resizes == 2 && shell.typed.isEmpty)
         #expect(scene.service.shells[1].resizes == 0)
+    }
+
+    @Test func `the smallest terminal enlarges with a double click, and comes back with its grid`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.drawArea(CGRect(x: 600, y: 400, width: 10, height: 10))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0], small = CGRect(x: 600, y: 400, width: 120, height: 110)
+        scene.window.layoutIfNeeded()
+        #expect(frameView.frame == small && frameView.enlargeButton.isHidden)
+        scene.doubleClick(scene.center(frameView.name))
+        #expect(await waitUntil { frameView.columns == 125 && frameView.rows == 29 })
+        #expect(scene.shownFrame(frameView) == enlargedFrame)
+        scene.window.layoutIfNeeded()
+        #expect(!frameView.enlargeButton.isHidden)
+        scene.click(frameView.enlargeButton)
+        #expect(await waitUntil { frameView.columns == 11 && frameView.rows == 1 })
+        #expect(frameView.frame == small)
     }
 
     @Test func `the button and the icon look and sound right`() async throws {
@@ -369,7 +387,7 @@ struct EnlargedTests {
     func `the question of a busy terminal comes over it, and Cancelar keeps it enlarged`(byButton: Bool) async throws {
         let (scene, a, _) = try await scene()
         try await enlarge(scene, a)
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         if byButton { scene.click(a.closeButton) } else { scene.window.closeTerminal(nil) }
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(!a.isOutlined)
@@ -419,17 +437,41 @@ struct EnlargedTests {
         }
     }
 
-    @Test func `when the service goes down the canvas comes back without terminals, and the file stays`() async throws {
-        let (scene, a, _) = try await scene()
+    @Test func `when the service goes down the canvas comes back, and then the terminals with their grid`() async throws {
+        let service = RestartingService()
+        let (scene, a, b) = try await scene(service.current, connect: service.connect)
         try await enlarge(scene, a)
         let before = try Data(contentsOf: scene.json)
-        scene.service.crash()
-        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.enlarged == nil && scene.canvas.exitButton.isHidden && !scene.canvas.toolbar.isHidden)
-        #expect(scene.canvas.notice?.notice == .serviceStopped)
-        try await Task.sleep(for: .milliseconds(700))
-        scene.controller.shutDown()
+        service.isDown = true
+        service.current.crash()
+        _ = try await scene.notice("Reconectando…")
+        #expect(isBack(scene) && scene.canvas.frameViews == [b, a] && a.frame == documentFrame)
+
+        // Nothing holds the frame that waits, and the one that takes its place is on the canvas.
+        scene.click(a.enlargeButton)
+        #expect(scene.canvas.enlarged === a)
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.notice == nil })
+        let returned = try #require(scene.canvas.frameView(a.id))
+        #expect(isBack(scene) && returned !== a && returned.frame == documentFrame && returned.state.pid == a.state.pid)
+        #expect(await waitUntil { returned.columns == 63 && returned.rows == 13 && returned.lastLine == 200 })
         #expect(try Data(contentsOf: scene.json) == before)
+    }
+
+    @Test func `ending everything enlarged brings the terminal back on the canvas, with its grid and its text`() async throws {
+        let service = RestartingService()
+        let (scene, a, _) = try await scene(service.current, connect: service.connect)
+        try await enlarge(scene, a)
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+        let reopened = Scene(base: scene.base, connect: service.connect)
+        await reopened.controller.start()
+        let frameView = try #require(reopened.canvas.frameView(a.id))
+        #expect(isBack(reopened) && frameView.frame == documentFrame && frameView.state.pid != a.state.pid)
+        #expect(await waitUntil {
+            frameView.columns == 63 && frameView.rows == 13 && frameView.lastLine == 200 && frameView.text.contains("Sessão restaurada")
+        })
     }
 
     /// Killed, the window has no time to ask for the old grid.
@@ -461,7 +503,7 @@ struct EnlargedTests {
         // Apart from the macros, which would write what the shell printed in the log.
         func answers(_ size: String, _ mark: String) async -> Bool {
             scene.type("echo \"\(mark)<$(stty size) $$>\"")
-            return await waitUntil(.seconds(20)) { a.text.contains("\(mark)<\(size) \(pid)>") }
+            return await waitUntil { a.text.contains("\(mark)<\(size) \(pid)>") }
         }
         let before = await answers("13 63", "a")
         #expect(before)

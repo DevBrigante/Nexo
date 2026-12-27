@@ -126,14 +126,15 @@ pid_t nexo_foreground_group(int master) {
     return tcgetpgrp(master);
 }
 
-pid_t nexo_process_in_group(pid_t group) {
-    if (getpgid(group) == group) return group;
-    pid_t members[64];
-    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, sizeof members);
-    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
-        if (members[i] > 0) return members[i];
-    }
-    return -1;
+int nexo_group_members(pid_t group, pid_t *members, int capacity) {
+    int bytes = proc_listpids(PROC_PGRP_ONLY, (uint32_t)group, members, capacity * (int)sizeof(pid_t));
+    return bytes < 0 ? -1 : bytes / (int)sizeof(pid_t);
+}
+
+pid_t nexo_parent(pid_t pid) {
+    struct proc_bsdshortinfo info;
+    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    return (pid_t)info.pbsi_ppid;
 }
 
 int nexo_process_folder(pid_t pid, char *folder, size_t size) {
@@ -156,14 +157,40 @@ ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size) {
     return (ssize_t)size;
 }
 
-void nexo_signal_session(pid_t session, int number) {
-    int count = proc_listallpids(NULL, 0);
-    if (count <= 0) return;
+// The caller frees the list. NULL when the system does not give it.
+static pid_t *all_processes(int *count) {
+    *count = proc_listallpids(NULL, 0);
+    if (*count <= 0) return NULL;
     // Slack for processes born between the two calls.
-    size_t bytes = (size_t)(count + 256) * sizeof(pid_t);
+    size_t bytes = (size_t)(*count + 256) * sizeof(pid_t);
     pid_t *all = malloc(bytes);
+    if (all) *count = proc_listallpids(all, (int)bytes);
+    return all;
+}
+
+int nexo_shell_has_programs(pid_t shell) {
+    // A child may have left the session, and a grandchild may have lost its parent.
+    pid_t children[64] = {0};
+    int bytes = proc_listpids(PROC_PPID_ONLY, (uint32_t)shell, children, sizeof children);
+    if (bytes < 0) return 1;
+    for (int i = 0; i < bytes / (int)sizeof(pid_t); i++) {
+        if (children[i] > 0) return 1;
+    }
+    int count;
+    pid_t *all = all_processes(&count);
+    if (!all) return 1;
+    int found = count <= 0;
+    for (int i = 0; i < count && !found; i++) {
+        found = all[i] > 1 && all[i] != shell && getsid(all[i]) == shell;
+    }
+    free(all);
+    return found;
+}
+
+void nexo_signal_session(pid_t session, int number) {
+    int count;
+    pid_t *all = all_processes(&count);
     if (!all) return;
-    count = proc_listallpids(all, (int)bytes);
     for (int i = 0; i < count; i++) {
         if (all[i] > 1 && getsid(all[i]) == session) kill(all[i], number);
     }

@@ -11,52 +11,99 @@ final class CanvasController {
     private(set) var workspace: Workspace
     /// A terminal did not open, and the reason may be the folder.
     var onOpenFailed: (() async -> Void)?
+    /// The person wants to show where the folder of the project is now.
+    var onLocateProject: (() async -> Void)?
+    /// The tool is on, and the next terminal is about to start in the folder of the project.
+    var onToolActivate: (() -> Void)?
+    /// What Git says of the folder of the project, as the preview shows it. A reading of its own may be newer.
+    var gitLabel: String? { didSet { if isActive, gitLabel != oldValue { showDestination() } } }
+
     private let canvasView: CanvasView
     private let connection: ServiceConnection
     private let notices: NoticeBoard
+    private let questions: QuestionBoard
     private let layoutFile: LayoutFile
-    private let home: String
-    private let clipboard: any Clipboard
+    private let environment: () -> WindowEnvironment
     private let model: CanvasModel
+
     /// Whether this project is the one on the screen.
     private var isActive = false
-    /// The layout was put together with the live terminals. Until then the file stays as it is: the folder may have a
-    /// problem, and the places in it are all there is to come back to.
+    /// The layout was put together with the terminals of the service. Until then the file stays as it is: the folder may
+    /// have a problem, and the places in it are all there is to come back to.
     private(set) var isSettled = false
-    private var layoutRead = false
-    private var newerLayout = false
+    private var isLayoutRead = false
+    /// The file on the disk stays as it is in this session.
+    private var keepsLayoutFile = false
+    private var isLayoutNewer = false
+    /// What is on the canvas is not on the disk yet.
     private var layoutPending = false
+    /// The last try to save it failed, and the person knows.
+    private var saveFailed = false
+    /// Something the layout lost, to be told when there are terminals to look for.
+    private var layoutNotice: CanvasNotice?
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
-    /// The first terminals of each visit may ask for another camera. Later ones find the canvas as it is.
-    private var cameraSettled = false
-    /// The grids are checked against the frames only once, because of what the last window may have left.
-    private var gridsChecked = false
-    /// Counts the visits to this project and the terminals the person clicked in it. Whoever takes long to come gets the
-    /// keyboard only if it is the same as when it was asked for.
-    private var keyboardChoice = 0
+    private var isChoosingFolder = false
+    private struct LoadingState {
+        var expected: Int
+        var received = 0
+        var connected = false
+        var pending: Set<TerminalID> = []
+        var delayTask: Task<Void, Never>?
+        var limitTask: Task<Void, Never>?
+        var isShown = false
+
+        var progress: Double {
+            let total = 2 + max(expected, 1)
+            let done = 1 + (connected ? 1 : 0) + received
+            return min(Double(done) / Double(total), 1)
+        }
+    }
+
+    private var loading: LoadingState?
+    /// Which look at the folder of the project counts, for the dashed preview and `expectedBranch`.
+    private var inspectGeneration = 0
+    private var drawingBranch: String?
+    private var destinationBranch: String?
+    /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
+    private var receivedChange: Set<TerminalID> = []
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
     private var opening: Set<TerminalID> = []
-    /// The terminal that had the keyboard when the dialog opened. As in the design, it stays outlined under the dialog.
-    private weak var inUseBeforeDialog: TerminalFrameView? {
+    /// The first terminals of each visit may ask for another camera, and the one in front gets the keyboard. Later ones find
+    /// the canvas as it is.
+    private var isVisitSettled = false
+    /// The terminal the person is using. It gets the keyboard back when the frames are replaced or whatever covered them
+    /// leaves. If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
+    private var inUse: TerminalID?
+    /// Counts what the person did to say where the keyboard goes: clicking a terminal or the empty canvas, selecting,
+    /// drawing, or going to another project. A terminal that takes time to open gets the keyboard only if nothing came after
+    /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
+    /// change it.
+    private var keyboardChoice = 0
+    /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
+    private weak var inUseBeforeDialog: TerminalFrameView?
+    /// What was selected then.
+    private var selectionBeforeDialog: Set<UUID> = []
+    /// As in the design, the terminal in use stays outlined under the dialog. Without one, it is the one in question.
+    private weak var outlinedUnderDialog: TerminalFrameView? {
         didSet {
             oldValue?.keepsOutline = false
-            inUseBeforeDialog?.keepsOutline = true
+            outlinedUnderDialog?.keepsOutline = true
         }
     }
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
-        layoutFile: LayoutFile, home: String, clipboard: any Clipboard
+        questions: QuestionBoard, layoutFile: LayoutFile, environment: @escaping () -> WindowEnvironment
     ) {
         self.workspace = workspace
         self.canvasView = canvasView
         self.connection = connection
         self.notices = notices
+        self.questions = questions
         self.layoutFile = layoutFile
-        self.home = home
-        self.clipboard = clipboard
+        self.environment = environment
         model = CanvasModel(document: CanvasDocument(id: workspace.id))
     }
 
@@ -64,71 +111,123 @@ final class CanvasController {
 
     // MARK: On the screen
 
+    /// Reads the file the first time. A damaged one asks the person before its copy takes its place. False when they gave
+    /// up, and the next time asks again. With `keepingDamaged`, giving up is going on without the file, which stays as it is.
+    func readLayout(growingWindow: Bool = false, keepingDamaged: Bool = false) async -> Bool {
+        guard !isLayoutRead else { return true }
+        switch layoutFile.read() {
+        case .missing: break
+        case .current(let document): load(document, growingWindow)
+        case .partial(let document, let lost):
+            load(document, growingWindow)
+            layoutNotice = .placesLost(lost)
+            layoutPending = true
+        case .damaged(previous: let copy?):
+            let answer = await questions.ask(.damagedLayout)
+            if isLayoutRead { return true }
+            switch answer {
+            case nil: return false
+            case 1:
+                load(copy, growingWindow)
+                // Only after the service answers: a session of a newer version leaves the layout as it is.
+                layoutPending = true
+            default:
+                guard keepingDamaged else { return false }
+                keepsLayoutFile = true
+            }
+        case .damaged(previous: nil): layoutNotice = .damagedLayout
+        case .newerVersion:
+            keepsLayoutFile = true
+            isLayoutNewer = true
+        }
+        isLayoutRead = true
+        return true
+    }
+
+    private func load(_ document: CanvasDocument, _ growingWindow: Bool) {
+        if growingWindow, let saved = document.camera { (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport) }
+        // After the window: its new size must not take the place of the saved one.
+        model.load(document)
+        savedCamera = document.camera
+    }
+
     /// Shows this project, with the camera it had. The terminals come with `showTerminals`.
-    func activate(growingWindow: Bool = false) {
-        keyboardChoice += 1
-        if !layoutRead { readLayout(growingWindow: growingWindow) }
+    func activate() {
         takeCanvas()
-        cameraSettled = false
+        isVisitSettled = false
         // Even if it did not change here: the canvas shows the camera of another project.
         canvasView.show(model.camera)
-        if newerLayout { notices.notify(.newerLayout) }
-        if layoutPending { showLayoutPending() }
+        if isLayoutNewer { notices.notify(.newerLayout) }
+        if saveFailed { showSaveFailure() }
     }
 
     /// From here on, what the person does on the canvas is about this project.
     func takeCanvas() {
         isActive = true
+        questions.canvas = self
+        (canvasView.window as? CanvasWindow)?.controller = self
         canvasView.onDrawArea = { [weak self] frame in
-            Task { await self?.openTerminal(at: frame) }
+            guard let self else { return }
+            let expectedBranch = self.drawingBranch
+            self.drawingBranch = nil
+            self.keyboardChoice += 1
+            // Before the task starts, a click may already have come.
+            let choice = self.keyboardChoice
+            Task { await self.openTerminal(at: frame, expectedBranch: expectedBranch, choice: choice) }
         }
+        canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
+        canvasView.onStartDrawing = { [weak self] in self?.startDrawing() }
+        canvasView.onEmptyClick = { [weak self] in
+            self?.keyboardChoice += 1
+            self?.inUse = nil
+        }
+        canvasView.onUncover = { [weak self] in self?.giveKeyboardBack() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
-        showFolder()
-    }
-
-    private func showFolder() {
-        canvasView.newTerminalFolder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
+        canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
+        canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
+        canvasView.onKey = { [weak self] in self?.handle($0) }
+        canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
+        canvasView.arrange.onSelect = { [weak self] in self?.pick(Set($0.map(\.value))) }
+        canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
+        canvasView.arrange.bar.distribute.onClick = { [weak self] in self?.arrangeSelection(.distribute) }
+        canvasView.arrange.bar.undo.onClick = { [weak self] in self?.undoLayout() }
+        showDestination()
     }
 
     /// The folder of the project is another one from here on. The terminals already open do not move.
     func move(to folder: String) {
         // The notice names the project, which takes its name from the folder.
-        if layoutPending { dismissLayoutPending() }
+        if saveFailed { dismissSaveFailure() }
         workspace.folder = folder
-        if layoutPending { showLayoutPending() }
-        if isActive { showFolder() }
-    }
-
-    private func readLayout(growingWindow: Bool) {
-        layoutRead = true
-        switch layoutFile.read() {
-        case .current(let document), .recovered(previous: let document?):
-            if growingWindow, let saved = document.camera {
-                (canvasView.window as? CanvasWindow)?.grow(toShow: saved.viewport)
-            }
-            model.load(document)
-            savedCamera = document.camera
-        case .newerVersion:
-            newerLayout = true
-        case .missing, .recovered(previous: nil):
-            break
-        }
+        if saveFailed { showSaveFailure() }
+        if isActive { showDestination() }
     }
 
     /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
     func deactivate() {
+        keyboardChoice += 1
+        questions.answer(nil)
+        finishLoading()
         restoreGrid()
-        savePending()
+        if isSettled { savePending() } else { cameraSave?.cancel() }
         if let client = connection.client {
             canvasView.frameViews.forEach { client.post(.detach($0.id)) }
         }
-        inUseBeforeDialog = nil
+        inUse = nil
+        notices.dropMessage()
+        model.select([])
         canvasView.clear()
         isActive = false
-        notices.dismiss(.newerLayout)
-        if layoutPending { showLayoutPending() }
+        // The ones about the terminals and the layout of this project come back with it.
+        notices.dismiss {
+            switch $0 {
+            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged: true
+            default: false
+            }
+        }
+        if saveFailed { showSaveFailure() }
     }
 
     /// The enlarged terminal is about to leave the screen, and its program goes on with the grid of the frame.
@@ -138,40 +237,62 @@ final class CanvasController {
         fitGrid(of: frameView)
     }
 
-    /// Shows again what was left open, where it was.
+    /// Shows again what was left open, where it was. Also after another service brought the terminals back.
     func showTerminals() {
         guard let client = connection.client else { return }
         isSettled = true
         canvasView.layoutSubtreeIfNeeded()
+        // The frames are about to be replaced, and the canvas shows them all again.
+        canvasView.show(enlarged: nil)
         let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
         let placed = Set(model.document.nodes.map(\.terminal))
-        let changed = model.reconcile(alive: alive.map(\.id.value), visibleArea: canvasView.visibleArea)
+        let changed = model.reconcile(
+            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea
+        )
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
+        canvasView.frameViews = []
+        loadingAfterList(alive.map(\.id))
         for state in alive {
             guard let frame = frames[state.id.value] else { continue }
-            showFrameView(state, client, at: frame)
             // The last window may have gone with this terminal enlarged. One without a saved place keeps the grid it has.
-            if !gridsChecked, placed.contains(state.id.value), state.grid != TerminalFrameView.grid(for: frame.size),
-               let frameView = canvasView.frameView(state.id) { fitGrid(of: frameView) }
+            let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
+            showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
-        gridsChecked = true
         reorder()
-        if !cameraSettled {
-            cameraSettled = true
+        showSelection()
+        if !isVisitSettled {
+            isVisitSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
+            inUse = canvasView.frameViews.last?.id
         }
-        if changed { save() }
-        if let front = canvasView.frameViews.last { canvasView.offerKeyboard(to: front) }
+        if changed || layoutPending { save() }
+        if canvasView.dialog == nil {
+            giveKeyboardBack()
+        } else {
+            // It waits for the end of the question.
+            inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
+            outlinedUnderDialog = inUseBeforeDialog
+        }
+        if let layoutNotice, !alive.isEmpty {
+            self.layoutNotice = nil
+            notices.notify(layoutNotice)
+        }
+        showSituations()
     }
 
     /// Only for the project on the screen. What is about the others finds nothing here.
     func receive(_ notice: ServiceNotice) {
         switch notice {
-        case .snapshot(let id, let bytes): attachedSurface(id)?.show(snapshot: bytes)
+        case .snapshot(let id, let bytes):
+            attachedSurface(id)?.show(snapshot: bytes)
+            snapshotArrived(id)
         case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
-        case .event(.changed(let state)): canvasView.frameView(state.id)?.update(state)
+        case .event(.changed(let state)):
+            receivedChange.insert(state.id)
+            canvasView.frameView(state.id)?.update(state)
+            showSituations()
         case .event(.ended(let id)): removeTerminal(id)
-        case .disconnected: serviceStopped()
+        case .event(.storage), .disconnected: break
         }
     }
 
@@ -181,20 +302,57 @@ final class CanvasController {
         canvasView.frameView(id).flatMap { $0.isAttached ? $0.surface : nil }
     }
 
-    private func serviceStopped() {
-        // The terminals are gone, and the file keeps the last layout with them until another one opens.
-        dropPending()
-        canvasView.show(dialog: nil)
+    /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
+    func serviceLost() {
+        if canvasView.dialog?.terminal != nil { questions.answer(nil) }
         canvasView.show(enlarged: nil)
-        model.removeAll()
-        canvasView.frameViews = []
+        if let focused = canvasView.frameViews.first(where: \.isFocused) {
+            inUse = focused.id
+            canvasView.window?.makeFirstResponder(canvasView)
+        }
+    }
+
+    // MARK: Where the next terminal starts
+
+    private func showDestination() {
+        let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: environment().home))
+        // Without a branch, the reading of the terminals answers with the start of the commit.
+        let isDetached = gitLabel == WorkspacePanelModel.detachedHead
+        canvasView.setPreviewDestination(folder: folder, branch: isDetached ? gitLabel : destinationBranch ?? gitLabel)
+    }
+
+    private func toolChanged(_ active: Bool) {
+        inspectGeneration += 1
+        drawingBranch = nil
+        destinationBranch = nil
+        showDestination()
+        guard active else { return }
+        inspectDestination(forStroke: false)
+        onToolActivate?()
+    }
+
+    private func startDrawing() {
+        drawingBranch = nil
+        inspectDestination(forStroke: true)
+    }
+
+    private func inspectDestination(forStroke: Bool) {
+        guard let client = connection.client else { return }
+        inspectGeneration += 1
+        let current = inspectGeneration, folder = workspace.folder
+        Task {
+            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return }
+            guard current == inspectGeneration, connection.client === client, isActive else { return }
+            if forStroke { drawingBranch = info.branch }
+            destinationBranch = info.branch
+            showDestination()
+        }
     }
 
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
-    private func openTerminal(at frame: CGRect) async {
-        let choice = keyboardChoice
+    private func openTerminal(at frame: CGRect, expectedBranch: String?, choice: Int) async {
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect() else { return }
 
@@ -202,20 +360,26 @@ final class CanvasController {
         opening.insert(id)
         defer { opening.remove(id) }
         let request = Request.open(
-            id: id, project: workspace.id, folder: workspace.folder, grid: TerminalFrameView.grid(for: frame.size)
+            id: id, project: workspace.id, folder: workspace.folder, expectedBranch: expectedBranch,
+            grid: TerminalFrameView.grid(for: frame.size)
         )
         let state: TerminalState
         do {
             state = try await client.request(request, as: TerminalState.self)
         } catch {
             guard connection.client === client else { return }
-            if error as? NexoError == .channelClosed { connection.lost() } else { await onOpenFailed?() }
+            switch error as? NexoError {
+            case .channelClosed: connection.lost()
+            case .destinationChanged: if isActive { notices.notify(.destinationChanged) }
+            default: await onOpenFailed?()
+            }
             return
         }
         guard connection.client === client else { return }
         let known = connection.add(state)
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
+        notices.dismiss(.destinationChanged)
         // The folder is good after all.
         if !isSettled, isActive { showTerminals() }
         model.add(id.value, at: frame)
@@ -224,20 +388,28 @@ final class CanvasController {
             reorder()
         }
         save()
-        if isActive, choice == keyboardChoice, canvasView.enlarged == nil, let frameView = canvasView.frameView(id) {
-            canvasView.offerKeyboard(to: frameView)
+        guard isActive, choice == keyboardChoice, canvasView.enlarged == nil, !canvasView.isArranging,
+              let frameView = canvasView.frameView(id) else { return }
+        if canvasView.dialog == nil {
+            giveKeyboard(frameView)
+        } else if inUseBeforeDialog == nil, selectionBeforeDialog.isEmpty {
+            // Nobody was waiting for the keyboard, and this is the last thing the person asked for.
+            inUseBeforeDialog = frameView
         }
     }
 
-    private func showFrameView(_ state: TerminalState, _ client: NexoClient, at frame: CGRect) {
-        let id = state.id
-        let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: home, clipboard: clipboard)
+    private func showFrameView(
+        _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
+    ) {
+        let id = state.id, environment = environment()
+        receivedChange.remove(id)
+        let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
-        frameView.surface.isCovered = { [weak canvasView] in canvasView?.coversTerminals ?? false }
+        frameView.surface.isCovered = { [weak canvasView] in canvasView?.isCovered ?? false }
         frameView.onDoubleClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.enlargeButton.onClick = { [weak self] in self?.toggleEnlarged(id) }
         frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
@@ -248,20 +420,144 @@ final class CanvasController {
         Task { [weak frameView] in
             // The shell may have exited between the response and this request.
             do {
-                _ = try await client.request(.attach(id), as: Done.self) { @MainActor [weak frameView] in
+                let attached = try await client.request(.attach(id), as: TerminalState.self) { @MainActor [weak frameView] in
                     frameView?.isAttached = true
                 }
+                guard connection.client === client else { return }
                 // The project may have left the screen before this request went out.
-                if canvasView.frameView(id) == nil { client.post(.detach(id)) }
+                guard let shown = canvasView.frameView(id) else { return client.post(.detach(id)) }
+                guard shown === frameView else { return }
+                if !receivedChange.contains(id) {
+                    connection.know(attached)
+                    shown.update(attached)
+                    showSituations()
+                }
+                if fittingGrid { fitGrid(of: shown) }
             } catch NexoError.unknownTerminal {
+                guard connection.client === client else { return }
                 connection.forget(id)
                 removeTerminal(id)
-            } catch {}
+            } catch {
+                snapshotArrived(id)
+            }
+        }
+    }
+
+    // MARK: Loading
+
+    /// Only when there are places to fill.
+    func beginLoading() {
+        finishLoading()
+        guard !model.document.nodes.isEmpty else { return }
+        let delay = environment().loadingDelay
+        var state = LoadingState(expected: model.document.nodes.count)
+        state.delayTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            self?.showLoading()
+        }
+        loading = state
+    }
+
+    private func showLoading() {
+        guard var state = loading, !state.isShown else { return }
+        state.isShown = true
+        loading = state
+        canvasView.show(loading: LoadingView(progress: state.progress, theme: canvasView.theme))
+    }
+
+    private func loadingAfterList(_ ids: [TerminalID]) {
+        guard var state = loading else { return }
+        guard !ids.isEmpty else { return finishLoading() }
+        state.connected = true
+        state.expected = ids.count
+        state.pending = Set(ids)
+        let limit = environment().loadingLimit
+        state.limitTask = Task { [weak self] in
+            try? await Task.sleep(for: limit)
+            guard !Task.isCancelled else { return }
+            self?.finishLoading()
+        }
+        loading = state
+        canvasView.loading?.progress = state.progress
+    }
+
+    private func snapshotArrived(_ id: TerminalID) {
+        guard var state = loading, state.pending.remove(id) != nil else { return }
+        state.received += 1
+        loading = state
+        canvasView.loading?.progress = state.progress
+        if state.pending.isEmpty { finishLoading() }
+    }
+
+    func finishLoading() {
+        guard let state = loading else { return }
+        state.delayTask?.cancel()
+        state.limitTask?.cancel()
+        loading = nil
+        if state.isShown { canvasView.show(loading: nil) }
+    }
+
+    // MARK: Terminals without a shell
+
+    /// One missing folder at a time, and it does not change while it is still missing.
+    private func showSituations() {
+        let states = canvasView.frameViews.map(\.state)
+        let missing = states.filter { $0.situation == .folderMissing }.map(\.folder)
+        let shown = notices.missingFolder
+        if shown.map(missing.contains) != true {
+            if let shown { notices.dismiss(.folderMissing(shown)) }
+            if let next = missing.first { notices.notify(.folderMissing(next)) }
+        }
+        if !states.contains(where: { $0.situation == .shellFailed }) {
+            notices.dismiss(.shellFailedToReopen)
+        } else if !notices.has(.shellFailedToReopen) {
+            notices.notify(.shellFailedToReopen)
+        }
+    }
+
+    /// The new place of a folder is the same for every terminal that was in it.
+    func locate(_ folder: String) async {
+        // The project has to know too, or the next terminal would not open.
+        if folder == workspace.folder {
+            await onLocateProject?()
+            return
+        }
+        guard !isChoosingFolder else { return }
+        isChoosingFolder = true
+        defer { isChoosingFolder = false }
+        let name = ProgramList.name(ofFolder: folder, home: environment().home)
+        guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
+        else { return }
+        await reopenShells { $0.situation == .folderMissing && $0.folder == folder ? chosen : nil }
+    }
+
+    /// The folder of the project went from one place to another, and so did what is inside it.
+    func reopenShells(movedFrom old: String, to new: String) async {
+        await reopenShells { state in
+            guard state.situation == .folderMissing else { return nil }
+            if state.folder == old { return new }
+            return state.folder.hasPrefix(old + "/") ? new + state.folder.dropFirst(old.count) : nil
+        }
+    }
+
+    func reopenFailedShells() async {
+        await reopenShells { $0.situation == .shellFailed ? $0.folder : nil }
+    }
+
+    /// In the folder each one gets, or not at all. The ones that fail stay as they are, and so does the notice. The new state
+    /// comes as an event, in order: the response may be read after the shell has exited again.
+    private func reopenShells(in folder: (TerminalState) -> String?) async {
+        guard let client = connection.client else { return }
+        for state in connection.terminals where state.project == workspace.id {
+            guard let folder = folder(state) else { continue }
+            _ = try? await client.request(.reopen(state.id, folder: folder), as: TerminalState.self)
         }
     }
 
     // MARK: Focus and order
 
+    /// Only for what the person does: a terminal that is still opening no longer gets the keyboard.
     private func focus(_ id: TerminalID) {
         keyboardChoice += 1
         if model.bringToFront(id.value) {
@@ -271,9 +567,82 @@ final class CanvasController {
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
-    /// Only for what the person does on the terminal itself. See `CanvasView.offerKeyboard`.
+    /// What is typed goes to this terminal alone, so nothing stays selected. Without the service, or with something over the
+    /// terminals, the keyboard waits.
     private func giveKeyboard(_ frameView: TerminalFrameView) {
+        inUse = frameView.id
+        select([])
+        guard connection.client != nil, !canvasView.hasCard else { return }
         frameView.surface.takeKeyboard()
+    }
+
+    private func giveKeyboardBack() {
+        if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
+    }
+
+    /// The person chose these.
+    private func pick(_ terminals: Set<UUID>) {
+        keyboardChoice += 1
+        select(terminals)
+    }
+
+    /// With something selected the keyboard is of the canvas, so that nothing typed goes to a terminal by mistake.
+    private func select(_ terminals: Set<UUID>) {
+        model.select(terminals)
+        if !model.selection.isEmpty {
+            inUse = nil
+            canvasView.window?.makeFirstResponder(canvasView)
+            if model.bringToFront(model.selection) {
+                reorder()
+                save()
+            }
+        }
+        showSelection()
+    }
+
+    private func showSelection() {
+        canvasView.show(selection: Set(model.selection.map(TerminalID.init)), canUndo: model.canUndo)
+    }
+
+    /// Where the keys of the canvas start from: the terminal in use, or the selected one in front.
+    private var current: UUID? {
+        canvasView.frameViews.last { $0.isFocused || model.selection.contains($0.id.value) }?.id.value
+    }
+
+    /// `nil` also with more than one.
+    private var onlySelected: TerminalFrameView? {
+        model.selection.count == 1 ? model.selection.first.flatMap { canvasView.frameView(TerminalID($0)) } : nil
+    }
+
+    private func handle(_ key: CanvasKey) {
+        let viewport = canvasView.bounds.size
+        switch key {
+        case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
+        case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
+        case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.id) }
+        case .clearSelection: select([])
+        }
+    }
+
+    private func choose(_ terminal: UUID?) {
+        guard let terminal else { return }
+        pick([terminal])
+        present(terminal)
+    }
+
+    /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
+    func focusNeighbor(_ direction: Direction) {
+        guard canvasView.takesCommands,
+              let terminal = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
+        focus(TerminalID(terminal))
+        present(terminal)
+    }
+
+    /// The person got to this terminal without the mouse.
+    private func present(_ terminal: UUID) {
+        guard let frameView = canvasView.frameView(TerminalID(terminal)) else { return }
+        reveal(frameView.frame)
+        environment().announce(frameView.spokenName)
     }
 
     private func reorder() {
@@ -286,6 +655,7 @@ final class CanvasController {
     private func toggleEnlarged(_ id: TerminalID) {
         if canvasView.enlarged != nil { return leaveEnlarged() }
         focus(id)
+        notices.dropMessage()
         canvasView.show(enlarged: id)
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
@@ -306,9 +676,17 @@ final class CanvasController {
 
     // MARK: Close
 
-    /// ⌘W. Without an enlarged or a focused terminal, or with something over it, does nothing.
+    /// ⌘W. Does nothing without an enlarged, a focused or a single selected terminal, behind a question, or on the way out: Q
+    /// is next to W.
     func closeFocused() {
-        if let frameView = canvasView.terminalToClose { requestClose(frameView.id) }
+        if let terminalToClose { requestClose(terminalToClose.id) }
+    }
+
+    var canCloseTerminal: Bool { terminalToClose != nil }
+
+    private var terminalToClose: TerminalFrameView? {
+        guard !canvasView.isCovered, !questions.isLeaving else { return nil }
+        return canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -328,45 +706,113 @@ final class CanvasController {
     }
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
-        guard canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
-        inUseBeforeDialog = canvasView.terminalInUse ?? frameView
-        canvasView.show(dialog: DialogView(
-            terminal: id, program: program, folder: folder, home: home, theme: canvasView.theme,
-            onCancel: { [weak self] in self?.dismissDialog() },
-            onConfirm: { [weak self] in
-                self?.dismissDialog()
-                Task { await self?.close(id, evenIfRunning: true) }
-            }
-        ))
+        guard isActive, canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
+        let content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
+        questions.show(content, over: frameView) { [weak self] answer in
+            guard answer == 1 else { return }
+            Task { await self?.close(id, evenIfRunning: true) }
+        }
     }
 
-    /// Something about a folder, over whatever is on the canvas. It takes the place of another question.
-    func ask(_ content: DialogContent, onConfirm: @escaping () -> Void) {
-        if canvasView.dialog == nil { inUseBeforeDialog = canvasView.terminalInUse }
-        canvasView.show(dialog: DialogView(
-            content, theme: canvasView.theme,
-            onCancel: { [weak self] in self?.dismissDialog() },
-            onConfirm: { [weak self] in
-                self?.dismissDialog()
-                onConfirm()
-            }
-        ))
+    // MARK: Questions
+
+    func questionOpened(over frameView: TerminalFrameView?) {
+        notices.dropMessage()
+        // Behind something else, or without the service, the terminal in use is still waiting for the keyboard.
+        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.frameView)
+        selectionBeforeDialog = model.selection
+        outlinedUnderDialog = inUseBeforeDialog ?? frameView
+        select([])
     }
 
-    /// However the question ends, the keyboard goes back to the terminal in use, if it is still open.
-    private func dismissDialog() {
-        canvasView.show(dialog: nil)
-        canvasView.offerKeyboard(to: inUseBeforeDialog ?? canvasView.terminalInUse)
+    /// However the question ends, the keyboard goes back to where it was: the terminal in use, if it is still open, or the
+    /// canvas, with the same selection. Never to a terminal the person was not using, where a key could confirm something.
+    func questionClosed() {
+        if let frameView = inUseBeforeDialog, frameView.window != nil {
+            giveKeyboard(frameView)
+        } else {
+            select(selectionBeforeDialog)
+        }
         inUseBeforeDialog = nil
+        selectionBeforeDialog = []
+        outlinedUnderDialog = nil
     }
 
     private func removeTerminal(_ id: TerminalID) {
+        snapshotArrived(id)
         if isActive {
             if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
             canvasView.frameViews.removeAll { $0.id == id }
-            if canvasView.dialog?.terminal == id { dismissDialog() }
         }
+        // Its undo would be of something else now.
+        notices.dropMessage(about: id.value)
         if model.remove(id.value) { save() }
+        guard isActive else { return }
+        showSituations()
+        // After the document, so that the selection comes back without it.
+        if canvasView.dialog?.terminal == id { questions.answer(nil) }
+        showSelection()
+    }
+
+    // MARK: Arrange
+
+    var canUndoLayout: Bool { canvasView.takesCommands && model.canUndo }
+    var canRedoLayout: Bool { canvasView.takesCommands && model.canRedo }
+
+    func undoLayout() {
+        if canUndoLayout, let change = model.undo() { showStep(change, .undone(change.kind)) }
+    }
+
+    func redoLayout() {
+        if canRedoLayout, let change = model.redo() { showStep(change, .redone(change.kind)) }
+    }
+
+    /// The gesture ended here. The views are already in place, but the document has the last word.
+    private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [TerminalID: CGRect]) {
+        let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
+        let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
+        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.terminal), $0.frame) }))
+        if let change { finish(change, .done(kind, count: change.after.count)) }
+    }
+
+    private func arrangeSelection(_ arrangement: Arrangement) {
+        guard canvasView.takesCommands, let change = model.arrange(arrangement) else { return }
+        show(change)
+        finish(change, .done(change.kind, count: change.after.count))
+    }
+
+    private func show(_ change: LayoutChange) {
+        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
+    }
+
+    /// The views are in place.
+    private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+        fitGrids(change)
+        save()
+        showSelection()
+        notices.tell(message, about: Set(change.after.keys))
+    }
+
+    /// What was undone or redone may be out of view.
+    private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
+        show(change)
+        let frames = Array(change.after.values)
+        if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
+            reveal(frames.reduce(CGRect.null) { $0.union($1) })
+        }
+        finish(change, message)
+    }
+
+    /// Moves the camera only as far as it takes, under the strip at the top.
+    private func reveal(_ area: CGRect) {
+        let bounds = canvasView.bounds, top = CanvasMetrics.topInset
+        setCamera(model.camera.revealing(area, in: CGRect(x: 0, y: top, width: bounds.width, height: bounds.height - top)))
+    }
+
+    private func fitGrids(_ change: LayoutChange) {
+        for (terminal, frame) in change.after where frame.size != change.before[terminal]?.size {
+            if let frameView = canvasView.frameView(TerminalID(terminal)) { fitGrid(of: frameView) }
+        }
     }
 
     // MARK: Camera
@@ -390,8 +836,13 @@ final class CanvasController {
         cameraSave?.cancel()
         cameraSave = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { self?.save() }
+            if !Task.isCancelled { self?.saveCamera() }
         }
+    }
+
+    /// Until the service answers, a session of a newer version may still ask for the file to stay as it is.
+    private func saveCamera() {
+        if connection.client != nil, isSettled { save() } else { layoutPending = true }
     }
 
     /// The size goes to the file with the next change, or on the way out.
@@ -408,35 +859,50 @@ final class CanvasController {
         if layoutPending || model.document.camera != savedCamera { save() }
     }
 
-    /// Without the service nothing is written: the canvas has no terminals then, and the file still does.
+    /// Before leaving, also without the service. False when it could not be saved.
+    func saveBeforeLeaving() -> Bool {
+        // A project whose folder has a problem never got to the screen, and its file stays as it is.
+        guard isLayoutRead, isSettled || isActive else { return true }
+        savePending()
+        return !layoutPending || keepsLayoutFile || connection.keepsLayoutFiles
+    }
+
+    /// Everything was saved, or left as it was because the person said so.
+    func stopSaving() {
+        cameraSave?.cancel()
+        keepsLayoutFile = true
+    }
+
     private func save() {
-        guard !newerLayout, isSettled, connection.client != nil else { return }
+        guard !keepsLayoutFile, !connection.keepsLayoutFiles else { return }
         do {
             try layoutFile.write(model.document)
             savedCamera = model.document.camera
-            dropPending()
+            saved()
         } catch LayoutError.newerVersion {
-            newerLayout = true
-            dropPending()
+            keepsLayoutFile = true
+            isLayoutNewer = true
+            saved()
             if isActive { notices.notify(.newerLayout) }
         } catch {
             layoutPending = true
-            showLayoutPending()
+            saveFailed = true
+            showSaveFailure()
         }
     }
 
-    /// There is nothing left to write.
-    func dropPending() {
+    private func saved() {
         layoutPending = false
-        dismissLayoutPending()
+        saveFailed = false
+        dismissSaveFailure()
     }
 
-    private func dismissLayoutPending() {
+    private func dismissSaveFailure() {
         notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 
     /// The notice names the project only when it is not the one on the screen.
-    private func showLayoutPending() {
+    private func showSaveFailure() {
         notices.dismiss(isActive ? .otherLayoutNotSaved(workspace) : .layoutNotSaved)
         notices.notify(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }

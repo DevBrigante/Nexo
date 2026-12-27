@@ -22,13 +22,18 @@ int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[]
 int nexo_peer_uid(int descriptor, uid_t *uid);
 
 pid_t nexo_foreground_group(int master);
-/// The group leader, if it still exists. Otherwise, another process of the group.
-pid_t nexo_process_in_group(pid_t group);
+/// Fills `members` with the processes of the group and returns how many. Those past `capacity` are left out.
+int nexo_group_members(pid_t group, pid_t *members, int capacity);
+/// Works for the processes of any user. Fails for one that has already exited.
+pid_t nexo_parent(pid_t pid);
 int nexo_process_folder(pid_t pid, char *folder, size_t size);
 int nexo_system_name(pid_t pid, char *name, size_t size);
 /// Copies argc (int) followed by the executable path and the arguments, the way the system stores them.
 /// May contain secrets: the caller must erase `block` right after extracting the name.
 ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size);
+
+/// 1 if anything the shell started is alive, also in the background or suspended, or if the system does not tell.
+int nexo_shell_has_programs(pid_t shell);
 
 /// Sends the signal to every process of the session. Also works after the leader has exited.
 void nexo_signal_session(pid_t session, int number);

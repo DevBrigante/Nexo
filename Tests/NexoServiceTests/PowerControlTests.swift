@@ -103,7 +103,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let deadline = ContinuousClock.now + .seconds(45)
         var held: Duration, released: Duration
         repeat {
-            held = try await delay(.program("sleep"), 1)
+            held = try await delay(.program(name: "sleep", agent: nil), 1)
             let requests = power.requests
             #expect(await checkedTwice(process))
             // The same one goes on: it is not created again at each check.
@@ -120,7 +120,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let (client, _) = try window(core(power))
         _ = try await open(client)
         _ = try await open(client)
-        for process in factory.created { process.inForeground = .program("sleep") }
+        for process in factory.created { process.inForeground = .program(name: "sleep", agent: nil) }
         #expect(await waitUntil { power.active == 1 })
         #expect(await checkedTwice(factory.created[1]))
         factory.created[1].inForeground = .shell
@@ -137,7 +137,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let (client, serving) = try windowToClose(core)
         _ = try await open(client)
         let process = factory.created[0]
-        process.inForeground = .program("sleep")
+        process.inForeground = .program(name: "sleep", agent: nil)
         #expect(await waitUntil { power.active == 1 })
         if !withWindow {
             client.close()
@@ -187,7 +187,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let (client, inbox) = try window(core(power))
         func openBusy() async throws -> TerminalID {
             let id = try await open(client).id
-            factory.created.last?.inForeground = .program("sleep")
+            factory.created.last?.inForeground = .program(name: "sleep", agent: nil)
             try #require(await waitUntil {
                 await inbox.events.contains { if case .changed(let state) = $0 { state.id == id } else { false } }
             })
@@ -216,7 +216,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let (client, _) = try window(core(power))
         _ = try await open(client)
         let process = factory.created[0]
-        process.inForeground = .program(nil)
+        process.inForeground = .unknown
         #expect(await waitUntil { power.active == 1 })
         process.failNextCheck()
         #expect(await waitUntil { power.requests == 2 && power.active == 1 })
@@ -226,7 +226,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let power = FakePower(pluggedIn: true, refusals: 1)
         let (client, inbox) = try window(core(power))
         let busy = try await open(client), other = try await open(client)
-        factory.created[0].inForeground = .program("sleep")
+        factory.created[0].inForeground = .program(name: "sleep", agent: nil)
         factory.created[1].emit("ok")
         #expect(await waitUntil { power.active == 1 })
         #expect(power.requests == 2)
@@ -234,7 +234,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         var expected = busy
         expected.program = "sleep"
         #expect(await inbox.events == [.changed(expected)])
-        #expect(try await client.request(.list, as: [TerminalState].self).count == 2)
+        #expect(try await client.request(.list, as: Session.self).terminals.count == 2)
     }
 
     @Test func `only a Mac with every source on AC is plugged in`() {
@@ -266,7 +266,7 @@ struct PowerWithRealShellTests {
         core = ServiceCore(shell: { [shell] in shell }, power: power)
     }
 
-    private func end(_ id: TerminalID, _ session: Session) async throws {
+    private func end(_ id: TerminalID, _ session: Connection) async throws {
         _ = try await session.client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
         session.client.close()
     }
@@ -274,7 +274,7 @@ struct PowerWithRealShellTests {
     @Test func `the second program of a line holds the Mac awake after the window closed`() async throws {
         let file = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: file) }
-        let first = Session(try connect(core))
+        let first = Connection(try connect(core))
         let state = try await open(first.client)
         first.sendInput(state.id, "sleep 4; /bin/sh -c 'echo $$ > \"$0\"; exec sleep 600' '\(file.path)'\n")
         try #require(await waitUntil { power.active == 1 })
@@ -294,13 +294,13 @@ struct PowerWithRealShellTests {
 
         kill(program, SIGTERM)
         #expect(await waitUntil { power.active == 0 })
-        let next = Session(try connect(core))
-        #expect(try await next.client.request(.list, as: [TerminalState].self).map(\.pid) == [state.pid])
+        let next = Connection(try connect(core))
+        #expect(try await next.client.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
         try await end(state.id, next)
     }
 
     @Test func `a job in the background or suspended does not count`() async throws {
-        let session = Session(try connect(core))
+        let session = Connection(try connect(core))
         let id = try await open(session.client).id
         session.sendInput(id, "sleep 600 &\n")
         session.sendInput(id, "echo laun''ched\n")
@@ -363,20 +363,20 @@ struct MacPowerTests {
         defer { try? FileManager.default.removeItem(at: base) }
         let (windowSide, serviceSide) = try socketPair()
         let service = try RealService(channels: [serviceSide], options: ["--plugged-in"])
-        let session = Session(windowSide)
+        let session = Connection(windowSide)
         var ids: [TerminalID] = []
         for name in ["projeto-a", "projeto-b"] {
             let folder = base.appending(path: name)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             ids.append(TerminalID())
             _ = try await session.client.request(
-                .open(id: ids.last!, project: UUID(), folder: folder.path, grid: defaultGrid), as: TerminalState.self
+                .open(id: ids.last!, project: UUID(), folder: folder.path, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
             )
         }
         func run() async throws {
             for id in ids { session.sendInput(id, "sleep 600\n") }
             try #require(await waitUntil {
-                try await session.client.request(.list, as: [TerminalState].self).map(\.program) == ["sleep", "sleep"]
+                try await session.client.request(.list, as: Session.self).terminals.map(\.program) == ["sleep", "sleep"]
             })
             #expect(await waitUntil(.seconds(3)) { SystemAssertion.list(of: service.pid) == [.ours] })
         }

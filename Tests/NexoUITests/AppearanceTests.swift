@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import NexoCanvas
 import NexoProtocol
 import Testing
 @testable import NexoUI
@@ -26,6 +27,8 @@ struct ContrastTests {
         #expect(palette.isValid)
         #expect(Contrast.ratio(palette.text, palette.background) >= 4.5)
         #expect(Contrast.ratio(palette.cursor, palette.background) >= 4.5)
+        // C16 a: restored text uses ANSI 8.
+        #expect(Contrast.ratio(palette.ansi[8], palette.background) >= 4.5, "restored text")
         for (index, color) in palette.ansi.enumerated() where !(theme == .dark && index == 0) {
             #expect(Contrast.ratio(color, palette.background) >= 4.5, "ANSI \(index)")
         }
@@ -41,6 +44,7 @@ struct ContrastTests {
             ("notice", t.text, t.toolbarBackground),
             ("error notice", t.error, t.toolbarBackground),
             ("success notice", t.success, t.toolbarBackground),
+            ("warning notice", t.warning, t.toolbarBackground),
             ("notice action", t.blue, t.toolbarBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
@@ -50,7 +54,10 @@ struct ContrastTests {
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
             ("button", t.buttonText, t.buttonBackground),
+            ("primary button", t.primaryButtonText, t.primaryButtonBackground),
             ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
+            ("loading title", t.text, t.canvas),
+            ("loading subtitle", t.secondary, t.canvas),
             ("tip", t.tipText, t.tipBackground),
             ("zoom percentage", t.text, t.toolbarBackground),
             ("show items", t.primaryButtonText, t.primaryButtonBackground),
@@ -68,15 +75,46 @@ struct ContrastTests {
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame header", t.frameIcons, t.frameHeader),
             ("shell", t.blue, t.frameHeader),
+            ("claude", t.claude, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
             ("dialog close", t.secondary, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
+            ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
         }
+    }
+
+    @Test("each agent and the shell have distinct icons")
+    func agentIcons() {
+        let icons: [Icon] = [nil, .claudeCode, .codex, .antigravity].map(Icon.of)
+        #expect(Set(icons).count == 4)
+        let box = CGRect(x: 0, y: 0, width: 18, height: 18)
+        let paths = icons.map { $0.path(in: box) }
+        for i in paths.indices {
+            for j in paths.indices where j > i {
+                #expect(paths[i] != paths[j])
+            }
+        }
+    }
+
+    @MainActor
+    @Test("the terminal minimum size matches the real frame metrics")
+    func minimumTerminalSizeMatchesMetrics() {
+        typealias M = Metrics.TerminalFrame
+        let minSize = CanvasElement.terminal.minimumSize
+        // Height: header + footer + top/bottom margins + at least 1 terminal row.
+        let requiredHeight = M.header + M.footer + Metrics.Terminal.margin * 2 + TerminalScreenView.cell.height
+        #expect(minSize.height >= requiredHeight)
+        #expect(minSize.height - requiredHeight < 2)
+        // Width: icon, name, close button without overlap, and enough room for 11 columns.
+        let closeLeft = minSize.width - M.closeInset + M.close / 2 - M.highlight.width / 2
+        #expect(closeLeft > M.nameX)
+        let grid = TerminalFrameView.grid(for: minSize)
+        #expect(grid == Grid(columns: 11, rows: 1))
     }
 }
 
@@ -104,7 +142,9 @@ struct FontTests {
     @Test("come from the files")
     func origin() {
         #expect(Fonts.register().isEmpty)
-        #expect(Fonts.secondaryText.familyName?.hasPrefix("Inter") == true)
+        for font in [Fonts.secondaryText, Fonts.alertText, Fonts.loadingTitle] {
+            #expect(font.familyName?.hasPrefix("Inter") == true)
+        }
         #expect(Fonts.terminal.familyName == "JetBrains Mono")
         for font in [Fonts.terminal, terminalBold] {
             let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL

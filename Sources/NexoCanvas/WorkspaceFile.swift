@@ -1,15 +1,99 @@
 import Foundation
+import NexoStorage
+
+public enum WorkspaceReadResult: Equatable, Sendable {
+    case missing
+    case current(WorkspaceList)
+    /// The file cannot be used. With the previous copy, when that one can.
+    case recovered(previous: WorkspaceList?)
+    case newerVersion
+}
+
+/// No path inside: the error may end up in a log or on the screen.
+public enum WorkspaceError: Error {
+    case noPermissionOrSpace
+    case newerVersion
+}
 
 /// `workspaces.json`. The only place with the folder of each project.
 public struct WorkspaceFile: Sendable {
-    private let file: StoredFile<WorkspaceList>
+    private static let current = "workspaces.json"
+    private static let previous = current + ".previous"
+    private static let readLimit = 8 * 1024 * 1024
+
+    private let folder: PrivateFolder
 
     public init(base: URL) {
-        file = StoredFile(
-            base: base, name: "workspaces.json", currentVersion: WorkspaceList.currentVersion, isValid: \.isValid
-        )
+        folder = PrivateFolder(base)
     }
 
-    public func read() -> StoredReadResult<WorkspaceList> { file.read() }
-    public func write(_ list: WorkspaceList) throws { try file.write(list) }
+    private enum Contents {
+        case missing
+        case unreadable
+        case damaged
+        case newer
+        case valid(WorkspaceList, Data)
+    }
+
+    /// A damaged file goes away to `.corrupted`.
+    public func read() -> WorkspaceReadResult {
+        switch examine(Self.current) {
+        case .missing:
+            if let list = previousCopy() { return .recovered(previous: list) }
+            return .missing
+        // A read failure does not prove damage: the file stays where it is.
+        case .unreadable: return .recovered(previous: previousCopy())
+        case .damaged:
+            folder.setAside(Self.current)
+            return .recovered(previous: previousCopy())
+        case .newer: return .newerVersion
+        case .valid(let list, _): return .current(list)
+        }
+    }
+
+    public func write(_ list: WorkspaceList) throws(WorkspaceError) {
+        // What `read` would not accept must not replace a good file.
+        guard list.isValid else { throw .noPermissionOrSpace }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
+        guard let encoded = try? encoder.encode(list), encoded.count <= Self.readLimit else { throw .noPermissionOrSpace }
+        let existing = examine(Self.current)
+        if case .newer = existing { throw .newerVersion }
+        do {
+            switch existing {
+            case .missing, .newer: break
+            case .unreadable: throw WorkspaceError.noPermissionOrSpace
+            case .damaged: folder.setAside(Self.current)
+            case .valid(_, let bytes): try folder.write(Self.previous, bytes)
+            }
+            try folder.write(Self.current, encoded)
+        } catch {
+            throw .noPermissionOrSpace
+        }
+    }
+
+    /// What an interrupted write left behind. Call it only before this window writes anything.
+    public func removeLeftovers() {
+        folder.removeLeftovers()
+    }
+
+    private func previousCopy() -> WorkspaceList? {
+        if case .valid(let list, _) = examine(Self.previous) { list } else { nil }
+    }
+
+    private func examine(_ name: String) -> Contents {
+        let data: Data
+        switch folder.read(name, limit: Self.readLimit) {
+        case .missing: return .missing
+        case .unreadable: return .unreadable
+        case .invalid: return .damaged
+        case .data(let contents): data = contents
+        }
+        struct Header: Decodable { var version: Int }
+        let decoder = JSONDecoder()
+        guard let header = try? decoder.decode(Header.self, from: data) else { return .damaged }
+        if header.version > WorkspaceList.currentVersion { return .newer }
+        guard let list = try? decoder.decode(WorkspaceList.self, from: data), list.isValid else { return .damaged }
+        return .valid(list, data)
+    }
 }

@@ -69,7 +69,7 @@ struct CameraMovementTests {
         scene.key("echo \"<$(stty size) $TESTE $$>\"")
         scene.key("\r", code: 36)
         // Apart from the macro, which would write what the shell printed in the log.
-        let answered = await waitUntil(.seconds(20)) { frameView.text.contains("<13 63 azul \(pid)>") }
+        let answered = await waitUntil { frameView.text.contains("<13 63 azul \(pid)>") }
         #expect(answered)
     }
 
@@ -387,7 +387,7 @@ struct ZoomControlsTests {
         scene.esc()
         scene.mouse(.leftMouseUp, 600, 700)
 
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         everyCommand(scene)
@@ -437,7 +437,7 @@ struct ShowAllTests {
         #expect(scene.canvas.showItems == nil)
         scene.scroll(3000, 3000)
         #expect(scene.canvas.showItems == nil)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         let button = try #require(scene.canvas.showItems)
         #expect(button.label.text == "Mostrar os 4 itens do canvas")
         // As in the design, up to the width of the letters.
@@ -449,7 +449,7 @@ struct ShowAllTests {
         scene.scroll(-2500, -2500)
         #expect(scene.canvas.showItems == nil)
         scene.scroll(2500, 2500)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
 
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.showItems == nil)
@@ -462,14 +462,14 @@ struct ShowAllTests {
     @Test func `with one terminal the button says so, and it shows at its real size`() async throws {
         let scene = try await scene([terminal(100, 100)])
         scene.scroll(-3000, 0)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         #expect(scene.canvas.showItems?.label.text == "Mostrar o item do canvas")
         scene.click(try #require(scene.canvas.showItems))
         #expect(scene.canvas.camera.scale == 1)
         #expect(isClose(union(scene).midX, 560, 1) && isClose(union(scene).midY, 390, 1))
         // Without terminals there is nothing to bring back.
         scene.scroll(-3000, 0)
-        try #require(await waitUntil(.seconds(5)) { scene.canvas.showItems != nil })
+        try #require(await waitUntil { scene.canvas.showItems != nil })
         scene.service.shells[0].exit()
         #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
         #expect(scene.canvas.showItems == nil)
@@ -500,7 +500,8 @@ struct ShowAllTests {
 struct ScaledDrawingTests {
     @Test(arguments: [
         (CGPoint(x: 496, y: 434), CGRect(x: 714, y: 714, width: 467, height: 319)),
-        (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 339, height: 199)),
+        (CGPoint(x: 400, y: 360), CGRect(x: 714, y: 714, width: 238, height: 143)),
+        (CGPoint(x: 340, y: 340), CGRect(x: 714, y: 714, width: 120, height: 110)),
     ])
     func `at 42% the terminal is born under the drawing`(end: CGPoint, area: CGRect) async throws {
         let scene = Scene()
@@ -521,7 +522,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDragged, end.x, end.y)
         let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
         #expect(isClose(shown.minX, 300, 1) && isClose(shown.minY, 300, 1))
-        if area.width > 339 { #expect(isClose(shown.maxX, end.x, 1) && isClose(shown.maxY, end.y, 1)) }
+        #expect(isClose(shown.maxX, end.x, 1) && isClose(shown.maxY, end.y, 1))
         scene.mouse(.leftMouseUp, end.x, end.y)
         #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [area] })
         #expect(scene.canvas.camera == camera)
@@ -532,7 +533,60 @@ struct ScaledDrawingTests {
         #expect(saved.nodes.map(\.frame) == [area])
     }
 
-    @Test func `where the smallest one does not fit, it starts at the corner in view`() async throws {
+    /// Two opposite corners on the screen, in the four directions.
+    private nonisolated static let strokes = [
+        (CGPoint(x: 300, y: 250), CGPoint(x: 620, y: 480)), (CGPoint(x: 620, y: 480), CGPoint(x: 300, y: 250)),
+        (CGPoint(x: 620, y: 250), CGPoint(x: 300, y: 480)), (CGPoint(x: 300, y: 480), CGPoint(x: 620, y: 250)),
+    ]
+
+    @Test(arguments: [0.42, 1, 1.56] as [CGFloat], strokes)
+    func `with the canvas moved, the frame is exactly where the preview was`(
+        scale: CGFloat, stroke: (start: CGPoint, end: CGPoint)
+    ) async throws {
+        let scene = Scene(), (start, end) = stroke
+        await scene.controller.start()
+        scene.scroll(-143, 87)
+        scene.pinch(to: scale, at: CGPoint(x: 600, y: 400))
+        try #require(isClose(scene.canvas.camera.scale, scale) && scene.canvas.camera.origin != .zero)
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, start.x, start.y)
+        scene.mouse(.leftMouseDragged, end.x, end.y)
+        let preview = try #require(scene.canvas.preview), shown = scene.canvas.convert(preview.bounds, from: preview)
+        // Whole points of the document, and whole pixels of the screen.
+        let slack = scale / 2 + 0.5
+        #expect(isClose(shown.minX, 300, slack) && isClose(shown.minY, 250, slack))
+        #expect(isClose(shown.maxX, 620, slack) && isClose(shown.maxY, 480, slack))
+        let area = preview.frame
+        scene.mouse(.leftMouseUp, end.x, end.y)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0]
+        #expect(frameView.frame == area && scene.shownFrame(frameView) == shown)
+        #expect(frameView.state.grid == TerminalFrameView.grid(for: area.size))
+    }
+
+    @Test(arguments: [0.42, 1, 1.56] as [CGFloat])
+    func `the smallest size is of the document, and a click is of the screen`(scale: CGFloat) async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.scroll(-143, 87)
+        scene.pinch(to: scale, at: CGPoint(x: 600, y: 400))
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 500, 400)
+        scene.mouse(.leftMouseDragged, 504, 400)
+        #expect(scene.canvas.preview == nil)
+        scene.mouse(.leftMouseDragged, 505, 400)
+        #expect(scene.canvas.preview != nil)
+        scene.mouse(.leftMouseDragged, 520, 420)
+        let preview = try #require(scene.canvas.preview).frame
+        #expect(isClose(preview.width, 20 / scale, 1) && isClose(preview.height, 20 / scale, 1))
+        scene.mouse(.leftMouseUp, 520, 420)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0]
+        #expect(frameView.frame == CGRect(origin: preview.origin, size: CGSize(width: 120, height: 110)))
+        #expect(frameView.state.grid == Grid(columns: 11, rows: 1))
+    }
+
+    @Test func `in the smallest window at 300%, the smallest one fits by moving back`() async throws {
         let scene = Scene()
         await scene.controller.start()
         scene.window.setContentSize(Metrics.minWindow)
@@ -546,7 +600,7 @@ struct ScaledDrawingTests {
         scene.mouse(.leftMouseDown, 300, 300)
         scene.mouse(.leftMouseDragged, 330, 330)
         scene.mouse(.leftMouseUp, 330, 330)
-        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 0, y: 21, width: 339, height: 199)] })
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.frame) == [CGRect(x: 93, y: 50, width: 120, height: 110)] })
     }
 }
 
@@ -566,8 +620,10 @@ struct SavedCameraTests {
     }
 
     /// Two live terminals, and the layout that has them in these places.
-    private func layout(_ frames: [CGRect] = frames, camera: SavedCamera? = saved) async throws -> (Scene, CanvasDocument) {
-        let scene = Scene()
+    private func layout(
+        _ frames: [CGRect] = frames, camera: SavedCamera? = saved, service: TestService = TestService()
+    ) async throws -> (Scene, CanvasDocument) {
+        let scene = Scene(service: service)
         await scene.controller.start()
         for _ in frames { try await scene.open() }
         let ids = scene.canvas.frameViews.map(\.id.value)
@@ -584,7 +640,7 @@ struct SavedCameraTests {
         let before = try inode(scene)
         for i in 0..<20 { scene.scroll(i.isMultiple(of: 2) ? 10 : -10, 0) }
         #expect(try inode(scene) == before)
-        try #require(await waitUntil(.seconds(5)) { (try? inode(scene)) != before })
+        try #require(await waitUntil { (try? inode(scene)) != before })
         let written = try inode(scene)
         #expect(try savedDocument(scene).nodes == document.nodes)
         let camera = try #require(try savedDocument(scene).camera)
@@ -673,7 +729,7 @@ struct SavedCameraTests {
         defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: scene.folder.path) }
         scene.scroll(-40, 30)
         let camera = scene.canvas.camera
-        #expect(await waitUntil(.seconds(5)) { scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac." })
+        #expect(await waitUntil { scene.canvas.notice?.text.text == "Não foi possível salvar o layout neste Mac." })
         #expect(scene.canvas.camera == camera)
         scene.scroll(-40, 30)
         #expect(scene.canvas.camera != camera)
@@ -692,17 +748,56 @@ struct SavedCameraTests {
         #expect(try Data(contentsOf: scene.json) == newer)
     }
 
-    @Test func `when the service goes down the file stays as it was, and the camera too`() async throws {
+    @Test func `while the service is down the camera moves, and goes to the file once the terminals are back`() async throws {
+        let service = RestartingService()
+        let (first, document) = try await layout(service: service.current)
+        first.controller.shutDown()
+        try first.layoutFile.write(document)
+        let scene = await first.reopen(connect: service.connect)
+        let before = try Data(contentsOf: scene.json), camera = scene.canvas.camera
+        service.isDown = true
+        service.current.crash()
+        _ = try await scene.notice("Reconectando…")
+        #expect(scene.canvas.camera == camera && scene.canvas.frameViews.map(\.frame) == Self.frames)
+        scene.scroll(-40, 30)
+        let moved = scene.canvas.camera
+        #expect(moved != camera)
+        try await Task.sleep(for: .milliseconds(700))
+        #expect(try Data(contentsOf: scene.json) == before)
+
+        service.isDown = false
+        try #require(await waitUntil { scene.canvas.notice == nil })
+        #expect(scene.canvas.camera == moved)
+        #expect(try savedDocument(scene).camera?.camera == moved)
+        #expect(try savedDocument(scene).nodes == document.nodes)
+    }
+
+    @Test func `quitting right after a movement keeps it`() async throws {
         let (first, document) = try await layout()
         let scene = try await first.reopen(with: document)
-        let before = try Data(contentsOf: scene.json)
         scene.scroll(-40, 30)
-        let camera = scene.canvas.camera
-        scene.service.crash()
-        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
-        #expect(scene.canvas.camera == camera)
-        scene.scroll(5, 5)
+        #expect(await scene.controller.quit())
+        #expect(try savedDocument(scene).camera?.camera == scene.canvas.camera)
+    }
+
+    /// Only the first answer of the service tells that the session is of a newer version.
+    @Test func `a movement before the service answers does not reach a file that must stay`() async throws {
+        let service = RestartingService()
+        try FileManager.default.createDirectory(at: service.folder, withIntermediateDirectories: true)
+        try Data(#"{"version":99}"#.utf8).write(to: service.folder.appending(path: "terminals.json"))
+        service.isDown = true
+        let scene = Scene(connect: service.connect)
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: UUID(), frame: Self.frames[0])], camera: Self.saved
+        ))
+        let before = try Data(contentsOf: scene.json)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.camera == Self.saved.camera })
+        scene.scroll(-40, 30)
         try await Task.sleep(for: .milliseconds(700))
+        service.isDown = false
+        await start.value
+        _ = try await scene.notice("Os terminais anteriores são de uma versão mais nova do Nexo.")
         scene.controller.shutDown()
         #expect(try Data(contentsOf: scene.json) == before)
     }

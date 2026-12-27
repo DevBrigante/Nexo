@@ -9,7 +9,8 @@ let package = Package(
         .executable(name: "nexo-service", targets: ["nexo-service"]),
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", exact: "1.99.6"),
+        // The 1.99.6 with a fix. `Vendor/SwiftTerm/UPSTREAM.txt` tells why, and how to go back to the official one.
+        .package(path: "Vendor/SwiftTerm"),
     ],
     targets: [
         .target(
@@ -18,13 +19,16 @@ let package = Package(
             // clang fails to write the index.
             cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
         ),
+        .target(name: "NexoStorage"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
-            dependencies: ["CNexoPosix", "NexoProtocol", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: [
+                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ]
         ),
-        .target(name: "NexoCanvas"),
+        .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
             dependencies: ["NexoProtocol", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
@@ -32,15 +36,18 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage"]),
+        // Stands for the real agents in the tests, and never goes into the app.
+        .executableTarget(name: "fake-agent"),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
         .testTarget(
             name: "NexoServiceTests",
-            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service"]
+            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service", "fake-agent"]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
         .testTarget(
             name: "NexoUITests",
-            dependencies: ["NexoUI", "NexoService", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: ["NexoUI", "NexoService", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")]
         ),
     ],
     swiftLanguageModes: [.v6]

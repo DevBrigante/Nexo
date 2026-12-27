@@ -13,6 +13,7 @@ violations=0
 check() {
     local reason="$1" expression="$2" places place
     shift 2
+    [ "$#" -gt 0 ] || return 0
     places=$({ grep -nHE -e "$expression" -- "$@" || true; } | { grep -vE '^[^:]*:[0-9]+:[[:space:]]*//' || true; } | cut -d: -f1,2)
     [ -n "$places" ] || return 0
     violations=1
@@ -45,22 +46,22 @@ measure="${measure}|CGFloat[[:space:]]*=[[:space:]]*-?[1-9]|${before}(width|heig
 
 process="${before}(Process|NSTask)([[:space:]]*[(]|[.](init|run|launchedProcess))"
 
-# The files each rule looks at. With one of these empty, the script stops with an error.
+# The files each rule looks at. Without any for a rule, there is nothing to break it.
 all=() outsideWindow=() outsideEmulator=() outsideGit=() window=() interface=() outsideAppearance=() swiftUI=() package=()
 
 while IFS= read -r file; do
     all+=("$file")
     case "$file" in
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/CNexoPosix/* | Sources/NexoProtocol/* | Sources/NexoStorage/* | Sources/NexoCanvas/* | Sources/NexoTerminal/*)
             outsideWindow+=("$file")
             ;;
     esac
     case "$file" in
         */TerminalEmulator.swift) ;;
-        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/*) outsideEmulator+=("$file") ;;
+        Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoProtocol/* | Sources/NexoStorage/*) outsideEmulator+=("$file") ;;
     esac
     case "$file" in
-        Sources/NexoService/LocalGit.swift) ;;
+        Sources/NexoService/GitCommand.swift) ;;
         *) outsideGit+=("$file") ;;
     esac
     case "$file" in
@@ -77,23 +78,23 @@ done < <(find Sources \( -type f -o -type l \) \( -name '*.swift' -o -name '*.c'
 # `Color` is also a SwiftTerm type; it is an interface color only where SwiftUI is present.
 while IFS= read -r file; do
     swiftUI+=("$file")
-done < <(grep -lE -e "${import}SwiftUI${end}" -- "${outsideAppearance[@]}")
+done < <(grep -lE -e "${import}SwiftUI${end}" -- ${outsideAppearance[@]+"${outsideAppearance[@]}"} /dev/null)
 
 while IFS= read -r file; do
     package+=("$file")
 done < <(find scripts Package.swift \( -type f -o -type l \) ! -name check-boundaries.sh)
 
-check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}" "${outsideWindow[@]}"
-check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" "${outsideEmulator[@]}"
-check "process outside LocalGit.swift" "$process" "${outsideGit[@]}"
-check "TCP or network" "$tcp" "${all[@]}"
-check "force option" '--force' "${all[@]}" "${package[@]}"
-check "measure outside Appearance" "$measure" "${window[@]}"
-check "color outside Appearance" "$implicitColor" "${interface[@]}"
-check "font outside Appearance" "$implicitFont" "${interface[@]}"
-check "color outside Appearance" "$color" "${outsideAppearance[@]}"
-check "font outside Appearance" "$font" "${outsideAppearance[@]}"
-check "SwiftUI color outside Appearance" "$swiftUIColor" "${swiftUI[@]}"
+check "graphical interface outside the window" "${import}(AppKit|SwiftUI|Cocoa)${end}" ${outsideWindow[@]+"${outsideWindow[@]}"}
+check "SwiftTerm outside TerminalEmulator.swift" "${import}SwiftTerm${end}" ${outsideEmulator[@]+"${outsideEmulator[@]}"}
+check "process outside GitCommand.swift" "$process" ${outsideGit[@]+"${outsideGit[@]}"}
+check "TCP or network" "$tcp" ${all[@]+"${all[@]}"}
+check "force option" '--force' ${all[@]+"${all[@]}"} ${package[@]+"${package[@]}"}
+check "measure outside Appearance" "$measure" ${window[@]+"${window[@]}"}
+check "color outside Appearance" "$implicitColor" ${interface[@]+"${interface[@]}"}
+check "font outside Appearance" "$implicitFont" ${interface[@]+"${interface[@]}"}
+check "color outside Appearance" "$color" ${outsideAppearance[@]+"${outsideAppearance[@]}"}
+check "font outside Appearance" "$font" ${outsideAppearance[@]+"${outsideAppearance[@]}"}
+check "SwiftUI color outside Appearance" "$swiftUIColor" ${swiftUI[@]+"${swiftUI[@]}"}
 
 if [ "$violations" -ne 0 ]; then
     exit 1

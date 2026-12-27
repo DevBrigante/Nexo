@@ -7,7 +7,7 @@ typealias FolderInspecting = @Sendable (String, FolderCheck) async -> FolderRepo
 /// Looks at the folders of the projects, away from the queue of the terminals: a disk may take forever to answer, and macOS
 /// may be asking the person for permission.
 actor FolderInspector {
-    private let git: LocalGit?
+    private let git: GitCommand?
     private let presenceTimeout: Duration
     private let gitTimeout: Duration
     /// For what may block.
@@ -28,7 +28,7 @@ actor FolderInspector {
     private var waiting: [Job: [Int: CheckedContinuation<FolderReport, Never>]] = [:]
     private var lastWaiter = 0
 
-    init(git: LocalGit?, presenceTimeout: Duration = .seconds(5), gitTimeout: Duration = .seconds(30)) {
+    init(git: GitCommand?, presenceTimeout: Duration = .seconds(5), gitTimeout: Duration = .seconds(30)) {
         self.git = git
         self.presenceTimeout = presenceTimeout
         self.gitTimeout = gitTimeout
@@ -36,7 +36,7 @@ actor FolderInspector {
 
     /// The folders and the Git of this Mac.
     static func local() -> FolderInspecting {
-        let inspector = FolderInspector(git: LocalGit())
+        let inspector = FolderInspector(git: GitCommand())
         return { await inspector.inspect($0, $1) }
     }
 

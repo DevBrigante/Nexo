@@ -1,3 +1,4 @@
+import CNexoPosix
 import Foundation
 import NexoProtocol
 @testable import NexoService
@@ -365,6 +366,20 @@ let dark = Palette(
         _ = checkSnapshot(scrolling + "\u{1B}[12;1H" + ruler + lineBreak + style + " OK \u{1B}[0m test")
     }
 
+    /// Writing over half of a wide character leaves the other half blank, with the style of the character: here the second
+    /// half and the first one, at the start, in the middle and at the end of the line, and after another wide character.
+    @Test(arguments: ["31", "7", "1;4;93;44", "44"], ["", "\u{1B}[m"])
+    func `the snapshot keeps the style of what is left of a wide character`(style: String, over: String) {
+        let row = "\u{1B}[\(style)m日本ab日本" + String(repeating: "x", count: 48) + "日本\(over)"
+        for column in [1, 2, 4, 7, 8, 9, 10, 59, 60, 61] {
+            for text in ["y", "語"] {
+                let snapshot = checkSnapshot("\(row)\u{1B}[1;\(column)H\(text)\r\nend")
+                // No program wrote a space.
+                #expect(!snapshot.contains(" "))
+            }
+        }
+    }
+
     @Test func `the snapshot brings back the keyboard, paste and mouse modes still in effect`() {
         #expect(checkSnapshot("\u{1B}[?1;2004h% ").hasSuffix("\u{1B}[?1h\u{1B}[?2004h"))
         #expect(checkSnapshot("\u{1B}[?1002h\u{1B}[?1006h").hasSuffix("\u{1B}[?1002h\u{1B}[?1006h"))
@@ -453,18 +468,24 @@ let dark = Palette(
         return emulator
     }
 
+    /// The engine moves the saved cursor along with the lines, even if nobody saved one. Saved now, it is where the cursor is.
+    private func afterSavingCursor(_ emulator: TerminalEmulator) -> Data {
+        _ = feed(emulator, "\u{1B}7")
+        return emulator.snapshot()
+    }
+
     @Test(arguments: unfinished, ["", "above\r\n", (1...40).map { "line-\($0)\r\n" }.joined()])
     func `the line of the cursor ends up as if the terminal always had this grid`(line: String, before: String) {
         let there = emulator(Self.wide, before + line)
         for _ in 0..<3 {
             there.resize(Self.narrow)
-            #expect(there.snapshot() == emulator(Self.narrow, before + line).snapshot())
+            #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, before + line)))
             there.resize(Self.wide)
-            #expect(there.snapshot() == emulator(Self.wide, before + line).snapshot())
+            #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.wide, before + line)))
         }
         there.resize(Self.narrow)
         for next in ["next", "\r\nend"] { _ = feed(there, next) }
-        #expect(there.snapshot() == emulator(Self.narrow, before + line, "next", "\r\nend").snapshot())
+        #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, before + line, "next", "\r\nend")))
     }
 
     /// A menu leaves the cursor above other text. The mark goes over the character the cursor was on.
@@ -477,7 +498,7 @@ let dark = Palette(
         _ = feed(there, "X")
         _ = feed(there, "\u{1B}[H")
         let marked = text.prefix(column) + "X" + text.dropFirst(column + 1)
-        #expect(there.snapshot() == emulator(Self.narrow, "above\r\n" + marked + below + "\u{1B}[H").snapshot())
+        #expect(afterSavingCursor(there) == afterSavingCursor(emulator(Self.narrow, "above\r\n" + marked + below + "\u{1B}[H")))
     }
 
     /// To write its line again, an editor goes up the rows the line had. It must find it there, and nothing else.
@@ -575,6 +596,46 @@ let dark = Palette(
         #expect(ProgramName.choose(invocation: ["\u{07}"], systemName: "") == nil)
     }
 
+    @Test(arguments: [
+        ["-zsh"], ["-zsh", "-f"], ["zsh", "-il"], ["/opt/homebrew/bin/fish"], ["fish", "-l", "-C", "set -g x 1"],
+        ["fish", "--init-command", "set -g x 1"], ["bash", "--rcfile", "/tmp/rc", "-i"], ["zsh", "-o", "nomatch"],
+        ["nu", "--config", "/tmp/config.nu"], ["tcsh"], ["python3", "/opt/homebrew/bin/xonsh"], ["-my-shell"],
+        ["/bin/sh", "/usr/local/bin/my-shell"],
+    ])
+    func `a shell in the place of the shell is still a shell`(invocation: [String]) {
+        #expect(ProgramName.isShell(invocation: invocation, openedAs: "my-shell"))
+    }
+
+    @Test(arguments: [
+        ["sleep", "7200"], ["-sleep"], ["node", "/x/codex.js"], ["python3"], ["claude"], ["tmux"], ["zsh", "/tmp/task.sh"],
+        ["bash", "-c", "fake-argument"], ["zsh", "-ic", "fake-argument"], ["fish", "/tmp/build.fish"],
+        ["fish", "--command", "fake-argument"], ["other-shell"], [""], [],
+    ])
+    func `a program in the place of the shell is not a shell, nor is a shell that runs a script`(invocation: [String]) {
+        #expect(!ProgramName.isShell(invocation: invocation, openedAs: "my-shell"))
+    }
+
+    /// The process is the one that opened, before and after the `exec`.
+    @Test func `what replaces a real shell is found by its process`() async throws {
+        func spawn(_ command: String...) throws -> pid_t {
+            var arguments = command.map { strdup($0) } + [nil], environment: [UnsafeMutablePointer<CChar>?] = [nil]
+            defer { arguments.forEach { free($0) } }
+            var pid: pid_t = 0
+            try #require(nexo_spawn_detached(command[0], &arguments, &environment, nil, 0, &pid) == 0)
+            return pid
+        }
+        let replaced = try spawn("/bin/zsh", "-fc", "exec /bin/sleep 60"), exited = try spawn("/usr/bin/true")
+        defer {
+            kill(replaced, SIGKILL)
+            for pid in [replaced, exited] { waitpid(pid, nil, 0) }
+        }
+        #expect(await waitUntil { ProgramName.occupant(of: replaced, openedAs: "zsh") == .program(name: "sleep", agent: nil) })
+        // Nobody else is in the session, so the process itself is all there is to see.
+        #expect(nexo_shell_has_programs(replaced) == 0)
+        // It has exited and still waits to be collected.
+        #expect(await waitUntil { ProgramName.occupant(of: exited, openedAs: "zsh") == .shell })
+    }
+
     private func block(_ path: String, _ arguments: [String]) -> [UInt8] {
         var bytes = withUnsafeBytes(of: Int32(arguments.count)) { Array($0) }
         let padded = Array(path.utf8) + Array(repeating: 0, count: 8 - path.utf8.count % 8)
@@ -586,7 +647,8 @@ let dark = Palette(
     @Test(arguments: ["/bin/a", "/bin/abc", "/bin/abcd", "/bin/abcdefghijkl"])
     func `an empty invoked name does not let the next argument pass for a name`(path: String) {
         for arguments in [["", "fake-argument"], ["name", "b"], ["", ""]] {
-            #expect(block(path, arguments).withUnsafeBytes(ProgramName.split) == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0) } == arguments)
+            #expect(block(path, arguments).withUnsafeBytes { ProgramName.split($0, limit: 1) } == [arguments[0]])
         }
     }
 
@@ -595,15 +657,16 @@ let dark = Palette(
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let executable = folder.appending(path: "2.1.356"), link = folder.appending(path: "claude")
-        try FileManager.default.copyItem(atPath: "/bin/sleep", toPath: executable.path)
+        // A binary of ours: macOS kills a copy of one of its own, such as `sleep`, as soon as it starts.
+        try FileManager.default.copyItem(at: #require(RealService.executable), to: executable)
         try FileManager.default.createSymbolicLink(at: link, withDestinationURL: executable)
 
-        let process = Process()
-        process.executableURL = link
-        process.arguments = ["30"]
-        try process.run()
-        defer { process.terminate() }
-        #expect(ProgramName.read(process.processIdentifier) == "claude")
+        // It lives for as long as the other end of its channel is open.
+        let (windowSide, serviceSide) = try socketPair()
+        defer { close(windowSide) }
+        let service = try RealService(executable: link, channels: [serviceSide])
+        #expect(ProgramName.read(service.pid) == "claude")
+        #expect(!service.hasExited())
     }
 
     /// On macOS, `python3` replaces itself with an executable called `Python`.

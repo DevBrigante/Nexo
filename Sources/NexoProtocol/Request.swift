@@ -6,9 +6,12 @@ public enum Request: Equatable, Sendable {
     case shutdownService
     case list
     case appearance(Palette)
-    /// Repeating the same id returns the terminal that already exists.
-    case open(id: TerminalID, project: UUID, folder: String, grid: Grid)
-    /// From here on the window gets the text of this terminal, starting with a snapshot.
+    /// Answers `FolderInfo`.
+    case inspect(folder: String)
+    /// Repeating the same id returns the terminal that already exists. With an `expectedBranch`, opens only if the folder
+    /// is still on it. The terminal stays in `project`, which nothing changes.
+    case open(id: TerminalID, project: UUID, folder: String, expectedBranch: String?, grid: Grid)
+    /// From here on the window gets the text of this terminal, starting with a snapshot. Answers the state of now.
     case attach(TerminalID)
     /// Ends `attach`. The terminal goes on. Does nothing to one that is not attached.
     case detach(TerminalID)
@@ -16,6 +19,17 @@ public enum Request: Equatable, Sendable {
     case close(TerminalID, evenIfRunning: Bool)
     /// The answer is a `FolderReport`, and may take as long as the disk and Git do. Everything else goes on meanwhile.
     case inspectFolder(String, FolderCheck)
+    /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
+    /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
+    /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
+    case quit(confirmed: [TerminalID], saving: Bool = true, until: Int? = nil)
+    /// Milliseconds that only mean something to this service. They go on while the Mac sleeps.
+    case clock
+    /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
+    /// has just exited may have been closed by the Mac, and comes back too.
+    case systemExit
+    /// A new shell for a terminal that only shows its text.
+    case reopen(TerminalID, folder: String)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -86,12 +100,15 @@ extension Request: Codable {
             self = .list
         case "appearance":
             self = .appearance(try payload().decode(Palette.self, forKey: Key("palette")))
+        case "inspect":
+            self = .inspect(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "open":
             let payload = try payload()
             self = .open(
                 id: try id(payload),
                 project: try payload.decode(UUID.self, forKey: Key("project")),
                 folder: try payload.decode(String.self, forKey: Key("folder")),
+                expectedBranch: try payload.decodeIfPresent(String.self, forKey: Key("expectedBranch")),
                 grid: try payload.decode(Grid.self, forKey: Key("grid"))
             )
         case "attach":
@@ -113,6 +130,20 @@ extension Request: Codable {
                 try payload.decode(String.self, forKey: Key("folder")),
                 try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
+        case "quit":
+            let payload = try payload()
+            self = .quit(
+                confirmed: try payload.decode([TerminalID].self, forKey: Key("confirmed")),
+                saving: try payload.decode(Bool.self, forKey: Key("saving")),
+                until: try payload.decodeIfPresent(Int.self, forKey: Key("until"))
+            )
+        case "clock":
+            self = .clock
+        case "systemExit":
+            self = .systemExit
+        case "reopen":
+            let payload = try payload()
+            self = .reopen(try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")))
         default:
             throw NexoError.unknownRequest
         }
@@ -135,11 +166,15 @@ extension Request: Codable {
         case .appearance(let palette):
             var payload = payload("appearance")
             try payload.encode(palette, forKey: Key("palette"))
-        case .open(let id, let project, let folder, let grid):
+        case .inspect(let folder):
+            var payload = payload("inspect")
+            try payload.encode(folder, forKey: Key("folder"))
+        case .open(let id, let project, let folder, let expectedBranch, let grid):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(project, forKey: Key("project"))
             try payload.encode(folder, forKey: Key("folder"))
+            try payload.encodeIfPresent(expectedBranch, forKey: Key("expectedBranch"))
             try payload.encode(grid, forKey: Key("grid"))
         case .attach(let id):
             var payload = payload("attach")
@@ -159,6 +194,19 @@ extension Request: Codable {
             var payload = payload("inspectFolder")
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(check, forKey: Key("check"))
+        case .quit(let confirmed, let saving, let until):
+            var payload = payload("quit")
+            try payload.encode(confirmed, forKey: Key("confirmed"))
+            try payload.encode(saving, forKey: Key("saving"))
+            try payload.encodeIfPresent(until, forKey: Key("until"))
+        case .clock:
+            _ = payload("clock")
+        case .systemExit:
+            _ = payload("systemExit")
+        case .reopen(let id, let folder):
+            var payload = payload("reopen")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(folder, forKey: Key("folder"))
         }
     }
 }

@@ -7,7 +7,7 @@ import Testing
 
 private final class ScreenDisk: @unchecked Sendable {
     let base: String
-    private let git: LocalGit
+    private let git: GitCommand
     private let inspector: FolderInspector
     private let lock = NSLock()
     private var _answers: [String: FolderReport] = [:]
@@ -20,7 +20,7 @@ private final class ScreenDisk: @unchecked Sendable {
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }
         base = String(cString: resolved)
-        git = try #require(LocalGit(home: base))
+        git = try #require(GitCommand(home: base))
         inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: .seconds(30))
     }
 
@@ -211,16 +211,19 @@ struct WorkspaceScreensTests {
         await scene.controller.chooseFolder()
         try await disk.run(feature, "checkout", "-b", "fix/busca")
         scene.pickTool()
-        #expect(await waitUntil { scene.canvas.newTerminalBranch == "fix/busca" })
-        // A branch that does not fit next to the folder hides the branch and keeps only the folder.
+        #expect(await waitUntil { scene.canvas.previewBranch == "fix/busca" })
+        // A long branch gets shorter next to the folder. Where not even that fits, only the folder stays.
         let longBranch = String(repeating: "very-long-branch-", count: 4)
         try await disk.run(feature, "checkout", "-b", longBranch)
         scene.esc()
         scene.pickTool()
-        #expect(await waitUntil { scene.canvas.newTerminalBranch == longBranch })
+        #expect(await waitUntil { scene.canvas.previewBranch == longBranch })
         scene.mouse(.leftMouseDown, 100, 100)
         scene.mouse(.leftMouseDragged, 439, 299)
         let narrowPreview = try #require(scene.canvas.preview)
+        narrowPreview.layoutSubtreeIfNeeded()
+        #expect(!narrowPreview.branch.isHidden && narrowPreview.branch.text.contains("…"))
+        scene.mouse(.leftMouseDragged, 220, 299)
         narrowPreview.layoutSubtreeIfNeeded()
         #expect(narrowPreview.branch.isHidden && !narrowPreview.folder.text.isEmpty)
         scene.esc()
@@ -285,19 +288,19 @@ struct WorkspaceScreensTests {
         // 1 terminal in app-pedidos, 2 in São João (one running sleep 60).
         let client = try #require(scene.controller.connection.client)
         _ = try await client.request(
-            .open(id: TerminalID(), project: app.id, folder: app.folder, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: app.id, folder: app.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
             as: TerminalState.self
         )
         _ = try await client.request(
-            .open(id: TerminalID(), project: sao.id, folder: sao.folder, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
             as: TerminalState.self
         )
         _ = try await client.request(
-            .open(id: TerminalID(), project: sao.id, folder: sao.folder, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
             as: TerminalState.self
         )
         try #require(await waitUntil { scene.service.shells.count == 3 })
-        scene.service.shells[1].inForeground = .program("sleep")
+        scene.service.shells[1].inForeground = .program(name: "sleep", agent: nil)
         scene.service.shells[1].emit("tick")
 
         // In 640×480 the workspace bar does not overlap the toolbar, and the free title-bar strip still moves the window.
@@ -586,7 +589,7 @@ struct WorkspaceScreensTests {
             #expect(view.text.naturalWidth <= view.text.frame.width && view.text.text.hasSuffix(ending))
         }
         let content = FolderProblem.volumeMissing.dialog(project: name, folder: "/Volumes/a/" + name, home: "/")
-        let dialog = DialogView(content, theme: .light, onCancel: {}, onConfirm: {})
+        let dialog = DialogView(content, theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: window)
         dialog.layout()
         let whole = (dialog.text.text as NSString).boundingRect(
@@ -824,7 +827,7 @@ struct WorkspaceScreensTests {
         #expect(reaches(opening, scene, middle(shared)))
 
         let content = FolderProblem.moved.dialog(project: "a", folder: "/a", home: "/")
-        let dialog = DialogView(content, theme: .light, onCancel: {}, onConfirm: {})
+        let dialog = DialogView(content, theme: .light) { _ in }
         scene.canvas.show(dialog: dialog)
         // What comes later does not get over it either.
         scene.canvas.show(notice: .newerList)
@@ -873,7 +876,7 @@ struct WorkspaceScreensTests {
             #expect(cursors == [.arrow, .arrow])
         }
         /// Whatever was sent before this has arrived.
-        func arrive() async throws { _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self) }
+        func arrive() async throws { _ = try await scene.controller.connection.client?.request(.list, as: Session.self) }
         try await arrive()
         #expect(shell.typed.isEmpty)
 
@@ -935,7 +938,7 @@ struct WorkspaceScreensTests {
         case .folderProblem:
             await scene.controller.enter(moved.id)
             try #require(scene.canvas.dialog?.title.text == "Localizar site-pessoal")
-        case .picker: scene.window.pickerSheet = NSWindow()
+        case .picker: scene.window.folderPanel = NSWindow()
         }
         #expect(!scene.window.validateMenuItem(close) && !screen.validateUserInterfaceItem(paste))
         scene.clipboard.text = "ls\n"
@@ -947,7 +950,7 @@ struct WorkspaceScreensTests {
         /// Whatever was asked before this has been done.
         func arrive() async throws {
             await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
-            _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+            _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         }
         try await arrive()
         #expect(!shell.terminated && shell.typed.isEmpty)
@@ -957,7 +960,7 @@ struct WorkspaceScreensTests {
         switch above {
         case .panel, .folderProblem: scene.esc()
         case .reading: scene.canvas.show(opening: nil)
-        case .picker: scene.window.pickerSheet = nil
+        case .picker: scene.window.folderPanel = nil
         }
         #expect(scene.window.validateMenuItem(close) && screen.validateUserInterfaceItem(paste))
         screen.paste(self)
@@ -970,7 +973,7 @@ struct WorkspaceScreensTests {
     // MARK: Typing behind the reading
 
     private func arrived(_ scene: Scene) async throws {
-        _ = try await scene.controller.connection.client?.request(.list, as: [TerminalState].self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
     }
 
     @Test(arguments: [false, true])
@@ -1036,7 +1039,7 @@ struct WorkspaceScreensTests {
         let scene = makeScene(projects: [makeProject(try disk.folder("app-pedidos"))], openingDelay: .milliseconds(20))
         await scene.controller.start()
         let frameView = try await scene.open(at: 60, 100), shell = scene.service.shells[0]
-        shell.inForeground = .program("sleep")
+        shell.inForeground = .program(name: "sleep", agent: nil)
         if questionFirst {
             scene.window.closeTerminal(nil)
             try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -1369,9 +1372,7 @@ struct WorkspaceScreensTests {
         ]
         for design in designs {
             let scene = Scene()
-            let dialog = DialogView(
-                design.problem.dialog(project: "a", folder: "/a", home: "/"), theme: .light, onCancel: {}, onConfirm: {}
-            )
+            let dialog = DialogView(design.problem.dialog(project: "a", folder: "/a", home: "/"), theme: .light) { _ in }
             scene.canvas.show(dialog: dialog)
             scene.window.layoutIfNeeded()
             func shown(_ view: NSView) -> CGRect { scene.canvas.convert(view.bounds, from: view) }
@@ -1383,9 +1384,7 @@ struct WorkspaceScreensTests {
             #expect(dialog.text.font == Fonts.inter(14, weight: design.weight))
         }
         // The one about a busy terminal has a design of its own.
-        let close = DialogView(
-            terminal: TerminalID(), program: "npm", folder: "/a", home: "/", theme: .light, onCancel: {}, onConfirm: {}
-        )
+        let close = DialogView(.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
         #expect(close.text.font == Fonts.inter(15, weight: 550))
     }
 

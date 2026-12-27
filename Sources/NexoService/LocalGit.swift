@@ -1,137 +1,124 @@
 import Foundation
 import NexoProtocol
+import Synchronization
 
-/// The `git` of this Mac. Only reads: it changes nothing in the repository, runs nothing the repository asks for, and
-/// neither uses the network nor asks for a password.
+/// Reads the branch of a folder straight from the files of Git, without running `git`.
 ///
-/// The arguments go straight to the process, never through a shell. Nothing of its output or of its errors goes to a log.
-struct LocalGit: Sendable {
-    /// `/usr/bin/git` is not here: without the tools of Apple, it opens an installer on the screen.
-    private static let candidates = [
-        "/var/db/xcode_select_link/usr/bin/git",
-        "/Library/Developer/CommandLineTools/usr/bin/git",
-        "/Applications/Xcode.app/Contents/Developer/usr/bin/git",
-        "/opt/homebrew/bin/git",
-    ]
-    private static let outputLimit = 64 << 10
+/// Runs away from the `ServiceCore` queue: a network disk that hangs would stop every terminal.
+final class LocalGit: Sendable {
+    private static let fileLimit = 4 << 10
+    private static let nameLimit = 255
 
-    let executable: String
-    /// Where Git looks for the settings of the person.
-    private let home: String
+    private let timeout: Duration
+    private let read: @Sendable (String) -> String?
+    private let queue = DispatchQueue(label: "nexo.git", attributes: .concurrent)
+    /// One reading per folder. Those that ask for a folder still being read wait for the same one, so a stuck disk never
+    /// holds more than one thread for each folder.
+    private let readings = Mutex<[String: Task<String?, Never>]>([:])
 
-    /// `nil` without any Git on this Mac.
-    init?(home: String = NSHomeDirectory()) {
-        guard let found = Self.candidates.first(where: { access($0, X_OK) == 0 }) else { return nil }
-        self.init(executable: found, home: home)
+    init(timeout: Duration = .seconds(1), read: @escaping @Sendable (String) -> String? = LocalGit.readHead) {
+        self.timeout = timeout
+        self.read = read
     }
 
-    init(executable: String, home: String = NSHomeDirectory()) {
-        self.executable = executable
-        self.home = home
-    }
-
-    /// Blocks its thread until it is done, up to `timeout` for everything. `folder` is absolute.
-    func state(of folder: String, knownCommit: String?, timeout: Duration) -> GitState {
-        guard Self.isInRepository(folder) else { return .none }
-        let deadline = ContinuousClock.now + timeout
-        func git(_ arguments: String...) -> Answer? { run(arguments, in: folder, until: deadline) }
-
-        guard let head = git("symbolic-ref", "--quiet", "--short", "HEAD"), head.isYesOrNo,
-              let commit = git("rev-parse", "--verify", "--quiet", "HEAD^{commit}"), commit.isYesOrNo
-        else { return .unreadable }
-
-        var firstCommit: String?
-        if let knownCommit, Self.isCommit(knownCommit) {
-            guard let known = git("cat-file", "-e", "\(knownCommit)^{commit}") else { return .unreadable }
-            // With one it does not have, Git ends with an error of its own, and not with 1.
-            if known.code == 0 { firstCommit = knownCommit }
+    /// The branch, or the start of the commit when there is none. `nil` outside Git, on any failure and past the timeout.
+    func head(of folder: String) async -> String? {
+        let reading = reading(folder)
+        let (answers, answer) = AsyncStream.makeStream(of: String?.self)
+        // Not a task group: it would wait for the stuck reading.
+        let waiting = Task { answer.yield(await reading.value) }
+        let limit = Task { [timeout] in
+            try? await Task.sleep(for: timeout)
+            answer.yield(nil)
         }
-        if firstCommit == nil, commit.code == 0 {
-            guard let roots = git("rev-list", "--max-parents=0", "HEAD") else { return .unreadable }
-            firstCommit = roots.text.split(separator: "\n").last.map(String.init).flatMap { Self.isCommit($0) ? $0 : nil }
+        defer {
+            waiting.cancel()
+            limit.cancel()
         }
-        return .repository(
-            branch: head.code == 0 ? head.text.trimmingCharacters(in: .newlines) : nil,
-            hasCommits: commit.code == 0, firstCommit: firstCommit
-        )
+        for await branch in answers { return branch }
+        return nil
     }
 
-    /// Whether there is a `.git` here or in a folder above. Starts no process.
-    private static func isInRepository(_ folder: String) -> Bool {
-        var url = URL(filePath: folder, directoryHint: .isDirectory)
+    private func reading(_ folder: String) -> Task<String?, Never> {
+        readings.withLock { readings in
+            if let current = readings[folder] { return current }
+            let task = Task { [self] in
+                let branch = await withCheckedContinuation { continuation in
+                    queue.async { [read] in continuation.resume(returning: read(folder)) }
+                }
+                self.readings.withLock { $0[folder] = nil }
+                return branch
+            }
+            readings[folder] = task
+            return task
+        }
+    }
+
+    // MARK: Files
+
+    static func readHead(of folder: String) -> String? {
+        guard let resolved = realpath(folder, nil) else { return nil }
+        defer { free(resolved) }
+        var directory = String(cString: resolved)
         while true {
-            var info = stat()
-            if lstat(url.appending(path: ".git").path(percentEncoded: false), &info) == 0 { return true }
-            guard url.pathComponents.count > 1 else { return false }
-            url.deleteLastPathComponent()
+            let base = directory == "/" ? "" : directory
+            var information = stat()
+            if stat(base + "/.git", &information) == 0 {
+                return gitFolder(base, information.st_mode).flatMap { content(of: $0 + "/HEAD") }.flatMap(branch)
+            }
+            guard errno == ENOENT || errno == ENOTDIR, !base.isEmpty else { return nil }
+            directory = base.lastIndex(of: "/").map { String(base[..<$0]) } ?? ""
+            if directory.isEmpty { directory = "/" }
         }
     }
 
-    private static func isCommit(_ text: String) -> Bool {
-        [40, 64].contains(text.utf8.count) && text.utf8.allSatisfy {
-            (UInt8(ascii: "0")...UInt8(ascii: "9")).contains($0) || (UInt8(ascii: "a")...UInt8(ascii: "f")).contains($0)
+    /// In a worktree, `.git` is a file that says where the folder is.
+    private static func gitFolder(_ base: String, _ mode: mode_t) -> String? {
+        let path = base + "/.git"
+        if mode & S_IFMT == S_IFDIR { return path }
+        let prefix = "gitdir:"
+        guard let text = content(of: path), text.hasPrefix(prefix) else { return nil }
+        let target = text.dropFirst(prefix.count).drop { $0 == " " }
+        guard !target.isEmpty else { return nil }
+        return target.hasPrefix("/") ? String(target) : base + "/" + target
+    }
+
+    /// Without the line break at the end. The repository may come from anyone: only an ordinary and small file is read, and
+    /// opening a pipe does not wait for the other side.
+    private static func content(of path: String) -> String? {
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var information = stat()
+        guard fstat(descriptor, &information) == 0, information.st_mode & S_IFMT == S_IFREG else { return nil }
+
+        var bytes = [UInt8](repeating: 0, count: fileLimit + 1), count = 0
+        while count < bytes.count {
+            let received = bytes[count...].withUnsafeMutableBytes { Darwin.read(descriptor, $0.baseAddress, $0.count) }
+            if received < 0, errno == EINTR { continue }
+            guard received >= 0 else { return nil }
+            if received == 0 { break }
+            count += received
         }
+        guard count <= fileLimit else { return nil }
+        while count > 0, [0x0A, 0x0D].contains(bytes[count - 1]) { count -= 1 }
+        return String(decoding: bytes[..<count], as: UTF8.self)
     }
 
-    // MARK: Process
-
-    private struct Answer {
-        var code: Int32
-        var text: String
-        /// With `--quiet`, 1 is a plain no. Anything above is an error.
-        var isYesOrNo: Bool { code == 0 || code == 1 }
-    }
-
-    /// `nil` when it did not start, was too slow, said too much or was killed.
-    private func run(_ arguments: [String], in folder: String, until deadline: ContinuousClock.Instant) -> Answer? {
-        let process = Process(), output = Pipe(), ended = DispatchSemaphore(value: 0)
-        process.executableURL = URL(filePath: executable)
-        // The configuration of the repository may name a program for Git to run even in a reading, and a folder inside it
-        // may pretend to be a repository.
-        process.arguments = ["-C", folder, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"] + arguments
-        process.environment = [
-            "HOME": home,
-            "LC_ALL": "C",
-            "GIT_OPTIONAL_LOCKS": "0",
-            "GIT_TERMINAL_PROMPT": "0",
-            "GIT_NO_LAZY_FETCH": "1",
-            // An older Git does not know the line above. With no protocol allowed, it has nowhere to fetch from.
-            "GIT_ALLOW_PROTOCOL": "none",
-        ]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in ended.signal() }
-        do { try process.run() } catch { return nil }
-
-        let bytes = Self.read(output.fileHandleForReading.fileDescriptor, until: deadline)
-        // One stuck in the disk only ends when the disk lets go. Nobody waits for it.
-        guard let bytes, ended.wait(timeout: .now() + Self.seconds(until: deadline)) == .success else {
-            kill(process.processIdentifier, SIGKILL)
-            return nil
+    /// Only a branch or a commit passes. The name goes to the screen, so it carries no control and has a limit.
+    private static func branch(_ head: String) -> String? {
+        let prefix = "ref: refs/heads/"
+        if head.hasPrefix(prefix) {
+            let name = String(CleanName.withoutControls(String(head.dropFirst(prefix.count))).prefix(nameLimit))
+            // What repositories in the reftable format leave here for those that do not know it.
+            return name.isEmpty || name == ".invalid" ? nil : name
         }
-        guard process.terminationReason == .exit else { return nil }
-        return Answer(code: process.terminationStatus, text: String(decoding: bytes, as: UTF8.self))
-    }
-
-    /// Everything up to the end. `nil` when it does not come in time or does not fit.
-    private static func read(_ descriptor: Int32, until deadline: ContinuousClock.Instant) -> Data? {
-        var all = Data(), chunk = [UInt8](repeating: 0, count: 4096)
-        while true {
-            var waiting = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let found = poll(&waiting, 1, Int32(seconds(until: deadline) * 1000))
-            if found < 0, errno == EINTR { continue }
-            guard found > 0 else { return nil }
-            let count = Darwin.read(descriptor, &chunk, chunk.count)
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { return nil }
-            if count == 0 { return all }
-            all += chunk.prefix(count)
-            guard all.count <= outputLimit else { return nil }
+        let isCommit = [40, 64].contains(head.utf8.count) && head.utf8.allSatisfy {
+            switch $0 {
+            case UInt8(ascii: "0")...UInt8(ascii: "9"), UInt8(ascii: "a")...UInt8(ascii: "f"): true
+            default: false
+            }
         }
-    }
-
-    private static func seconds(until deadline: ContinuousClock.Instant) -> Double {
-        max(0, (deadline - .now) / .seconds(1))
+        return isCommit ? String(head.prefix(7)) : nil
     }
 }

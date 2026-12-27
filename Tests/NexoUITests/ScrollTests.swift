@@ -119,7 +119,7 @@ struct ScrollTests {
     @Test func `a gesture that the question interrupts does not go on after it`() async throws {
         let (scene, a, _) = try await twoTerminals()
         let point = scene.center(a.surface)
-        scene.service.shells[0].inForeground = .program("sleep")
+        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.fingers(0, 0, at: point, .began)
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
@@ -318,7 +318,7 @@ struct ScrollTests {
         let text = scene.center(frameView.surface)
         scene.mouse(.leftMouseDown, text.x, text.y)
         scene.mouse(.leftMouseDragged, text.x, 100)
-        #expect(await waitUntil(.seconds(5)) { (frameView.lastLine ?? 200) < 195 })
+        #expect(await waitUntil { (frameView.lastLine ?? 200) < 195 })
         scene.mouse(.leftMouseUp, text.x, 100)
         #expect(!frameView.surface.historyBar.isHidden)
     }
@@ -342,14 +342,14 @@ struct ScrollTests {
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let frameView = scene.canvas.frameViews[0]
         scene.type("seq 1 6000; echo \"<$(stty size)>\"")
-        let printed = await waitUntil(.seconds(20)) { frameView.text.contains("<13 63>") }
+        let printed = await waitUntil { frameView.text.contains("<13 63>") }
         #expect(printed)
         scene.scroll(0, 200_000, at: scene.center(frameView.surface))
         let first = try #require(frameView.firstLine)
         #expect((980...1000).contains(first))
         #expect(!frameView.surface.historyBar.isHidden)
         scene.type("echo \"[$(stty size)]\"")
-        let same = await waitUntil(.seconds(20)) { frameView.text.contains("[13 63]") }
+        let same = await waitUntil { frameView.text.contains("[13 63]") }
         #expect(same)
     }
 }

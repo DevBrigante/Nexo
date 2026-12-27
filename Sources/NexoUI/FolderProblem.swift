@@ -35,19 +35,22 @@ enum FolderProblem: Equatable {
             CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home)), to: Metrics.Dialog.pathLetters
         )
         func content(
-            _ title: String, _ lines: [String], _ confirm: String, _ shape: Metrics.Dialog.Shape = .folder,
-            _ textFont: NSFont = Fonts.folderText
+            _ title: String, _ lines: [String], _ confirm: String, _ layout: DialogContent.Layout = .folder,
+            _ widths: (back: CGFloat, confirm: CGFloat) = (Metrics.Dialog.alertBackWidth, Metrics.Dialog.alertPrimaryWidth)
         ) -> DialogContent {
             DialogContent(
-                title: title, lines: lines, cancel: "Voltar", confirm: confirm, confirmStyle: .confirm, shape: shape,
-                textFont: textFont
+                layout: layout, title: title, text: lines[0], secondary: lines.count > 1 ? lines[1] : "",
+                note: lines.count > 2 ? lines[2] : nil,
+                buttons: [
+                    .init(title: "Voltar", width: widths.back), .init(title: confirm, style: .primary, width: widths.confirm),
+                ]
             )
         }
         switch self {
         case .moved:
             return content("Localizar \(project)", [
                 path, "A pasta mudou de lugar ou está indisponível.", "O layout salvo ficará intacto.",
-            ], "Localizar pasta…", .locate, Fonts.locateText)
+            ], "Localizar pasta…", .locate, (Metrics.Dialog.locateBackWidth, Metrics.Dialog.locateWidth))
         case .gone:
             return content("A pasta não existe mais", ["As posições continuam salvas.", path], "Localizar pasta…")
         case .volumeMissing:

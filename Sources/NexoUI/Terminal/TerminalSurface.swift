@@ -135,6 +135,8 @@ final class TerminalSurface: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
+        // Drawing text labels leaves a flipped/shifted text matrix in shared offscreen contexts (`cacheDisplay`).
+        NSGraphicsContext.current?.cgContext.textMatrix = .identity
         screen.colors.background.ns.setFill()
         bounds.fill()
         Tokens.of(theme).frameBorder.ns.setFill()

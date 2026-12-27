@@ -7,7 +7,7 @@ import Testing
 private final class Disk {
     /// Without links, as `FolderInspector` answers.
     let base: String
-    let git: LocalGit
+    let git: GitCommand
 
     init() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-folders-\(UUID())")
@@ -15,7 +15,7 @@ private final class Disk {
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }
         base = String(cString: resolved)
-        git = try #require(LocalGit(home: base))
+        git = try #require(GitCommand(home: base))
     }
 
     deinit {
@@ -149,7 +149,7 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         #expect(await inspector(nil).inspect(folder, .git(knownCommit: nil)) == unreadable)
         #expect(await inspector(nil).inspect(plain, .git(knownCommit: nil)) == .ready(path: plain, git: .unreadable))
         for text in ["exit 128", "kill -9 $$", "/usr/bin/yes | /usr/bin/head -c 70000"] {
-            let git = LocalGit(executable: try disk.script("git", text), home: disk.base)
+            let git = GitCommand(executable: try disk.script("git", text), home: disk.base)
             #expect(await inspector(git).inspect(folder, .git(knownCommit: nil)) == unreadable, "\(text)")
         }
         try "garbage".write(toFile: folder + "/.git/HEAD", atomically: true, encoding: .utf8)
@@ -174,7 +174,7 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         for limit in [2, 8, 32] where started.isEmpty || reports.contains(.notResponding) {
             let note = disk.base + "/started-\(limit)"
             let script = try disk.script("git-\(limit)", "echo $$ >> '\(note)'\nexec /bin/sleep 600")
-            reports = await ask(inspector(LocalGit(executable: script, home: disk.base), gitTimeout: .seconds(limit)))
+            reports = await ask(inspector(GitCommand(executable: script, home: disk.base), gitTimeout: .seconds(limit)))
             let pids = (try? String(contentsOfFile: note, encoding: .utf8)) ?? ""
             started = pids.split(separator: "\n").compactMap { pid_t($0) }
         }
@@ -238,7 +238,7 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         let report = Task { try await client.request(.inspectFolder("/stuck", .git(knownCommit: nil)), as: FolderReport.self) }
         let refused = Task {
             try await client.request(
-                .open(id: TerminalID(), project: UUID(), folder: "/stuck", grid: defaultGrid), as: TerminalState.self
+                .open(id: TerminalID(), project: UUID(), folder: "/stuck", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
             )
         }
         client.sendInput(id, Data("echo ok".utf8))
