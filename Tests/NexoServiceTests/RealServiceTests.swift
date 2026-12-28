@@ -157,6 +157,15 @@ struct Connection {
 
 private func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
+/// What the system says is in the foreground of the terminal of this shell, without asking the service.
+private func foreground(of shell: pid_t) -> Foreground {
+    var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, shell]
+    var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0 else { return .unknown }
+    let group = info.kp_eproc.e_tpgid
+    return .decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+}
+
 @Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY, "the system refused to open a PTY"))
 struct RealServiceTests {
     private func service() throws -> (RealService, Connection, Connection) {
@@ -402,9 +411,14 @@ struct RealServiceTests {
         ]
         for (index, (command, agent, program)) in cases.enumerated() {
             window.sendInput(id, command + "\n")
+            // A new executable takes as long as the machine needs to start, and `codex` is two of them. The 3 s of Nexo count
+            // from the moment the program is there.
+            let running = Foreground.program(name: program, agent: agent)
+            try #require(await waitUntil { foreground(of: state.pid) == running }, "running-\(index)")
             #expect(await reaches(agent, program), "started-\(index)")
             #expect(try await close(window, id, evenIfRunning: false) == .busy(program: program, folder: "/"))
             window.sendInput(id, "\u{03}")
+            try #require(await waitUntil { foreground(of: state.pid) == .shell }, "stopped-\(index)")
             #expect(await reaches(nil, nil), "ended-\(index)")
         }
 
