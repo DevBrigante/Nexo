@@ -5,6 +5,38 @@ import NexoCanvas
 @testable import NexoUI
 import Testing
 
+/// Stands between the window and the service, and lets the test choose which request to open a terminal gets there first.
+private actor OpenRelay {
+    private var isHolding = false
+    /// In the order the window sent them. The released ones stay here.
+    private(set) var held: [Frame] = []
+    private var far: Channel?
+
+    func hold() { isHolding = true }
+    func release(_ index: Int) { far?.send(held[index]) }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        self.far = far
+        Task {
+            while let frame = try? await near.next() {
+                if isHolding, frame.kind == .control, case .open? = try? Message.readCall(frame.body).request {
+                    held.append(frame)
+                } else {
+                    far.send(frame)
+                }
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(frame) }
+            near.close()
+        }
+        return windowSide
+    }
+}
+
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct OpenTests {
@@ -234,21 +266,30 @@ struct OpenTests {
         #expect(shells.map(\.typed) == typed)
     }
 
-    @Test func `of two terminals drawn in a row, the keyboard goes to the last one`() async throws {
-        let scene = Scene()
+    /// The service opens both at the same time, and either may be ready first.
+    @Test(arguments: [[0, 1], [1, 0]])
+    func `of two terminals drawn in a row, the keyboard goes to the last one`(arrival: [Int]) async throws {
+        let relay = OpenRelay(), service = TestService()
+        let scene = Scene(service: service) { try await relay.connect(to: service) }
         await scene.controller.start()
-        let first = try await scene.open(at: 30, 83)
-        scene.service.holdsOpening = true
-        scene.drawArea(CGRect(x: 600, y: 450, width: 300, height: 200))
-        scene.drawArea(CGRect(x: 600, y: 100, width: 300, height: 200))
-        scene.service.gate.signal()
-        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
-        #expect(scene.canvas.frameViews.filter(\.isFocused) == [first])
-        scene.service.gate.signal()
-        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
-        let last = try #require(scene.canvas.frameViews.last)
-        #expect(last.frame.minY == 100)
-        #expect(scene.canvas.frameViews.filter(\.isFocused) == [last])
+        let inUse = try await scene.open(at: 30, 83)
+        await relay.hold()
+        let areas = [CGRect(x: 600, y: 450, width: 300, height: 200), CGRect(x: 600, y: 100, width: 300, height: 200)]
+        for (index, area) in areas.enumerated() {
+            scene.drawArea(area)
+            // So that the requests are held in the order of the drawings.
+            try #require(await waitUntil { await relay.held.count == index + 1 })
+        }
+
+        var lastHasArrived = false
+        for (count, index) in arrival.enumerated() {
+            await relay.release(index)
+            try #require(await waitUntil { scene.canvas.frameViews.count == count + 2 })
+            #expect(scene.canvas.frameViews.last?.frame == areas[index])
+            if index == 1 { lastHasArrived = true }
+            let focused = scene.canvas.frameViews.filter(\.isFocused).map(\.frame)
+            #expect(focused == [lastHasArrived ? areas[1] : inUse.frame])
+        }
     }
 
     @Test func `a shell that fails to open shows the notice, and Voltar dismisses it`() async throws {

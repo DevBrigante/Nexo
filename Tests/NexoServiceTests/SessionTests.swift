@@ -645,8 +645,7 @@ import Testing
         disk.isStuck = sinceStart
         let second = Service(folder, timing: .init(listLimit: .seconds(2)), inspectFolder: disk.inspecting(api))
         let (again, shown) = try second.window()
-        // The heavy tests can hold every thread for longer than the list waits, and then even the good folder answers late.
-        try #require(await waitUntil { try await self.list(again).terminals.map(\.situation) == [.folderMissing, .live] })
+        #expect(try await list(again).terminals.map(\.situation) == [.folderMissing, .live])
         try await attach(again, [a, b])
         if !sinceStart {
             disk.isStuck = true
