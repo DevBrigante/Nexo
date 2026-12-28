@@ -15,6 +15,8 @@ permissions:
   contents: read
 
 # The debug tests and the release app share no build output, so each gets its own runner.
+# The tests run one at a time. A runner has 3 processors, and dozens of tests at once failed by chance, a different one each time.
+# To not take longer than needed, the ones of the window have a runner of their own. `checks` runs every other target, new ones too.
 # The cache holds the compiled packages. Checkout gives our own sources a new date, so SwiftPM always recompiles them.
 jobs:
   checks:
@@ -36,7 +38,26 @@ jobs:
       - name: Build
         run: swift build --disable-sandbox --build-tests
       - name: Test
-        run: bash scripts/test.sh --skip-build
+        run: bash scripts/test.sh --skip-build --no-parallel --skip '^NexoUITests\.'
+
+  window:
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Swift version
+        id: swift
+        run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .build
+          key: debug-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
+      - name: Build
+        run: swift build --disable-sandbox --build-tests
+      - name: Test
+        run: bash scripts/test.sh --skip-build --no-parallel --filter '^NexoUITests\.'
 
   app:
     runs-on: macos-26
