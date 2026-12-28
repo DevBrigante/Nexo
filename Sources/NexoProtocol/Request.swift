@@ -9,12 +9,16 @@ public enum Request: Equatable, Sendable {
     /// Answers `FolderInfo`.
     case inspect(folder: String)
     /// Repeating the same id returns the terminal that already exists. With an `expectedBranch`, opens only if the folder
-    /// is still on it.
-    case open(id: TerminalID, folder: String, expectedBranch: String?, grid: Grid)
-    /// Answers the state of now: a change between `open` and this request was told to nobody.
+    /// is still on it. The terminal stays in `project`, which nothing changes.
+    case open(id: TerminalID, project: UUID, folder: String, expectedBranch: String?, grid: Grid)
+    /// From here on the window gets the text of this terminal, starting with a snapshot. Answers the state of now.
     case attach(TerminalID)
+    /// Ends `attach`. The terminal goes on. Does nothing to one that is not attached.
+    case detach(TerminalID)
     case resize(TerminalID, Grid)
     case close(TerminalID, evenIfRunning: Bool)
+    /// The answer is a `FolderReport`, and may take as long as the disk and Git do. Everything else goes on meanwhile.
+    case inspectFolder(String, FolderCheck)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -51,7 +55,7 @@ public struct HelloResponse: Equatable, Sendable {
 
 // Hand-written coding: the format must not depend on what the compiler generates.
 
-private struct Key: CodingKey {
+struct Key: CodingKey {
     let stringValue: String
     var intValue: Int? { nil }
 
@@ -68,18 +72,26 @@ private struct Key: CodingKey {
     }
 }
 
+extension KeyedDecodingContainer<Key> {
+    /// Of a value that is a name with its payload, as in `{"list":{}}`.
+    func onlyName() throws -> String {
+        guard allKeys.count == 1, let name = allKeys.first else { throw NexoError.unknownRequest }
+        return name.stringValue
+    }
+}
+
 extension Request: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
-        guard container.allKeys.count == 1, let name = container.allKeys.first else { throw NexoError.unknownRequest }
+        let name = try container.onlyName()
         func payload() throws -> KeyedDecodingContainer<Key> {
-            try container.nestedContainer(keyedBy: Key.self, forKey: name)
+            try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
         }
         func id(_ payload: KeyedDecodingContainer<Key>) throws -> TerminalID {
             try payload.decode(TerminalID.self, forKey: Key("id"))
         }
 
-        switch name.stringValue {
+        switch name {
         case "hello":
             self = .hello(version: try payload().decode(Int.self, forKey: Key("version")))
         case "shutdownService":
@@ -94,12 +106,15 @@ extension Request: Codable {
             let payload = try payload()
             self = .open(
                 id: try id(payload),
+                project: try payload.decode(UUID.self, forKey: Key("project")),
                 folder: try payload.decode(String.self, forKey: Key("folder")),
                 expectedBranch: try payload.decodeIfPresent(String.self, forKey: Key("expectedBranch")),
                 grid: try payload.decode(Grid.self, forKey: Key("grid"))
             )
         case "attach":
             self = .attach(try id(payload()))
+        case "detach":
+            self = .detach(try id(payload()))
         case "resize":
             let payload = try payload()
             self = .resize(try id(payload), try payload.decode(Grid.self, forKey: Key("grid")))
@@ -108,6 +123,12 @@ extension Request: Codable {
             self = .close(
                 try id(payload),
                 evenIfRunning: try payload.decode(Bool.self, forKey: Key("evenIfRunning"))
+            )
+        case "inspectFolder":
+            let payload = try payload()
+            self = .inspectFolder(
+                try payload.decode(String.self, forKey: Key("folder")),
+                try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
         case "quit":
             let payload = try payload()
@@ -148,14 +169,18 @@ extension Request: Codable {
         case .inspect(let folder):
             var payload = payload("inspect")
             try payload.encode(folder, forKey: Key("folder"))
-        case .open(let id, let folder, let expectedBranch, let grid):
+        case .open(let id, let project, let folder, let expectedBranch, let grid):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
+            try payload.encode(project, forKey: Key("project"))
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encodeIfPresent(expectedBranch, forKey: Key("expectedBranch"))
             try payload.encode(grid, forKey: Key("grid"))
         case .attach(let id):
             var payload = payload("attach")
+            try payload.encode(id, forKey: Key("id"))
+        case .detach(let id):
+            var payload = payload("detach")
             try payload.encode(id, forKey: Key("id"))
         case .resize(let id, let grid):
             var payload = payload("resize")
@@ -165,6 +190,10 @@ extension Request: Codable {
             var payload = payload("close")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(evenIfRunning, forKey: Key("evenIfRunning"))
+        case .inspectFolder(let folder, let check):
+            var payload = payload("inspectFolder")
+            try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(check, forKey: Key("check"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

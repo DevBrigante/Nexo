@@ -439,7 +439,7 @@ struct TerminalSurfaceTests {
             (screen.accessibilityValue() as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         }
         surface.onInput = { client.sendInput(id, $0) }
-        _ = try await client.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: Self.grid), as: TerminalState.self)
+        _ = try await client.request(.open(id: id, project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: Self.grid), as: TerminalState.self)
         _ = try await client.request(.attach(id), as: TerminalState.self)
         client.sendInput(id, Data("PS1='rea''dy> '\n".utf8))
         try #require(await waitUntil { text().hasSuffix("ready>") && screen.terminalInputStateSnapshot()?.bracketedPasteMode == true })

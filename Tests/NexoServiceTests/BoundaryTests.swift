@@ -1,7 +1,8 @@
 import Foundation
 import Testing
 
-@Suite("Boundaries between modules")
+/// One at a time: each one copies the sources and starts dozens of programs.
+@Suite("Boundaries between modules", .serialized)
 struct BoundaryTests {
     private static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -18,24 +19,9 @@ struct BoundaryTests {
         return destination
     }
 
-    /// Waits outside the threads the async tests share: blocking those delays every other test, and some have a deadline.
     private func run(_ folder: URL) async throws -> (code: Int32, output: String) {
-        try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async { continuation.resume(with: Result { try Self.runBlocking(folder) }) }
-        }
-    }
-
-    private static func runBlocking(_ folder: URL) throws -> (code: Int32, output: String) {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(filePath: "/bin/bash")
-        process.arguments = [folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)]
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        let data = try pipe.fileHandleForReading.readToEnd() ?? Data()
-        process.waitUntilExit()
-        return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        let script = folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)
+        return try await runToEnd("/bin/bash", [script], withErrors: true)
     }
 
     @Test("an intact copy passes")
@@ -53,6 +39,8 @@ struct BoundaryTests {
         ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
         ("Sources/NexoService/Violation.swift", "let option = \"--force\""),
+        ("Sources/NexoService/Violation.swift", "let process = Process()"),
+        ("Sources/NexoUI/Violation.swift", "try Foundation.Process.run(url, arguments: [])"),
         ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
         ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
         ("Sources/NexoUI/Violation.swift", "label.textColor = .systemBlue"),

@@ -4,9 +4,6 @@ import NexoProtocol
 
 @MainActor
 public enum NexoApp {
-    /// The only workspace of this version, in the home folder.
-    static let project = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
-
     private static let delegate = AppDelegate()
 
     /// `--check-resources`: 0 when everything loads. Opens no window.
@@ -57,6 +54,14 @@ public enum NexoApp {
             .separator(),
             NSMenuItem(title: "Encerrar Nexo", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ]))
+        let switchProject = NSMenuItem(
+            title: "Trocar de projeto…", action: #selector(CanvasWindow.switchProject), keyEquivalent: "o"
+        )
+        switchProject.keyEquivalentModifierMask = [.command, .shift]
+        menuBar.addItem(submenu("Projeto", [
+            NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
+            switchProject,
+        ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
             .separator(),
@@ -80,7 +85,7 @@ public enum NexoApp {
 
     @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
         private var window: CanvasWindow?
-        var controller: CanvasController?
+        var controller: WorkspaceController?
         /// What to do once it may leave. The app asks again, and this time goes.
         var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
         private var mayLeave = false
@@ -92,20 +97,20 @@ public enum NexoApp {
             let launcher = ServiceLauncher(address: address, executable: executable)
 
             let window = CanvasWindow()
-            let controller = CanvasController(canvasView: window.canvasView, environment: .init(
+            let controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
                 connect: { try await launcher.connect() },
-                layoutFile: LayoutFile(base: address.base, id: project),
-                project: project,
+                base: address.base,
                 home: NSHomeDirectory(),
                 clipboard: SystemClipboard(),
-                chooseFolder: { [weak window] in
-                    guard let window else { return nil }
-                    return await chooseFolder(over: window)
-                },
+                folderPicker: SystemFolderPicker(window: window),
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() }
             ))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+            window.onOpenFolder = { [weak controller] in
+                Task { await controller?.chooseFolder() }
+            }
+            window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
             // The red button is equivalent to ⌘Q.
             window.onClose = { NSApplication.shared.terminate(nil) }
             self.window = window
@@ -150,13 +155,5 @@ public enum NexoApp {
             kAELogOut, kAEReallyLogOut, kAEShowRestartDialog, kAERestart, kAEShowShutdownDialog, kAEShutDown,
         ].map { OSType($0) }
         return reasons.contains(reason.typeCodeValue) || reasons.contains(reason.enumCodeValue)
-    }
-
-    private static func chooseFolder(over window: NSWindow) async -> String? {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.prompt = "Localizar"
-        return await panel.beginSheetModal(for: window) == .OK ? panel.url?.path : nil
     }
 }
