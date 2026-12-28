@@ -231,9 +231,12 @@ final class FakeClipboard: Clipboard {
 final class FakeFolderPicker: FolderPicker {
     var answers: [String?] = []
     private(set) var questions: [String] = []
+    /// What happens on the disk while the person chooses.
+    var whilePicking: (() throws -> Void)?
 
     func pick(message: String, prompt: String) async -> String? {
         questions.append(message)
+        do { try whilePicking?() } catch { Issue.record("the disk did not change") }
         return answers.isEmpty ? nil : answers.removeFirst()
     }
 }

@@ -12,7 +12,7 @@ private final class ScreenDisk: @unchecked Sendable {
     private let lock = NSLock()
     private var _answers: [String: FolderReport] = [:]
     private var _held: Set<String> = []
-    private var _asked: [String] = []
+    private var _asked: [(folder: String, check: FolderCheck)] = []
 
     init() throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-screens-\(UUID())")
@@ -27,10 +27,11 @@ private final class ScreenDisk: @unchecked Sendable {
     func answer(_ folder: String, _ report: FolderReport) { lock.withLock { _answers[folder] = report } }
     func hold(_ folder: String) { lock.withLock { _ = _held.insert(folder) } }
     func release(_ folder: String) { lock.withLock { _ = _held.remove(folder) } }
-    func wasAsked(_ folder: String) -> Bool { lock.withLock { _asked.contains(folder) } }
+    func wasAsked(_ folder: String) -> Bool { !checks(of: folder).isEmpty }
+    func checks(of folder: String) -> [FolderCheck] { lock.withLock { _asked.filter { $0.folder == folder }.map(\.check) } }
 
     @Sendable func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
-        lock.withLock { _asked.append(folder) }
+        lock.withLock { _asked.append((folder, check)) }
         while lock.withLock({ _held.contains(folder) }) { try? await Task.sleep(for: .milliseconds(10)) }
         if let answer = lock.withLock({ _answers[folder] }) { return answer }
         return await inspector.inspect(folder, check)
@@ -316,6 +317,251 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.frameViews.map(\.id) == [frameView.id])
     }
 
+    // MARK: The same card on every wait for a folder
+
+    @Test(arguments: [true, false])
+    func `a slow folder also shows the reading on a switch, and giving up stays where it was`(byEsc: Bool) async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("app-pedidos")), b = makeProject(try disk.folder("site-pessoal"))
+        let scene = makeScene(projects: [a, b], openingDelay: .milliseconds(60))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100)
+        disk.hold(b.folder)
+        let entering = Task { await scene.controller.enter(b.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(scene.canvas.openingView?.model.projectName == "site-pessoal" && !frameView.isFocused)
+        if byEsc { scene.esc() } else { scene.canvas.openingView?.model.onCancel() }
+        #expect(scene.canvas.openingView == nil && frameView.isFocused)
+        disk.release(b.folder)
+        await entering.value
+        #expect(scene.controller.document.id == a.id && scene.controller.list.workspaces.map(\.id) == [a.id, b.id])
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        scene.key("x")
+        #expect(await waitUntil { scene.service.shells[0].typed == "x" })
+    }
+
+    @Test func `the reading goes on while a project of the same name is checked, and giving up makes no project`() async throws {
+        defer { disk.cleanUp() }
+        let first = makeProject(try disk.folder("first")), known = makeProject(try disk.folder("clientes/loja"))
+        let scene = makeScene(projects: [first, known], openingDelay: .milliseconds(60))
+        await scene.controller.start()
+        disk.hold(known.folder)
+        scene.picker.answers = [try disk.folder("testes/loja")]
+        let choosing = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(disk.wasAsked(known.folder) && scene.canvas.openingView?.model.projectName == "loja")
+        scene.esc()
+        disk.release(known.folder)
+        await choosing.value
+        #expect(scene.canvas.openingView == nil && scene.canvas.dialog == nil)
+        #expect(scene.controller.document.id == first.id && scene.controller.list.workspaces.map(\.id) == [first.id, known.id])
+    }
+
+    @Test func `the reading leaves before the question about the folder, and does not come for a quick answer`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b")), gone = makeProject(disk.base + "/sumiu")
+        let scene = makeScene(projects: [a, b, gone], openingDelay: .milliseconds(60))
+        await scene.controller.start()
+        disk.hold(gone.folder)
+        let entering = Task { await scene.controller.enter(gone.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(scene.canvas.dialog == nil)
+        disk.release(gone.folder)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.canvas.openingView == nil)
+        await entering.value
+        scene.esc()
+
+        // The time that was counting stops with the answer.
+        scene.controller.environment.openingDelay = .seconds(1)
+        await scene.controller.enter(b.id)
+        #expect(scene.controller.document.id == b.id)
+        #expect(await !waitUntil(.milliseconds(1500)) { scene.canvas.openingView != nil })
+    }
+
+    @Test func `of two slow projects in a row the reading is of the last one, and the first changes nothing`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b")), c = makeProject(try disk.folder("c"))
+        let scene = makeScene(projects: [a, b, c], openingDelay: .milliseconds(60))
+        await scene.controller.start()
+        for project in [b, c] { disk.hold(project.folder) }
+        let choices = [b, c].map { project in Task.immediate { await scene.controller.enter(project.id) } }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(scene.canvas.openingView?.model.projectName == "c")
+        disk.release(b.folder)
+        await choices[0].value
+        #expect(scene.canvas.openingView?.model.projectName == "c" && scene.controller.document.id == a.id)
+        disk.release(c.folder)
+        await choices[1].value
+        #expect(scene.canvas.openingView == nil && scene.controller.document.id == c.id)
+    }
+
+    @Test func `the reading leaves when the service stops, and a project with a live terminal does not wait for its folder`() async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))
+        let scene = makeScene(projects: [a, b], openingDelay: .milliseconds(60))
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 60, 100)
+        disk.hold(b.folder)
+        let entering = Task { await scene.controller.enter(b.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        scene.service.crash()
+        #expect(await waitUntil { scene.canvas.openingView == nil })
+        await entering.value
+        #expect(scene.controller.document.id == a.id && scene.canvas.dialog == nil)
+        try #require(await waitUntil { scene.canvas.frameViews.map(\.id) == [frameView.id] && scene.controller.connection.client != nil })
+        disk.release(b.folder)
+
+        await scene.controller.enter(b.id)
+        disk.hold(a.folder)
+        await scene.controller.enter(a.id)
+        #expect(scene.controller.document.id == a.id && scene.canvas.openingView == nil)
+        disk.release(a.folder)
+    }
+
+    // MARK: Sem acesso
+
+    @Test(arguments: [true, false])
+    func `Sem acesso stays in the panel until a complete reading proves that the folder is back`(isLocated: Bool) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
+        let api = makeProject(try disk.folder("api"))
+        try disk.close(site.folder)
+        let scene = makeScene(projects: [app, site, api])
+        await scene.controller.start()
+        await scene.controller.enter(site.id)
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "Sem acesso à pasta" })
+        scene.esc()
+
+        func openPanel() throws -> WorkspacePanelModel {
+            scene.window.switchProject(nil)
+            return try #require(scene.canvas.workspacePanel).model
+        }
+        for isActive in [true, false] {
+            if !isActive { await scene.controller.enter(app.id) }
+            let asked = (disk.checks(of: api.folder).count, disk.checks(of: site.folder).count), model = try openPanel()
+            #expect(model.folderBadges == [site.id: .denied])
+            try #require(await waitUntil {
+                disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
+            })
+            // What the panel asked for is answered before this.
+            for (folder, check) in [(api.folder, .presence), (site.folder, .git(knownCommit: nil))] as [(String, FolderCheck)] {
+                _ = try await scene.controller.connection.client?.request(.inspectFolder(folder, check), as: FolderReport.self)
+            }
+            _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso")
+            #expect(scene.canvas.dialog == nil)
+            scene.esc()
+        }
+        #expect(disk.checks(of: api.folder).allSatisfy { $0 == .presence })
+
+        if isLocated {
+            scene.picker.answers = [try disk.folder("site-novo")]
+            await scene.controller.locate(site.id)
+            try #require(scene.controller.document.id == site.id)
+            #expect(try openPanel().folderBadges[site.id] == nil)
+        } else {
+            try #require(chmod(site.folder, 0o700) == 0)
+            let model = try openPanel()
+            #expect(model.folderBadges[site.id] == .denied)
+            #expect(await waitUntil { model.folderBadges[site.id] == nil })
+        }
+    }
+
+    // MARK: Return, and what VoiceOver hears
+
+    @Test(arguments: [("\r", 36), ("\u{03}", 76)] as [(String, UInt16)])
+    func `Return opens nothing without a selected row, and no other row takes the place of one that left`(
+        key: String, code: UInt16
+    ) {
+        defer { disk.cleanUp() }
+        let scene = Scene(), projects = ["app-pedidos", "loja", "site", "api"].map { makeProject("/tmp/" + $0) }
+        scene.window.setContentSize(Metrics.minWindow)
+        var opened: [UUID] = []
+        let model = showPanel(projects, in: scene) { opened.append($0) }.model
+        model.terminalCounts = [projects[1].id: 1, projects[2].id: 1]
+        model.query = "zzz"
+        scene.key(key, code: code)
+        #expect(opened.isEmpty && model.selectedID == nil && model.backgroundProjects.count == 2)
+
+        press(NSDownArrowFunctionKey, scene)
+        #expect(model.selectedID == projects[1].id)
+        // Its terminal ended, and the row left with it.
+        model.terminalCounts = [projects[2].id: 1]
+        #expect(model.visibleProjects == [projects[2]] && model.selectedID == nil)
+        scene.key(key, code: code)
+        #expect(opened.isEmpty)
+        press(NSDownArrowFunctionKey, scene)
+        scene.key(key, code: code)
+        #expect(opened == [projects[2].id])
+
+        // A new filter selects again, and without one the project on the screen is selected.
+        model.query = "api"
+        #expect(model.selectedID == projects[3].id)
+        model.query = ""
+        #expect(model.selectedID == projects[0].id)
+    }
+
+    @Test func `Return only brings back a selected row that is out of view, and another press opens it`() async throws {
+        defer { disk.cleanUp() }
+        let scene = Scene(), projects = (0..<20).map { makeProject("/tmp/projeto-\($0)") }
+        scene.window.setContentSize(Metrics.minWindow)
+        var opened: [UUID] = []
+        let panel = showPanel(projects, in: scene) { opened.append($0) }, model = panel.model
+        // The list goes to its end, and the selection stays behind.
+        model.moveSelection(delta: 19)
+        scene.window.layoutIfNeeded()
+        model.selectedID = projects[1].id
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return model.rowsOutOfView.contains(projects[1].id)
+        })
+
+        scene.key("\r", code: 36)
+        for _ in 0..<5 { scene.key("\r", code: 36, isRepeat: true) }
+        #expect(opened.isEmpty && model.selectedID == projects[1].id)
+        let color = Tokens.of(.light).selectedRowBackground
+        #expect(try await waitUntilShown(color, in: panel, scene))
+        scene.key("\r", code: 36, isRepeat: true)
+        #expect(opened.isEmpty)
+        scene.key("\r", code: 36)
+        #expect(opened == [projects[1].id])
+    }
+
+    /// Almost a whole row of this color.
+    private func waitUntilShown(_ color: ColorValue, in panel: NSView, _ scene: Scene) async throws -> Bool {
+        for _ in 0..<100 {
+            scene.window.layoutIfNeeded()
+            let row = find(in: panel.frame, try scene.screenshot()) { $0.isClose(color) }
+            if let row, row.height >= 55 { return true }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        return false
+    }
+
+    @Test func `each arrow says the project it got to, and nothing else does`() async throws {
+        defer { disk.cleanUp() }
+        let folders = try ["app-pedidos", "clientes/loja", "testes/loja", "es\u{202E}to\u{07}que"].map { try disk.folder($0) }
+        let scene = makeScene(projects: folders.map { makeProject($0) })
+        await scene.controller.start()
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        try #require(scene.announcements.isEmpty)
+        /// As in the row of each one.
+        func shown(_ folder: String) -> String {
+            folder.hasPrefix(Scene.home + "/") ? "~" + folder.dropFirst(Scene.home.count) : folder
+        }
+        let expected = ["loja, " + shown(folders[1]), "loja, " + shown(folders[2]), "estoque"]
+        for _ in 0..<3 { press(NSDownArrowFunctionKey, scene) }
+        #expect(scene.announcements == expected)
+        press(NSDownArrowFunctionKey, scene)
+        model.query = "loja"
+        model.query = "zzz"
+        press(NSUpArrowFunctionKey, scene)
+        scene.key("\r", code: 36)
+        #expect(scene.announcements == expected && scene.canvas.workspacePanel != nil)
+    }
+
     // MARK: S6 · Workspace panel, filter, keyboard, running dot, scroll, narrow window
 
     @Test func `panel filters, navigates with keyboard, shows running dots, blocks canvas scroll, and fits in 640x480`() async throws {
@@ -425,7 +671,7 @@ struct WorkspaceScreensTests {
         let overPanel = scene.center(reopenedPanel)
         scene.scroll(0, -120, at: overPanel)
         #expect(scene.canvas.camera == cameraBefore)
-        #expect(scene.canvas.keepsScrollInOverlay(at: overPanel))
+        #expect(scene.canvas.card(at: overPanel) === reopenedPanel)
 
         // Down arrow + Return (real key events through CanvasWindow) opens São João and puts it first; the blue dot disappears.
         scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125)
@@ -832,6 +1078,30 @@ struct WorkspaceScreensTests {
         #expect(notice.frame.maxY > scene.canvas.bounds.maxY - usual)
         scene.canvas.show(welcome: nil)
         #expect(notice.frame.maxY == scene.canvas.bounds.maxY - usual)
+    }
+
+    @Test(arguments: [Metrics.minWindow, Metrics.window], [true, false])
+    func `the panel does not cover a notice, and both stay whole in the window`(window: CGSize, sameNames: Bool) throws {
+        defer { disk.cleanUp() }
+        let scene = Scene(), projects = (sameNames ? ["x/loja", "y/loja"] : ["loja", "api"]).map { makeProject("/tmp/" + $0) }
+        scene.window.setContentSize(window)
+        scene.canvas.show(notice: .layoutNotSaved)
+        let panel = showPanel(projects, in: scene)
+        for isLate in [false, true] {
+            if isLate {
+                scene.canvas.show(notice: nil)
+                scene.canvas.show(notice: .otherLayoutNotSaved(makeProject("/tmp/" + String(repeating: "nome-comprido-", count: 5))))
+            }
+            scene.window.layoutIfNeeded()
+            let notice = try #require(scene.canvas.notice), button = try #require(notice.button)
+            for other in [panel, scene.canvas.zoomControls] { #expect(!notice.frame.intersects(other.frame)) }
+            #expect(scene.canvas.bounds.contains(notice.frame) && scene.canvas.bounds.contains(panel.frame))
+            #expect(notice.text.naturalWidth <= notice.text.frame.width && reaches(button, scene, scene.center(button)))
+            // At least one row shows whole.
+            #expect(try #require(scrollView(in: panel)).frame.height >= Metrics.WorkspacePanel.rowHeight)
+        }
+        scene.canvas.show(panel: nil)
+        #expect(scene.canvas.notice?.frame.maxY == scene.canvas.bounds.maxY - Metrics.Notice.bottomInset)
     }
 
     @Test(arguments: [false, true], [Metrics.minWindow, Metrics.window])
@@ -1642,10 +1912,12 @@ struct WorkspaceScreensTests {
         }
     }
 
-    private func showPanel(_ projects: [Workspace], in scene: Scene) -> WorkspacePanelHostView {
+    private func showPanel(
+        _ projects: [Workspace], in scene: Scene, onSelect: @escaping (UUID) -> Void = { _ in }
+    ) -> WorkspacePanelHostView {
         let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
             theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/tmp",
-            onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+            onSelect: onSelect, onOpenFolder: {}, onClose: {}
         ))
         scene.canvas.show(panel: panel)
         scene.window.layoutIfNeeded()
@@ -1755,7 +2027,7 @@ struct WorkspaceScreensTests {
         try expectMessage("after another filter")
         #expect(try selectedRow() == nil)
 
-        // The first one of the background was already selected, and was out of sight.
+        // Nothing is selected, and the arrow goes to the first one of the background, which was out of sight.
         panel.model.moveSelection(delta: -1)
         #expect(panel.model.selectedID == projects[0].id)
         #expect(try #require(try selectedRow()).height >= 56)

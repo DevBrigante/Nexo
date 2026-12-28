@@ -536,12 +536,13 @@ final class CanvasController {
         await reopenShells { $0.situation == .folderMissing && $0.folder == folder ? chosen : nil }
     }
 
-    /// The folder of the project went from one place to another, and so did what is inside it.
+    /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
+    /// tries its own folder, which may be back.
     func reopenShells(movedFrom old: String, to new: String) async {
         await reopenShells { state in
             guard state.situation == .folderMissing else { return nil }
-            if state.folder == old { return new }
-            return state.folder.hasPrefix(old + "/") ? new + state.folder.dropFirst(old.count) : nil
+            let wasInside = state.folder == old || state.folder.hasPrefix(old + "/")
+            return wasInside ? new + state.folder.dropFirst(old.count) : state.folder
         }
     }
 
@@ -549,14 +550,12 @@ final class CanvasController {
         await reopenShells { $0.situation == .shellFailed ? $0.folder : nil }
     }
 
-    /// In the folder each one gets, or not at all. The ones that fail stay as they are, and so does the notice. The new state
-    /// comes as an event, in order: the response may be read after the shell has exited again.
+    /// In the folder each one gets. The notice stays while one of them fails.
     private func reopenShells(in folder: (TerminalState) -> String?) async {
-        guard let client = connection.client else { return }
-        for state in connection.terminals where state.project == workspace.id {
-            guard let folder = folder(state) else { continue }
-            _ = try? await client.request(.reopen(state.id, folder: folder), as: TerminalState.self)
-        }
+        await connection.reopen(connection.terminals.compactMap { state in
+            guard state.project == workspace.id, let folder = folder(state) else { return nil }
+            return (state.id, folder)
+        })
     }
 
     // MARK: Focus and order

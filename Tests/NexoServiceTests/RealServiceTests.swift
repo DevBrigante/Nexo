@@ -157,13 +157,25 @@ struct Connection {
 
 private func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
-/// What the system says is in the foreground of the terminal of this shell, without asking the service.
-private func foreground(of shell: pid_t) -> Foreground {
+/// The group in the foreground of the terminal of this shell, as the system tells it. `nil` when it does not.
+private func foregroundGroup(of shell: pid_t) -> pid_t? {
     var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, shell]
     var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
-    guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0 else { return .unknown }
-    let group = info.kp_eproc.e_tpgid
-    return .decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+    guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0 else { return nil }
+    return info.kp_eproc.e_tpgid
+}
+
+/// The files that run in the foreground of the terminal of this shell. Nexo has no say in it: these are what its names are
+/// compared with.
+private func foregroundExecutables(of shell: pid_t) -> [String] {
+    guard let group = foregroundGroup(of: shell), group > 0 else { return [] }
+    var members = [pid_t](repeating: 0, count: 256)
+    let count = nexo_group_members(group, &members, Int32(members.count))
+    return members.prefix(Int(max(count, 0))).map { pid in
+        var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        guard proc_pidpath(pid, &path, UInt32(path.count)) > 0 else { return "" }
+        return String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }.sorted()
 }
 
 @Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY, "the system refused to open a PTY"))
@@ -401,25 +413,35 @@ struct RealServiceTests {
             }
         }
         let argument = "--note=made-up-argument"
-        let cases: [(command: String, agent: Agent?, program: String?)] = [
-            ("claude \(argument)", .claudeCode, "Claude Code"), ("codex \(argument)", .codex, "Codex"),
-            ("agy \(argument)", .antigravity, "Antigravity"), ("claude --child \(agents.nativeCodex)", .claudeCode, "Claude Code"),
-            ("\(agents.folder)/alone/codex \(argument)", nil, "codex"), ("npm \(argument)", nil, "npm"),
-            ("vim \(argument)", nil, "vim"), ("claude-x \(argument)", nil, "claude-x"),
+        /// What the links and the scripts of `FakeAgents` end up running.
+        let claude = agents.folder + "/versions/2.1.356", node = agents.bin + "/node"
+        let cases: [(command: String, executables: [String], agent: Agent?, program: String?)] = [
+            ("claude \(argument)", [claude], .claudeCode, "Claude Code"),
+            ("codex \(argument)", [node, agents.nativeCodex], .codex, "Codex"),
+            ("agy \(argument)", [agents.bin + "/agy"], .antigravity, "Antigravity"),
+            ("claude --child \(agents.nativeCodex)", [claude, agents.nativeCodex], .claudeCode, "Claude Code"),
+            ("\(agents.folder)/alone/codex \(argument)", [node], nil, "codex"),
+            ("npm \(argument)", [agents.bin + "/npm"], nil, "npm"), ("vim \(argument)", [agents.bin + "/vim"], nil, "vim"),
+            ("claude-x \(argument)", [agents.bin + "/claude-x"], nil, "claude-x"),
             // Neither the text nor the title makes an agent.
-            ("printf 'Claude Code\\e]0;Codex\\a'; sleep 30", nil, "sleep"),
+            ("printf 'Claude Code\\e]0;Codex\\a'; sleep 30", ["/bin/sleep"], nil, "sleep"),
         ]
-        for (index, (command, agent, program)) in cases.enumerated() {
+        /// A new executable takes as long as the machine needs to start, and `codex` is two of them. The 3 s of Nexo count
+        /// from the moment the system has all of them there. This other limit only ends a test that is stuck.
+        let arrival = Duration.seconds(60)
+        for (index, (command, executables, agent, program)) in cases.enumerated() {
             window.sendInput(id, command + "\n")
-            // A new executable takes as long as the machine needs to start, and `codex` is two of them. The 3 s of Nexo count
-            // from the moment the program is there.
-            let running = Foreground.program(name: program, agent: agent)
-            try #require(await waitUntil { foreground(of: state.pid) == running }, "running-\(index)")
-            #expect(await reaches(agent, program), "started-\(index)")
+            let expected = executables.sorted()
+            let arrived = await waitUntil(arrival) { foregroundExecutables(of: state.pid) == expected }
+            try #require(arrived, "processes-never-arrived-\(index)")
+            let recognized = await reaches(agent, program)
+            check(recognized, "recognized-late-\(index)")
             #expect(try await close(window, id, evenIfRunning: false) == .busy(program: program, folder: "/"))
             window.sendInput(id, "\u{03}")
-            try #require(await waitUntil { foreground(of: state.pid) == .shell }, "stopped-\(index)")
-            #expect(await reaches(nil, nil), "ended-\(index)")
+            let left = await waitUntil(arrival) { foregroundGroup(of: state.pid) == state.pid }
+            try #require(left, "processes-never-left-\(index)")
+            let forgotten = await reaches(nil, nil)
+            check(forgotten, "shell-recognized-late-\(index)")
         }
 
         _ = try await window.run(id, "claude \(argument) &")

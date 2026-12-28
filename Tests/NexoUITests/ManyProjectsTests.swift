@@ -222,6 +222,171 @@ struct ManyProjectsTests {
         #expect(await waitUntil { again.canvas.notice?.notice == .alreadyOpen("app-pedidos") })
     }
 
+    // MARK: Another folder in the old place
+
+    /// `app-pedidos` after its folder went to `pedidos`, with the question about it already dismissed. It has a terminal in its
+    /// folder, another in `sub` and a third one in `avulsa`, which is gone. `site-pessoal`, also gone, has one more.
+    private struct Moved {
+        let scene: Scene
+        let service: RestartingService
+        let app, site: Workspace
+        let folder, outside: String
+        let ids: [TerminalID]
+        let frames: [CGRect]
+    }
+
+    private func moveProject(openingDelay: Duration = .seconds(60)) async throws -> Moved {
+        let app = try project("app-pedidos"), site = try project("site-pessoal"), service = RestartingService()
+        let outside = place.appending(path: "avulsa").path, folder = place.appending(path: "pedidos").path
+        let first = Scene(projects: [app, site], connect: service.connect)
+        await first.controller.start()
+        for index in 0..<3 { try await first.openAny(CGRect(x: 100 + CGFloat(index) * 150, y: 100, width: 540, height: 342)) }
+        service.current.shells[1].folder = app.folder + "/sub"
+        service.current.shells[2].folder = outside
+        try #require(await waitUntil {
+            first.controller.connection.terminals.map(\.folder) == [app.folder, app.folder + "/sub", outside]
+        })
+        let ids = first.canvas.frameViews.map(\.id), frames = first.canvas.frameViews.map(\.frame)
+        await first.controller.enter(site.id)
+        try await first.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        await first.controller.enter(app.id)
+        #expect(await first.controller.quit())
+        first.controller.shutDown()
+        service.crash()
+        try FileManager.default.moveItem(atPath: app.folder, toPath: folder)
+        try create(folder + "/sub")
+        try FileManager.default.removeItem(atPath: site.folder)
+
+        let scene = Scene(base: first.base, openingDelay: openingDelay, connect: service.connect)
+        await scene.controller.start()
+        _ = try await scene.dialog("Localizar app-pedidos")
+        scene.esc()
+        return Moved(scene: scene, service: service, app: app, site: site, folder: folder, outside: outside, ids: ids, frames: frames)
+    }
+
+    private func create(_ folder: String) throws {
+        try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+    }
+
+    /// Where each shell of the service in use started, inside `place`. The disk may spell the rest without its links.
+    private func shells(_ service: RestartingService) -> [String] {
+        service.current.shells.map { $0.folder.components(separatedBy: place.lastPathComponent + "/").last ?? "" }
+    }
+
+    private func lists(_ requests: some Sequence<Request>) -> Int {
+        requests.count { if case .list = $0 { true } else { false } }
+    }
+
+    private func isReadingFolder(_ requests: some Sequence<Request>) -> Bool {
+        requests.contains { if case .inspectFolder = $0 { true } else { false } }
+    }
+
+    enum OldPlace: CaseIterable { case another, anotherWithPanel, itself }
+
+    @Test(arguments: OldPlace.allCases)
+    func `showing where the folder is opens one shell for each terminal, and none in what came to the old place`(
+        old: OldPlace
+    ) async throws {
+        defer { cleanUp() }
+        let moved = try await moveProject(), scene = moved.scene, service = moved.service, app = moved.app
+        let before = service.requests.count
+        func asked() -> ArraySlice<Request> { service.requests.dropFirst(before) }
+        scene.picker.whilePicking = {
+            if old == .itself { return try FileManager.default.moveItem(atPath: moved.folder, toPath: app.folder) }
+            for folder in [app.folder + "/sub", moved.outside] { try create(folder) }
+            if old == .anotherWithPanel { service.stall = .everything }
+        }
+        scene.picker.answers = [old == .itself ? app.folder : moved.folder]
+        let locating = Task { await scene.controller.locate(app.id) }
+        if old == .anotherWithPanel {
+            try #require(await waitUntil { isReadingFolder(asked()) })
+            scene.window.switchProject(nil)
+            #expect(scene.canvas.workspacePanel != nil)
+            // Whatever it asks for goes out now, behind the reading.
+            for _ in 0..<20 { await Task.yield() }
+            service.stall = nil
+        }
+        await locating.value
+
+        #expect(lists(asked()) == 0)
+        #expect(shells(service) == (old == .itself ? ["app-pedidos", "app-pedidos/sub"] : ["pedidos", "pedidos/sub", "avulsa"]))
+        let reopened = asked().compactMap { if case .reopen(let id, _) = $0 { id } else { nil } }
+        #expect(reopened == moved.ids)
+        #expect(await waitUntil {
+            scene.canvas.frameViews.map(\.state.situation) == [.live, .live, old == .itself ? .folderMissing : .live]
+        })
+        #expect(scene.canvas.frameViews.map(\.id) == moved.ids && scene.canvas.frameViews.map(\.frame) == moved.frames)
+
+        // From here on the panel asks for the list again.
+        scene.window.switchProject(nil)
+        #expect(await waitUntil { lists(asked()) == 1 })
+    }
+
+    enum Refused: CaseIterable { case gone, closed, otherProject, noFolder, cancelled }
+
+    @Test(arguments: Refused.allCases)
+    func `a folder that is not taken leaves the project as it was, and the terminals of the others free to come back`(
+        refused: Refused
+    ) async throws {
+        defer { cleanUp() }
+        let moved = try await moveProject(), scene = moved.scene, service = moved.service
+        try create(moved.site.folder)
+        let closed = place.appending(path: "fechada").path, before = service.requests.count
+        try create(closed)
+        try #require(chmod(closed, 0) == 0)
+        defer { chmod(closed, 0o700) }
+        let (chosen, title): (String?, String?) = switch refused {
+        case .gone: (place.appending(path: "sumiu").path, "Não foi possível abrir a pasta")
+        case .closed: (closed, "Sem acesso à pasta")
+        case .otherProject: (moved.site.folder, "Esta pasta é de outro projeto")
+        case .noFolder: (nil, nil)
+        case .cancelled: (moved.folder, nil)
+        }
+        scene.picker.answers = [chosen]
+        if refused == .cancelled { service.stall = .everything }
+        let locating = Task { await scene.controller.locate(moved.app.id) }
+        if refused == .cancelled {
+            try #require(await waitUntil { isReadingFolder(service.requests.dropFirst(before)) })
+            scene.controller.cancelReading()
+            service.stall = nil
+        }
+        await locating.value
+        #expect(scene.canvas.dialog?.title.text == title)
+        #expect(shells(service).isEmpty)
+        #expect(scene.controller.list.workspace(moved.app.id)?.folder == moved.app.folder)
+
+        if title != nil { scene.esc() }
+        scene.window.switchProject(nil)
+        #expect(await waitUntil { !service.current.shells.isEmpty })
+        #expect(shells(service) == ["site-pessoal"])
+    }
+
+    @Test func `a terminal whose folder is not in the new place keeps its text and its notice`() async throws {
+        defer { cleanUp() }
+        let moved = try await moveProject(), scene = moved.scene
+        try FileManager.default.removeItem(atPath: moved.folder + "/sub")
+        scene.picker.answers = [moved.folder]
+        await scene.controller.locate(moved.app.id)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .folderMissing, .folderMissing] })
+        #expect(shells(moved.service) == ["pedidos"])
+        #expect(scene.canvas.notice?.notice == .folderMissing(moved.app.folder + "/sub"))
+    }
+
+    @Test func `the reading also waits for the terminals whose folder is back, and giving up on it changes nothing`() async throws {
+        defer { cleanUp() }
+        let moved = try await moveProject(openingDelay: .milliseconds(60)), scene = moved.scene
+        try create(moved.site.folder)
+        moved.service.holdsLists = true
+        let entering = Task { await scene.controller.enter(moved.site.id) }
+        #expect(await waitUntil { scene.canvas.openingView != nil })
+        #expect(scene.canvas.openingView?.model.projectName == "site-pessoal")
+        scene.esc()
+        #expect(scene.canvas.openingView == nil && scene.canvas.welcomeView != nil)
+        moved.service.holdsLists = false
+        await entering.value
+        #expect(scene.canvas.welcomeView != nil && scene.canvas.dialog == nil && scene.canvas.frameViews.isEmpty)
+    }
+
     // MARK: What the version before left
 
     /// Written by the version 7 of the protocol, which knew of one project only and kept no list. The data is made up.
