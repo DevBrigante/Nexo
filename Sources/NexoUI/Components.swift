@@ -7,7 +7,7 @@ final class TextLabel: NSView {
     /// Full text for VoiceOver when `text` is shortened for display.
     var accessibleText: String? { didSet { updateAccessibilityValue() } }
     var color: NSColor { didSet { needsDisplay = true } }
-    let font: NSFont
+    var font: NSFont { didSet { needsDisplay = true } }
     private let lines: Int
     private let centered: Bool
 

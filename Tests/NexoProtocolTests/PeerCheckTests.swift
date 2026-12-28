@@ -7,8 +7,9 @@ import Testing
 /// Real processes on both sides of a `socketpair`. The program of the tests stands for one side, and `fake-peer` for the
 /// other.
 @Suite(.timeLimit(.minutes(2))) struct PeerCheckTests {
-    /// Long, so that a busy machine does not refuse who is expected. The tests about silence pass a short one.
-    private static let patience = Duration.seconds(10)
+    /// Long, on both sides, so that a busy machine does not refuse who is expected: at the start of all the tests, one may
+    /// take more than 10 s to go on. The tests about silence have the limit of the app.
+    private static let patience = 60
 
     private let program: URL
     private let hash: CodeHash
@@ -41,6 +42,11 @@ import Testing
             closeFar()
             close(near)
         }
+    }
+
+    /// The program of the other side, as patient as this one.
+    private func peer(_ role: String, expecting hash: CodeHash, _ descriptor: Int32) throws -> ChildProcess {
+        try ChildProcess(program, [role, hash.hex, String(Self.patience)], descriptors: [descriptor])
     }
 
     /// The time the Mac spends asleep does not count.
@@ -83,15 +89,17 @@ import Testing
         try #require(await waitUntil { ProcessToken(peerOf: descriptor)?.pid == process.pid })
     }
 
-    private func confirmAsService(_ pair: Pair, _ expected: CodeHash?) async throws -> PeerCheck.Result {
-        try await PeerCheck(expected: expected, limit: Self.patience).confirmAsService(pair.near)
+    private func confirmAsService(
+        _ pair: Pair, _ expected: CodeHash?, seconds: Int = PeerCheckTests.patience
+    ) async throws -> PeerCheck.Result {
+        try await PeerCheck(expected: expected, limit: .seconds(seconds)).confirmAsService(pair.near)
     }
 
     // MARK: The expected program
 
     @Test func `the expected program is accepted on both sides, and the connection goes on from there`() async throws {
         let pair = try Pair()
-        let window = try ChildProcess(program, ["window", ownHash.hex], descriptors: [pair.far])
+        let window = try peer("window", expecting: ownHash, pair.far)
         pair.closeFar()
         #expect(try await confirmAsService(pair, hash) == .sameBuild)
         #expect(try await exitCode(window) == 0)
@@ -100,10 +108,10 @@ import Testing
         #expect(recv(pair.near, &byte, 1, MSG_DONTWAIT) == 0)
 
         let other = try Pair()
-        let service = try ChildProcess(program, ["service", ownHash.hex], descriptors: [other.far])
+        let service = try peer("service", expecting: ownHash, other.far)
         other.closeFar()
         try await waitForUse(of: other.near, by: service)
-        #expect(try await PeerCheck(expected: hash, limit: Self.patience).confirmAsWindow(other.near) == .sameBuild)
+        #expect(try await PeerCheck(expected: hash, limit: .seconds(Self.patience)).confirmAsWindow(other.near) == .sameBuild)
         // The service waits for this.
         shutdown(other.near, SHUT_WR)
         #expect(try await exitCode(service) == 0)
@@ -132,12 +140,27 @@ import Testing
         #expect(!own.opened(peerOf: pair.near))
     }
 
+    /// The wait for a thread is not the silence of the other side. This window has the limit of the app.
+    @Test func `a program with every shared thread taken still confirms within the limit`() async throws {
+        // Without a processor for a while, one may still be late. Waiting for a shared thread, none would ever get there.
+        var result: PeerCheck.Result?
+        for _ in 0..<5 where result == nil {
+            let pair = try Pair()
+            let window = try ChildProcess(program, ["busy-window", ownHash.hex], descriptors: [pair.far])
+            pair.closeFar()
+            result = try? await confirmAsService(pair, hash, seconds: 10)
+            // It may never get a thread to leave by itself.
+            window.signal(SIGKILL)
+        }
+        #expect(result == .sameBuild)
+    }
+
     // MARK: Another program
 
     @Test func `the service refuses another program out loud, and the connection stays whole`() async throws {
         for expected in [ownHash, nil] {
             let pair = try Pair()
-            let window = try ChildProcess(program, ["window", ownHash.hex], descriptors: [pair.far])
+            let window = try peer("window", expecting: ownHash, pair.far)
             let result = try await confirmAsService(pair, expected)
             // Once refused, the window leaves, and the socket may no longer tell who it was.
             #expect(try await exitCode(window) == 1)
@@ -162,9 +185,9 @@ import Testing
     @Test func `a false service gets nothing from the window`() async throws {
         for expected in [ownHash, nil] {
             let pair = try Pair()
-            let service = try ChildProcess(program, ["service", ownHash.hex], descriptors: [pair.far])
+            let service = try peer("service", expecting: ownHash, pair.far)
             try await waitForUse(of: pair.near, by: service)
-            let result = try await PeerCheck(expected: expected, limit: Self.patience).confirmAsWindow(pair.near)
+            let result = try await PeerCheck(expected: expected, limit: .seconds(Self.patience)).confirmAsWindow(pair.near)
             guard case .other(let token) = result else {
                 Issue.record("accepted")
                 continue
@@ -244,7 +267,7 @@ import Testing
         let pair = try Pair()
         let nexo = try ChildProcess(program, ["inherited", ""], descriptors: [pair.far])
         try await waitForUse(of: pair.near, by: nexo)
-        let service = try ChildProcess(program, ["service", hash.hex], descriptors: [pair.near])
+        let service = try peer("service", expecting: hash, pair.near)
         if let challenge = try await read(pair.far, 1 + PeerCheck.secretSize, unlessExited: service) {
             let other = [UInt8](repeating: 7, count: PeerCheck.secretSize)
             try await write(pair, other + challenge.dropFirst(), whileStopped: service, thenUseBy: nexo)
@@ -257,7 +280,7 @@ import Testing
         let nexo = try ChildProcess(program, ["inherited", ""], descriptors: [pair.far])
         try await waitForUse(of: pair.near, by: nexo)
         _ = try await read(pair.near, 1)
-        let window = try ChildProcess(program, ["window", hash.hex], descriptors: [pair.near])
+        let window = try peer("window", expecting: hash, pair.near)
         if try await read(pair.far, 1, unlessExited: window) != nil {
             let secret = [UInt8](repeating: 7, count: PeerCheck.secretSize)
             try await write(pair, [PeerCheck.call] + secret, whileStopped: window, thenUseBy: nexo)
@@ -289,7 +312,7 @@ import Testing
 
     @Test func `a process under a debugger is refused`() async throws {
         let pair = try Pair()
-        let traced = try ChildProcess(program, ["traced", ownHash.hex], descriptors: [pair.far])
+        let traced = try peer("traced", expecting: ownHash, pair.far)
         pair.closeFar()
         let result = try? await confirmAsService(pair, hash)
         if traced.exitCode() == 3 { return }
@@ -361,7 +384,7 @@ import Testing
         await #expect(throws: NexoError.invalidResponse) { try await result.value }
 
         let other = try Pair()
-        let window = Task { try await PeerCheck(expected: ownHash, limit: Self.patience).confirmAsWindow(other.near) }
+        let window = Task { try await PeerCheck(expected: ownHash, limit: .seconds(Self.patience)).confirmAsWindow(other.near) }
         #expect(try await read(other.far, 1) == [PeerCheck.call])
         write(other.far, [PeerCheck.call] + [UInt8](repeating: 1, count: PeerCheck.secretSize))
         _ = try await read(other.far, 2 * PeerCheck.secretSize)

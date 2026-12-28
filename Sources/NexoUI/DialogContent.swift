@@ -1,9 +1,32 @@
-import Foundation
+import AppKit
 import NexoProtocol
 
 /// What a question says, and its answers. An answer is the position of its button.
 struct DialogContent {
-    enum Layout { case closing, alert }
+    @MainActor
+    enum Layout {
+        case closing, alert
+        /// About a folder, and about where the one of a project went.
+        case folder, locate
+
+        var shape: Metrics.Dialog.Shape {
+            switch self {
+            case .closing: .closing
+            case .alert: .alert
+            case .folder: .folder
+            case .locate: .locate
+            }
+        }
+
+        /// Of the first line, which stands out.
+        var textFont: NSFont {
+            switch self {
+            case .closing: Fonts.dialogText
+            case .alert, .folder: Fonts.alertText
+            case .locate: Fonts.locateText
+            }
+        }
+    }
 
     struct Button {
         var title: String

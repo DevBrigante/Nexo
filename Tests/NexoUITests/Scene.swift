@@ -108,25 +108,32 @@ final class TestService: @unchecked Sendable {
     /// Each one with its own process ids.
     ///
     /// In the app a reading of the branch has 1 second. Here it shares the process with the heavy tests, and a late one would
-    /// answer that there is no branch, which the preview does not ask again during a stroke.
+    /// answer that there is no branch, which the preview does not ask again during a stroke. For the same reason the disk has
+    /// more time to answer, and the list waits for it. `inspectFolder` stands for it and for `git`.
     init(
-        folder: URL? = nil, firstPID: Int = 1000, git: LocalGit = LocalGit(timeout: .seconds(30)),
-        timing: ServiceCore.Timing = .init()
+        folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
+        timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil
     ) {
+        var timing = timing
+        timing.listLimit = .seconds(60)
+        // Away from the settings of whoever runs the tests, which `git` may not even be allowed to read.
+        let git = GitCommand(home: FileManager.default.temporaryDirectory.path)
+        let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60))
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map { TerminalStore(folder: $0) },
-            timing: timing, git: git, power: BatteryPower()
-        ) {
-            [unowned self] _, folder, _, queue throws(NexoError) in
-            if holdsOpening { gate.wait() }
-            if refusesToOpen { throw .shellFailedToOpen }
-            return lock.withLock {
-                let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
-                _shells.append(shell)
-                if _exitsAtOnce { shell.exit() }
-                return shell
-            }
-        }
+            timing: timing, git: branches, power: BatteryPower(),
+            opener: { [unowned self] _, folder, _, queue throws(NexoError) in
+                if holdsOpening { gate.wait() }
+                if refusesToOpen { throw .shellFailedToOpen }
+                return lock.withLock {
+                    let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
+                    _shells.append(shell)
+                    if _exitsAtOnce { shell.exit() }
+                    return shell
+                }
+            },
+            inspectFolder: inspectFolder ?? { await inspector.inspect($0, $1) }
+        )
     }
 
     /// With `/bin/zsh -f` in real PTYs, and nothing in `shells`.
@@ -173,6 +180,29 @@ final class TestService: @unchecked Sendable {
 
     /// What the window sees when the service dies.
     func crash() { lock.withLock { _channels }.forEach { $0.close() } }
+}
+
+/// Git for the repositories of a test, which does not know the settings of whoever runs it. Waits outside the main thread,
+/// which every test of the window needs.
+func runGit(_ git: GitCommand, home: String, in folder: String, _ arguments: [String]) async throws -> String {
+    let (code, output) = try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue(label: "nexo.run-git").async {
+            continuation.resume(with: Result {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(filePath: git.executable)
+                process.arguments = ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments
+                process.environment = ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                process.waitUntilExit()
+                return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+            })
+        }
+    }
+    try #require(code == 0, "git \(arguments.first ?? "")")
+    return output.trimmingCharacters(in: .newlines)
 }
 
 /// Stands between a window and the service, and keeps the first snapshot until it is released.
@@ -227,14 +257,28 @@ final class FakeSecureInput: SecureInputSystem {
     }
 }
 
+/// Chooses, in this order, what the test put in `answers`. `nil`, or nothing left, is giving up.
+final class FakeFolderPicker: FolderPicker {
+    var answers: [String?] = []
+    private(set) var questions: [String] = []
+
+    func pick(message: String, prompt: String) async -> String? {
+        questions.append(message)
+        return answers.isEmpty ? nil : answers.removeFirst()
+    }
+}
+
 /// Says what it would ask macOS to do with the window, which only happens in one that is on a screen.
 final class TestWindow: CanvasWindow {
     enum Action { case move, zoom, minimize, comeToFront }
     var actions: [Action] = []
+    /// The pixels per point of its screen, when the test does not leave it to the machine.
+    var scale: CGFloat?
     /// Stands for the folder panel, which only opens over a window that is on a screen.
     var folderPanel: NSWindow?
 
     override var attachedSheet: NSWindow? { folderPanel }
+    override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
@@ -242,20 +286,20 @@ final class TestWindow: CanvasWindow {
     override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
-/// A window that never appears, a service and a temporary folder.
+/// A window that never appears, a service and a temporary folder, with one project unless the test says otherwise.
 @MainActor
 final class Scene {
     let base: URL
     let home: String
     let clipboard = FakeClipboard()
     let secureInput = FakeSecureInput()
+    let picker = FakeFolderPicker()
+    private(set) var revealedFolders: [String] = []
     let service: TestService
     let window: TestWindow
-    let controller: CanvasController
+    let controller: WorkspaceController
     /// How many times the window asked the app to quit.
     private(set) var quitRequests = 0
-    /// What the person picks in the folder panel, one for each time it opens.
-    var chosenFolders: [String?] = []
     private var pressed: NSView?
     private let notifications = NotificationCenter()
     /// What VoiceOver was told.
@@ -265,16 +309,20 @@ final class Scene {
 
     var canvas: CanvasView { window.canvasView }
     var layoutFile: LayoutFile { LayoutFile(base: base, id: Self.project) }
+    var listFile: WorkspaceFile { WorkspaceFile(base: base) }
     var folder: URL { base.appending(path: "projects", directoryHint: .isDirectory) }
     var json: URL { folder.appending(path: "\(Self.project.uuidString.lowercased()).json") }
 
     /// In the app the service has 5 seconds to answer and loading waits 250 ms. Here it shares the process with the heavy
     /// tests, so only the tests about timeouts, relapses or loading pass short limits. The screen has room for any window,
-    /// unless the test says otherwise.
+    /// unless the test says otherwise. `projects` go to the list of a new folder, and `nil` leaves it without a list. With
+    /// `base`, the files there stay as they are. `Scene.project` is always in `home`.
     init(
         service: TestService = TestService(), base: URL? = nil, home: String = Scene.home, timeout: Duration = .seconds(60),
         versionSwitchTimeout: Duration = .seconds(60), relapse: Duration = .seconds(60),
-        loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2), screen: CGRect = .infinite,
+        loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
+        openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
+        projects: [Workspace]? = [Workspace(id: project, folder: home)],
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
@@ -284,17 +332,23 @@ final class Scene {
         window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
         let person = Person()
-        controller = CanvasController(canvasView: window.canvasView, environment: .init(
+        controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            layoutFile: LayoutFile(base: self.base, id: Self.project),
-            project: Self.project, home: home, clipboard: clipboard, secureInput: secureInput,
-            chooseFolder: { person.scene?.chosenFolders.removeFirst() ?? nil },
+            base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
+            revealFolder: { person.scene?.revealedFolders.append($0) },
             quit: { person.scene?.quitRequests += 1 },
-            timeout: timeout, versionSwitchTimeout: versionSwitchTimeout, relapse: relapse,
-            loadingDelay: loadingDelay, loadingLimit: loadingLimit
+            timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
+            versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
+            loadingLimit: loadingLimit
         ))
         person.scene = self
+        if base == nil || !FileManager.default.fileExists(atPath: self.base.path) {
+            let inPlace = projects?.map { $0.id == Self.project ? Workspace(id: Self.project, folder: home) : $0 }
+            if let inPlace { try! listFile.write(WorkspaceList(inPlace)) }
+        }
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
+        window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
+        window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         controller.environment.announce = { [weak self] in self?.announcements.append($0) }
         window.layoutIfNeeded()
     }
@@ -506,6 +560,8 @@ extension DialogView {
     var cancelButton: ActionButton { buttons[0] }
     var confirmButton: ActionButton { buttons[buttons.count - 1] }
     var titles: [String] { buttons.map(\.label.text) }
+    /// What it says between the title and the buttons.
+    var lines: [TextLabel] { [text, secondary, note].compactMap(\.self).filter { !$0.text.isEmpty } }
 }
 
 extension TerminalFrameView {

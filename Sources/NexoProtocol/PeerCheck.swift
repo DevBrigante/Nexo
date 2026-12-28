@@ -146,13 +146,14 @@ public struct PeerCheck: Sendable {
         try await run(descriptor, asService)
     }
 
-    /// It waits for the other side, so it never holds a thread that others share.
+    /// It waits for the other side, so it never holds a thread that others share. Nor does it wait for one: with the
+    /// processors busy, the system may take many seconds to give it, and the limit is about the other side.
     private func run(_ descriptor: Int32, _ confirm: @escaping @Sendable (Exchange) throws -> Result) async throws -> Result {
         // The other side looks for this, and no program started from now on gets the socket.
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
         let exchange = Exchange(descriptor: descriptor, deadline: .now + limit)
         return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async {
+            DispatchQueue(label: "nexo.peer-check").async {
                 continuation.resume(with: Swift.Result { try exchange.withoutBlocking { try confirm(exchange) } })
             }
         }

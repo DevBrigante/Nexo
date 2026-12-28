@@ -2,7 +2,8 @@ import Foundation
 import NexoTestSupport
 import Testing
 
-@Suite("Boundaries between modules")
+/// One at a time: each one copies the sources and starts dozens of programs.
+@Suite("Boundaries between modules", .serialized)
 struct BoundaryTests {
     private static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -40,6 +41,8 @@ struct BoundaryTests {
         ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
         ("Sources/NexoService/Violation.swift", "let option = \"--force\""),
+        ("Sources/NexoService/Violation.swift", "let process = Process()"),
+        ("Sources/NexoUI/Violation.swift", "try Foundation.Process.run(url, arguments: [])"),
         ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
         ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
         ("Sources/NexoUI/Violation.swift", "label.textColor = .systemBlue"),

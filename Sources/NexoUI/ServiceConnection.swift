@@ -1,0 +1,477 @@
+import NexoProtocol
+
+/// The only connection to the service, shared by all the projects, and what it says about their terminals.
+@MainActor
+final class ServiceConnection {
+    private enum State {
+        case disconnected
+        case connected(NexoClient)
+        /// Nothing is tried again until the person asks.
+        case noService
+        /// It stays as it is until the person says so.
+        case otherVersion
+    }
+
+    private let environment: () -> WindowEnvironment
+    private let theme: () -> Theme
+    private let notices: NoticeBoard
+    private let questions: QuestionBoard
+    private var state = State.disconnected { didSet { onStateChange?() } }
+    private var attempt: Task<NexoClient?, Never>?
+    /// Each connection has a number: whatever still arrives from an old one is ignored.
+    private var generation = 0
+    /// What changed between the list of terminals leaving the service and this connection being ready.
+    private var earlyEvents: [Event] = []
+
+    /// Every terminal the service has, of every project, in the order they were opened.
+    private(set) var terminals: [TerminalState] = []
+    /// The ones there were when the service stopped.
+    private var terminalsBefore: [TerminalState] = []
+    /// The last session is of a newer version and stays on the disk as it is, and so do the places of its terminals.
+    private(set) var keepsLayoutFiles = false
+
+    /// The service stopped and has not come back yet.
+    private var isRecovering = false
+    private var lastRecovery: ContinuousClock.Instant?
+    /// The service was asked to end, so the connection is going to close.
+    private var isEnding = false
+    private var isAskingAboutOtherVersion = false
+
+    /// Connected, or not anymore.
+    var onStateChange: (() -> Void)?
+    /// `terminals` is ready, and `connect` has not returned yet.
+    var onConnect: (() -> Void)?
+    /// Whenever `terminals` changes (open, exit, foreground program change, disconnect).
+    var onTerminalsChange: (() -> Void)?
+    /// What the service says of one terminal. `terminals` already counts on it.
+    var onNotice: ((ServiceNotice) -> Void)?
+    /// The service is gone. The terminals come back with the next one.
+    var onLost: (() -> Void)?
+    /// True when the terminals are on their way again, and false when they are not coming for now.
+    var onWaiting: ((Bool) -> Void)?
+
+    init(
+        environment: @escaping () -> WindowEnvironment, theme: @escaping () -> Theme, notices: NoticeBoard,
+        questions: QuestionBoard
+    ) {
+        self.environment = environment
+        self.theme = theme
+        self.notices = notices
+        self.questions = questions
+    }
+
+    var client: NexoClient? {
+        if case .connected(let client) = state { client } else { nil }
+    }
+
+    var isOfOtherVersion: Bool {
+        if case .otherVersion = state { true } else { false }
+    }
+
+    /// The client in use, or a new one. `nil` when it failed, now or before, and the reason is already on the canvas.
+    func connect() async -> NexoClient? {
+        switch state {
+        case .connected(let client): return client
+        case .noService, .otherVersion: return nil
+        case .disconnected: break
+        }
+        if let attempt { return await attempt.value }
+        let newAttempt = Task {
+            defer { attempt = nil }
+            return await tryConnecting()
+        }
+        attempt = newAttempt
+        return await newAttempt.value
+    }
+
+    /// The person asked for another try.
+    func retry() async {
+        switch state {
+        case .noService, .otherVersion: state = .disconnected
+        case .connected, .disconnected: break
+        }
+        _ = await connect()
+    }
+
+    /// The terminals stay in the service.
+    func close() {
+        generation += 1
+        client?.close()
+        state = .disconnected
+        terminals = []
+        onTerminalsChange?()
+    }
+
+    /// Fetches the current list of terminals from the service, if connected. A terminal whose folder came back gets a shell.
+    func refreshTerminals() async {
+        guard let client, let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
+        terminals = session.terminals
+        onTerminalsChange?()
+    }
+
+    /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
+    /// service has to know the new ones by then.
+    func sendTheme() {
+        client?.post(.appearance(TerminalPalette.of(theme())))
+    }
+
+    /// A terminal that was just opened. Returns what is known of it now, which may be newer than the answer.
+    func add(_ state: TerminalState) -> TerminalState {
+        if let known = terminals.first(where: { $0.id == state.id }) { return known }
+        terminals.append(state)
+        onTerminalsChange?()
+        return state
+    }
+
+    /// What the service said of one it already has, with nothing newer from it.
+    func know(_ state: TerminalState) { update(.changed(state)) }
+
+    /// The service says it does not have this one.
+    func forget(_ id: TerminalID) {
+        terminals.removeAll { $0.id == id }
+        onTerminalsChange?()
+    }
+
+    // MARK: Connecting
+
+    /// With `mayReplace`, a service of another build with no shell open is replaced without a question. Only once: if the app
+    /// was changed on the disk with this window open, every service it starts is of another build.
+    private func tryConnecting(mayReplace: Bool = true) async -> NexoClient? {
+        generation += 1
+        earlyEvents = []
+        let generation = generation
+        let openChannel = environment().connect
+        let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
+        let theme = theme()
+
+        let found = await Self.withTimeout(environment().timeout) {
+            while true {
+                let client = NexoClient(channel: try await openChannel(), receive: receive)
+                do {
+                    let greeting = try await withTaskCancellationHandler {
+                        try await Self.handshake(client, theme)
+                    } onCancel: {
+                        client.close()
+                    }
+                    return (client, greeting)
+                } catch NexoError.channelClosed {
+                    // The service was exiting for lack of use. The next one will answer.
+                    try await Task.sleep(for: .milliseconds(50))
+                }
+            }
+        }
+
+        guard generation == self.generation else {
+            found?.0.close()
+            return nil
+        }
+        notices.dismiss(.reconnecting)
+        guard let (client, greeting) = found else {
+            onWaiting?(false)
+            state = .noService
+            notices.notify(.noService)
+            return nil
+        }
+        switch greeting {
+        case .otherVersion(let hello):
+            onWaiting?(false)
+            guard await replace(client, hello, mayReplace) else { return nil }
+            onWaiting?(true)
+            return await tryConnecting(mayReplace: false)
+        case .session(let session):
+            begin(session, client)
+            if theme != self.theme() { sendTheme() }
+            return client
+        }
+    }
+
+    private func begin(_ session: Session, _ client: NexoClient) {
+        state = .connected(client)
+        terminals = session.terminals
+        for event in earlyEvents {
+            // Of a terminal that is not in the list, it came from a service that closed before answering.
+            if case .changed(let state) = event, !terminals.contains(where: { $0.id == state.id }) { continue }
+            update(event)
+        }
+        earlyEvents = []
+        if session.previous == .newerVersion { keepsLayoutFiles = true }
+        notices.dismiss(.noService)
+        notices.dismiss(.otherVersion)
+        if isRecovering { lastRecovery = .now }
+        isRecovering = false
+        tellWhatWasLost(session)
+        onTerminalsChange?()
+        onConnect?()
+    }
+
+    private func tellWhatWasLost(_ session: Session) {
+        let before = terminalsBefore, alive = Dictionary(uniqueKeysWithValues: session.terminals.map { ($0.id, $0.pid) })
+        terminalsBefore = []
+        if before.contains(where: { old in alive[old.id].map { $0 != old.pid } == true }) { notices.notify(.serviceStopped) }
+        let lost = max(session.lost, before.count { alive[$0.id] == nil })
+        switch session.previous {
+        case .newerVersion: notices.notify(.newerSession)
+        case .unreadable: notices.notify(.unreadableSession)
+        case .ok: if lost > 0 { notices.notify(.terminalsLost(lost)) }
+        }
+    }
+
+    private enum Greeting: Sendable {
+        case session(Session)
+        case otherVersion(HelloResponse)
+    }
+
+    /// Nothing else is asked of a service of another version, nor of one of another build with the same version.
+    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Greeting {
+        let hello = try await client.hello()
+        guard client.otherProcess == nil, hello.version == protocolVersion else { return .otherVersion(hello) }
+        _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
+        return .session(try await client.request(.list, as: Session.self))
+    }
+
+    // MARK: Service of another version
+
+    /// Ends it, if the person agrees. True when the next connection finds one of this version.
+    private func replace(_ client: NexoClient, _ hello: HelloResponse, _ mayReplace: Bool) async -> Bool {
+        state = .otherVersion
+        let service: any OtherService
+        var known: HelloResponse? = hello
+        if let process = client.otherProcess, hello.version >= firstVersionCheckingPeers {
+            let environment = environment()
+            service = ProtectedService(
+                process, version: hello.version, connect: environment.connect, runningShells: environment.runningShells
+            ) { [weak self] in self?.otherServiceLeft() }
+            // It closes this connection after a while, and that says nothing about the service.
+            generation += 1
+            client.close()
+            known = nil
+        } else {
+            service = LegacyService(client: client)
+        }
+        defer { service.close() }
+        let generation = generation
+        let ended = await askToEnd(service, known, mayReplace)
+        guard let ended, generation == self.generation else { return false }
+        state = ended ? .disconnected : .noService
+        if !ended { notices.notify(.otherVersion) }
+        return ended
+    }
+
+    /// `found` is what is open in the service, when it has just said it. `nil` when the app is leaving instead, and false when
+    /// the service does not answer.
+    private func askToEnd(_ service: any OtherService, _ found: HelloResponse?, _ mayReplace: Bool) async -> Bool? {
+        let generation = generation, limit = environment().versionSwitchTimeout
+        var known = found, mayReplace = mayReplace
+        // The person agreed to end what is in `known`.
+        var agreed = false
+        while true {
+            let deadline = ContinuousClock.now + limit
+            // Each question takes as long as the person does, also the one about the full disk, and a program may start
+            // meanwhile.
+            if known == nil || agreed {
+                let latest: HelloResponse
+                switch await Self.race(limit, { await Self.list(service) }) {
+                case .success(let answer): latest = answer
+                case .failure(.channelClosed): return true
+                case .failure, nil: return false
+                }
+                // The list itself and not its text, which leaves out idle shells, long names and what comes after the sixth
+                // program. Nothing ends without having been in the list the person saw.
+                if latest.terminals != known?.terminals, !latest.terminals.isEmpty { agreed = false }
+                known = latest
+            }
+            guard let current = known else { return false }
+            if !agreed, !(current.terminals.isEmpty && mayReplace) {
+                switch await askAboutOtherVersion(.otherVersion(current, home: environment().home)) {
+                case nil: return nil
+                case 0:
+                    environment().quit()
+                    return nil
+                default: agreed = true
+                }
+                continue
+            }
+            // Ending cannot be taken back, so nothing asks for it after the window left or the time was over.
+            guard generation == self.generation else { return nil }
+            guard ContinuousClock.now < deadline else { return false }
+            switch await Self.race(ContinuousClock.now.duration(to: deadline), { await service.end() }) {
+            case .success, .failure(.channelClosed): return true
+            case .failure(.storageFailed):
+                guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
+                agreed = answer == 1
+                // Going back takes the agreement away, and then only the person starts it again, even with no shell open.
+                mayReplace = false
+            case .failure, nil: return false
+            }
+        }
+    }
+
+    private static func list(_ service: any OtherService) async -> Result<HelloResponse, NexoError> {
+        do throws(NexoError) { return .success(try await service.hello()) } catch { return .failure(error) }
+    }
+
+    /// There is nothing to ask anymore: going on finds that out, and the next one of this version.
+    private func otherServiceLeft() {
+        if isAskingAboutOtherVersion { questions.answer(1) }
+    }
+
+    private func askAboutOtherVersion(_ content: DialogContent) async -> Int? {
+        isAskingAboutOtherVersion = true
+        defer { isAskingAboutOtherVersion = false }
+        return await questions.ask(content)
+    }
+
+    // MARK: What arrives
+
+    private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
+        guard sourceGeneration == generation else { return }
+        // It may come right behind the list, before the canvas has anything.
+        if case .event(.storage(let saved)) = notice {
+            return saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)
+        }
+        if case .event(.textRemoval(let done)) = notice {
+            return done ? notices.dismiss(.textNotRemoved) : notices.notify(.textNotRemoved)
+        }
+        if case .disconnected = notice, isAskingAboutOtherVersion { return otherServiceLeft() }
+        guard client != nil else {
+            if case .event(let event) = notice { earlyEvents.append(event) }
+            return
+        }
+        switch notice {
+        case .disconnected: return lost()
+        case .event(let event): update(event)
+        case .snapshot, .output: break
+        }
+        onNotice?(notice)
+    }
+
+    private func update(_ event: Event) {
+        switch event {
+        case .changed(let state):
+            if let i = terminals.firstIndex(where: { $0.id == state.id }) {
+                terminals[i] = state
+            } else {
+                terminals.append(state)
+            }
+            onTerminalsChange?()
+        case .ended(let id): forget(id)
+        case .storage, .textRemoval: break
+        }
+    }
+
+    // MARK: Losing the service
+
+    /// The service is gone. Does nothing the second time.
+    func lost() {
+        guard case .connected(let client) = state else { return }
+        client.close()
+        state = .disconnected
+        terminalsBefore = terminals
+        terminals = []
+        onTerminalsChange?()
+        onWaiting?(false)
+        if !isEnding { recover() }
+    }
+
+    /// Looks for the next service, which brings the terminals of all the projects back.
+    private func recover() {
+        onLost?()
+        notices.dismiss {
+            switch $0 {
+            case .serviceStopped, .textNotSaved, .textNotRemoved, .folderMissing, .shellFailedToReopen: true
+            default: false
+            }
+        }
+        isRecovering = true
+        if let lastRecovery, .now - lastRecovery < environment().relapse {
+            state = .noService
+            return notices.notify(.noService)
+        }
+        notices.notify(.reconnecting)
+        Task { await connect() }
+    }
+
+    // MARK: Ending the service
+
+    typealias EndRequest = @MainActor (NexoClient, _ deadline: ContinuousClock.Instant) async throws -> QuitResult
+
+    /// The shells of every project, and the service with them.
+    func end(within limit: Duration, _ request: @escaping EndRequest) async -> QuitFlow.EndResult {
+        if case .noService = state { return .noService }
+        isEnding = true
+        // Taken before the race starts, so that the service gives up first.
+        let deadline = ContinuousClock.now + limit
+        let result = await Self.race(limit) { await self.requestEnd(request, deadline) } ?? .silent
+        guard result != .ended else { return result }
+        isEnding = false
+        if case .disconnected = state, attempt == nil { recover() }
+        return result
+    }
+
+    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant) async -> QuitFlow.EndResult {
+        while !Task.isCancelled {
+            guard let client = await connect() else { return isOfOtherVersion ? .noService : .silent }
+            // Meanwhile the person may have been told that it did not answer, and stayed.
+            if Task.isCancelled { break }
+            do {
+                switch try await request(client, deadline) {
+                case .ended: return .ended
+                case .busy(let programs): return .busy(programs)
+                }
+            } catch NexoError.storageFailed {
+                return .notSaved
+            } catch NexoError.channelClosed, NexoError.serviceUnavailable {
+                // It stopped by itself. The next one brings the terminals back, and is the one to end.
+                if self.client === client { lost() }
+            } catch {
+                return .silent
+            }
+        }
+        return .silent
+    }
+
+    // MARK: Waiting
+
+    /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
+    private static func race<R: Sendable>(
+        _ limit: Duration, _ work: @escaping @MainActor () async -> R
+    ) async -> R? {
+        let race = Race<R>()
+        return await withCheckedContinuation { continuation in
+            race.continuation = continuation
+            let work = Task { race.finish(await work()) }
+            race.timer = Task {
+                try? await Task.sleep(for: limit)
+                work.cancel()
+                race.finish(nil)
+            }
+        }
+    }
+
+    @MainActor
+    private final class Race<R: Sendable> {
+        var continuation: CheckedContinuation<R?, Never>?
+        var timer: Task<Void, Never>?
+
+        func finish(_ result: R?) {
+            continuation?.resume(returning: result)
+            continuation = nil
+            timer?.cancel()
+        }
+    }
+
+    private static func withTimeout<R: Sendable>(
+        _ timeout: Duration, _ work: @escaping @Sendable () async throws -> R
+    ) async -> R? {
+        await withTaskGroup(of: R?.self) { group in
+            group.addTask { try? await work() }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+}

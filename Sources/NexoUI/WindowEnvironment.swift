@@ -1,0 +1,47 @@
+import AppKit
+import NexoProcess
+import NexoProtocol
+
+/// What the window needs from outside, and how long it waits for each thing.
+@MainActor
+struct WindowEnvironment {
+    /// Returns a channel to the service, starting it if needed. Cancelled when the timeout expires.
+    var connect: @Sendable () async throws -> Channel
+    /// Where the window keeps its files.
+    var base: URL
+    var home: String
+    var clipboard: any Clipboard
+    /// Without a default, so that no test holds the keyboard of the real Mac.
+    var secureInput: any SecureInputSystem
+    var folderPicker: any FolderPicker
+    var revealFolder: @MainActor (String) -> Void = {
+        NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: $0)])
+    }
+    /// Asks the app to quit, as ⌘Q does.
+    var quit: @MainActor () -> Void = {}
+    /// Makes this the app in use.
+    var activate: @MainActor () -> Void = {}
+    var timeout: Duration = .seconds(5)
+    /// Before saying that a folder is being read.
+    var openingDelay: Duration = .milliseconds(300)
+    /// Of what goes away on its own.
+    var noticeDuration: Duration = .seconds(5)
+    /// To VoiceOver.
+    var announce: @MainActor (String) -> Void = { text in
+        NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
+            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+        ])
+    }
+    /// For all that is asked of a service of another version after the person agrees to end it.
+    var versionSwitchTimeout: Duration = .seconds(10)
+    /// What is open in a service that tells this window nothing.
+    var runningShells: @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary] = RunningShells.of
+    /// macOS waits 3 s at the most when it is shutting down.
+    var systemExitLimit: Duration = .milliseconds(2500)
+    /// A service that stops again this soon is not started again by itself.
+    var relapse: Duration = .seconds(10)
+    /// How long to wait before covering the canvas with the loading screen.
+    var loadingDelay: Duration = .milliseconds(250)
+    /// Maximum time to wait for snapshots after the list arrives.
+    var loadingLimit: Duration = .seconds(2)
+}

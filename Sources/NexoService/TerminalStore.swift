@@ -14,8 +14,26 @@ final class TerminalStore: Sendable {
 
     struct Entry: Codable, Equatable, Sendable {
         var id: TerminalID
+        var project: UUID
         var folder: String
         var grid: Grid
+
+        init(id: TerminalID, project: UUID, folder: String, grid: Grid) {
+            self.id = id
+            self.project = project
+            self.folder = folder
+            self.grid = grid
+        }
+
+        /// Until the version 7 of the protocol there was only one project, and its records do not name it. One without a
+        /// project that can be read is not lost either.
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            id = try container.decode(TerminalID.self, forKey: .id)
+            project = (try? container.decode(UUID.self, forKey: .project)) ?? firstProject
+            folder = try container.decode(String.self, forKey: .folder)
+            grid = try container.decode(Grid.self, forKey: .grid)
+        }
 
         var isValid: Bool {
             folder.hasPrefix("/") && !folder.utf8.contains(0) && grid.isValid

@@ -1,7 +1,9 @@
 import AppKit
+import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -87,6 +89,37 @@ struct SecureInputTests {
         #expect(scene.secureInput.enables == 2 && scene.secureInput.disables == 2)
     }
 
+    /// The terminal goes on asking, out of view or behind the panel, and what is typed is not for it.
+    @Test func `it is off behind the panel and in another project, and on again on the way back`() async throws {
+        let place = TestFolder.new("secure")
+        defer { try? FileManager.default.removeItem(at: place) }
+        let projects = try ["a", "b"].map { name in
+            let folder = place.appending(path: name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            return Workspace(id: UUID(), folder: folder.path)
+        }
+        let scene = Scene(projects: projects)
+        await scene.controller.start()
+        scene.comeToFront()
+        scene.window.becomeKey()
+        scene.window.becomeMain()
+        try await scene.open()
+        try await ask(scene)
+        #expect(scene.secureInput.isOn)
+
+        try #require(scene.controller.openPanel())
+        #expect(!scene.secureInput.isOn)
+        scene.controller.closePanel()
+        #expect(scene.secureInput.isOn)
+
+        await scene.controller.enter(projects[1].id)
+        #expect(scene.canvas.frameViews.isEmpty && !scene.secureInput.isOn)
+        await scene.controller.enter(projects[0].id)
+        #expect(await waitUntil { scene.secureInput.isOn })
+        scene.controller.shutDown()
+        #expect(scene.secureInput.enables == scene.secureInput.disables)
+    }
+
     enum End: CaseIterable { case closed, exited, serviceGone, leaving }
 
     @Test(arguments: End.allCases)
@@ -97,7 +130,10 @@ struct SecureInputTests {
         switch end {
         case .closed: scene.click(asking.closeButton)
         case .exited: scene.service.shells[0].exit()
-        case .serviceGone: scene.service.crash()
+        case .serviceGone:
+            // The next one would bring the terminal back, still asking.
+            scene.controller.environment.connect = { throw NexoError.serviceUnavailable }
+            scene.service.crash()
         case .leaving: scene.controller.shutDown()
         }
         if end != .leaving {

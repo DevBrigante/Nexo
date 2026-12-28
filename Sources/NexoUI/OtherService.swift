@@ -68,9 +68,10 @@ final class ProtectedService: OtherService {
 
     func hello() async throws(NexoError) -> HelloResponse {
         let pid = process.pid, runningShells = runningShells
-        // It looks at every process of every terminal, and may wait for one: never in a thread that others share.
+        // It looks at every process of every terminal, and may wait for one: never in a thread that others share, nor after
+        // them.
         let shells = await withCheckedContinuation { continuation in
-            DispatchQueue.global().async {
+            DispatchQueue(label: "nexo.other-service").async {
                 continuation.resume(returning: Result { () throws(NexoError) in try runningShells(pid) })
             }
         }

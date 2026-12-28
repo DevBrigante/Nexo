@@ -121,10 +121,13 @@ private actor AttachRaceService {
                     if let f = try? Message.encode(Result<Done, NexoError>.success(Done()), n: call.n) { serviceSide.send(f) }
                 case .list:
                     if let f = try? Message.encode(Result<Session, NexoError>.success(Session(terminals: [])), n: call.n) { serviceSide.send(f) }
+                case .inspectFolder(let folder, _):
+                    let report = Result<FolderReport, NexoError>.success(.ready(path: folder, git: .none))
+                    if let f = try? Message.encode(report, n: call.n) { serviceSide.send(f) }
                 case .inspect:
                     if let f = try? Message.encode(Result<FolderInfo, NexoError>.success(FolderInfo(branch: nil)), n: call.n) { serviceSide.send(f) }
-                case .open(let id, let folder, _, let grid):
-                    let state = TerminalState(id: id, pid: 42, folder: folder, branch: nil, shell: "zsh", agent: nil, program: nil, grid: grid)
+                case .open(let id, let project, let folder, _, let grid):
+                    let state = TerminalState(id: id, project: project, pid: 42, folder: folder, branch: nil, shell: "zsh", agent: nil, program: nil, grid: grid)
                     states[id] = state
                     if let f = try? Message.encode(Result<TerminalState, NexoError>.success(state), n: call.n) { serviceSide.send(f) }
                 case .attach(let id):
@@ -148,9 +151,12 @@ private actor AttachRaceService {
     }
 }
 
+/// The least that `git` takes for a repository.
 private func makeGitFolder(_ root: URL, head: String) throws -> URL {
     let git = root.appending(path: ".git", directoryHint: .isDirectory)
-    try FileManager.default.createDirectory(at: git, withIntermediateDirectories: true)
+    for name in ["objects", "refs"] {
+        try FileManager.default.createDirectory(at: git.appending(path: name), withIntermediateDirectories: true)
+    }
     try Data((head + "\n").utf8).write(to: git.appending(path: "HEAD"))
     return root
 }
@@ -327,8 +333,8 @@ struct ExactStrokeTests {
         let client = NexoClient(channel: try scene.service.connect()) { _ in }
         defer { client.close() }
         let hugeID = TerminalID(), tinyID = TerminalID()
-        _ = try await client.request(.open(id: hugeID, folder: Scene.home, expectedBranch: nil, grid: Grid(columns: 133, rows: 32)), as: TerminalState.self)
-        _ = try await client.request(.open(id: tinyID, folder: Scene.home, expectedBranch: nil, grid: Grid(columns: 2, rows: 1)), as: TerminalState.self)
+        _ = try await client.request(.open(id: hugeID, project: Scene.project, folder: Scene.home, expectedBranch: nil, grid: Grid(columns: 133, rows: 32)), as: TerminalState.self)
+        _ = try await client.request(.open(id: tinyID, project: Scene.project, folder: Scene.home, expectedBranch: nil, grid: Grid(columns: 2, rows: 1)), as: TerminalState.self)
 
         let reopened = await scene.reopen()
         reopened.window.layoutIfNeeded()
@@ -562,7 +568,7 @@ struct FrameContentTests {
 
             for branch in ["main", "feature/login"] {
                 let updated = TerminalState(
-                    id: frameView.id, pid: frameView.state.pid, folder: folderPath, branch: branch,
+                    id: frameView.id, project: Scene.project, pid: frameView.state.pid, folder: folderPath, branch: branch,
                     shell: "zsh", agent: .claudeCode, program: "Claude Code", grid: frameView.state.grid
                 )
                 frameView.update(updated)
@@ -686,7 +692,8 @@ struct DestinationNoticeCloseTests {
             return "main"
         }
         defer { gate.signal(); gate.signal(); gate.signal() }
-        let sceneC = Scene(service: TestService(git: slowGit), home: repo.path)
+        let service = TestService(git: slowGit, inspectFolder: { folder, _ in .ready(path: folder, git: .notChecked) })
+        let sceneC = Scene(service: service, home: repo.path)
         await sceneC.controller.start()
         sceneC.pickTool()
         sceneC.mouse(.leftMouseDown, 200, 200)
@@ -1006,10 +1013,9 @@ struct OtherVersionSwitchTests {
 
     @Test func `S12e timeout turns into retryable notice that re-checks the old service`() async throws {
         // Default timeout matches the contract (10 s).
-        let defaultEnv = CanvasController.Environment(
-            connect: { try TestService().connect() },
-            layoutFile: LayoutFile(base: TestFolder.new(), id: UUID()),
-            project: UUID(), home: Scene.home, clipboard: FakeClipboard(), secureInput: FakeSecureInput()
+        let defaultEnv = WindowEnvironment(
+            connect: { try TestService().connect() }, base: TestFolder.new(), home: Scene.home,
+            clipboard: FakeClipboard(), secureInput: FakeSecureInput(), folderPicker: FakeFolderPicker()
         )
         #expect(defaultEnv.versionSwitchTimeout == .seconds(10))
 

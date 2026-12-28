@@ -6,6 +6,10 @@ class CanvasWindow: NSWindow {
     let canvasView: CanvasView
     /// ⌘W closes the focused terminal, not the window.
     var onCloseTerminal: (() -> Void)?
+    /// ⌘O
+    var onOpenFolder: (() -> Void)?
+    /// ⇧⌘O
+    var onSwitchProject: (() -> Void)?
     /// The red button asks to leave, and the window stays until that is decided.
     var onClose: (() -> Void)?
     /// Has the history of the layout, and who is next to whom.
@@ -188,7 +192,9 @@ class CanvasWindow: NSWindow {
             return false
         }
         if canvasView.handleTool(event) || handleTitleBar(event) { return true }
-        if let gesture = PointerGesture(event, at: canvasView.convert(event.locationInWindow, from: nil)) {
+        let canvasPoint = canvasView.convert(event.locationInWindow, from: nil)
+        if let gesture = PointerGesture(event, at: canvasPoint) {
+            if canvasView.dialog == nil, canvasView.keepsScrollInOverlay(at: canvasPoint) { return false }
             canvasView.navigate(gesture)
             return true
         }
@@ -228,13 +234,16 @@ class CanvasWindow: NSWindow {
 
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
-        case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll),
-             #selector(focusTerminalToTheLeft), #selector(focusTerminalToTheRight), #selector(focusTerminalAbove),
+        case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
+            canvasView.canMoveCamera
+        case #selector(focusTerminalToTheLeft), #selector(focusTerminalToTheRight), #selector(focusTerminalAbove),
              #selector(focusTerminalBelow):
             canvasView.takesCommands
         case #selector(undoLayout): controller?.canUndoLayout == true
         case #selector(redoLayout): controller?.canRedoLayout == true
-        case #selector(closeTerminal): !canvasView.isCovered
+        case #selector(openFolder): canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(switchProject): canvasView.canSwitchProject
+        case #selector(closeTerminal): controller?.canCloseTerminal == true
         default: super.validateMenuItem(menuItem)
         }
     }
@@ -243,7 +252,7 @@ class CanvasWindow: NSWindow {
     private func isCanvasShortcut(_ event: NSEvent) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control])
         if modifiers == [.command, .option], !event.modifierFlags.contains(.shift) { return Direction(event) != nil }
-        return modifiers == .command && ["+", "=", "-", "0", "9", "z", "Z"].contains(event.charactersIgnoringModifiers)
+        return modifiers == .command && ["+", "=", "-", "0", "9", "z", "w", "v", "o"].contains(event.charactersIgnoringModifiers?.lowercased())
     }
 
     // MARK: Title bar
@@ -301,5 +310,15 @@ class CanvasWindow: NSWindow {
     @objc func closeTerminal(_ sender: Any?) {
         canvasView.shortcutUsed()
         onCloseTerminal?()
+    }
+
+    @objc func openFolder(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onOpenFolder?()
+    }
+
+    @objc func switchProject(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        onSwitchProject?()
     }
 }

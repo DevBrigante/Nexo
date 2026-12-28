@@ -159,7 +159,10 @@ public struct ServiceLauncher: Sendable {
     private func launch() throws {
         let path = executable.path(percentEncoded: false)
         var arguments = [strdup(path), nil]
-        var environment = ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        // In the folder this window looks at, which may not be the one its own environment says.
+        let base = ["NEXO_HOME": address.base.path(percentEncoded: false)]
+        let variables = ProcessInfo.processInfo.environment.merging(base) { $1 }
+        var environment = variables.map { strdup("\($0.key)=\($0.value)") } + [nil]
         defer {
             for text in arguments + environment { free(text) }
         }

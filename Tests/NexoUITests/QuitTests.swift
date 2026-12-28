@@ -250,13 +250,14 @@ struct QuitFlowTests {
         (5, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        // Another build with the same number.
         (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (9, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        // Another build with the same number.
+        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (10, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 8)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 9)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)
@@ -449,8 +450,9 @@ struct QuitTests {
         #expect(Set(again.canvas.frameViews.map(\.id)) == Set(ids) && again.canvas.frameViews.count == 3)
         #expect(again.canvas.frameView(first.id)?.frame == place)
         #expect(again.canvas.frameView(first.id)?.state.grid == TerminalFrameView.grid(for: place.size))
-        #expect(!again.controller.canUndoLayout && !again.controller.canRedoLayout)
-        again.controller.undoLayout()
+        let canvas = try #require(again.window.controller)
+        #expect(!canvas.canUndoLayout && !canvas.canRedoLayout)
+        canvas.undoLayout()
         #expect(again.canvas.frameView(first.id)?.frame == place && again.canvas.frameViews.count == 3)
     }
 
@@ -517,7 +519,7 @@ struct QuitTests {
         case .question:
             quitting = scene.startQuitting()
             _ = try await scene.dialog("Encerrar o Nexo?")
-        case .loading: scene.canvas.show(loading: LoadingView(progress: 0, theme: .light))
+        case .loading: scene.canvas.show(loading: LoadingView(project: "app-pedidos", progress: 0, theme: .light))
         case .folderPanel: scene.window.folderPanel = NSPanel()
         }
         #expect(!scene.window.validateMenuItem(item))

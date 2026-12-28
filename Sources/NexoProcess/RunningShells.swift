@@ -20,7 +20,7 @@ public enum RunningShells {
         guard count >= 0 else { throw .serviceUnavailable }
         let name = accountShell()
         var shells: [HelloResponse.Summary] = []
-        for shell in children.prefix(Int(count)).sorted() {
+        for shell in children.prefix(Int(count)).sorted() where !isHelper(shell, of: service) {
             let foreground = Foreground.read(shell: shell, openedAs: name) { nexo_foreground_group_of(shell) }
             let folder = folder(of: shell)
             let parent = parent(shell)
@@ -34,6 +34,16 @@ public enum RunningShells {
             }
         }
         return shells
+    }
+
+    /// A program the service runs for itself, such as `git`. Each shell opens a session of its own, and this one stays in the
+    /// session of the service. A shell that is still being born also does, but only while it runs the program of the service.
+    private static func isHelper(_ child: pid_t, of service: pid_t) -> Bool {
+        let session = getsid(service)
+        guard session > 0, getsid(child) == session, let name = ProgramName.systemName(child),
+              let serviceName = ProgramName.systemName(service)
+        else { return false }
+        return name != serviceName
     }
 
     /// The system does not tell the folder of a process of another user, as the one `exec sudo` leaves in the place of the

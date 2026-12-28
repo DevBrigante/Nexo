@@ -73,20 +73,13 @@ final class FakePower: PowerSystem, @unchecked Sendable {
         let factory = factory
         return ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), power: power
-        ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
+        ) { _, _, _, queue throws(NexoError) in factory.create(queue) } inspectFolder: { await inspector(nil).inspect($0, $1) }
     }
 
     /// Two more checks of a terminal that prints nothing: only the periodic one does that.
     private func checkedTwice(_ process: FakeProcess) async -> Bool {
         let before = process.checks
         return await waitUntil { process.checks >= before + 2 }
-    }
-
-    /// `serving` ends when the service has let go of the window.
-    private func windowToClose(_ core: ServiceCore) throws -> (NexoClient, serving: Task<Void, Never>) {
-        let (windowSide, serviceSide) = try socketPair()
-        let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
-        return (NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }, serving)
     }
 
     @Test(arguments: [true, false])
@@ -379,7 +372,7 @@ struct MacPowerTests {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             ids.append(TerminalID())
             _ = try await session.client.request(
-                .open(id: ids.last!, folder: folder.path, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+                .open(id: ids.last!, project: UUID(), folder: folder.path, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
             )
         }
         func run() async throws {

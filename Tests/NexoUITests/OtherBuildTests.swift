@@ -103,9 +103,11 @@ struct OtherBuildTests {
         }
     }
 
+    /// With `Scene.project` in the list, as a window that was here before leaves it.
     private func home() throws -> URL {
         let home = TestFolder.new()
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try WorkspaceFile(base: home).write(WorkspaceList([Workspace(id: Scene.project, folder: Scene.home)]))
         return home
     }
 
@@ -450,7 +452,7 @@ struct OtherBuildTests {
         }
         let id = TerminalID(), frame = CGRect(x: 200, y: 150, width: 540, height: 342)
         let state = try await client.request(
-            .open(id: id, folder: folder, expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
+            .open(id: id, project: Scene.project, folder: folder, expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
             as: TerminalState.self
         )
         _ = try await client.request(.attach(id), as: TerminalState.self)

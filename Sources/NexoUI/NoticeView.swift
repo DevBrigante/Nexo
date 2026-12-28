@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
 enum LayoutMessage: Equatable, Sendable {
@@ -53,10 +54,18 @@ enum CanvasNotice: Equatable, Sendable {
     /// The person agreed to end it, or there was nothing to lose, and it did not answer.
     case otherVersion
     case layoutNotSaved
+    /// Of a project that is not the one on the screen.
+    case otherLayoutNotSaved(Workspace)
     case textNotSaved
     /// Of a terminal that was closed. The service goes on trying, and it leaves by itself when that works.
     case textNotRemoved
     case newerLayout
+    case listNotSaved
+    case newerList
+    /// The folder the person chose was not opened.
+    case listFull
+    case alreadyOpen(String)
+    case folderLocated(path: String, restored: Bool)
     case damagedLayout
     case placesLost(Int)
     case newerSession
@@ -64,8 +73,12 @@ enum CanvasNotice: Equatable, Sendable {
     case terminalsLost(Int)
     case layout(LayoutMessage)
 
-    var text: String {
-        switch self {
+    var text: String { text(nameLetters: .max) }
+
+    /// With no more than this many letters of the name of the project, which may be long and has words after it.
+    func text(nameLetters: Int) -> String {
+        func short(_ name: String) -> String { truncateMiddle(CleanName.clean(name), to: nameLetters) }
+        return switch self {
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
@@ -75,6 +88,13 @@ enum CanvasNotice: Equatable, Sendable {
         case .serviceStopped: "O serviço parou. Os terminais voltaram com um shell novo."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
         case .layoutNotSaved: "Não foi possível salvar o layout neste Mac."
+        case .otherLayoutNotSaved(let project):
+            "Não foi possível salvar o layout de \(short(project.name)) neste Mac."
+        case .listNotSaved: "Não foi possível salvar a lista de projetos neste Mac."
+        case .newerList: "Esta lista de projetos é de uma versão mais nova do Nexo."
+        case .listFull: "A pasta não foi aberta. O limite é de mil projetos."
+        case .alreadyOpen(let name): "\(short(name)) já está aberto."
+        case .folderLocated(_, let restored): restored ? "Pasta localizada. Layout restaurado." : "Pasta localizada."
         case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
         case .textNotRemoved: "Não foi possível apagar o texto de um terminal fechado."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
@@ -89,27 +109,133 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
-    enum Tone { case error, warning, neutral }
+    enum Tone { case error, warning, neutral, success }
 
     var tone: Tone {
         switch self {
         case .folderMissing, .destinationChanged: .warning
-        case .reconnecting, .layout: .neutral
+        case .reconnecting, .layout, .alreadyOpen: .neutral
+        case .folderLocated: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
-             .textNotSaved, .textNotRemoved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession,
-             .terminalsLost: .error
+             .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
+             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
         }
     }
 
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
-        case .noService, .otherVersion, .layoutNotSaved, .shellFailedToReopen: "Tentar de novo"
+        case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen:
+            "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .damagedLayout,
-             .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList, .listFull,
+             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .alreadyOpen: "Ver projetos"
+        case .folderLocated: "Ver pasta"
         case .layout(let message): message.action
+        }
+    }
+}
+
+/// The notices of all the projects, one at a time on the canvas.
+@MainActor
+final class NoticeBoard {
+    /// The person clicked the action of this one.
+    var onAction: ((CanvasNotice) -> Void)?
+    private let canvasView: CanvasView
+    private let environment: () -> WindowEnvironment
+    /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
+    private var notices: [CanvasNotice] = []
+    /// These leave by themselves. Only one at a time.
+    private var temporary: CanvasNotice?
+    private var temporaryEnd: Task<Void, Never>?
+    private var message: LayoutMessage?
+    /// The terminals `message` offers to undo or redo.
+    private var messageTerminals: Set<UUID> = []
+    private var messageEnd: Task<Void, Never>?
+
+    init(canvasView: CanvasView, environment: @escaping () -> WindowEnvironment) {
+        self.canvasView = canvasView
+        self.environment = environment
+    }
+
+    func has(_ notice: CanvasNotice) -> Bool { notices.contains(notice) }
+
+    /// Of the one that is waiting for the person to say where the folder is.
+    var missingFolder: String? {
+        notices.lazy.compactMap { if case .folderMissing(let folder) = $0 { folder } else { nil } }.first
+    }
+
+    /// The most recent notice shows. The others come back when it leaves.
+    func notify(_ notice: CanvasNotice) {
+        dropMessage()
+        notices.removeAll { $0 == notice }
+        notices.append(notice)
+        show()
+    }
+
+    /// It leaves by itself after a while, or when another of these comes.
+    func notifyForAMoment(_ notice: CanvasNotice) {
+        dismissTemporary()
+        temporary = notice
+        notify(notice)
+        temporaryEnd = Task { [weak self, duration = environment().noticeDuration] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.dismissTemporary() }
+        }
+    }
+
+    func dismiss(_ notice: CanvasNotice) { dismiss { $0 == notice } }
+
+    func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
+        notices.removeAll(where: isIncluded)
+        show()
+    }
+
+    func dismissTemporary() {
+        temporaryEnd?.cancel()
+        temporaryEnd = nil
+        if let notice = temporary {
+            temporary = nil
+            dismiss(notice)
+        }
+    }
+
+    // MARK: Message about the layout
+
+    /// With a notice on the canvas, only VoiceOver tells.
+    func tell(_ replacement: LayoutMessage, about terminals: Set<UUID> = []) {
+        dropMessage()
+        environment().announce(replacement.text)
+        guard notices.isEmpty else { return }
+        message = replacement
+        messageTerminals = terminals
+        show()
+        messageEnd = Task { [weak self, duration = environment().noticeDuration] in
+            try? await Task.sleep(for: duration)
+            if !Task.isCancelled { self?.dropMessage() }
+        }
+    }
+
+    func dropMessage() {
+        messageEnd?.cancel()
+        messageEnd = nil
+        messageTerminals = []
+        guard message != nil else { return }
+        message = nil
+        show()
+    }
+
+    /// Without this terminal, what it offers would be about something else.
+    func dropMessage(about terminal: UUID) {
+        if messageTerminals.contains(terminal) { dropMessage() }
+    }
+
+    private func show() {
+        let current = notices.last ?? message.map(CanvasNotice.layout)
+        canvasView.show(notice: current) { [weak self] in
+            if let current { self?.onAction?(current) }
         }
     }
 }
@@ -139,6 +265,7 @@ final class NoticeView: NSView {
         case .error: tokens.error.ns
         case .warning: tokens.warning.ns
         case .neutral: tokens.text.ns
+        case .success: tokens.success.ns
         }
     }
 
@@ -161,14 +288,14 @@ final class NoticeView: NSView {
         button.map { (actionWidth + Metrics.Notice.actionInset) * 2 - $0.label.naturalWidth } ?? 0
     }
 
-    func place(in area: CGRect) {
+    func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
-            ? text.naturalWidth + A.margin * 2 : CGFloat(text.text.count) * A.textLetter + actionWidth + A.slack
+            ? text.naturalWidth + A.margin * 2 : CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack
         let width = min(max(wanted, A.minWidth), A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
-            x: (area.midX - width / 2).rounded(), y: area.maxY - A.bottomInset - A.height,
+            x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
             width: width, height: A.height
         )
     }
@@ -183,6 +310,13 @@ final class NoticeView: NSView {
         // In a narrow window the text goes over the empty side of the button, as far as its label.
         let end = button.map { $0.frame.midX - $0.label.naturalWidth / 2 - Metrics.Notice.actionGap } ?? bounds.width - margin
         text.place(x: margin, midY: bounds.midY, width: end - margin)
+        // The name gives way, and not the words after it.
+        text.text = notice.text
+        var letters = text.text.count
+        while text.naturalWidth > text.frame.width, letters > 1 {
+            letters -= 1
+            text.text = notice.text(nameLetters: letters)
+        }
     }
 
     override func draw(_ dirtyRect: NSRect) {

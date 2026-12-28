@@ -1,7 +1,8 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
-/// Covers the canvas while saved terminals are still coming back.
+/// Covers the canvas while the saved terminals of a project are still coming back.
 final class LoadingView: NSView {
     let title: TextLabel
     let progressBar: ProgressBarView
@@ -13,11 +14,11 @@ final class LoadingView: NSView {
         set { progressBar.progress = newValue }
     }
 
-    init(progress: Double, theme: Theme) {
-        let tokens = Tokens.of(theme)
+    init(project: String, progress: Double, theme: Theme) {
+        let tokens = Tokens.of(theme), text = "Reabrindo \(CleanName.clean(project))"
         self.tokens = tokens
-        title = TextLabel("Reabrindo o Nexo", font: Fonts.loadingTitle, color: tokens.text.ns, centered: true)
-        progressBar = ProgressBarView(progress: progress, theme: theme)
+        title = TextLabel(text, font: Fonts.loadingTitle, color: tokens.text.ns, centered: true)
+        progressBar = ProgressBarView(label: text, progress: progress, theme: theme)
         subtitle = TextLabel("Carregando posições…", font: Fonts.secondaryText, color: tokens.secondary.ns, centered: true)
         super.init(frame: .zero)
         for view in [title, progressBar, subtitle] { addSubview(view) }
@@ -81,13 +82,13 @@ final class ProgressBarView: NSView {
     }
     private var tokens: Tokens
 
-    init(progress: Double, theme: Theme) {
+    init(label: String, progress: Double, theme: Theme) {
         self.progress = min(max(progress, 0), 1)
         tokens = .of(theme)
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.progressIndicator)
-        setAccessibilityLabel("Reabrindo o Nexo")
+        setAccessibilityLabel(label)
         setAccessibilityMinValue(0)
         setAccessibilityMaxValue(1)
         setAccessibilityValue(self.progress)

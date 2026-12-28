@@ -158,14 +158,14 @@ struct ScaledContentTests {
         let frameView = try await scene.open(at: 100, 100)
         scene.service.shells[0].emit("\u{1B}[H\u{1B}[2JIl1 O0 abc")
         try #require(await waitUntil { frameView.text.contains("abc") })
-        scene.canvas.show(camera(scale, CGPoint(x: 100, y: 100), at: CGPoint(x: 150, y: top)))
+        scene.canvas.show(camera(scale, CGPoint(x: 100, y: 100), at: CGPoint(x: 300, y: top)))
         scene.mouse(.leftMouseDown, 50, 700)
         scene.mouse(.leftMouseUp, 50, 700)
         #expect(!frameView.isFocused)
 
         // A cell is 8 × 19, and the text starts at (15, 49) of the frame. "abc" goes from column 7 to 9, and the cell where
         // a drag ends stays out of the selection.
-        func shown(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: 150 + x * scale, y: top + y * scale) }
+        func shown(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: 300 + x * scale, y: top + y * scale) }
         let start = shown(15 + 7 * 8 + 1, 58), end = shown(15 + 10 * 8 + 1, 58)
         scene.mouse(.leftMouseDown, start.x, start.y)
         scene.mouse(.leftMouseDragged, end.x, end.y)
@@ -199,8 +199,8 @@ struct ScaledContentTests {
         #expect(scene.window.zone(at: scene.canvas.convert(CGPoint(x: 26, y: 31), to: nil)) == .macButton)
         // The header takes the double click that would zoom the window.
         for clicks in 1...2 {
-            scene.mouse(.leftMouseDown, 200, 20, clicks: clicks)
-            scene.mouse(.leftMouseUp, 200, 20, clicks: clicks)
+            scene.mouse(.leftMouseDown, 300, 20, clicks: clicks)
+            scene.mouse(.leftMouseUp, 300, 20, clicks: clicks)
         }
         #expect(scene.window.actions.isEmpty)
         scene.mouse(.leftMouseDown, 800, 20)

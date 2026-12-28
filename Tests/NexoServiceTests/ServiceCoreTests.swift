@@ -153,12 +153,44 @@ func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws 
     return try await condition()
 }
 
-/// How long this keeps the processor. The clock would also count the time the other tests of the process take.
+/// Runs a program to its end and returns what it said. Waits in a thread of its own. Those the async tests share are as many
+/// as processors, and tests that block all of them stop every other one, even one that has nothing to do with them.
+func runToEnd(
+    _ executable: String, _ arguments: [String], environment: [String: String]? = nil
+) async throws -> (code: Int32, output: String) {
+    try await withCheckedThrowingContinuation { continuation in
+        DispatchQueue(label: "nexo.run-to-end").async {
+            continuation.resume(with: Result {
+                let process = Process(), output = Pipe()
+                process.executableURL = URL(filePath: executable)
+                process.arguments = arguments
+                if let environment { process.environment = environment }
+                process.standardOutput = output
+                process.standardError = FileHandle.nullDevice
+                try process.run()
+                let data = try output.fileHandleForReading.readToEnd() ?? Data()
+                process.waitUntilExit()
+                return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+            })
+        }
+    }
+}
+
+/// The wait for many megabytes, or for three snapshots of more than 3 MB. They take several seconds of processor in a debug
+/// build, and many times that on a busy machine.
+let heavyTimeout: Duration = .seconds(180)
+
+/// How long `work` keeps the processor. On a busy machine the clock on the wall also counts the wait for it, which says
+/// nothing about the work.
 func processorTime(_ work: () -> Void) -> Duration {
-    func now() -> UInt64 { clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) }
-    let start = now()
+    let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
     work()
-    return .nanoseconds(Int64(now() - start))
+    return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
+}
+
+/// The disk has more time to answer than in the app, for the same reason.
+func inspector(_ git: GitCommand?, gitTimeout: Duration = .seconds(30)) -> FolderInspector {
+    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
 }
 
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
@@ -194,15 +226,23 @@ func window(_ core: ServiceCore) throws -> (NexoClient, Inbox) {
     return (NexoClient(channel: channel) { await inbox.receive($0) }, inbox)
 }
 
-func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws -> TerminalState {
+/// `serving` ends when the service has let go of the window.
+func windowToClose(_ core: ServiceCore) throws -> (NexoClient, serving: Task<Void, Never>) {
+    let (windowSide, serviceSide) = try socketPair()
+    let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
+    return (NexoClient(channel: Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)) { _ in }, serving)
+}
+
+func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID = UUID()) async throws -> TerminalState {
     let state = try await client.request(
-        .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+        .open(id: id, project: project, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
     )
-    _ = try await client.request(.attach(id), as: TerminalState.self)
+    _ = try await client.request(.attach(id), as: Done.self)
     return state
 }
 
-@Suite(.timeLimit(.minutes(2))) struct ServiceCoreTests {
+/// One at a time: some move many megabytes, and the time limit of a test also counts its wait for the others.
+@Suite(.serialized, .timeLimit(.minutes(5))) struct ServiceCoreTests {
     private let factory = Factory()
 
     private func core(
@@ -213,7 +253,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         return ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish, git: git,
             power: power
-        ) { _, _, _, queue throws(NexoError) in factory.create(queue) }
+        ) { _, _, _, queue throws(NexoError) in factory.create(queue) } inspectFolder: { await inspector(nil).inspect($0, $1) }
     }
 
     @Test func `opening again with the same id returns the same terminal`() async throws {
@@ -289,6 +329,57 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             return await inbox.text[state.id]?.contains("while it was closed") == true
         })
         #expect(!factory.created[0].terminated)
+    }
+
+    @Test func `a terminal keeps the project it was opened in`() async throws {
+        let core = core(), project = UUID()
+        let (first, _) = try window(core)
+        let state = try await open(first, project: project)
+        #expect(state.project == project)
+        #expect(try await open(first, state.id, project: UUID()).project == project)
+        let (second, _) = try window(core)
+        #expect(try await second.request(.list, as: Session.self).terminals.map(\.project) == [project])
+    }
+
+    @Test func `after detach the text stops for that window only, and attaching again brings the last screen`() async throws {
+        let core = core()
+        let (client, inbox) = try window(core), (other, otherInbox) = try window(core)
+        let id = try await open(client).id
+        _ = try await other.request(.attach(id), as: Done.self)
+        try #require(await waitUntil { await (inbox.snapshots[id], otherInbox.snapshots[id]) == (1, 1) })
+
+        _ = try await client.request(.detach(id), as: Done.self)
+        factory.created[0].emit("while away")
+        try #require(await waitUntil { await otherInbox.text[id]?.hasSuffix("while away") == true })
+        // What the service sent before this answer has already arrived.
+        _ = try await client.request(.list, as: Session.self)
+        #expect(await inbox.text[id]?.contains("while away") == false)
+        #expect(!factory.created[0].terminated)
+
+        _ = try await client.request(.attach(id), as: Done.self)
+        try #require(await waitUntil { await inbox.snapshots[id] == 2 })
+        #expect(await inbox.text[id]?.contains("while away") == true)
+        #expect(await otherInbox.snapshots[id] == 1)
+        // One that is not attached, or does not exist, is not an error.
+        for id in [id, id, TerminalID()] { _ = try await client.request(.detach(id), as: Done.self) }
+    }
+
+    @Test func `a window is told about the terminals it does not show`() async throws {
+        let core = core()
+        let (client, inbox) = try window(core), (other, otherInbox) = try window(core)
+        let state = try await open(client)
+        _ = try await client.request(.detach(state.id), as: Done.self)
+        factory.created[0].inForeground = .program(name: "sleep", agent: nil)
+        var busy = state
+        busy.program = "sleep"
+        // Whoever asks first gets the change in the answer, and the others still have to hear about it.
+        #expect(try await other.request(.list, as: Session.self).terminals == [busy])
+        #expect(await waitUntil { await (inbox.events, otherInbox.events) == ([.changed(busy)], [.changed(busy)]) })
+        factory.created[0].exit()
+        #expect(await waitUntil {
+            await (inbox.events.last, otherInbox.events.last) == (.ended(state.id), .ended(state.id))
+        })
+        #expect(await otherInbox.text.isEmpty)
     }
 
     @Test func `closing is refused with a program in the foreground`() async throws {
@@ -398,16 +489,16 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(await !inbox.states(state.id).contains { $0.agent == .claudeCode })
     }
 
-    @Test func `the branch comes with attaching, and each change as an event`() async throws {
+    @Test func `the branch comes as an event and with attaching, and so does each change`() async throws {
         let branches = FakeBranches(["/private/tmp": "main"])
         let (client, inbox) = try window(core(git: branches.git()))
         let id = TerminalID()
         _ = try await client.request(
-            .open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+            .open(id: id, project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
         )
-        // Read before attaching, so no event tells it.
+        // Also a window that does not show the terminal hears of it.
         try #require(await waitUntil { try await client.request(.list, as: Session.self).terminals.first?.branch == "main" })
-        #expect(await inbox.events.isEmpty)
+        #expect(await waitUntil { await inbox.states(id).map(\.branch) == ["main"] })
         #expect(try await client.request(.attach(id), as: TerminalState.self).branch == "main")
 
         branches.set("/private/tmp", "feature/login")
@@ -468,7 +559,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let stuck = try await open(client)
         let id = TerminalID()
         _ = try await client.request(
-            .open(id: id, folder: "/private/var", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+            .open(id: id, project: UUID(), folder: "/private/var", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
         )
         factory.created[1].folder = "/private/var"
         _ = try await client.request(.attach(id), as: TerminalState.self)
@@ -476,7 +567,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let inspection = Task { try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) }
         let opening = Task {
             try await client.request(
-                .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
+                .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
             )
         }
         client.sendInput(id, Data("echo ok".utf8))
@@ -497,7 +588,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let branches = FakeBranches(["/private/tmp": "main"])
         let (client, _) = try window(core(git: branches.git()))
         func open(_ id: TerminalID, _ folder: String, _ branch: String?) async throws -> TerminalState {
-            try await client.request(.open(id: id, folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self)
+            try await client.request(.open(id: id, project: UUID(), folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) == FolderInfo(branch: "main"))
         #expect(try await client.request(.inspect(folder: "/private/var"), as: FolderInfo.self) == FolderInfo(branch: nil))
@@ -524,7 +615,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             let body = try #require(try await channel.next()).body
             return (try Message.readNumber(body), body)
         }
-        let request = Request.open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
+        let request = Request.open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
         for n in 1...2 { channel.send(try Message.encode(request, n: n)) }
         // The service takes the requests of a window in order and does one thing at a time. Two answers to what was sent
         // after these, one after the other, and none to these mean that both are already waiting for the reading.
@@ -577,7 +668,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
                 try await client.request(.resize(state.id, grid), as: TerminalState.self)
             }
             await #expect(throws: NexoError.invalidGrid) {
-                try await client.request(.open(id: TerminalID(), folder: "/", expectedBranch: nil, grid: grid), as: TerminalState.self)
+                try await client.request(.open(id: TerminalID(), project: UUID(), folder: "/", expectedBranch: nil, grid: grid), as: TerminalState.self)
             }
         }
         var short = dark
@@ -587,7 +678,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             for branch in [nil, "main"] {
                 await #expect(throws: NexoError.invalidFolder) {
                     try await client.request(
-                        .open(id: TerminalID(), folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self
+                        .open(id: TerminalID(), project: UUID(), folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self
                     )
                 }
             }
@@ -644,7 +735,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         defer { close(bad) }
         #expect(write(bad, bytes, bytes.count) == bytes.count)
         var byte: UInt8 = 0
-        #expect(read(bad, &byte, 1) == 0)
+        #expect(await waitUntil { recv(bad, &byte, 1, MSG_DONTWAIT) == 0 })
         #expect(try await good.request(.list, as: Session.self).terminals.map(\.pid) == [state.pid])
     }
 
@@ -686,9 +777,9 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         // The rest comes only after the queue was discarded: a service that took the stalled window for a recovered one
         // would already have sent the snapshot, without the end.
         factory.created[0].emit("20MIB")
-        #expect(await waitUntil { await otherInbox.ends(state.id, with: "20MIB") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(state.id, with: "20MIB") })
         factory.created[0].emit("\r\nEND-20MIB")
-        #expect(await waitUntil { await otherInbox.ends(state.id, with: "END-20MIB") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(state.id, with: "END-20MIB") })
 
         let slow = Channel(descriptor: stalled, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await slow.next()?.kind == .control)
@@ -719,7 +810,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let block = String(repeating: line, count: 50)
         let ids = [TerminalID(), TerminalID(), TerminalID()]
         for (index, id) in ids.enumerated() {
-            _ = try await other.request(.open(id: id, folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
+            _ = try await other.request(.open(id: id, project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
             for _ in 0..<28 { factory.created[index].emit(block) }
         }
 
@@ -761,10 +852,10 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let block = String(repeating: String(repeating: "x", count: 1022) + "\r\n", count: 64)
         for _ in 0..<32 { factory.created[0].emit(block) }
         factory.created[0].exit()
-        #expect(await waitUntil { await otherInbox.events.contains(.ended(a)) })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.events.contains(.ended(a)) })
         for _ in 0..<128 { factory.created[1].emit(block) }
         factory.created[1].emit("END-B")
-        #expect(await waitUntil { await otherInbox.ends(b, with: "END-B") })
+        #expect(await waitUntil(heavyTimeout) { await otherInbox.ends(b, with: "END-B") })
 
         let inbox = Inbox()
         Task {
@@ -774,7 +865,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
             }
         }
         slow.send(try Message.encode(.attach(c), n: 2))
-        try #require(await waitUntil { await inbox.snapshots == [b: 1, c: 1] })
+        try #require(await waitUntil(heavyTimeout) { await inbox.snapshots == [b: 1, c: 1] })
         #expect(await inbox.text[b]?.contains("END-B") == true)
         for index in [1, 2] { factory.created[index].emit("afterwards") }
         for id in [b, c] { #expect(await waitUntil { await inbox.text[id]?.hasSuffix("afterwards") == true }) }
@@ -809,12 +900,135 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         #expect(await finished.value >= exitedAt + .milliseconds(200))
     }
 
+    // MARK: A terminal still waiting for its folder
+
+    /// A service where a window asked for a terminal, and the disk only answers once `answered` is set.
+    private struct Waiting {
+        let core: ServiceCore
+        let client: NexoClient
+        let serving: Task<Void, Never>
+        let id = TerminalID()
+        let power = FakePower(pluggedIn: true)
+        let answered = Flag(), finished = Flag()
+        let opening: Task<TerminalState, any Error>
+
+        init(_ factory: Factory, idleTimeout: Duration = .milliseconds(200), answer: FolderReport) async throws {
+            let asked = Flag(), answered = answered, finished = finished, id = id
+            core = ServiceCore(
+                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout,
+                onFinish: { finished.set() }, power: power,
+                opener: { _, _, _, queue throws(NexoError) in factory.create(queue) },
+                inspectFolder: { _, _ in
+                    asked.set()
+                    while !answered.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+                    return answer
+                }
+            )
+            let (client, serving) = try windowToClose(core)
+            self.client = client
+            self.serving = serving
+            opening = Task {
+                try await client.request(
+                    .open(id: id, project: UUID(), folder: "/slow", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+                )
+            }
+            try #require(await waitUntil { asked.isSet })
+        }
+
+        func closeWindow() async {
+            client.close()
+            await serving.value
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func `the last window closes while the folder of a terminal is checked, and its shell stays`(quickDisk: Bool) async throws {
+        let waiting = try await Waiting(factory, answer: .ready(path: "/slow", git: .notChecked))
+        await waiting.closeWindow()
+        if !quickDisk {
+            // Longer than the timeout. What was asked for is still on its way.
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(!waiting.finished.isSet)
+        }
+        waiting.answered.set()
+        try #require(await waitUntil { factory.created.count == 1 })
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!waiting.finished.isSet)
+
+        let (second, serving) = try windowToClose(waiting.core)
+        #expect(try await second.request(.list, as: Session.self).terminals.map(\.id) == [waiting.id])
+        second.close()
+        await serving.value
+        #expect(!factory.created[0].terminated)
+        factory.created[0].exit()
+        #expect(await waitUntil { waiting.finished.isSet })
+    }
+
+    @Test func `half an hour with nothing running does not end a service with a terminal on its way`() async throws {
+        let asked = Flag(), answered = Flag(), finished = Flag(), factory = factory
+        let core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .milliseconds(50),
+            timing: .init(quietLimit: .milliseconds(400), quietCheck: .milliseconds(20)), onFinish: { finished.set() },
+            power: FakePower(), opener: { _, _, _, queue throws(NexoError) in factory.create(queue) },
+            inspectFolder: { folder, _ in
+                if folder == "/slow" {
+                    asked.set()
+                    while !answered.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+                }
+                return .ready(path: folder, git: .notChecked)
+            }
+        )
+        let (client, serving) = try windowToClose(core)
+        _ = try await open(client)
+        client.post(.open(id: TerminalID(), project: UUID(), folder: "/slow", expectedBranch: nil, grid: defaultGrid))
+        try #require(await waitUntil { asked.isSet })
+        client.close()
+        await serving.value
+        // Twice as long as an idle shell keeps the service.
+        try await Task.sleep(for: .milliseconds(800))
+        #expect(!finished.isSet && !factory.created[0].terminated)
+
+        let opened = ContinuousClock.now
+        answered.set()
+        try #require(await waitUntil { finished.isSet })
+        #expect(factory.created.count == 2 && factory.created.allSatisfy(\.terminated))
+        // The time starts over with the new terminal.
+        #expect(ContinuousClock.now - opened >= .milliseconds(400))
+    }
+
+    @Test func `a folder that turns out bad with no window left does not hold the service`() async throws {
+        let waiting = try await Waiting(factory, answer: .missing)
+        await waiting.closeWindow()
+        waiting.answered.set()
+        #expect(await waitUntil { waiting.finished.isSet })
+        #expect(factory.created.isEmpty)
+    }
+
+    @Test func `no shell opens after the service was told to shut down`() async throws {
+        let waiting = try await Waiting(factory, idleTimeout: .seconds(60), answer: .ready(path: "/slow", git: .notChecked))
+        _ = try await waiting.client.request(.shutdownService, as: Done.self)
+        waiting.answered.set()
+        await #expect(throws: NexoError.serviceUnavailable) { try await waiting.opening.value }
+        #expect(factory.created.isEmpty)
+        #expect(await waitUntil { waiting.finished.isSet })
+    }
+
+    @Test func `a silent program in a terminal that opened after the window left holds the Mac awake`() async throws {
+        let waiting = try await Waiting(factory, answer: .ready(path: "/slow", git: .notChecked))
+        await waiting.closeWindow()
+        try #require(await waitUntil { await waiting.core.polling == nil })
+        waiting.answered.set()
+        try #require(await waitUntil { factory.created.count == 1 })
+        factory.created[0].inForeground = .program(name: "sleep", agent: nil)
+        #expect(await waitUntil(.seconds(20)) { waiting.power.active == 1 })
+    }
+
     /// A window asks to open, and leaves while the branch is still being read.
     private func leaveWhileOpening(_ id: TerminalID, _ core: ServiceCore, _ branches: FakeBranches) async throws {
         let (windowSide, serviceSide) = try socketPair()
         let serving = Task { await core.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit)) }
         let channel = Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)
-        let request = Request.open(id: id, folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
+        let request = Request.open(id: id, project: UUID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid)
         channel.send(try Message.encode(request, n: 1))
         try #require(await waitUntil { branches.readings == 1 })
         channel.close()
@@ -857,7 +1071,7 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID()) async throws ->
         let (client, _) = try window(core), (other, _) = try window(core)
         let opening = Task {
             try await client.request(
-                .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
+                .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: "main", grid: defaultGrid), as: TerminalState.self
             )
         }
         try #require(await waitUntil { branches.readings == 1 })

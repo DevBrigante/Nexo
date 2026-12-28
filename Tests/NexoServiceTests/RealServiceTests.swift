@@ -1,5 +1,6 @@
 import CNexoPosix
 import Foundation
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
@@ -156,6 +157,15 @@ struct Connection {
 
 private func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
+/// What the system says is in the foreground of the terminal of this shell, without asking the service.
+private func foreground(of shell: pid_t) -> Foreground {
+    var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, shell]
+    var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0 else { return .unknown }
+    let group = info.kp_eproc.e_tpgid
+    return .decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+}
+
 @Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY, "the system refused to open a PTY"))
 struct RealServiceTests {
     private func service() throws -> (RealService, Connection, Connection) {
@@ -169,7 +179,7 @@ struct RealServiceTests {
     private func open(_ session: Connection, folder: String = "/", grid: Grid = defaultGrid) async throws -> TerminalState {
         let id = TerminalID()
         let state = try await session.client.request(
-            .open(id: id, folder: folder, expectedBranch: nil, grid: grid), as: TerminalState.self
+            .open(id: id, project: UUID(), folder: folder, expectedBranch: nil, grid: grid), as: TerminalState.self
         )
         try await session.attach(id)
         try await session.setPrompt(id)
@@ -360,7 +370,7 @@ struct RealServiceTests {
         try await attachWithoutReading(window2, state.id)
 
         active.sendInput(state.id, "yes 0123456789012345678901234567890 | head -c 20971520; echo; echo END''-20MIB\n")
-        try #require(await waitUntil(.seconds(60)) { await active.text(state.id).suffix(400).contains("END-20MIB") })
+        try #require(await waitUntil(heavyTimeout) { await active.text(state.id).suffix(400).contains("END-20MIB") })
 
         let stalled = Channel(descriptor: window2, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await stalled.next()?.kind == .control)
@@ -401,9 +411,14 @@ struct RealServiceTests {
         ]
         for (index, (command, agent, program)) in cases.enumerated() {
             window.sendInput(id, command + "\n")
+            // A new executable takes as long as the machine needs to start, and `codex` is two of them. The 3 s of Nexo count
+            // from the moment the program is there.
+            let running = Foreground.program(name: program, agent: agent)
+            try #require(await waitUntil { foreground(of: state.pid) == running }, "running-\(index)")
             #expect(await reaches(agent, program), "started-\(index)")
             #expect(try await close(window, id, evenIfRunning: false) == .busy(program: program, folder: "/"))
             window.sendInput(id, "\u{03}")
+            try #require(await waitUntil { foreground(of: state.pid) == .shell }, "stopped-\(index)")
             #expect(await reaches(nil, nil), "ended-\(index)")
         }
 
@@ -492,7 +507,7 @@ struct RealServiceTests {
         Task { await core.serve(channel) }
         let window = Connection(windowSide)
         await #expect(throws: NexoError.shellFailedToOpen) {
-            try await window.client.request(.open(id: TerminalID(), folder: "/", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
+            try await window.client.request(.open(id: TerminalID(), project: UUID(), folder: "/", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await window.client.request(.list, as: Session.self).terminals.isEmpty)
         window.client.close()
@@ -519,7 +534,7 @@ struct RealServiceTests {
     }
 
     private func open(_ window: Connection) async throws -> TerminalState {
-        let request = Request.open(id: TerminalID(), folder: work.path, expectedBranch: nil, grid: defaultGrid)
+        let request = Request.open(id: TerminalID(), project: UUID(), folder: work.path, expectedBranch: nil, grid: defaultGrid)
         let state = try await window.client.request(request, as: TerminalState.self)
         try await window.attach(state.id)
         try await window.setPrompt(state.id)
@@ -789,19 +804,55 @@ struct RealServiceTests {
         return try #require(attributes[.posixPermissions] as? Int)
     }
 
+    private enum Failure: Error { case serviceDidNotListen, windowDidNotConnect, serviceLeftEveryTime }
+
+    /// The launcher goes on until someone gives up on it. Here the test does, and says why before its time is over.
+    private func connect(_ launcher: ServiceLauncher) async throws -> Channel {
+        let connecting = Task { try await launcher.connect() }
+        let limit = Task {
+            try await Task.sleep(for: .seconds(30), clock: .suspending)
+            connecting.cancel()
+        }
+        defer { limit.cancel() }
+        do { return try await connecting.value } catch is CancellationError { throw Failure.windowDidNotConnect }
+    }
+
+    /// Does `work` with a service and a window that found it. Without a terminal and a window it confirmed, a service leaves
+    /// after 5 s, and a busy machine may take longer to come back here. That says nothing, so another one takes its place.
+    private func withService<R>(
+        trusting window: CodeHash? = nil, _ work: (RealService, Channel) async throws -> R
+    ) async throws -> R {
+        for _ in 0..<10 {
+            let service = try RealService(trusting: window)
+            let address = ServiceAddress(base: service.base)
+            let answered = await waitUntil(.seconds(30)) {
+                service.hasExited() || (try? address.connect()).map { close($0) } != nil
+            }
+            guard answered else { throw Failure.serviceDidNotListen }
+            if service.hasExited() { continue }
+            do {
+                let launcher = ServiceLauncher(address: address, executable: try #require(RealService.executable))
+                let channel = try await connect(launcher)
+                let result = try await work(service, channel)
+                if !service.hasExited() { return result }
+            } catch {
+                // The connection closes a moment before the process is gone.
+                guard await waitUntil(.seconds(5), { service.hasExited() }) else { throw error }
+            }
+        }
+        throw Failure.serviceLeftEveryTime
+    }
+
     @Test(.enabled(if: isSupported, "the system refused the Unix socket"))
     func `a single service per user, in a closed folder, which exits when idle`() async throws {
-        let service = try RealService(trusting: .ofSelf())
+        // Launching a second service on the same base finds the first one.
+        let (service, channel) = try await withService(trusting: .ofSelf()) { ($0, $1) }
         let address = ServiceAddress(base: service.base)
-        #expect(await waitUntil { (try? address.connect()).map { close($0) } != nil })
         #expect(try permissions(address.base) == 0o700)
         #expect(try permissions(address.folder) == 0o700)
         #expect(try permissions(address.socketFile) == 0o600)
         #expect(try permissions(address.lockFile) == 0o600)
 
-        // Launching a second service on the same base finds the first one.
-        let launcher = ServiceLauncher(address: address, executable: try #require(RealService.executable))
-        let channel = try await launcher.connect()
         #expect(!service.hasExited())
         // Each one confirmed the other.
         #expect(channel.otherProcess == nil)
@@ -813,17 +864,40 @@ struct RealServiceTests {
 
     @Test(.enabled(if: isSupported, "the system refused the Unix socket"))
     func `through the real socket, a window of another build only gets the version`() async throws {
-        // Without `--trust`, the window is the `Nexo` in the same folder, and not this program.
-        let service = try RealService()
-        let address = ServiceAddress(base: service.base)
-        #expect(await waitUntil { (try? address.connect()).map { close($0) } != nil })
-        let launcher = ServiceLauncher(address: address, executable: try #require(RealService.executable))
-        let channel = try await launcher.connect()
-        #expect(channel.otherProcess?.pid == service.pid)
-        let client = NexoClient(channel: channel) { _ in }
-        #expect(try await client.hello() == HelloResponse(version: protocolVersion, terminals: []))
-        await #expect(throws: NexoError.versionMismatch) { try await client.request(.list, as: Session.self) }
-        client.close()
+        // Without `trusting`, the window is the `Nexo` in the same folder, and not this program.
+        let (isTheService, hello, refusal) = try await withService { service, channel -> (Bool, HelloResponse, NexoError?) in
+            let client = NexoClient(channel: channel) { _ in }
+            defer { client.close() }
+            let hello = try await client.hello()
+            do {
+                _ = try await client.request(.list, as: Session.self)
+                return (channel.otherProcess?.pid == service.pid, hello, nil)
+            } catch NexoError.versionMismatch {
+                return (channel.otherProcess?.pid == service.pid, hello, .versionMismatch)
+            }
+        }
+        #expect(isTheService)
+        #expect(hello == HelloResponse(version: protocolVersion, terminals: []))
+        #expect(refusal == .versionMismatch)
+    }
+
+    /// Otherwise a test could start one in the folder of the person.
+    @Test func `the service starts in the folder where the window looks for it, whatever the environment says`() async throws {
+        let base = TestFolder.new()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        let program = base.appending(path: "service.sh")
+        try "#!/bin/sh\nprintf %s \"$NEXO_HOME\" > \"$0.told\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try #require(chmod(program.path, 0o700) == 0)
+
+        let launcher = ServiceLauncher(address: ServiceAddress(base: base), executable: program)
+        let connecting = Task { try await launcher.connect() }
+        defer { connecting.cancel() }
+        let isThere = await waitUntil {
+            let told = try? String(contentsOfFile: program.path + ".told", encoding: .utf8)
+            return told.map { URL(filePath: $0, directoryHint: .isDirectory).path } == base.path
+        }
+        check(isThere, "started-in-another-folder")
     }
 
     @Test func `the detached service serves inherited channels and exits when all of them close`() async throws {

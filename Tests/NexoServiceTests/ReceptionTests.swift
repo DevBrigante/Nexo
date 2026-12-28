@@ -20,7 +20,9 @@ import Testing
         ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: idleTimeout, onFinish: onFinish,
             power: FakePower()
-        ) { [factory] _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) }
+        ) { [factory] _, folder, _, queue throws(NexoError) in
+            factory.create(queue, folder: folder)
+        } inspectFolder: { await inspector(nil).inspect($0, $1) }
     }
 
     private func reception(_ core: ServiceCore, limit: Duration = .seconds(30), checkLimit: Duration = .seconds(2)) -> Reception {
@@ -56,7 +58,7 @@ import Testing
         var states: [TerminalState] = []
         for _ in 0..<2 {
             let state = try await window.request(
-                .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+                .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
             )
             _ = try await window.request(.attach(state.id), as: TerminalState.self)
             states.append(state)
@@ -71,9 +73,11 @@ import Testing
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
         let requests: [Request] = [
-            .list, .attach(id), .open(id: TerminalID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
+            .list, .attach(id), .detach(id),
+            .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
             .close(id, evenIfRunning: true), .quit(confirmed: states.map(\.id)), .shutdownService, .systemExit, .clock,
-            .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"), .resize(id, Grid(columns: 40, rows: 5)),
+            .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"),
+            .inspectFolder("/private/tmp", .git(knownCommit: nil)), .resize(id, Grid(columns: 40, rows: 5)),
             .reopen(id, folder: "/private/tmp"),
         ]
         for request in requests {
@@ -251,6 +255,20 @@ import Testing
         #expect(try RunningShells.of(service: child.pid).isEmpty)
     }
 
+    /// The service runs `git` to look at the folder of a project, and it has no terminal either.
+    @Test func `a program the service runs for itself is not a terminal`() async throws {
+        let service = try ChildProcess(URL(filePath: "/bin/sh"), ["-c", "/bin/sleep 60; exit"])
+        var children = [pid_t](repeating: 0, count: 8)
+        let isRunning = await waitUntil {
+            nexo_children(service.pid, &children, 8) == 1 && ProgramName.systemName(children[0]) == "sleep"
+        }
+        try #require(isRunning)
+        let helper = children[0]
+        #expect(try RunningShells.of(service: service.pid).isEmpty)
+        #expect(nexo_parent(helper) == service.pid)
+        kill(helper, SIGKILL)
+    }
+
     @Test func `a shell the system fails to tell about is not one that has exited`() throws {
         let child = try ChildProcess(URL(filePath: "/bin/sleep"), ["60"])
         func shells(_ reason: Int32) throws -> [HelloResponse.Summary] {
@@ -306,7 +324,7 @@ struct StrangerWithRealShellTests {
         var states: [TerminalState] = []
         for folder in ["/private/tmp", "/"] {
             let state = try await window.request(
-                .open(id: TerminalID(), folder: folder, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+                .open(id: TerminalID(), project: UUID(), folder: folder, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
             )
             _ = try await window.request(.attach(state.id), as: TerminalState.self)
             states.append(state)

@@ -261,9 +261,9 @@ struct LastSessionTests {
         #expect(notice.button?.label.text == "Localizar")
 
         // Giving up keeps the notice.
-        scene.chosenFolders = [nil, folder("timeout-new")]
+        scene.picker.answers = [nil, folder("timeout-new")]
         scene.click(try #require(notice.button))
-        #expect(await waitUntil { scene.chosenFolders.count == 1 })
+        #expect(await waitUntil { scene.picker.answers.count == 1 })
         try await Task.sleep(for: .milliseconds(50))
         #expect(scene.canvas.notice === notice)
         #expect(service.current.shells.count == 1)
@@ -676,6 +676,27 @@ struct OtherVersionTests {
         scene.click(question.buttons[1])
         await start.value
         #expect(await other.requests == [Self.hello, .shutdownService, Self.hello, .shutdownService])
+        #expect(other.next.connections == 1)
+    }
+
+    @Test func `trying again after a full disk asks first about what started meanwhile`() async throws {
+        let other = Other(busy, next: TestService())
+        await other.setFailsToSave(true)
+        let scene = Scene { try await other.connect() }
+        let start = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).buttons[1])
+        let full = try await scene.dialog("Não foi possível salvar o texto dos terminais")
+        // While the person makes room, another program starts.
+        await other.change(busy + [.init(program: "vim", folder: "/tmp/docs")])
+        await other.setFailsToSave(false)
+        let ends = await other.requests.count { $0 == .shutdownService }
+        scene.click(full.buttons[1])
+        let again = try await scene.dialog(Self.title)
+        #expect(again.text.text == "Encerrar vai parar: claude em filtros, npm em api e vim em docs.")
+        #expect(await other.requests.count { $0 == .shutdownService } == ends)
+        #expect(other.next.connections == 0)
+        scene.click(again.buttons[1])
+        await start.value
         #expect(other.next.connections == 1)
     }
 

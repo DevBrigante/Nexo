@@ -37,8 +37,10 @@ struct StoreFolder {
     }
 }
 
-private func entry(_ folder: String = "/private/tmp", _ id: TerminalID = TerminalID()) -> TerminalStore.Entry {
-    TerminalStore.Entry(id: id, folder: folder, grid: defaultGrid)
+private func entry(
+    _ folder: String = "/private/tmp", _ id: TerminalID = TerminalID(), project: UUID = UUID()
+) -> TerminalStore.Entry {
+    TerminalStore.Entry(id: id, project: project, folder: folder, grid: defaultGrid)
 }
 
 private func permissions(_ url: URL) throws -> Int {
@@ -76,7 +78,24 @@ private func permissions(_ url: URL) throws -> Int {
         let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.list)) as? [String: Any])
         #expect(Set(json.keys) == ["version", "terminals"])
         let terminals = try #require(json["terminals"] as? [[String: Any]])
-        for terminal in terminals { #expect(Set(terminal.keys) == ["id", "folder", "grid"]) }
+        for terminal in terminals { #expect(Set(terminal.keys) == ["id", "project", "folder", "grid"]) }
+    }
+
+    /// Until the version 7 of the protocol the records did not have it. One that cannot be read is no reason to lose the
+    /// terminal either.
+    @Test(arguments: ["", #""project":"x","#, #""project":7,"#, #""project":null,"#])
+    func `a record without a project belongs to the only one there was`(field: String) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let kept = entry("/private/tmp/a"), id = TerminalID()
+        try TerminalStore(folder: folder.url).saveAll([kept], texts: [id: Data("text".utf8)])
+        let json = try String(contentsOf: folder.list, encoding: .utf8)
+        let old = #"{\#(field)"folder":"/private/tmp","grid":{"columns":62,"rows":13},"id":"\#(id.value)"},"#
+        try json.replacing("[", with: "[" + old, maxReplacements: 1).write(to: folder.list, atomically: true, encoding: .utf8)
+
+        let store = TerminalStore(folder: folder.url)
+        #expect(store.load() == TerminalStore.Loaded(entries: [entry("/private/tmp", id, project: firstProject), kept]))
+        #expect(store.text(id) == Data("text".utf8))
     }
 
     @Test func `an empty folder is an empty session`() {
