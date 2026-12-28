@@ -1544,6 +1544,25 @@ struct WorkspaceScreensTests {
         zip([found.minX, found.minY, found.width, found.height], [x, y, width, height]).allSatisfy { abs($0 - $1) <= 1 }
     }
 
+    private func scrollView(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = scrollView(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// Gives the list inside `view` one of the two scroll bars of macOS. The one that always shows takes its width from the list.
+    /// Returns what a failure needs to tell about it.
+    private func setScrollBar(alwaysShown: Bool, in view: NSView) throws -> String {
+        func name(_ style: NSScroller.Style) -> String { style == .legacy ? "always shown" : "overlay" }
+        let list = try #require(scrollView(in: view))
+        list.scrollerStyle = alwaysShown ? .legacy : .overlay
+        view.window?.layoutIfNeeded()
+        let style = "bar of the list: \(name(list.scrollerStyle)), of the system: \(name(NSScroller.preferredScrollerStyle))"
+        return "\(style), has a bar: \(list.hasVerticalScroller), list: \(list.frame.size), rows: \(list.contentView.frame.size)"
+    }
+
     private func welcomeCard(_ mode: WelcomeMode) -> WelcomeHostView {
         WelcomeHostView(model: WelcomeModel(
             mode: mode, theme: .light, home: "/tmp", onOpenFolder: {}, onSelectProject: { _ in }
@@ -1586,6 +1605,22 @@ struct WorkspaceScreensTests {
         #expect(track.minY == 393 && track.height == 4 && abs(track.maxX - 773) <= 1)
         let cancel = try place(of: tokens.buttonBorder, in: CGRect(x: 600, y: 430, width: 190, height: 60), picture)
         #expect(isAt(cancel, 656, 441, 118, 32))
+    }
+
+    @Test(arguments: [false, true])
+    func `a list of recent projects that scrolls has its rows where a short one has them`(barAlwaysShown: Bool) throws {
+        defer { disk.cleanUp() }
+        func arrow(_ projects: Int) throws -> (place: CGRect, bar: String) {
+            let scene = Scene()
+            let card = welcomeCard(.recentOnly((0..<projects).map { makeProject("/tmp/project-\($0)") }))
+            scene.canvas.show(welcome: card)
+            scene.window.layoutIfNeeded()
+            let bar = try setScrollBar(alwaysShown: barAlwaysShown, in: card)
+            let area = CGRect(x: 780, y: 276, width: 80, height: 57)
+            return (try place(of: Tokens.of(.light).secondary, in: area, scene.screenshot(pixelsPerPoint: 2)), bar)
+        }
+        let short = try arrow(2), long = try arrow(12)
+        #expect(short.place == long.place, "\(long.bar)")
     }
 
     @Test func `the canvas of a project without terminals is where the design has it, whatever Git says`() {
@@ -1684,7 +1719,8 @@ struct WorkspaceScreensTests {
     }
 
     /// The list of the smallest window has no room for the message and for the projects in the background.
-    @Test func `another filter shows the list from the top, and the arrows bring the selected row`() throws {
+    @Test(arguments: [false, true])
+    func `another filter shows the list from the top, and the arrows bring the selected row`(barAlwaysShown: Bool) throws {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light), scene = Scene()
         scene.window.setContentSize(Metrics.minWindow)
@@ -1698,6 +1734,11 @@ struct WorkspaceScreensTests {
             scene.window.layoutIfNeeded()
             return find(in: list, try scene.screenshot(pixelsPerPoint: 2)) { $0.isClose(tokens.selectedRowBackground) }
         }
+        func expectFirstRow(_ filter: String) throws {
+            let bar = try setScrollBar(alwaysShown: barAlwaysShown, in: panel)
+            let row = try selectedRow()
+            #expect(row.map { isAt($0, 29, 221, 401, 57) } == true, "\(filter): \(String(describing: row)), \(bar)")
+        }
         func expectMessage(_ filter: String) throws {
             scene.window.layoutIfNeeded()
             let image = try scene.screenshot(pixelsPerPoint: 2)
@@ -1709,7 +1750,7 @@ struct WorkspaceScreensTests {
         }
 
         panel.model.query = "api"
-        #expect(isAt(try #require(try selectedRow()), 29, 221, 401, 57))
+        try expectFirstRow("the first filter")
         panel.model.query = "zzz"
         try expectMessage("after another filter")
         #expect(try selectedRow() == nil)
@@ -1728,7 +1769,7 @@ struct WorkspaceScreensTests {
         for _ in 0..<3 { panel.model.moveSelection(delta: 1) }
         #expect(try #require(try selectedRow()).minY > 278)
         panel.model.query = "ap"
-        #expect(isAt(try #require(try selectedRow()), 29, 221, 401, 57))
+        try expectFirstRow("another filter after the arrows")
     }
 
     @Test func `what the new screens share with the design is the same in the tokens`() {

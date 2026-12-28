@@ -161,6 +161,8 @@ private struct WelcomeCardView: View {
                     .padding(.top, W.recentListTop)
                     .padding(.bottom, W.recentPadding)
                 }
+                // As in the workspace panel.
+                .scrollIndicators(.never)
             }
             .padding(.leading, W.recentRightLeading)
             .padding(.trailing, W.recentRightTrailing)

@@ -364,6 +364,8 @@ private struct WorkspacePanelView: View {
                 .padding(.vertical, P.rowSpacing)
                 .id(Self.listTop)
             }
+            // A bar that always shows, as with a mouse, would take its width from the rows.
+            .scrollIndicators(.never)
             .onChange(of: model.scroll) { _, scroll in
                 if let project = scroll.project {
                     proxy.scrollTo(project)
