@@ -157,6 +157,15 @@ struct Connection {
 
 private func isAlive(_ pid: Int32) -> Bool { kill(pid, 0) == 0 }
 
+/// What the system says is in the foreground of the terminal of this shell, without asking the service.
+private func foreground(of shell: pid_t) -> Foreground {
+    var query = [CTL_KERN, KERN_PROC, KERN_PROC_PID, shell]
+    var info = kinfo_proc(), size = MemoryLayout<kinfo_proc>.stride
+    guard sysctl(&query, UInt32(query.count), &info, &size, nil, 0) == 0, size > 0 else { return .unknown }
+    let group = info.kp_eproc.e_tpgid
+    return .decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+}
+
 @Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY, "the system refused to open a PTY"))
 struct RealServiceTests {
     private func service() throws -> (RealService, Connection, Connection) {
@@ -170,7 +179,7 @@ struct RealServiceTests {
     private func open(_ session: Connection, folder: String = "/", grid: Grid = defaultGrid) async throws -> TerminalState {
         let id = TerminalID()
         let state = try await session.client.request(
-            .open(id: id, folder: folder, expectedBranch: nil, grid: grid), as: TerminalState.self
+            .open(id: id, project: UUID(), folder: folder, expectedBranch: nil, grid: grid), as: TerminalState.self
         )
         try await session.attach(id)
         try await session.setPrompt(id)
@@ -361,7 +370,7 @@ struct RealServiceTests {
         try await attachWithoutReading(window2, state.id)
 
         active.sendInput(state.id, "yes 0123456789012345678901234567890 | head -c 20971520; echo; echo END''-20MIB\n")
-        try #require(await waitUntil(.seconds(60)) { await active.text(state.id).suffix(400).contains("END-20MIB") })
+        try #require(await waitUntil(heavyTimeout) { await active.text(state.id).suffix(400).contains("END-20MIB") })
 
         let stalled = Channel(descriptor: window2, inputLimit: Frame.serviceToWindowLimit)
         #expect(try await stalled.next()?.kind == .control)
@@ -402,9 +411,14 @@ struct RealServiceTests {
         ]
         for (index, (command, agent, program)) in cases.enumerated() {
             window.sendInput(id, command + "\n")
+            // A new executable takes as long as the machine needs to start, and `codex` is two of them. The 3 s of Nexo count
+            // from the moment the program is there.
+            let running = Foreground.program(name: program, agent: agent)
+            try #require(await waitUntil { foreground(of: state.pid) == running }, "running-\(index)")
             #expect(await reaches(agent, program), "started-\(index)")
             #expect(try await close(window, id, evenIfRunning: false) == .busy(program: program, folder: "/"))
             window.sendInput(id, "\u{03}")
+            try #require(await waitUntil { foreground(of: state.pid) == .shell }, "stopped-\(index)")
             #expect(await reaches(nil, nil), "ended-\(index)")
         }
 
@@ -493,7 +507,7 @@ struct RealServiceTests {
         Task { await core.serve(channel) }
         let window = Connection(windowSide)
         await #expect(throws: NexoError.shellFailedToOpen) {
-            try await window.client.request(.open(id: TerminalID(), folder: "/", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
+            try await window.client.request(.open(id: TerminalID(), project: UUID(), folder: "/", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await window.client.request(.list, as: Session.self).terminals.isEmpty)
         window.client.close()
@@ -520,7 +534,7 @@ struct RealServiceTests {
     }
 
     private func open(_ window: Connection) async throws -> TerminalState {
-        let request = Request.open(id: TerminalID(), folder: work.path, expectedBranch: nil, grid: defaultGrid)
+        let request = Request.open(id: TerminalID(), project: UUID(), folder: work.path, expectedBranch: nil, grid: defaultGrid)
         let state = try await window.client.request(request, as: TerminalState.self)
         try await window.attach(state.id)
         try await window.setPrompt(state.id)

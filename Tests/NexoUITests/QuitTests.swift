@@ -439,8 +439,9 @@ struct QuitTests {
         #expect(Set(again.canvas.frameViews.map(\.id)) == Set(ids) && again.canvas.frameViews.count == 3)
         #expect(again.canvas.frameView(first.id)?.frame == place)
         #expect(again.canvas.frameView(first.id)?.state.grid == TerminalFrameView.grid(for: place.size))
-        #expect(!again.controller.canUndoLayout && !again.controller.canRedoLayout)
-        again.controller.undoLayout()
+        let canvas = try #require(again.window.controller)
+        #expect(!canvas.canUndoLayout && !canvas.canRedoLayout)
+        canvas.undoLayout()
         #expect(again.canvas.frameView(first.id)?.frame == place && again.canvas.frameViews.count == 3)
     }
 
@@ -507,7 +508,7 @@ struct QuitTests {
         case .question:
             quitting = scene.startQuitting()
             _ = try await scene.dialog("Encerrar o Nexo?")
-        case .loading: scene.canvas.show(loading: LoadingView(progress: 0, theme: .light))
+        case .loading: scene.canvas.show(loading: LoadingView(project: "app-pedidos", progress: 0, theme: .light))
         case .folderPanel: scene.window.folderPanel = NSPanel()
         }
         #expect(!scene.window.validateMenuItem(item))

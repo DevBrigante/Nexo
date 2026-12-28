@@ -35,6 +35,10 @@ final class TerminalScreenView: TerminalView {
     }
     /// The cursor to show while something else is on top of the text under the pointer. `nil` when nothing is.
     var cursorAbove: ((TerminalScreenView) -> NSCursor?)?
+    /// Whether the pointer gets to the text here, with nothing on top.
+    var pointerReaches: ((TerminalScreenView) -> Bool)?
+    /// Whether something over the terminals takes the shortcuts away from them. See `CanvasView.isCovered`.
+    var isCovered: (() -> Bool)?
 
     private(set) var colors: TerminalColors
     private let clipboard: any Clipboard
@@ -315,7 +319,7 @@ final class TerminalScreenView: TerminalView {
     }
 
     /// The library hands each movement to all the terminals of the window, also to one that is hidden or behind another.
-    private var isUnderPointer: Bool { !isHiddenOrHasHiddenAncestor && cursorAbove?(self) == nil }
+    private var isUnderPointer: Bool { !isHiddenOrHasHiddenAncestor && pointerReaches?(self) != false }
 
     /// Whether this tells a program that the mouse moved with no button down. A drag may go on outside the text.
     private static func isHover(_ bytes: Data) -> Bool {
@@ -447,9 +451,16 @@ final class TerminalScreenView: TerminalView {
         if let text = getSelection(), !text.isEmpty { clipboard.text = text }
     }
 
+    /// Pasted lines run, and this view may keep the keyboard behind a card. macOS also looks for who takes the menu here
+    /// when nothing in the folder picker does.
+    override func validateUserInterfaceItem(_ item: NSValidatedUserInterfaceItem) -> Bool {
+        if item.action == #selector(paste(_:)), isCovered?() == true { return false }
+        return super.validateUserInterfaceItem(item)
+    }
+
     /// The library lets some control characters through, and any of them may be a shortcut of the program.
     override func paste(_ sender: Any) {
-        guard let text = clipboard.text, !text.isEmpty else { return }
+        guard isCovered?() != true, let text = clipboard.text, !text.isEmpty else { return }
         guard held != nil else { return sendPasted(text) }
         held?.append(.paste(text))
         wasUsed = true

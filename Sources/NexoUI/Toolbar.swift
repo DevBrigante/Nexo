@@ -132,9 +132,14 @@ final class TerminalPreviewView: NSView {
         let charWidth = ("0" as NSString).size(withAttributes: [.font: folder.font]).width
         let available = bounds.width - P.textX - P.rightMargin
         let columns = charWidth > 0 ? Int(available / charWidth) : 0
-        guard let fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
+        guard var fitted = fitDestination(folder: fullFolder, branch: fullBranch, columns: columns) else {
             hideDestination()
             return
+        }
+        // These are not the name of a branch, and shortened they say nothing.
+        if let label = fullBranch, [WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(label),
+           fitted.branch != label {
+            fitted = (truncateMiddle(fullFolder, to: columns), nil)
         }
         if !showsIcon {
             showsIcon = true

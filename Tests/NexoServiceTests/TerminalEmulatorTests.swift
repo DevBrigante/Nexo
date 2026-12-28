@@ -13,7 +13,8 @@ let dark = Palette(
     ansi: [ColorValue(0x3A3C42), ColorValue(0xF28B82)] + Array(repeating: ColorValue(0xEEEEEE), count: 14)
 )
 
-@Suite struct TerminalEmulatorTests {
+/// One at a time: they only compute, and together they would take every thread the async tests share.
+@Suite(.serialized) struct TerminalEmulatorTests {
     private final class Responses {
         var text = ""
     }

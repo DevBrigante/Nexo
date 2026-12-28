@@ -1,0 +1,216 @@
+import AppKit
+import NexoProtocol
+import SwiftUI
+
+extension ColorValue {
+    var swiftUI: Color { Color(nsColor: ns) }
+}
+
+extension AlphaColor {
+    var swiftUI: Color { Color(nsColor: ns) }
+}
+
+extension NSFont {
+    var swiftUI: Font { Font(self) }
+}
+
+/// Draws one of the app vector icons inside SwiftUI, using the exact path from `Icons.swift`.
+struct SwiftUIIcon: View {
+    let icon: Icon
+    let size: CGFloat
+    let color: ColorValue
+
+    var body: some View {
+        Path { path in
+            path.addPath(Path(icon.path(in: CGRect(x: 0, y: 0, width: size, height: size))))
+        }
+        .stroke(color.swiftUI, style: StrokeStyle(lineWidth: icon.strokeWidth, lineCap: .round, lineJoin: .round))
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The Nexo brand mark from the design study.
+struct BrandMarkView: View {
+    let tokens: Tokens
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: Metrics.Welcome.brandRadius)
+                .fill(tokens.brandBackground.swiftUI)
+            Path { path in
+                let scale = Metrics.Welcome.brandSize / 65
+                let ox: CGFloat = 13 * scale
+                let oy: CGFloat = 14 * scale
+                func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: ox + x * scale, y: oy + y * scale) }
+                path.move(to: pt(2, 34))
+                path.addLine(to: pt(2, 4))
+                path.addCurve(to: pt(17, 15), control1: pt(2, -3), control2: pt(10, 2))
+                path.addLine(to: pt(23, 24))
+                path.addQuadCurve(to: pt(37, 32), control: pt(37, 45))
+                path.addLine(to: pt(37, 2))
+            }
+            .stroke(
+                tokens.brandStroke.swiftUI,
+                style: StrokeStyle(lineWidth: Metrics.Welcome.brandStroke, lineCap: .round, lineJoin: .round)
+            )
+            Circle()
+                .fill(tokens.brandDot.swiftUI)
+                .frame(width: Metrics.Welcome.brandDot, height: Metrics.Welcome.brandDot)
+                .offset(x: 9, y: 43)
+            Circle()
+                .fill(tokens.brandDot.swiftUI)
+                .frame(width: Metrics.Welcome.brandDot, height: Metrics.Welcome.brandDot)
+                .offset(x: 45, y: 11)
+        }
+        .frame(width: Metrics.Welcome.brandSize, height: Metrics.Welcome.brandSize)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Marks where a SwiftUI button is. The canvas decides the cursor by the view under the pointer, and the buttons of SwiftUI
+/// have none of their own.
+final class ClickArea: NSView {
+    /// The click is for the button.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    /// Whether one of them shows at `point`, in window points. What scrolled out of a list does not.
+    static func isShown(at point: CGPoint, in view: NSView) -> Bool {
+        // On its own the visible part goes past the bounds, because only the list clips.
+        if view is ClickArea { return view.bounds.intersection(view.visibleRect).contains(view.convert(point, from: nil)) }
+        return view.subviews.contains { isShown(at: point, in: $0) }
+    }
+}
+
+private struct ClickAreaMark: NSViewRepresentable {
+    func makeNSView(context: Context) -> ClickArea { ClickArea() }
+    func updateNSView(_ view: ClickArea, context: Context) {}
+}
+
+/// Every button in SwiftUI has this style: the plain one, with the cursor of a click.
+struct ClickableButtonStyle: PrimitiveButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Button(configuration)
+            .buttonStyle(.plain)
+            .background(ClickAreaMark().allowsHitTesting(false).accessibilityHidden(true))
+    }
+}
+
+extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
+    static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
+}
+
+/// A button styled with the app tokens, matching `ActionButton`.
+struct SwiftUIButton: View {
+    enum Style { case normal, primary }
+
+    let title: String
+    let style: Style
+    let tokens: Tokens
+    var width: CGFloat? = nil
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(Fonts.button.swiftUI)
+                .foregroundStyle((style == .primary ? tokens.primaryButtonText : tokens.buttonText).swiftUI)
+                .lineLimit(1)
+                .frame(maxWidth: width == nil ? .infinity : width, minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight)
+                .background(
+                    RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
+                        .fill((style == .primary ? tokens.primaryButtonBackground : tokens.buttonBackground).swiftUI)
+                )
+                .overlay {
+                    if style == .normal {
+                        RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
+                            .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
+                    }
+                }
+        }
+        .buttonStyle(.clickable)
+        .frame(width: width)
+    }
+}
+
+/// An indeterminate progress bar without a percentage, used while reading a slow project.
+struct IndeterminateBar: View {
+    let tokens: Tokens
+    @State private var phase: CGFloat = 0
+
+    var body: some View {
+        GeometryReader { proxy in
+            let width = proxy.size.width
+            let segment = width * Metrics.Opening.barSegmentRatio
+            ZStack(alignment: .leading) {
+                Capsule()
+                    .fill(tokens.frameBorder.swiftUI)
+                Capsule()
+                    .fill(tokens.blue.swiftUI)
+                    .frame(width: segment)
+                    .offset(x: phase * (width - segment))
+            }
+        }
+        .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
+                phase = 1
+            }
+        }
+        .accessibilityLabel("Carregando")
+    }
+}
+
+/// A 6 pt blue indicator dot for running programs.
+struct RunningDot: View {
+    let tokens: Tokens
+    var accessibilityLabelText: String? = nil
+
+    var body: some View {
+        Circle()
+            .fill(tokens.blue.swiftUI)
+            .frame(width: Metrics.WorkspacePanel.dot, height: Metrics.WorkspacePanel.dot)
+            .accessibilityLabel(accessibilityLabelText ?? "")
+            .accessibilityHidden(accessibilityLabelText == nil)
+    }
+}
+
+/// A thin 1 pt separator using `dialogBorder` or `frameBorder`.
+struct PanelDivider: View {
+    let color: ColorValue
+    var vertical: Bool = false
+
+    var body: some View {
+        Rectangle()
+            .fill(color.swiftUI)
+            .frame(width: vertical ? Metrics.border : nil, height: vertical ? nil : Metrics.border)
+    }
+}
+
+/// Standard rounded card styling for SwiftUI panels and welcome sheets.
+struct CardChrome: ViewModifier {
+    let radius: CGFloat
+    let background: ColorValue
+    let border: ColorValue
+    let shadow: CGFloat
+    let tokens: Tokens
+
+    func body(content: Content) -> some View {
+        content
+            .background(RoundedRectangle(cornerRadius: radius).fill(background.swiftUI))
+            .overlay(RoundedRectangle(cornerRadius: radius).strokeBorder(border.swiftUI, lineWidth: Metrics.border))
+            .clipShape(RoundedRectangle(cornerRadius: radius))
+            .shadow(
+                color: tokens.shadow.swiftUI,
+                radius: shadow * Metrics.Shadow.blur,
+                x: 0,
+                y: shadow * Metrics.Shadow.drop
+            )
+    }
+}
+
+extension View {
+    func cardChrome(radius: CGFloat, background: ColorValue, border: ColorValue, shadow: CGFloat, tokens: Tokens) -> some View {
+        modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
+    }
+}

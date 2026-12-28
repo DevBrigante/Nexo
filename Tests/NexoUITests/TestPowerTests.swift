@@ -20,7 +20,7 @@ struct TestPowerTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
 
         // Another test in this process may hold a real one for an instant. One of this shell would stay while it is busy.
-        #expect(await waitUntil(.seconds(10)) { hasAssertion() == false })
+        #expect(await waitUntil { hasAssertion() == false })
         #expect(scene.service.shells[0].inForeground == .program(name: "sleep", agent: nil))
     }
 }

@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 7)
+        #expect(protocolVersion == 8)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -31,11 +31,13 @@ import Testing
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
             .inspect(folder: "/tmp/naïve folder"),
-            .open(id: id, folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
-            .open(id: id, folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
-            .attach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
+            .open(id: id, project: UUID(), folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
+            .open(id: id, project: UUID(), folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
+            .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"),
+            .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
+            .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
@@ -44,10 +46,32 @@ import Testing
         }
     }
 
+    @Test(arguments: [
+        (FolderReport.missing, #"{"missing":{}}"#), (.volumeMissing, #"{"volumeMissing":{}}"#),
+        (.denied, #"{"denied":{}}"#), (.notResponding, #"{"notResponding":{}}"#),
+        (.ready(path: "/a", git: .notChecked), #"{"ready":{"git":{"notChecked":{}},"path":"\/a"}}"#),
+        (.ready(path: "/a", git: .none), #"{"ready":{"git":{"none":{}},"path":"\/a"}}"#),
+        (.ready(path: "/a", git: .unreadable), #"{"ready":{"git":{"unreadable":{}},"path":"\/a"}}"#),
+        (
+            .ready(path: "/a", git: .repository(branch: "main", hasCommits: true, firstCommit: "0a")),
+            #"{"ready":{"git":{"repository":{"branch":"main","firstCommit":"0a","hasCommits":true}},"path":"\/a"}}"#
+        ),
+        (
+            .ready(path: "/a", git: .repository(branch: nil, hasCommits: false, firstCommit: nil)),
+            #"{"ready":{"git":{"repository":{"hasCommits":false}},"path":"\/a"}}"#
+        ),
+    ])
+    func `the format of a folder report does not change`(report: FolderReport, json: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(FolderReport.self, from: Data(json.utf8)) == report)
+    }
+
     @Test func `what the service answers and tells comes back equal after encoding`() throws {
         let id = TerminalID()
         let state = TerminalState(
-            id: id, pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
+            id: id, project: UUID(), pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
             grid: Grid(columns: 62, rows: 13), situation: .folderMissing
         )
         func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
@@ -153,11 +177,12 @@ import Testing
         let response = try Message.encode(.success(Done()), n: 9)
         channel.send(response)
         #expect(channel.queuedBytes > 8 << 20)
+        // Before the discard: what is left may go out at once, and that is told only once.
+        let (drained, notify) = AsyncStream.makeStream(of: Void.self)
+        channel.whenDrained { notify.yield() }
         #expect(channel.discardOutput() == [id])
         #expect(channel.queuedBytes < 100 << 10)
 
-        let (drained, notify) = AsyncStream.makeStream(of: Void.self)
-        channel.whenDrained { notify.yield() }
         var received: [Frame] = []
         while received.last != response { received.append(try #require(try await reader.next())) }
         #expect(received.count < 200)

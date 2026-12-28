@@ -9,10 +9,15 @@ import Foundation
 /// 6: a new width leaves the cursor and the saved position on the same character, and the snapshot also has the
 /// saved position.
 /// 7: the service saves the terminals and brings them back, and `list` tells how that went.
-public let protocolVersion = 7
+/// 8: each terminal belongs to a project, `detach`, `inspectFolder`, and every window is told what changes in every
+/// terminal.
+public let protocolVersion = 8
 
 /// The services before this one keep no text, and what is open in them does not come back.
 public let firstVersionKeepingText = 7
+
+/// The only project there was before the terminals had one: those saved without a project belong to it.
+public let firstProject = UUID(uuidString: "6E65786F-0000-4000-8000-000000000001")!
 
 /// Lines kept above the screen of each terminal, in the service and in the window.
 public let historyLines = 5000
@@ -113,6 +118,8 @@ public enum Agent: String, Codable, Sendable {
 
 public struct TerminalState: Codable, Equatable, Sendable {
     public var id: TerminalID
+    /// The one it was opened in. Nothing changes it.
+    public var project: UUID
     /// Zero without a shell.
     public var pid: Int32
     public var folder: String
@@ -129,10 +136,11 @@ public struct TerminalState: Codable, Equatable, Sendable {
     public var situation: Situation
 
     public init(
-        id: TerminalID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?, program: String?, grid: Grid,
-        situation: Situation = .live
+        id: TerminalID, project: UUID, pid: Int32, folder: String, branch: String?, shell: String, agent: Agent?,
+        program: String?, grid: Grid, situation: Situation = .live
     ) {
         self.id = id
+        self.project = project
         self.pid = pid
         self.folder = folder
         self.branch = branch
@@ -199,6 +207,7 @@ public enum CloseResult: Codable, Equatable, Sendable {
     case busy(program: String?, folder: String)
 }
 
+/// Sent to every window, whether it shows the terminal or not.
 public enum Event: Codable, Equatable, Sendable {
     case changed(TerminalState)
     case ended(TerminalID)
