@@ -387,7 +387,7 @@ struct ResizeTests {
             // One column less cuts the line that someone edits, because the editor writes it again. All else stays.
             let isCut = isEditing && handle.edges.x != 0
             let expected = isCut ? [rows[0], rows[1], String(rows[2].dropLast()), String(rows[3].dropLast()), "漢aZ"] : rows + ["漢aZ"]
-            #expect(await waitUntil(.seconds(10)) { text(a) == expected }, "\(handle)")
+            #expect(await waitUntil { text(a) == expected }, "\(handle)")
             #expect(a.frame == place)
         }
         // The service has the same text.
