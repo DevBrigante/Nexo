@@ -152,7 +152,9 @@ public struct PeerCheck: Sendable {
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
         let exchange = Exchange(descriptor: descriptor, deadline: .now + limit)
         return try await withCheckedThrowingContinuation { continuation in
-            DispatchQueue.global().async { continuation.resume(with: Swift.Result { try confirm(exchange) }) }
+            DispatchQueue.global().async {
+                continuation.resume(with: Swift.Result { try exchange.withoutBlocking { try confirm(exchange) } })
+            }
         }
     }
 
@@ -207,6 +209,15 @@ public struct PeerCheck: Sendable {
         let descriptor: Int32
         let deadline: ContinuousClock.Instant
 
+        /// `send` ignores `MSG_DONTWAIT` in these sockets: without room, only this keeps it within the deadline. The
+        /// descriptor then goes back to how it was.
+        func withoutBlocking<T>(_ work: () throws -> T) throws -> T {
+            let flags = fcntl(descriptor, F_GETFL)
+            guard flags >= 0, fcntl(descriptor, F_SETFL, flags | O_NONBLOCK) == 0 else { throw NexoError.channelClosed }
+            defer { _ = fcntl(descriptor, F_SETFL, flags) }
+            return try work()
+        }
+
         func peer() throws -> audit_token_t {
             var identity = audit_token_t()
             guard nexo_peer_token(descriptor, &identity) == 0 else { throw NexoError.channelClosed }
@@ -241,7 +252,7 @@ public struct PeerCheck: Sendable {
             var rest = bytes[...]
             while !rest.isEmpty {
                 rest = rest.dropFirst(try transfer(for: POLLOUT) {
-                    rest.withUnsafeBytes { Darwin.send(descriptor, $0.baseAddress, $0.count, MSG_DONTWAIT | Int32(MSG_NOSIGNAL)) }
+                    rest.withUnsafeBytes { Darwin.send(descriptor, $0.baseAddress, $0.count, Int32(MSG_NOSIGNAL)) }
                 })
             }
         }

@@ -68,10 +68,12 @@ final class ProtectedService: OtherService {
 
     func hello() async throws(NexoError) -> HelloResponse {
         let pid = process.pid, runningShells = runningShells
-        // It looks at every process of every terminal.
-        let shells = await Task.detached { () -> Result<[HelloResponse.Summary], NexoError> in
-            do throws(NexoError) { return .success(try runningShells(pid)) } catch { return .failure(error) }
-        }.value
+        // It looks at every process of every terminal, and may wait for one: never in a thread that others share.
+        let shells = await withCheckedContinuation { continuation in
+            DispatchQueue.global().async {
+                continuation.resume(returning: Result { () throws(NexoError) in try runningShells(pid) })
+            }
+        }
         if isGone { throw .channelClosed }
         // Any other failure does not say that it is gone.
         if kill(pid, 0) != 0 { throw errno == ESRCH ? .channelClosed : .serviceUnavailable }

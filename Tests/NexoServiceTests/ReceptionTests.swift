@@ -189,11 +189,17 @@ import Testing
         let reception = reception(core(), limit: .seconds(120))
         let descriptor = try connect(reception)
         defer { close(descriptor) }
+        // `send` waits for room even with `MSG_DONTWAIT`, and would hold a thread the service needs to make some.
+        try #require(fcntl(descriptor, F_SETFL, fcntl(descriptor, F_GETFL) | O_NONBLOCK) == 0)
         let hello = Array(try Message.encode(.hello(version: 8), n: 1).encoded)
-        #expect(await waitUntil {
+        #expect(try await waitUntil {
             // Many at a time, so that a busy machine gets there too.
             for _ in 0..<500 {
-                if send(descriptor, hello, hello.count, MSG_DONTWAIT | Int32(MSG_NOSIGNAL)) < 0 { return errno == EPIPE }
+                let sent = send(descriptor, hello, hello.count, Int32(MSG_NOSIGNAL))
+                // Without room, the wait between attempts leaves the thread to others.
+                if sent < 0 { return errno == EPIPE }
+                // Half a frame would have the connection closed for another reason.
+                try #require(sent == hello.count)
             }
             return false
         })

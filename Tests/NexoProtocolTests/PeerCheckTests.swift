@@ -1,6 +1,7 @@
 import Foundation
 @testable import NexoProtocol
 import NexoTestSupport
+import Synchronization
 import Testing
 
 /// Real processes on both sides of a `socketpair`. The program of the tests stands for one side, and `fake-peer` for the
@@ -318,6 +319,37 @@ import Testing
         }
         #expect(ContinuousClock.now - start >= .seconds(2))
         #expect(silent.exitCode() == nil && service.exitCode() == nil)
+    }
+
+    /// Leaves the descriptor as it was, and with no room for a single byte more.
+    private func fill(_ descriptor: Int32) throws {
+        let flags = fcntl(descriptor, F_GETFL)
+        _ = fcntl(descriptor, F_SETFL, flags | O_NONBLOCK)
+        let bytes = [UInt8](repeating: 0, count: 1024)
+        for count in [bytes.count, 1] { while send(descriptor, bytes, count, 0) > 0 {} }
+        try #require(errno == EAGAIN)
+        _ = fcntl(descriptor, F_SETFL, flags)
+    }
+
+    @Test(arguments: [true, false])
+    func `who does not read, with no room left to write, does not hold the check beyond the limit`(asWindow: Bool) async throws {
+        let pair = try Pair()
+        try fill(pair.near)
+        // Without it, the service would still be waiting for the call.
+        if !asWindow { write(pair.far, [PeerCheck.call]) }
+        let flags = fcntl(pair.near, F_GETFL)
+        let ended = Mutex(false), start = ContinuousClock.now
+        let result = Task {
+            defer { ended.withLock { $0 = true } }
+            let check = PeerCheck(expected: ownHash)
+            return try await asWindow ? check.confirmAsWindow(pair.near) : check.confirmAsService(pair.near)
+        }
+        #expect(await waitUntil { ended.withLock { $0 } })
+        #expect(ContinuousClock.now - start >= .seconds(2))
+        // Whoever is still stuck there gets out, so that the test fails instead of never ending.
+        pair.closeFar()
+        await #expect(throws: NexoError.tooLate) { try await result.value }
+        #expect(fcntl(pair.near, F_GETFL) == flags)
     }
 
     @Test func `wrong bytes are refused, on both sides`() async throws {
