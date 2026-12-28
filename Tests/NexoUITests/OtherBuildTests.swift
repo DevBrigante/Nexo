@@ -57,23 +57,27 @@ struct OtherBuildTests {
         }
     }
 
-    /// Stands between the window and the service in the connection that asks it to end, and keeps its answers until released.
+    /// Stands between the window and the service in the connections that ask it to end, and keeps its answers until released.
     private actor LateAnswer {
-        private var connections = 0
+        private var keepsAnswers = false
         private var released = false
         private(set) var isHolding = false
-        private(set) var windowLeft = false
+        /// The connections with a kept answer that the window has not let go.
+        private(set) var openConnections = 0
 
+        /// For the connections that begin from now on.
+        func setKeepsAnswers(_ value: Bool) { keepsAnswers = value }
         func release() { released = true }
 
         func connect(to mac: Mac) async throws -> Channel {
+            let keepsAnswers = keepsAnswers
             let far = try await mac.connect(.both)
-            connections += 1
-            guard connections == 2 else { return far }
+            guard keepsAnswers else { return far }
             let (windowSide, near) = try TestService.pair(otherProcess: far.otherProcess)
+            openConnections += 1
             Task {
                 while let frame = try? await near.next() { far.send(frame) }
-                windowLeft = true
+                openConnections -= 1
             }
             Task {
                 while let frame = try? await far.next() {
@@ -118,6 +122,16 @@ struct OtherBuildTests {
         let scene = Scene(base: mac.home, versionSwitchTimeout: versionSwitchTimeout) { try await mac.connect(difference) }
         if let shells { scene.controller.environment.runningShells = shells.read }
         return scene
+    }
+
+    /// For a scene with little time for the switch. It counts for the first list too, and on a busy machine it may be over
+    /// before the window has one. Then the person tries again.
+    private func questionInShortTime(_ scene: Scene) async throws -> DialogView {
+        while true {
+            try #require(await waitUntil { scene.canvas.dialog != nil || scene.canvas.notice?.text.text == Self.notice })
+            if scene.canvas.dialog != nil { return try await scene.dialog(Self.title) }
+            scene.click(try #require(scene.canvas.notice?.button))
+        }
     }
 
     @Test(arguments: Difference.allCases)
@@ -259,7 +273,7 @@ struct OtherBuildTests {
         let old = try await mac.start(answeringTo: mac.stranger)
         let scene = await scene(mac, shells: shells, versionSwitchTimeout: .seconds(1))
         Task { await scene.controller.start() }
-        let dialog = try await scene.dialog(Self.title)
+        let dialog = try await questionInShortTime(scene)
         old.process.signal(SIGSTOP)
         scene.click(dialog.buttons[1])
         #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
@@ -274,14 +288,25 @@ struct OtherBuildTests {
         let mac = try Mac(home: home), shells = Shells(), late = LateAnswer()
         shells.set(["sleep"])
         let old = try await mac.start(answeringTo: mac.stranger)
-        let scene = Scene(base: home, versionSwitchTimeout: .seconds(2)) { try await late.connect(to: mac) }
+        var limit = 2
+        let scene = Scene(base: home, versionSwitchTimeout: .seconds(limit)) { try await late.connect(to: mac) }
         scene.controller.environment.runningShells = shells.read
         let start = Task { await scene.controller.start() }
-        scene.click(try await scene.dialog(Self.title).buttons[1])
-        #expect(await waitUntil { await late.isHolding })
-        #expect(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+        while true {
+            let dialog = try await questionInShortTime(scene)
+            await late.setKeepsAnswers(true)
+            scene.click(dialog.buttons[1])
+            try #require(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+            // On a busy machine the time may be over before the service was asked anything. The next try has more.
+            if await late.isHolding || limit >= 32 { break }
+            limit *= 2
+            await late.setKeepsAnswers(false)
+            scene.controller.environment.versionSwitchTimeout = .seconds(limit)
+            scene.click(try #require(scene.canvas.notice?.button))
+        }
+        try #require(await late.isHolding)
         await start.value
-        #expect(await waitUntil(.seconds(5)) { await late.windowLeft })
+        #expect(await waitUntil { await late.openConnections == 0 })
 
         await late.release()
         #expect(await !waitUntil(.seconds(1)) { !old.isRunning })

@@ -196,30 +196,32 @@ struct LoadingTests {
         let first = try await savedScene(count: 2)
         first.controller.shutDown()
 
-        // The heavy tests can hold the main thread for seconds, and then the loading screen comes and goes unseen or leaves
-        // late. Another try finds them done, but does not help a limit that is wrong by itself.
-        let deadline = SuspendingClock.now + .seconds(45)
-        var wasShown: Bool, elapsed: Duration
-        repeat {
-            let gate = SnapshotGate()
-            await gate.holdForever(after: 1)
-            let reopened = Scene(service: first.service, base: first.base, loadingDelay: .milliseconds(250)) {
-                try await gate.connect(to: first.service)
-            }
-            let started = ContinuousClock.now
-            await reopened.controller.start()
-            try #require(await waitUntil { await gate.held() == 2 })
-            await gate.releaseNext()
-            wasShown = await waitUntil(.seconds(2)) { reopened.canvas.loading != nil }
-            try #require(await waitUntil { reopened.canvas.loading == nil })
-            elapsed = ContinuousClock.now - started
-            // The list comes after the start, so it never leaves before this.
-            if wasShown { #expect(elapsed >= .seconds(2)) }
-            #expect(reopened.canvas.frameViews.count == 2)
-            reopened.controller.shutDown()
-        } while (!wasShown || elapsed >= .seconds(4)) && SuspendingClock.now < deadline
-        #expect(wasShown)
-        #expect(elapsed < .seconds(4))
+        let gate = SnapshotGate(), delayed = RestartingService()
+        await gate.holdForever(after: 1)
+        delayed.isDown = true
+        let reopened = Scene(service: first.service, base: first.base, loadingDelay: .milliseconds(250)) {
+            // The list comes only once the loading screen was seen.
+            while delayed.isDown { try await Task.sleep(for: .milliseconds(10)) }
+            return try await gate.connect(to: first.service)
+        }
+        let start = Task { await reopened.controller.start() }
+        try #require(await waitUntil { reopened.canvas.loading != nil })
+        let beforeList = ContinuousClock.now
+        delayed.isDown = false
+        await start.value
+        // The limit of the app is already counting. The heavy tests can hold the main thread for seconds, and then both wake
+        // up late, but still in order: this one 1 s after, when the canvas has to be free.
+        let isReleasedInTime = Task {
+            try? await Task.sleep(for: .seconds(3))
+            return reopened.canvas.loading == nil
+        }
+        try #require(await waitUntil { await gate.held() == 2 })
+        await gate.releaseNext()
+        try #require(await waitUntil { reopened.canvas.loading == nil })
+        #expect(ContinuousClock.now - beforeList >= .seconds(2))
+        #expect(await isReleasedInTime.value)
+        #expect(reopened.canvas.frameViews.count == 2)
+        reopened.controller.shutDown()
     }
 
     @Test func `without saved terminals a slow service never shows the loading screen`() async throws {
