@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import NexoCanvas
 import NexoProtocol
 import Testing
@@ -106,7 +107,7 @@ struct TextPositionTests {
         }
     }
 
-    @Test func `the first recent row and the button without results start where the design has them`() async throws {
+    @Test func `the first recent row, the button without results and the legend of the search sit where the design has them`() async throws {
         let scene = Scene()
         let recent = SearchItem(
             target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
@@ -125,10 +126,24 @@ struct TextPositionTests {
             try #require(screenshot.color(x, 325).isClose(background))
             return (325..<430).first { !screenshot.color(x, $0).isClose(background) }
         }
+        /// The middle of what is drawn of the legend, against the same text in its place of the design. That is the same with
+        /// recent items, with results and without them.
+        func checkLegend(_ state: String) throws {
+            let text = NSAttributedString(
+                string: "↑ ↓  Navegar       ↵  Abrir       Esc  Fechar", attributes: [.font: Fonts.rowSubtitle]
+            )
+            let letters = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(text), .useGlyphPathBounds)
+            let screenshot = try scene.screenshot(panel)
+            let drawn = (442..<482).filter { y in (308..<620).contains { !screenshot.color($0, y).isClose(background) } }
+            let first = try #require(drawn.first), last = try #require(drawn.last)
+            let middle = CGFloat(first + last + 1) / 2, expected = line(449, 12) - letters.midY
+            #expect(abs(middle - expected) <= 1.5, "\(state): \(middle) of \(expected)")
+        }
         // Between the text of the row and its arrow.
         try #require(await waitUntil { (try? await top(700)) != nil })
         let row = try #require(try await top(700))
         #expect(abs(CGFloat(row) - 334) <= 1.5, "\(row)")
+        try checkLegend("recent")
         #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
 
         model.query = "reembolso"
@@ -137,6 +152,19 @@ struct TextPositionTests {
         let button = try #require(try await top(325))
         #expect(abs(CGFloat(button) - 353.5) <= 1.5, "\(button)")
         #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+        try checkLegend("no results")
+
+        model.items = (0..<3).map { index in
+            SearchItem(
+                target: .worktree("path:/wt/\(index)"), kind: .worktree, icon: .branch, title: "reembolso-\(index)",
+                subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
+            )
+        }
+        model.query = "reembolso-"
+        // The first row, which is selected, now covers a place that was empty.
+        try #require(await waitUntil { (try? scene.screenshot(panel).color(700, 300).isClose(background)) == false })
+        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+        try checkLegend("results")
     }
 
     /// The form of the design is taller, with a part that is still to come. Here everything counts from the top of the card.

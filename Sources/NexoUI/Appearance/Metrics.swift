@@ -734,8 +734,8 @@ enum Metrics {
         static let recentListTop: CGFloat = 21
         static let clearButtonTop: CGFloat = 41
         static let clearButtonWidth: CGFloat = 136
-        static let footerTop: CGFloat = 12
-        static let footerBottom: CGFloat = 18
+        static let footerTop: CGFloat = 9
+        static let footerBottom: CGFloat = 21
         static let footerHeight: CGFloat = 46
         static let footerLeading: CGFloat = 32
         static let emptyTitleLines = 2
