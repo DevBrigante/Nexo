@@ -95,6 +95,24 @@ struct EnlargedTests {
             && !canvas.toolbar.isHidden && !canvas.zoomControls.isHidden && canvas.frameViews.allSatisfy { !$0.isHidden }
     }
 
+    /// The button moves away from a still pointer, and comes back to a place the pointer may have left.
+    @Test(arguments: [true, false])
+    func `the enlarge button is only lit with the pointer over it`(isBackThere: Bool) async throws {
+        let (scene, a, _) = try await scene()
+        let button = a.enlargeButton, point = scene.center(button)
+        let inside = scene.canvas.convert(point, to: nil)
+        scene.window.pointer = inside
+        button.mouseEntered(with: scene.pointer(.mouseEntered, point))
+        try #require(button.isHovered)
+        try await enlarge(scene, a)
+        #expect(!button.isHovered)
+        scene.window.pointer = isBackThere ? inside : CGPoint(x: inside.x + 200, y: inside.y - 200)
+        scene.esc()
+        try #require(isBack(scene))
+        #expect(button.isHovered == isBackThere)
+        #expect(!a.closeButton.isHovered && scene.canvas.tip == nil)
+    }
+
     enum Way: CaseIterable { case header, footer, icon, button, esc }
 
     private func go(_ way: Way, _ scene: Scene, _ frameView: TerminalFrameView) {

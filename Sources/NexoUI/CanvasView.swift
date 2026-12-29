@@ -299,6 +299,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
+        let moved = [enlarged, replacement].compactMap { $0 }
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -315,6 +316,8 @@ final class CanvasView: NSView {
         applyCamera()
         placeEnlarged()
         contentChanged()
+        // Their buttons went from under the pointer, or came back to where it no longer is, and macOS tells of neither.
+        moved.forEach { [$0.closeButton, $0.enlargeButton].forEach { $0.findPointer() } }
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
     }
