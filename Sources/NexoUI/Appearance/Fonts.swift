@@ -91,6 +91,7 @@ enum Fonts {
     static var diffSummary: NSFont { inter(13, weight: 600) }
     static var diffFile: NSFont { inter(13, weight: 400) }
     static var diffCode: NSFont { mono(13, weight: 400) }
+    static var conflictPreview: NSFont { mono(14, weight: 400) }
     static var diffStateTitle: NSFont { inter(18, weight: 600) }
 
     private struct Key: Hashable {

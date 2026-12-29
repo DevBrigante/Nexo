@@ -318,6 +318,127 @@ struct TextPositionTests {
         #expect(dialog.buttons.allSatisfy { isClose(card.minY + $0.frame.minY + $0.label.baseline, line(middle: 460, 13)) })
     }
 
+    @Test func `both sides of a conflict, and what a choice gives, sit where the designs have them`() async throws {
+        let scene = Scene(), tokens = Tokens.of(.light)
+        let target = "  const status = loja.filtro ?? ''", source = "  const status = params.get('status') ?? ''"
+        let file = ConflictFile(path: "src/pedidos/Lista.tsx", kind: .contents)
+        let header = WorktreeDiffHeader(
+            sourceBranch: "feat/filtros", targetBranch: "main",
+            sourceCommit: "a", targetCommit: "b", mergeBase: "b", sourceStatus: .clean
+        )
+        let other = DiffFile(path: "test/Lista.test.tsx", change: .modified, kind: .text)
+        var state = WorktreeConflictState(
+            WorktreeCompareRequest(project: "/project", sourcePath: "/worktree", sourceBranch: "feat/filtros", targetBranch: "main"),
+            conflicts: [file],
+            diff: WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 2, files: [other])
+        )
+        state.text = ConflictText(segments: [
+            .common(["function Lista() {", "  const [params] = useSearchParams()"]),
+            .conflict(target: [target], source: [source]),
+            .common(["  return <Pedidos status={status} />", "}"]),
+        ])
+        let view = WorktreeConflictView(state: state, theme: .light) { _ in }
+        scene.canvas.show(dialog: view)
+        func labels(_ view: NSView) -> [TextLabel] {
+            view.subviews.filter { !$0.isHidden }.flatMap { child in
+                (child as? TextLabel).map { [$0] } ?? labels(child)
+            }
+        }
+        func expect(_ text: String, x: CGFloat, baseline: CGFloat, font: NSFont, color: ColorValue) async throws {
+            // SwiftUI may take a turn to have the new one.
+            try #require(await waitUntil {
+                scene.window.layoutIfNeeded()
+                return labels(view.card).contains { $0.text == text && !$0.frame.isEmpty }
+            }, "no \(text)")
+            let label = try #require(labels(view.card).first { $0.text == text && $0.font == font }, "\(text) in another font")
+            let point = view.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
+            #expect(isClose(point.x, x) && isClose(point.y, baseline), "\(text) at \(point), expected \(x), \(baseline)")
+            #expect(label.color == color.ns, "\(text)")
+        }
+        func expect(_ button: ActionButton, _ text: String, at place: CGRect) {
+            #expect(button.label.text == text && view.convert(button.bounds, from: button) == place, "\(text)")
+            #expect(isClose(view.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: place.midY, 13)))
+        }
+        func expectRows(_ rows: [(String, ColorValue, ColorValue)], from first: CGRect, x: CGFloat, middle: CGFloat, size: CGFloat) throws {
+            #expect(view.lines.rows.count == rows.count)
+            for (index, (text, color, background)) in rows.enumerated() {
+                let row = try #require(view.lines.table.view(atColumn: 0, row: index, makeIfNecessary: true) as? CodeLine)
+                row.layoutSubtreeIfNeeded()
+                let expected = first.offsetBy(dx: 0, dy: first.height * CGFloat(index))
+                #expect(isClose(view.convert(row.bounds, from: row), expected), "\(text)")
+                let baseline = view.convert(CGPoint(x: row.label.frame.minX, y: row.label.baseline), from: row)
+                #expect(isClose(baseline.x, x) && isClose(baseline.y, line(expected.minY + middle, size, isMono: true)), "\(text)")
+                #expect(row.label.text == text && row.label.color == color.ns && view.lines.rows[index].background(tokens) == background)
+            }
+        }
+
+        let card = view.card
+        #expect(card.frame == CGRect(x: 118, y: 97, width: 884, height: 565))
+        try await expect("Resolver conflito", x: 140, baseline: line(115, 18), font: Fonts.formTitle, color: tokens.text)
+        try await expect("feat/filtros", x: 145, baseline: line(177, 15), font: Fonts.diffBranches, color: tokens.text)
+        try await expect("1 conflito pendente", x: 759, baseline: line(178, 13), font: Fonts.diffSummary, color: tokens.error)
+        try await expect("src/pedidos/Lista.tsx", x: 380, baseline: line(232, 13, isMono: true), font: Fonts.diffCode, color: tokens.text)
+        try await expect(
+            "Escolha uma versão para revisar o resultado.", x: 380, baseline: line(447, 14), font: Fonts.secondaryText,
+            color: tokens.secondary
+        )
+        let abort = CGRect(x: 639, y: 607, width: 140, height: 32), proceed = CGRect(x: 792, y: 607, width: 183, height: 32)
+        expect(view.targetButton, "Usar main", at: CGRect(x: 380, y: 488, width: 132, height: 32))
+        expect(view.sourceButton, "Usar feat/filtros", at: CGRect(x: 523, y: 488, width: 171, height: 32))
+        expect(view.backButton, "Abortar", at: abort)
+        expect(view.confirmButton, "Continuar", at: proceed)
+        let context = tokens.diffContextBackground
+        try expectRows([
+            ("main", tokens.text, context), (target, tokens.error, tokens.diffRemovedBackground), ("", tokens.text, context),
+            ("feat/filtros", tokens.text, context), (source, tokens.success, tokens.diffAddedBackground),
+        ], from: CGRect(x: 367, y: 267, width: 621, height: 30), x: 381, middle: 6, size: 13)
+
+        state.choices[file.pathBytes] = .source
+        view.show(state)
+        try await expect("1 de 1 resolvido", x: 759, baseline: line(178, 13), font: Fonts.diffSummary, color: tokens.success)
+        expect(view.reviewButton, "Rever as versões", at: CGRect(x: 379, y: 496, width: 173, height: 32))
+        expect(view.backButton, "Abortar", at: abort)
+        expect(view.confirmButton, "Continuar", at: proceed)
+        #expect(view.lines.rows.allSatisfy { [.kept, .chosen].contains($0.style) })
+        let kept = tokens.previewKeptBackground
+        try expectRows([
+            ("function Lista() {", tokens.text, kept), ("  const [params] = useSearchParams()", tokens.text, kept),
+            (source, tokens.text, tokens.previewChosenBackground), ("  return <Pedidos status={status} />", tokens.text, kept),
+            ("}", tokens.text, kept),
+        ], from: CGRect(x: 368, y: 272, width: 619, height: 31), x: 385, middle: 6, size: 14)
+    }
+
+    @Test func `the questions that end a conflict sit where the designs have them`() {
+        // The top of the title, of the text and of what is below it.
+        for (content, card, x, tops, buttons) in [
+            (
+                .abortIntegration, CGRect(x: 315, y: 251, width: 490, height: 258), 337, (269, 337, 367),
+                [CGRect(x: 454, y: 444, width: 110, height: 32), CGRect(x: 576, y: 444, width: 204, height: 32)]
+            ),
+            (
+                .resolved(source: "feat/filtros", target: "main"), CGRect(x: 341, y: 253, width: 438, height: 260), 363,
+                (271, 330, 354),
+                [CGRect(x: 483, y: 455, width: 94, height: 32), CGRect(x: 585, y: 455, width: 171, height: 32)]
+            ),
+        ] as [(DialogContent, CGRect, CGFloat, (CGFloat, CGFloat, CGFloat), [CGRect])] {
+            let dialog = DialogView(content, theme: .light) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+            dialog.layoutSubtreeIfNeeded()
+            #expect(dialog.card.frame == card, "\(content.title)")
+            for (label, x, top, size) in [
+                (dialog.title, x, tops.0, 18), (dialog.text, x + 1, tops.1, 14), (dialog.secondary, x + 1, tops.2, 14),
+            ] as [(TextLabel, CGFloat, CGFloat, CGFloat)] {
+                #expect(isClose(card.minX + label.frame.minX, x), "\(label.text)")
+                #expect(isClose(card.minY + label.baseline, line(top, size)), "\(label.text)")
+            }
+            #expect(dialog.buttons.map { $0.frame.offsetBy(dx: card.minX, dy: card.minY) } == buttons, "\(content.title)")
+        }
+        // The last lines are 24 points apart, and the names are as light as they are.
+        let resolved = DialogView(.resolved(source: "feat/filtros", target: "main"), theme: .light) { _ in }
+        #expect(resolved.text.text == "feat/filtros → main" && resolved.text.font == Fonts.secondaryText)
+        #expect(resolved.secondary.linePitch == 24)
+    }
+
     @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
         let folder = "/casa/worktrees/app-pedidos/exportar"
         for (problem, card, text, secondary, buttons, weight) in [

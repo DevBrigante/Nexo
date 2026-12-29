@@ -85,6 +85,10 @@ struct ContrastTests {
             ("diff context line", t.text, t.diffContextBackground),
             ("diff removed line", t.error, t.diffRemovedBackground),
             ("diff added line", t.success, t.diffAddedBackground),
+            ("diff note", t.secondary, t.diffContextBackground),
+            ("chosen line", t.text, t.previewChosenBackground),
+            ("line of a file with a choice", t.text, t.previewKeptBackground),
+            ("note of a file with a choice", t.secondary, t.previewKeptBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")

@@ -53,24 +53,43 @@ private let merged = IntegrationOutcome.merged(MergeResult(
 
 /// Stands between a window and the service, and answers the integrations only when the test says so. To whoever asks to
 /// quit, it says that a program is running.
-private actor IntegrationRelay {
+actor IntegrationRelay {
     private(set) var plans: [WorktreeIntegrationPlan] = []
+    /// The files in conflict that were read, and the integrations that ended with a choice for each.
+    private(set) var queries: [ConflictQuery] = []
+    private(set) var resolved: [ResolvedIntegration] = []
     private var waiting: [(n: Int, channel: Channel)] = []
+    private var reports: [Data: ConflictReport] = [:]
+    /// `nil` while the files are answered at once.
+    private var unread: [(n: Int, channel: Channel, path: Data)]?
 
     func connect(to service: TestService) throws -> Channel {
         let (windowSide, near) = try TestService.pair()
         let far = try service.connect()
         Task {
             while let frame = try? await near.next() {
-                if frame.kind == .control, let call = try? Message.readCall(frame.body),
-                   case .startIntegration(let plan)? = call.request {
+                guard frame.kind == .control, let call = try? Message.readCall(frame.body) else {
+                    far.send(frame)
+                    continue
+                }
+                switch call.request {
+                case .startIntegration(let plan)?:
                     plans.append(plan)
                     waiting.append((n: call.n, channel: near))
-                } else if frame.kind == .control, let call = try? Message.readCall(frame.body), case .quit? = call.request {
+                case .finishIntegration(let integration)?:
+                    resolved.append(integration)
+                    waiting.append((n: call.n, channel: near))
+                case .readConflict(let query)?:
+                    queries.append(query)
+                    if unread == nil {
+                        send(query.path, n: call.n, to: near)
+                    } else {
+                        unread?.append((n: call.n, channel: near, path: query.path))
+                    }
+                case .quit?:
                     let busy = QuitResult.busy([RunningProgram(id: TerminalID(), program: "npm", folder: home)])
                     if let answer = try? Message.encode(Result<QuitResult, NexoError>.success(busy), n: call.n) { near.send(answer) }
-                } else {
-                    far.send(frame)
+                default: far.send(frame)
                 }
             }
             far.close()
@@ -85,6 +104,24 @@ private actor IntegrationRelay {
     func answer(_ outcome: IntegrationOutcome) throws {
         let (n, channel) = waiting.removeFirst()
         channel.send(try Message.encode(Result<IntegrationOutcome, NexoError>.success(outcome), n: n))
+    }
+
+    private func send(_ path: Data, n: Int, to channel: Channel) {
+        let report = reports[path] ?? .problem(.failed)
+        if let answer = try? Message.encode(Result<ConflictReport, NexoError>.success(report), n: n) { channel.send(answer) }
+    }
+
+    /// What each file in conflict answers from now on.
+    func set(_ reports: [Data: ConflictReport]) { self.reports = reports }
+
+    /// The files wait for `answerFiles`.
+    func holdFiles() { unread = [] }
+
+    /// Every one that waits, with what it has now. The next ones wait too, unless `isLast`.
+    func answerFiles(isLast: Bool = false) {
+        let ready = unread ?? []
+        unread = isLast ? nil : []
+        for file in ready { send(file.path, n: file.n, to: file.channel) }
     }
 
     /// The service dies with the integration halfway.
@@ -102,7 +139,7 @@ private extension Scene {
 
 /// A window with the comparison of `feat/filtros` open.
 @MainActor
-private final class Stage {
+final class IntegrationStage {
     let relay = IntegrationRelay()
     /// The folders whose worktrees were read, and the comparisons that were made.
     let readings = Record<String>(), comparisons = Record<WorktreeCompareRequest>()
@@ -157,6 +194,21 @@ private final class Stage {
         try #require(await waitUntil { await self.relay.plans.count == before + 1 })
     }
 
+    /// The comparison leaves before the answer, with nothing in its place.
+    func integrateAndLeave() async throws {
+        try await integrate(in: try await compare(filters))
+        _ = try await compare(timeout)
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+    }
+
+    /// Comes back when the window knows of it, and had the time to say it.
+    func answer(_ outcome: IntegrationOutcome) async throws {
+        try await relay.answer(outcome)
+        try #require(await waitUntil { !self.scene.project.comparer.isUnanswered })
+        try await settle()
+    }
+
     /// Comes back when the window has dealt with everything the service said until now.
     func settle() async throws {
         _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
@@ -171,6 +223,8 @@ private final class Stage {
         return try #require(scene.canvas.dialog)
     }
 }
+
+private typealias Stage = IntegrationStage
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
@@ -292,6 +346,7 @@ struct WorktreeIntegrationViewTests {
             scene.key(String(UnicodeScalar(key)!), [.function, .numericPad], code: code)
             #expect(modal.hasKeyboard(modal) && modal.model.isFilesFocused && outlines() == 1)
             scene.key(" ", code: 49)
+            scene.key("\r", code: 36)
             #expect(!modal.state.isIntegrating)
         }
         #expect(modal.state.selectedIndex == 1)
@@ -302,6 +357,7 @@ struct WorktreeIntegrationViewTests {
         #expect(modal.hasKeyboard(modal.integrateButton) && outlines() == 1)
         scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
         scene.key(" ", code: 49)
+        scene.key("\r", code: 36)
         #expect(modal.state.selectedIndex == 0 && !modal.state.isIntegrating && outlines() == 1)
         try await stage.settle()
         #expect(await stage.relay.plans.count == 1)
@@ -519,19 +575,121 @@ struct WorktreeIntegrationViewTests {
         #expect(scene.canvas.notice?.notice == .merged(timeoutRequest) && scene.canvas.modal == nil)
     }
 
-    @Test func `the second of two successes waits for the notice of the first to leave`() async throws {
+    @Test(arguments: [merged, .problem(.targetDirty)])
+    func `what comes after a success waits for its notice to leave`(outcome: IntegrationOutcome) async throws {
         let stage = try await Stage(), scene = stage.scene
         try await stage.integrate()
         let second = try await stage.compare(timeout)
-        try await stage.relay.answer(merged)
-        try #require(await waitUntil { second.integrateButton.isEnabled })
-        scene.controller.environment.noticeDuration = .milliseconds(300)
+        try await stage.answer(merged)
         try await stage.integrate(in: second)
-        try await stage.relay.answer(merged)
+        try await stage.answer(outcome)
         let texts = [request, timeoutRequest].map { CanvasNotice.merged($0).text }
-        // Each one is announced when it comes to the canvas.
-        #expect(await waitUntil { scene.announcements.filter(texts.contains) == texts })
-        #expect(await waitUntil { scene.canvas.notice == nil })
+        // Each one is announced when it comes to the canvas, and only the first did.
+        #expect(scene.canvas.notice?.notice == .merged(request) && scene.canvas.modal == nil)
+        #expect(scene.announcements.filter(texts.contains) == [texts[0]])
+
+        // As it does by itself after a while.
+        scene.controller.notices.dismissTemporary()
+        if outcome == merged {
+            try #require(await waitUntil { scene.canvas.notice != nil })
+            #expect(scene.canvas.notice?.notice == .merged(timeoutRequest))
+            #expect(scene.announcements.filter(texts.contains) == texts)
+        } else {
+            scene.click(try await scene.dialog("A integração não foi feita").cancelButton)
+            #expect(scene.compareModal === second && scene.canvas.notice == nil)
+        }
+    }
+
+    @Test func `a refusal with nothing before it does not wait for the notice of an older success`() async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrate()
+        try await stage.answer(merged)
+        #expect(scene.canvas.notice?.notice == .merged(request))
+        try await stage.integrate(in: try await stage.compare(timeout))
+        try await stage.answer(.problem(.targetDirty))
+        #expect(scene.canvas.dialog?.title.text == "A integração não foi feita")
+        #expect(scene.canvas.notice?.notice == .merged(request))
+    }
+
+    // MARK: In the middle of something
+
+    enum Sheet: CaseIterable { case openProject, locateProject, locateFolder, other }
+
+    @Test(arguments: Sheet.allCases)
+    func `what arrives while the person chooses a folder waits for the panel to close`(sheet: Sheet) async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrateAndLeave()
+        scene.window.folderPanel = NSWindow()
+        scene.picker.isOpen = true
+        let choosing = Task {
+            switch sheet {
+            case .openProject: await scene.controller.chooseFolder()
+            case .locateProject: await scene.controller.locate(Scene.project)
+            case .locateFolder: await scene.project.locate("/private/tmp/gone")
+            case .other: break
+            }
+        }
+        try #require(await waitUntil { scene.picker.questions.count == (sheet == .other ? 0 : 1) })
+        try await stage.answer(.problem(.targetDirty))
+        #expect(scene.canvas.modal == nil)
+
+        scene.window.folderPanel = nil
+        // macOS tells the window, and here only when nobody else is there to do it.
+        if sheet == .other { NotificationCenter.default.post(name: NSWindow.didEndSheetNotification, object: scene.window) }
+        scene.picker.isOpen = false
+        await choosing.value
+        _ = try await scene.dialog("A integração não foi feita")
+    }
+
+    enum Gesture { case move, resize, draw, selectText }
+    enum Ending { case release, esc, anotherApp }
+
+    @Test(arguments: [
+        (.move, .release), (.move, .esc), (.move, .anotherApp), (.resize, .release), (.resize, .esc), (.resize, .anotherApp),
+        (.draw, .release), (.draw, .esc), (.draw, .anotherApp), (.selectText, .release), (.selectText, .anotherApp),
+    ] as [(Gesture, Ending)])
+    func `what arrives during a gesture waits for its end, and does not cancel it`(gesture: Gesture, ending: Ending) async throws {
+        let stage = try await Stage(), scene = stage.scene
+        scene.esc()
+        let frameView = try await scene.open()
+        try await stage.integrateAndLeave()
+        let before = frameView.frame, start: CGPoint
+        switch gesture {
+        case .move: start = scene.header(frameView)
+        case .resize: start = scene.corner(.bottomRight, of: frameView)
+        case .draw:
+            start = CGPoint(x: 100, y: 120)
+            scene.pickTool()
+        case .selectText: start = scene.center(frameView.surface)
+        }
+        let end = scene.drag(start, by: 140, 120), during = frameView.frame, changes = gesture == .move || gesture == .resize
+        try #require((during != before) == changes)
+        try await stage.answer(.problem(.targetDirty))
+        #expect(scene.canvas.modal == nil && frameView.frame == during)
+        #expect(scene.canvas.isToolActive == (gesture == .draw) && (scene.canvas.preview != nil) == (gesture == .draw))
+
+        switch ending {
+        case .release: scene.release(end)
+        case .esc:
+            scene.esc()
+            scene.release(end)
+        case .anotherApp: scene.leaveFront()
+        }
+        _ = try await scene.dialog("A integração não foi feita")
+        #expect((frameView.frame != before) == (changes && ending == .release))
+        if gesture == .draw, ending == .release { #expect(await waitUntil { scene.canvas.frameViews.count == 2 }) }
+    }
+
+    @Test(arguments: [true, false])
+    func `what arrives with the tool on, or on the way to another project, waits`(isTool: Bool) async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrateAndLeave()
+        if isTool { scene.pickTool() } else { scene.canvas.isChangingWorkspace = true }
+        try await stage.answer(merged)
+        #expect(scene.canvas.notice == nil && scene.canvas.isToolActive == isTool)
+        if isTool { scene.esc() } else { scene.canvas.isChangingWorkspace = false }
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        #expect(scene.canvas.notice?.notice == .merged(request))
     }
 
     // MARK: Leaving
@@ -557,6 +715,17 @@ struct WorktreeIntegrationViewTests {
         #expect(scene.canvas.dialog == nil)
     }
 
+    @Test func `once the person decided to leave, nothing else is asked`() async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrate()
+        let quitting = scene.startQuitting()
+        // The service stays, and still answers.
+        scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[1])
+        #expect(await quitting.value)
+        try await stage.answer(.problem(.unconfirmed))
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil)
+    }
+
     @Test func `a window that closes says nothing of the integration it leaves behind`() async throws {
         let stage = try await Stage(), scene = stage.scene, comparer = scene.project.comparer
         try await stage.integrate()
@@ -580,7 +749,7 @@ struct WorktreeIntegrationViewTests {
             .detachedHead: ("Esta worktree não está mais na branch comparada.", nothing),
             .nothingToMerge: ("O destino já tem todas estas alterações.", nothing),
             .unrelatedHistories: ("As duas branches não têm um histórico em comum.", nothing),
-            .hasConflicts: ("As duas branches mudaram os mesmos trechos.", "Nada foi alterado. Resolva o conflito pelo terminal."),
+            .unsupportedConflict: ("Este conflito não pode ser resolvido aqui.", "Nada foi alterado. Resolva pelo terminal."),
             .wouldOverwrite: ("Um arquivo da pasta de destino seria substituído.", "Mova o arquivo e tente de novo."),
             .sourceDirty: ("Esta worktree tem alterações sem commit.", commit),
             .targetDirty: ("O destino tem alterações sem commit.", commit),
