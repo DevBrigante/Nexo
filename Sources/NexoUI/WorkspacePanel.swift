@@ -154,7 +154,8 @@ final class WorkspacePanelModel {
 
     func terminalCount(of id: UUID) -> Int { terminalCounts[id] ?? 0 }
 
-    func hasRunning(_ id: UUID) -> Bool { runningProjects.contains(id) }
+    /// Whether the row has the dot. The programs of the project on the screen are already in view.
+    func hasRunning(_ id: UUID) -> Bool { id != activeID && runningProjects.contains(id) }
 
     func displayName(of workspace: Workspace) -> String { CleanName.clean(workspace.name) }
 
@@ -521,21 +522,16 @@ private struct WorkspacePanelView: View {
         let title = model.displayName(of: workspace)
         let subtitle = model.subtitle(of: workspace), parts = model.subtitleParts(of: workspace)
         return Button(action: { model.onSelect(workspace.id) }) {
-            HStack(spacing: P.dotGap) {
+            HStack(spacing: 0) {
                 SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
-                    .padding(.trailing, P.rowIconGap - P.dotGap)
+                    .padding(.trailing, P.rowIconGap)
                     .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
-                    HStack(spacing: P.dotGap) {
-                        Text(title)
-                            .font(Fonts.rowTitle.swiftUI)
-                            .foregroundStyle(tokens.text.swiftUI)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isRunning {
-                            RunningDot(tokens: tokens)
-                        }
-                    }
+                    Text(title)
+                        .font(Fonts.rowTitle.swiftUI)
+                        .foregroundStyle(tokens.text.swiftUI)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     HStack(spacing: 0) {
                         if let descriptor = parts.descriptor {
                             // The end of a path is the name of the folder.
@@ -553,7 +549,12 @@ private struct WorkspacePanelView: View {
                 }
                 .padding(.bottom, P.rowLift * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if isRunning {
+                    RunningDot(tokens: tokens)
+                        .padding(.leading, P.dotGap)
+                }
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
+                    .padding(.leading, isRunning ? P.dotToArrow : P.dotGap)
             }
             .padding(.leading, P.rowLeading)
             .padding(.trailing, P.rowTrailing)

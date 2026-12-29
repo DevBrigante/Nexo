@@ -2502,6 +2502,16 @@ struct WorkspaceScreensTests {
         #expect(find(in: name, image) { $0.isClose(tokens.blue) } == nil)
         #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil)
 
+        // The dot of a running program is beside the arrow, and the project on the screen has none.
+        panel.model.runningProjects = Set(panel.model.list.workspaces.map(\.id))
+        scene.window.layoutIfNeeded()
+        image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(isAt(try place(of: tokens.blue, in: CGRect(x: 62, y: 276, width: 250, height: 53), image), 267, 299.5, 6, 6))
+        #expect(find(in: CGRect(x: 62, y: 213, width: 250, height: 53), image) { $0.isClose(tokens.blue) } == nil)
+        let arrow = try place(of: tokens.secondary, in: CGRect(x: 275, y: 276, width: 35, height: 53), image)
+        #expect(abs(arrow.midX - 291) <= 1)
+        panel.model.runningProjects = []
+
         // Without results.
         panel.model.query = "zzz"
         scene.window.layoutIfNeeded()

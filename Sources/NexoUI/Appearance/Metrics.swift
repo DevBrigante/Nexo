@@ -363,7 +363,9 @@ enum Metrics {
         static let rowArrow: CGFloat = 16
         static let rowSpacing: CGFloat = 6
         static let dot: CGFloat = 6
+        /// Between the texts and what comes after them, the dot or the arrow.
         static let dotGap: CGFloat = 7
+        static let dotToArrow: CGFloat = 10
         /// Around the title of the projects in the background, besides the space between rows.
         static let sectionTop: CGFloat = 15
         static let sectionTitleTop: CGFloat = 20
