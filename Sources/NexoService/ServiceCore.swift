@@ -184,9 +184,13 @@ public actor ServiceCore {
 
         switch request {
         case .hello(let version):
-            window.versionMismatch = version != protocolVersion
+            let isOther = version != protocolVersion
+            window.versionMismatch = isOther
+            // Only a window of another version asks the person about these. One of this version drops them, and nothing is
+            // looked at for it.
+            if isOther { check(terminals.keys) }
             send(.success(HelloResponse(version: protocolVersion, terminals: inOrder.map {
-                HelloResponse.Summary(program: programToEnd(in: $0), folder: $0.state.folder)
+                HelloResponse.Summary(program: isOther ? programToEnd(in: $0) : $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
             send(end(saving: true).map { _ in Done() }, call.n, window)
@@ -992,11 +996,23 @@ public actor ServiceCore {
     /// Only looks: nobody hears of it, and the idle time goes on.
     func replacementSnapshot() -> ReplacementSnapshot {
         ReplacementSnapshot(terminals: terminals.mapValues { terminal in
-            ReplacementSnapshot.Terminal(
-                order: terminal.order, occupant: occupant(of: terminal.process),
-                jobs: terminal.process == nil ? [] : terminal.process?.jobs()
+            let occupant = occupant(of: terminal.process)
+            return ReplacementSnapshot.Terminal(
+                order: terminal.order, occupant: occupant, jobs: jobs(of: terminal.process, with: occupant)
             )
         })
+    }
+
+    private func jobs(
+        of process: (any TerminalProcess)?, with occupant: ReplacementSnapshot.Terminal.Occupant
+    ) -> Set<pid_t>? {
+        guard let process else { return [] }
+        return switch occupant {
+        // In the place of the shell. What it starts is part of it.
+        case .program(_, group: let group) where group == process.pid: []
+        case .idle, .program: process.jobs()
+        case .unknown: nil
+        }
     }
 
     private func occupant(of process: (any TerminalProcess)?) -> ReplacementSnapshot.Terminal.Occupant {
@@ -1090,7 +1106,8 @@ public actor ServiceCore {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
-            check(terminals.keys)
+            // With `confirmed`, `quit` has just looked at them.
+            if confirmed == nil { check(terminals.keys) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }
         retryRemovalsBeforeClosing()

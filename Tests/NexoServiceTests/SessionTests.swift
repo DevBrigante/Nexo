@@ -206,7 +206,9 @@ import Testing
             RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
             RunningProgram(id: c, program: nil, folder: docs),
         ]))
-        #expect(try await client.hello().terminals.map(\.program) == ["npm", "vim", ""])
+        #expect(try await client.hello(as: protocolVersion + 1).terminals.map(\.program) == ["npm", "vim", ""])
+        // Who is of this version drops the summary, and it says only what is already known.
+        #expect(try await client.hello().terminals.map(\.program) == [nil, "vim", nil])
         #expect(try await list(client).terminals.map(\.program) == [nil, "vim", nil])
         #expect(await inbox.states(a).allSatisfy { $0.program == nil })
         #expect(shells.allSatisfy { !$0.terminated })
@@ -572,7 +574,7 @@ import Testing
 
     enum ReplacementChange: CaseIterable {
         case newProgram, changedGroup, changedWhileReading, newTerminal, unknownBefore, unknownAfter, unchanged, programEnded
-        case newJob, jobsUnknownBefore, jobsUnknownAfter, jobEnded
+        case newJob, jobsUnknownBefore, jobsUnknownAfter, jobEnded, idleGainedJob, suspended, inPlaceOfShell
     }
 
     /// The system does not tell the name of some programs, such as `sudo`.
@@ -583,11 +585,18 @@ import Testing
         let id = try await open(client)
         let shell = service.shells.created[0]
         try await emit("important", shell, inbox, id)
-        if change != .newProgram {
+        if change != .newProgram, change != .idleGainedJob {
             shell.inForeground = program
             shell.group = change == .unknownBefore ? nil : 600
         }
-        shell.jobGroups = change == .jobsUnknownBefore ? nil : [700, 701]
+        switch change {
+        case .jobsUnknownBefore: shell.jobGroups = nil
+        case .idleGainedJob: shell.jobGroups = []
+        case .suspended: shell.jobGroups = [600]
+        default: shell.jobGroups = [700, 701]
+        }
+        // As after an `exec`.
+        if change == .inPlaceOfShell { shell.group = shell.pid }
         // One group before the look at the program, and another after it.
         if change == .changedWhileReading { shell.answerGroups([600, 601]) }
         let snapshot = await service.core.replacementSnapshot()
@@ -604,6 +613,15 @@ import Testing
         case .jobsUnknownBefore: shell.jobGroups = []
         case .jobsUnknownAfter: shell.jobGroups = nil
         case .jobEnded: shell.jobGroups = [701]
+        case .idleGainedJob:
+            shell.job = program
+            shell.jobGroups = [700]
+        case .suspended:
+            shell.inForeground = .shell
+            shell.group = shell.pid
+            shell.job = program
+        // What the program starts comes and goes, and is part of it.
+        case .inPlaceOfShell: shell.jobGroups = [702]
         case .changedWhileReading, .unchanged: break
         case .programEnded:
             shell.inForeground = .shell
@@ -611,7 +629,7 @@ import Testing
         }
 
         let result = await service.core.endForReplacement(authorizedBy: { [snapshot] })
-        if [.unchanged, .programEnded, .jobEnded].contains(change) {
+        if [.unchanged, .programEnded, .jobEnded, .suspended, .inPlaceOfShell].contains(change) {
             #expect(result == .ended)
             #expect(shell.terminated)
             #expect(folder.text(id) == "important")

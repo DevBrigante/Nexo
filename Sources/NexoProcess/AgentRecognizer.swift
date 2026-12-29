@@ -82,15 +82,20 @@ public enum Foreground: Equatable, Sendable {
     }
 
     /// With the shell in front, what it still has in the background or suspended: the job of the lowest number that has a
-    /// name, or `.shell` without any.
-    public static func background(of shell: pid_t) -> Foreground {
-        for attempt in 0..<3 {
-            // A job may have just exited, or be on its way to another program.
-            if attempt > 0 { usleep(1000) }
+    /// name, or `.shell` without any. `waiting` sleeps between the attempts, which the service cannot do: it would hold
+    /// every terminal.
+    public static func background(of shell: pid_t, waiting: Bool = false) -> Foreground {
+        // One without a name may have just exited, and then is not in the next list. If it still is, it is a program the
+        // system does not name, such as `sudo`.
+        for attempt in 0..<(waiting ? 3 : 2) {
+            if waiting, attempt > 0 { usleep(1000) }
             guard let groups = jobs(of: shell) else { continue }
             if groups.isEmpty { return .shell }
             for group in groups.sorted() {
-                let found = decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+                let found = decide(
+                    group: group, shell: shell, members: SeenProcess.members(of: group),
+                    programName: { ProgramName.read($0, waiting: waiting) }
+                )
                 if found != .unknown { return found }
             }
         }

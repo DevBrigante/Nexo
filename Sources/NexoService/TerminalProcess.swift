@@ -16,7 +16,8 @@ protocol TerminalProcess: AnyObject {
     /// With the shell in front, the job it has in the background or suspended. `.shell` without any, and never for a helper
     /// of the shell or of its prompt.
     func background() -> Foreground
-    /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell.
+    /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell. With another
+    /// program in the place of the shell, they are of that program.
     func jobs() -> Set<pid_t>?
     /// Whether what is typed now is a line the program does not show.
     func hidesInput() -> Bool
@@ -182,11 +183,7 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
 
     func background() -> Foreground { exited ? .shell : .background(of: pid) }
 
-    func jobs() -> Set<pid_t>? {
-        // What a program in the place of the shell starts is part of it.
-        guard !exited, occupant() == .shell else { return [] }
-        return Foreground.jobs(of: pid)
-    }
+    func jobs() -> Set<pid_t>? { exited ? [] : Foreground.jobs(of: pid) }
 
     func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
 

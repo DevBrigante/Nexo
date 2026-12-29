@@ -306,6 +306,10 @@ int nexo_shell_has_programs(pid_t shell) {
 }
 
 int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity) {
+    if (capacity <= 0) {
+        errno = EINVAL;
+        return -1;
+    }
     int count = nexo_children(shell, groups, capacity), jobs = 0;
     if (count < 0) return -1;
     for (int i = 0; i < count; i++) {

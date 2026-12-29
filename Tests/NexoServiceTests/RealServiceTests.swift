@@ -342,18 +342,20 @@ struct RealServiceTests {
     @Test func `whatever the person left running brings a question, however it was left`() async throws {
         let (service, window, _) = try service()
         var states: [TerminalState] = []
+        // When this fails, nothing of the test stays in the Mac.
+        defer { for state in states { nexo_signal_session(state.pid, SIGKILL) } }
         // The second one does what `nohup` does.
         for command in [
             "sleep 300 &", "(trap '' HUP; exec sleep 300) &", "sleep 300 & disown", "sleep 300 &!", "sleep 300 | cat &",
         ] {
             let state = try await open(window)
-            _ = try await window.run(state.id, command)
             states.append(state)
+            _ = try await window.run(state.id, command)
         }
         let suspended = try await open(window)
+        states.append(suspended)
         try await makeBusy(window, suspended.id, "sleep 300", with: "sleep")
         window.sendInput(suspended.id, "\u{1A}")
-        states.append(suspended)
         let idle = try await open(window)
         // In front there is only the shell, and the header shows nothing else.
         #expect(try await waitUntil {
@@ -388,10 +390,10 @@ struct RealServiceTests {
             "zmodload zsh/zpty; zpty -b helper sleep 300",
         ] {
             let state = try await open(window)
+            defer { nexo_signal_session(state.pid, SIGKILL) }
             _ = try await window.run(state.id, command)
-            // It is there, and Nexo knows.
-            #expect(nexo_shell_has_programs(state.pid) == 1)
-            #expect(await waitUntil { Foreground.jobs(of: state.pid) == [] })
+            // It is there, and Nexo knows. The first one is no helper until who started it exits.
+            #expect(await waitUntil { Foreground.jobs(of: state.pid) == [] && nexo_shell_has_programs(state.pid) == 1 })
             #expect(try await close(window, state.id, evenIfRunning: false) == .closed)
             // It ends with the terminal, and nothing of the test stays in the Mac.
             #expect(await waitUntil { nexo_shell_has_programs(state.pid) == 0 })
@@ -449,19 +451,50 @@ struct RealServiceTests {
         #expect(await waitUntil { !isAlive(idle.pid) })
     }
 
-    @Test func `behind the shell, a job keeps the service from ending by itself, also suspended`() async throws {
-        let hasEnded = Mutex(false)
-        let core = ServiceCore(
+    /// The service in this process, with real shells.
+    private func realShells(
+        timing: ServiceCore.Timing = .init(), onFinish: @escaping @Sendable () -> Void = {}
+    ) -> ServiceCore {
+        ServiceCore(
             shell: {
                 var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
                 shell.options = ["-f"]
                 return shell
             },
+            timing: timing, onFinish: onFinish, power: FakePower()
+        )
+    }
+
+    @Test func `another build does not end a real job that started after its hello`() async throws {
+        let core = realShells()
+        let window = Connection(try connect(core))
+        let shell = try await open(window), replaced = try await open(window)
+        defer { for state in [shell, replaced] { nexo_signal_session(state.pid, SIGKILL) } }
+        // The first one was left by the shell, and now belongs to the program in its place.
+        try await makeBusy(window, replaced.id, "sleep 301 & exec sleep 300", with: "sleep")
+        #expect(Foreground.jobs(of: replaced.pid)?.count == 1)
+        let before = await core.replacementSnapshot()
+        #expect(before.terminals[shell.id]?.jobs == [] && before.terminals[replaced.id]?.jobs == [])
+
+        _ = try await window.run(shell.id, "sleep 300 &")
+        #expect(await core.endForReplacement(authorizedBy: { [before] }) == .notAuthorized)
+        #expect(isAlive(shell.pid) && isAlive(replaced.pid))
+
+        let after = await core.replacementSnapshot(), jobs = try #require(Foreground.jobs(of: shell.pid))
+        #expect(jobs.count == 1 && after.terminals[shell.id]?.jobs == jobs)
+        #expect(await core.endForReplacement(authorizedBy: { [after] }) == .ended)
+        #expect(await waitUntil { !isAlive(shell.pid) && !isAlive(replaced.pid) })
+    }
+
+    @Test func `behind the shell, a job keeps the service from ending by itself, also suspended`() async throws {
+        let hasEnded = Mutex(false)
+        let core = realShells(
             timing: .init(quietLimit: .milliseconds(500), quietCheck: .milliseconds(50)),
-            onFinish: { hasEnded.withLock { $0 = true } }, power: FakePower()
+            onFinish: { hasEnded.withLock { $0 = true } }
         )
         let window = Connection(try connect(core))
         let background = try await open(window), suspended = try await open(window)
+        defer { for state in [background, suspended] { nexo_signal_session(state.pid, SIGKILL) } }
         _ = try await window.run(background.id, "sleep 300 &")
         try await makeBusy(window, suspended.id, "sleep 300", with: "sleep")
         window.sendInput(suspended.id, "\u{1A}")

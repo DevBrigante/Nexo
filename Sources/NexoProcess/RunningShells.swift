@@ -22,7 +22,7 @@ public enum RunningShells {
         var shells: [HelloResponse.Summary] = []
         for shell in children.prefix(Int(count)).sorted() where !isHelper(shell, of: service) {
             var foreground = Foreground.read(shell: shell, openedAs: name) { nexo_foreground_group_of(shell) }
-            if foreground == .shell { foreground = .background(of: shell) }
+            if foreground == .shell { foreground = .background(of: shell, waiting: true) }
             let folder = folder(of: shell)
             let parent = parent(shell)
             if parent < 0, errno != ESRCH { throw .serviceUnavailable }

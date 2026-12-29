@@ -19,8 +19,8 @@ import Foundation
 /// 12: the text of the last session, and its mark, stay above a new shell that clears the screen while it opens.
 /// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
 /// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
-/// 15: `close`, `quit` and `hello` also tell of a program in the background or suspended. The state of a terminal still has
-/// only the one in the foreground.
+/// 15: `close`, `quit` and the `hello` of another version also tell of a program in the background or suspended. The state of
+/// a terminal still has only the one in the foreground.
 public let protocolVersion = 15
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
