@@ -374,7 +374,12 @@ private struct SearchPanelView: View {
                 .padding(.trailing, P.contentHorizontal)
                 .padding(.top, P.sectionHintGap)
             if !model.recentItems.isEmpty {
-                resultsList(model.recentItems, topPadding: P.recentListTop)
+                resultsList(
+                    model.recentItems,
+                    topPadding: P.recentListTop,
+                    leading: P.recentRowLeading,
+                    maxRowWidth: P.recentRowWidth
+                )
             } else {
                 Spacer(minLength: 0)
             }
@@ -405,16 +410,23 @@ private struct SearchPanelView: View {
         .padding(.top, P.sectionTop)
     }
 
-    private func resultsList(_ items: [SearchItem], topPadding: CGFloat) -> some View {
+    private func resultsList(
+        _ items: [SearchItem],
+        topPadding: CGFloat,
+        leading: CGFloat = P.contentHorizontal,
+        maxRowWidth: CGFloat? = nil
+    ) -> some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(alignment: .leading, spacing: P.rowSpacing) {
                     ForEach(items) { item in
-                        searchRow(item)
+                        searchRow(item, maxWidth: maxRowWidth)
                             .id(item.target)
                     }
                 }
-                .padding(.horizontal, P.contentHorizontal)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, leading)
+                .padding(.trailing, P.contentHorizontal)
                 .padding(.top, topPadding)
                 .padding(.bottom, P.listBottom)
                 .id(Self.listTop)
@@ -431,7 +443,7 @@ private struct SearchPanelView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func searchRow(_ item: SearchItem) -> some View {
+    private func searchRow(_ item: SearchItem, maxWidth: CGFloat? = nil) -> some View {
         let isSelected = model.selectedTarget == item.target
         return Button(action: { model.onOpen(item.action) }) {
             HStack(spacing: 0) {
@@ -441,13 +453,22 @@ private struct SearchPanelView: View {
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
                     Text(item.title)
                         .font(Fonts.rowTitle.swiftUI)
-                        .foregroundStyle(tokens.text.swiftUI)
+                        .foregroundStyle((isSelected ? tokens.blue : tokens.text).swiftUI)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     HStack(spacing: 0) {
                         if let leading = item.subtitleLeading, !leading.isEmpty {
-                            Text(item.subtitleTrailing.isEmpty ? leading : leading + WorktreePresentation.subtitleSeparator)
-                                .fixedSize()
+                            if item.kind == .terminal {
+                                Text(leading)
+                                    .truncationMode(.middle)
+                                if !item.subtitleTrailing.isEmpty {
+                                    Text(WorktreePresentation.subtitleSeparator)
+                                        .fixedSize()
+                                }
+                            } else {
+                                Text(item.subtitleTrailing.isEmpty ? leading : leading + WorktreePresentation.subtitleSeparator)
+                                    .fixedSize()
+                            }
                         }
                         if !item.subtitleTrailing.isEmpty {
                             Text(item.subtitleTrailing)
@@ -459,12 +480,13 @@ private struct SearchPanelView: View {
                     .lineLimit(1)
                 }
                 .padding(.bottom, P.rowLift * 2)
+                .padding(.trailing, P.rowArrowGap)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
             .padding(.leading, P.rowLeading)
             .padding(.trailing, P.rowTrailing)
-            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
+            .frame(maxWidth: maxWidth ?? .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: P.rowRadius)
                     .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)

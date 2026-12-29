@@ -50,7 +50,7 @@ enum Metrics {
     enum SearchButton {
         static let size = CGSize(width: 42, height: 38)
         static let y: CGFloat = 12
-        static let margin: CGFloat = 16
+        static let margin: CGFloat = 17
         static let icon: CGFloat = 18
     }
 
@@ -631,6 +631,9 @@ enum Metrics {
         static let rowTextGap: CGFloat = 5
         static let rowLift: CGFloat = 1
         static let rowArrow: CGFloat = 16
+        static let rowArrowGap: CGFloat = 12
+        static let recentRowLeading: CGFloat = 22
+        static let recentRowWidth: CGFloat = 480
         static let sectionLeading: CGFloat = 12
         static let sectionTop: CGFloat = 31
         static let sectionHintGap: CGFloat = 8
@@ -645,7 +648,7 @@ enum Metrics {
 
     enum MapPanel {
         static let width: CGFloat = 367
-        static let margin: CGFloat = 16
+        static let margin: CGFloat = 18
         static let barGap: CGFloat = 18
         static let topMargin: CGFloat = 62
         static let radius: CGFloat = 17
@@ -669,8 +672,8 @@ enum Metrics {
         static let mapMinTerminal = CGSize(width: 6, height: 4)
         static let mapMinArea = CGSize(width: 12, height: 8)
         static let listHorizontal: CGFloat = 14
-        static let listTop: CGFloat = 16
-        static let listBottom: CGFloat = 18
+        static let listTop: CGFloat = 9
+        static let listBottom: CGFloat = 25
         static let rowHeight: CGFloat = 36
         static let rowSpacing: CGFloat = 1
         static let rowRadius: CGFloat = 7
