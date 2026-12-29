@@ -2709,6 +2709,9 @@ struct WorkspaceScreensTests {
         #expect(Fonts.worktreePanelTitle == Fonts.inter(18, weight: 400) && Fonts.worktreeTitle == Fonts.inter(14, weight: 400))
         #expect(Fonts.workspacePanelTitle == Fonts.inter(18, weight: 400) && Fonts.fieldLabel == Fonts.inter(13, weight: 400))
         #expect(Fonts.rowTitle == Fonts.inter(14, weight: 400) && Fonts.panelButton == Fonts.inter(13, weight: 400))
+        #expect(Fonts.fieldText == Fonts.inter(14, weight: 400) && Fonts.emptyPanel == Fonts.inter(15, weight: 400))
+        #expect(Fonts.firstLaunchTitle == Fonts.inter(31, weight: 400) && Fonts.welcomeTitle == Fonts.inter(32, weight: 400))
+        #expect(Fonts.recentHeader == Fonts.inter(14, weight: 400))
         typealias W = Metrics.Welcome
         #expect(W.firstLaunchRadius == 21 && W.firstLaunchShadow == 26 && W.recentRadius == 22 && W.recentShadow == 28)
     }

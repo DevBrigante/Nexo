@@ -640,7 +640,7 @@ private struct FilterField: NSViewRepresentable {
         field.textColor = tokens.text.ns
         field.placeholderAttributedString = NSAttributedString(
             string: "Buscar…",
-            attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.secondary.ns]
+            attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.text.ns]
         )
     }
 

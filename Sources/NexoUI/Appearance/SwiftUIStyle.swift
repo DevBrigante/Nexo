@@ -100,7 +100,7 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
     static var clickable: ClickableButtonStyle { ClickableButtonStyle() }
 }
 
-/// A button styled with the app tokens, matching `ActionButton`.
+/// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
     enum Style { case normal, primary }
 
@@ -113,7 +113,7 @@ struct SwiftUIButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font((style == .primary ? Fonts.button : Fonts.panelButton).swiftUI)
+                .font(Fonts.panelButton.swiftUI)
                 .foregroundStyle((style == .primary ? tokens.primaryButtonText : tokens.buttonText).swiftUI)
                 .lineLimit(1)
                 .frame(maxWidth: width == nil ? .infinity : width, minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight)
