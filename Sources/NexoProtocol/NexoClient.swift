@@ -183,4 +183,18 @@ public enum CleanName {
             }
         })
     }
+
+    /// All of it, with a sign in the place of each one that is not seen, for when leaving it out would say something else.
+    public static func withSigns(_ text: String) -> String {
+        var signs = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar.properties.generalCategory {
+            // Unicode has a picture for each of the first ones.
+            case .control where scalar.value < 0x20: signs.append(Unicode.Scalar(0x2400 + scalar.value) ?? "\u{FFFD}")
+            case .control, .format, .lineSeparator, .paragraphSeparator: signs.append("\u{FFFD}")
+            default: signs.append(scalar)
+            }
+        }
+        return String(signs)
+    }
 }

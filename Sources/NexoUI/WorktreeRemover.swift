@@ -247,7 +247,7 @@ final class WorktreeRemover {
     private func ask(about worktree: Worktree, _ preview: RemovalPreview, onAnswer: @escaping (Int?) -> Void) {
         let folder = TerminalFrameView.abbreviate(worktree.path, home: environment().home)
         let view = RemovalQuestionView(
-            branch: CleanName.withoutControls(preview.branch), folder: CleanName.withoutControls(folder), files: preview.ignored,
+            branch: CleanName.withoutControls(preview.branch), folder: CleanName.withSigns(folder), files: preview.ignored,
             theme: canvasView.theme
         ) { [weak self] in
             self?.questions.answer($0)

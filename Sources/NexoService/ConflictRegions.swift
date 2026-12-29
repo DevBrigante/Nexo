@@ -195,17 +195,7 @@ private struct FileLines {
             // Most of them, and the rest takes much longer.
             if line.allSatisfy({ 0x20...0x7E ~= $0 }) { return String(decoding: line, as: UTF8.self) }
             let text = String(decoding: line, as: UTF8.self)
-            guard everything else { return WorktreeComparison.sanitizeLine(text, maxLength: .max).text }
-            var signs = String.UnicodeScalarView()
-            for scalar in text.unicodeScalars {
-                switch scalar.properties.generalCategory {
-                // Unicode has a picture for each of the first ones.
-                case .control where scalar.value < 0x20: signs.append(Unicode.Scalar(0x2400 + scalar.value) ?? "\u{FFFD}")
-                case .control, .format, .lineSeparator, .paragraphSeparator: signs.append("\u{FFFD}")
-                default: signs.append(scalar)
-                }
-            }
-            return String(signs)
+            return everything ? CleanName.withSigns(text) : WorktreeComparison.sanitizeLine(text, maxLength: .max).text
         }
     }
 }
