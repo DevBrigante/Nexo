@@ -169,7 +169,7 @@ final class WorkspaceController {
 
     /// The layout of the project on the screen.
     var document: CanvasDocument { active.document }
-    var hasPendingCameraSave: Bool { canvases.values.contains(\.hasPendingCameraSave) }
+    var hasPendingCameraSave: Bool { canvases.values.contains(where: \.hasPendingCameraSave) }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
     /// A slow check or greeting may finish while the person decides whether to leave anyway.
