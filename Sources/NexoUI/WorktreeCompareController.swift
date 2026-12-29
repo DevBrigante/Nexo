@@ -114,6 +114,7 @@ final class WorktreeCompareController {
     private func present(_ report: WorktreeCompareReport, in modal: WorktreeCompareView) {
         lastReport = report
         var next = modal.state
+        next.unavailableRevealIndices = []
         switch report {
         case .diff(let diff):
             next.content = .diff(diff, selectedIndex: 0)
@@ -138,27 +139,56 @@ final class WorktreeCompareController {
     }
 
     /// Safely reveals the file in Finder, never opening or executing it.
+    /// If the file disappeared after the diff was read, reveals the closest existing folder inside the worktree;
+    /// if even the worktree folder is gone, disables the action and announces the reason to VoiceOver.
     private func revealFile(at index: Int) {
         guard let view, let request = currentRequest,
               case .diff(let diff, _) = view.state.content,
-              diff.files.indices.contains(index) else { return }
+              diff.files.indices.contains(index),
+              view.state.canRevealFile(at: index) else { return }
         let file = diff.files[index]
-        guard file.change != .deleted, file.rawPath == nil else { return }
-        guard let target = Self.safeRevealPath(relativePath: file.path, in: request.sourcePath) else { return }
-        environment().revealFolder(target)
+        if let target = Self.safeRevealPath(relativePath: file.path, in: request.sourcePath) {
+            environment().revealFolder(target)
+            return
+        }
+        var updated = view.state
+        updated.unavailableRevealIndices.insert(index)
+        view.show(updated)
+        environment().announce("O arquivo não está mais disponível nesta worktree.")
     }
 
     /// Resolves `relativePath` inside `root` without allowing path traversal or symlinks escaping the worktree.
+    /// If the file no longer exists on disk, falls back to the closest existing ancestor directory inside `root`.
     static func safeRevealPath(relativePath: String, in root: String) -> String? {
-        guard !relativePath.isEmpty, !relativePath.hasPrefix("/"), !relativePath.utf8.contains(0) else { return nil }
-        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
-        guard !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." }) else { return nil }
+        guard WorktreeCompareState.isSafeRelativePath(relativePath) else { return nil }
+        var rootInfo = stat()
+        guard stat(root, &rootInfo) == 0, rootInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
         let rootURL = URL(filePath: root).resolvingSymlinksInPath().standardized
-        let candidate = rootURL.appending(path: relativePath).resolvingSymlinksInPath().standardized
         let rootPath = rootURL.path(percentEncoded: false)
-        let candidatePath = candidate.path(percentEncoded: false)
         let prefix = rootPath.hasSuffix("/") ? rootPath : rootPath + "/"
-        guard candidatePath.hasPrefix(prefix), FileManager.default.fileExists(atPath: candidatePath) else { return nil }
-        return candidatePath
+
+        let components = relativePath.split(separator: "/").map(String.init)
+        let exactURL = components.reduce(rootURL) { $0.appending(path: $1) }
+        var targetInfo = stat()
+        if lstat(exactURL.path(percentEncoded: false), &targetInfo) == 0 {
+            let resolved = exactURL.resolvingSymlinksInPath().standardized.path(percentEncoded: false)
+            guard resolved.hasPrefix(prefix), FileManager.default.fileExists(atPath: resolved) else { return nil }
+            return resolved
+        }
+
+        // File disappeared after comparison: walk up to the closest existing folder inside the worktree.
+        for count in stride(from: components.count - 1, through: 0, by: -1) {
+            let candidateURL = count == 0 ? rootURL : components.prefix(count).reduce(rootURL) { $0.appending(path: $1) }
+            let rawCandidate = candidateURL.path(percentEncoded: false)
+            var info = stat()
+            guard lstat(rawCandidate, &info) == 0 else { continue }
+            let resolved = candidateURL.resolvingSymlinksInPath().standardized.path(percentEncoded: false)
+            guard resolved == rootPath || resolved.hasPrefix(prefix) else { return nil }
+            var resolvedInfo = stat()
+            if stat(resolved, &resolvedInfo) == 0, resolvedInfo.st_mode & S_IFMT == S_IFDIR {
+                return resolved
+            }
+        }
+        return nil
     }
 }

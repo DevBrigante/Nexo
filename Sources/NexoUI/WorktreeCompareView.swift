@@ -16,6 +16,8 @@ struct WorktreeCompareState: Equatable {
     var sourceBranch: String
     var targetBranch: String
     var content: Content
+    /// File indices where revealing failed because neither the file nor its worktree folder exists anymore.
+    var unavailableRevealIndices: Set<Int> = []
 
     var diff: WorktreeDiff? {
         if case .diff(let diff, _) = content { diff } else { nil }
@@ -42,16 +44,38 @@ struct WorktreeCompareState: Equatable {
         return !isSingleBinary
     }
 
+    /// Whether the inline "Ver arquivo" button is rendered in the multi-file detail pane.
+    var showsInlineReveal: Bool {
+        guard showsFileList, let file = selectedFile else { return false }
+        return (file.kind == .binary || file.kind == .tooLarge) && file.change != .deleted
+    }
+
     /// Whether the problem can be retried directly from the modal.
     var canRetry: Bool {
         guard case .problem(let problem) = content else { return false }
         return problem == .timedOut || problem == .failed
     }
 
+    /// Single availability rule for "Ver arquivo" in both single-binary and multi-file layouts.
+    func canRevealFile(at index: Int) -> Bool {
+        guard let diff, diff.files.indices.contains(index) else { return false }
+        guard !unavailableRevealIndices.contains(index) else { return false }
+        let file = diff.files[index]
+        guard (file.kind == .binary || file.kind == .tooLarge),
+              file.change != .deleted,
+              file.rawPath == nil else { return false }
+        return Self.isSafeRelativePath(file.path)
+    }
+
     /// Whether the selected file can be revealed in Finder (never opened).
     var canRevealSelectedFile: Bool {
-        guard let file = selectedFile else { return false }
-        return (file.kind == .binary || file.kind == .tooLarge) && file.change != .deleted
+        canRevealFile(at: selectedIndex)
+    }
+
+    static func isSafeRelativePath(_ relativePath: String) -> Bool {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/"), !relativePath.utf8.contains(0) else { return false }
+        let parts = relativePath.split(separator: "/", omittingEmptySubsequences: false)
+        return !parts.contains(where: { $0.isEmpty || $0 == "." || $0 == ".." })
     }
 }
 
@@ -71,6 +95,7 @@ final class WorktreeCompareView: CardModalView {
         fileprivate(set) var theme: Theme
         fileprivate(set) var showsFocusRing = false
         fileprivate(set) var isFilesFocused = false
+        fileprivate(set) var isInlineRevealFocused = false
         fileprivate(set) var scrollCount = 0
         var onAction: (Action) -> Void
 
@@ -131,6 +156,10 @@ final class WorktreeCompareView: CardModalView {
         if hadFiles && !state.showsFileList {
             model.isFilesFocused = false
         }
+        if model.isInlineRevealFocused, !(state.showsInlineReveal && state.canRevealSelectedFile) {
+            model.isInlineRevealFocused = false
+            if state.showsFileList { model.isFilesFocused = model.showsFocusRing }
+        }
         if hasKeyboard(revealButton), !revealButton.acceptsFirstResponder {
             takeKeyboard()
         }
@@ -166,24 +195,38 @@ final class WorktreeCompareView: CardModalView {
         )
 
         let buttonY = height - D.buttonsBottom - M.buttonHeight
+        let rightX = width - D.buttonsRight - D.actionWidth
         let rightButton: ActionButton? = !revealButton.isHidden ? revealButton : (!confirmButton.isHidden ? confirmButton : nil)
         if let rightButton {
-            rightButton.frame = CGRect(
-                x: width - D.buttonsRight - D.actionWidth, y: buttonY, width: D.actionWidth, height: M.buttonHeight
-            )
-            backButton.frame = CGRect(
-                x: rightButton.frame.minX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
-            )
-        } else {
-            backButton.frame = CGRect(
-                x: width - D.buttonsRight - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
-            )
+            rightButton.frame = CGRect(x: rightX, y: buttonY, width: D.actionWidth, height: M.buttonHeight)
         }
+        // "Fechar" stays aligned with the left footer slot (x = 639 at 1120x780), keeping the future right slot empty.
+        backButton.frame = CGRect(
+            x: rightX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
+        )
     }
 
     // MARK: Keyboard
 
+    enum FocusStop: Equatable {
+        case files
+        case inlineReveal
+        case back
+        case reveal
+        case confirm
+    }
+
     override var acceptsFirstResponder: Bool { true }
+
+    var focusOrder: [FocusStop] {
+        var result: [FocusStop] = []
+        if state.showsFileList { result.append(.files) }
+        if state.showsInlineReveal, state.canRevealSelectedFile { result.append(.inlineReveal) }
+        if backButton.acceptsFirstResponder { result.append(.back) }
+        if !revealButton.isHidden, revealButton.acceptsFirstResponder { result.append(.reveal) }
+        if !confirmButton.isHidden, confirmButton.acceptsFirstResponder { result.append(.confirm) }
+        return result
+    }
 
     override var stops: [NSView] {
         var result: [NSView] = []
@@ -197,25 +240,40 @@ final class WorktreeCompareView: CardModalView {
     override func takeKeyboard() {
         model.showsFocusRing = false
         model.isFilesFocused = false
+        model.isInlineRevealFocused = false
         window?.makeFirstResponder(self)
     }
 
     override func leaveConfirm() { takeKeyboard() }
 
+    private var currentFocusStop: FocusStop? {
+        if hasKeyboard(backButton) { return .back }
+        if hasKeyboard(revealButton) { return .reveal }
+        if hasKeyboard(confirmButton) { return .confirm }
+        if model.isInlineRevealFocused { return .inlineReveal }
+        if state.showsFileList, hasKeyboard(self) { return .files }
+        return nil
+    }
+
     override func moveFocus(by step: Int) {
-        let stops = stops.filter(\.acceptsFirstResponder)
-        guard !stops.isEmpty else { return }
-        let current = stops.firstIndex(where: hasKeyboard)
+        let order = focusOrder
+        guard !order.isEmpty else { return }
         let nextIndex: Int
-        if let current {
-            nextIndex = (current + step + stops.count) % stops.count
+        if let current = currentFocusStop, let index = order.firstIndex(of: current) {
+            nextIndex = (index + step + order.count) % order.count
         } else {
-            nextIndex = step > 0 ? 0 : stops.count - 1
+            nextIndex = step > 0 ? 0 : order.count - 1
         }
-        let target = stops[nextIndex]
+        let target = order[nextIndex]
         model.showsFocusRing = true
-        model.isFilesFocused = target === self
-        window?.makeFirstResponder(target)
+        model.isFilesFocused = target == .files
+        model.isInlineRevealFocused = target == .inlineReveal
+        switch target {
+        case .files, .inlineReveal: window?.makeFirstResponder(self)
+        case .back: window?.makeFirstResponder(backButton)
+        case .reveal: window?.makeFirstResponder(revealButton)
+        case .confirm: window?.makeFirstResponder(confirmButton)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -226,6 +284,7 @@ final class WorktreeCompareView: CardModalView {
     private func clearButtonFocus() {
         model.hideFocusRing()
         model.isFilesFocused = false
+        model.isInlineRevealFocused = false
         if hasKeyboard(backButton) || hasKeyboard(revealButton) || hasKeyboard(confirmButton) {
             window?.makeFirstResponder(self)
         }
@@ -239,12 +298,10 @@ final class WorktreeCompareView: CardModalView {
             moveSelection(by: 1)
         case Direction.up.key:
             moveSelection(by: -1)
-        case "\r", "\u{03}":
-            if let button = stops.first(where: hasKeyboard) as? ActionButton, button.isEnabled {
-                button.onClick?()
-            }
-        case " ":
-            if let button = stops.first(where: hasKeyboard) as? ActionButton, button.isEnabled {
+        case "\r", "\u{03}", " ":
+            if model.isInlineRevealFocused, state.showsInlineReveal, state.canRevealSelectedFile {
+                onAction(.revealFile(state.selectedIndex))
+            } else if let button = [backButton, revealButton, confirmButton].first(where: hasKeyboard), button.isEnabled {
                 button.onClick?()
             }
         case "\t":
@@ -262,6 +319,8 @@ final class WorktreeCompareView: CardModalView {
         guard case .diff(let diff, let index) = state.content, state.showsFileList, !diff.files.isEmpty else { return }
         let next = min(max(index + delta, 0), diff.files.count - 1)
         guard next != index else { return }
+        model.isInlineRevealFocused = false
+        if model.showsFocusRing { model.isFilesFocused = true }
         model.scrollCount += 1
         onAction(.selectFile(next))
         onAnnounce(WorktreePresentation.spokenFile(diff.files[next]))
@@ -374,9 +433,7 @@ private struct WorktreeCompareBodyView: View {
                 title: "A mesma versão nas duas branches",
                 subtitle: "Não há alterações para integrar."
             ) {
-                if header.sourceHasChanges {
-                    uncommittedNote
-                }
+                sourceStatusNote(header.sourceStatus)
             }
         case .diff(let diff, let selectedIndex):
             if state.isSingleBinary, let file = diff.files.first {
@@ -387,9 +444,7 @@ private struct WorktreeCompareBodyView: View {
                     ),
                     subtitle: "A comparação em texto não está disponível."
                 ) {
-                    if diff.header.sourceHasChanges {
-                        uncommittedNote
-                    }
+                    sourceStatusNote(diff.header.sourceStatus)
                 }
             } else {
                 splitDiff(diff, selectedIndex: selectedIndex)
@@ -402,8 +457,20 @@ private struct WorktreeCompareBodyView: View {
         }
     }
 
-    private var uncommittedNote: some View {
-        Text("Alterações sem commit na worktree não aparecem na comparação.")
+    @ViewBuilder
+    private func sourceStatusNote(_ status: WorktreeDiffHeader.SourceStatus) -> some View {
+        switch status {
+        case .clean:
+            EmptyView()
+        case .dirty:
+            statusNote("Alterações sem commit na worktree não aparecem na comparação.")
+        case .unknown:
+            statusNote("Não foi possível conferir alterações sem commit.")
+        }
+    }
+
+    private func statusNote(_ text: String) -> some View {
+        Text(text)
             .font(Fonts.secondaryText.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .multilineTextAlignment(.center)
@@ -525,10 +592,20 @@ private struct WorktreeCompareBodyView: View {
                         subtitle: subtitle
                     ) {
                         if file.change != .deleted {
-                            SwiftUIButton(title: "Ver arquivo", style: .normal, tokens: tokens, width: D.actionWidth) {
+                            let canReveal = state.canRevealFile(at: selectedIndex)
+                            SwiftUIButton(
+                                title: "Ver arquivo",
+                                style: canReveal ? .normal : .unavailable,
+                                tokens: tokens,
+                                width: D.actionWidth
+                            ) {
                                 model.hideFocusRing()
                                 model.onAction(.revealFile(selectedIndex))
                             }
+                            .focusOutline(
+                                canReveal && model.showsFocusRing && model.isInlineRevealFocused,
+                                radius: Metrics.Dialog.buttonRadius, tokens: tokens
+                            )
                             .padding(.top, D.stateSubtitleToAction)
                         }
                     }
@@ -598,9 +675,14 @@ private struct WorktreeCompareBodyView: View {
     }
 
     private func noteLine(for diff: WorktreeDiff) -> some View {
-        let text = diff.header.sourceHasChanges
-            ? "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
-            : "O destino é \(state.targetBranch). A worktree será mantida."
+        let text: String = switch diff.header.sourceStatus {
+        case .clean:
+            "O destino é \(state.targetBranch). A worktree será mantida."
+        case .dirty:
+            "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
+        case .unknown:
+            "Não foi possível conferir alterações sem commit."
+        }
         return Text(text)
             .font(Fonts.secondaryText.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)

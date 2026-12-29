@@ -601,12 +601,17 @@ enum Metrics {
         static let errorHeight: CGFloat = 132
         /// Footer with action buttons, prepared for two side-by-side buttons.
         static let footerTop: CGFloat = 11
+        /// Extra top gap in the single-worktree layout (`treesSingle`, internal height 288).
+        static let singleFooterTop: CGFloat = 18
         static let footerBottom: CGFloat = 26
         static let footerLeading: CGFloat = 22
         static let footerTrailing: CGFloat = 25
         static let footerSpacing: CGFloat = 13
         static let compareWidth: CGFloat = 166
-        static let footerHeight: CGFloat = footerTop + Dialog.buttonHeight + footerBottom
+        static func footerHeight(single: Bool) -> CGFloat {
+            (single ? singleFooterTop : footerTop) + Dialog.buttonHeight + footerBottom
+        }
+        static let footerHeight: CGFloat = footerHeight(single: false)
         static let shadow: CGFloat = 30
     }
 

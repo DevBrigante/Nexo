@@ -37,6 +37,8 @@ final class WorktreePanelModel {
     var onCanvasFolders: Set<String> { didSet { syncSelection() } }
     /// Lightweight diff summaries keyed by worktree path.
     var summaries: [String: WorktreeDiffSummary] = [:]
+    /// Whether the single main worktree's status was read and confirmed clean (`treesSingle`).
+    var isOnlyWorktreeClean = false
     /// Whether the last row makes another worktree.
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
     /// Resolves whether a given worktree can be compared right now.
@@ -107,6 +109,11 @@ final class WorktreePanelModel {
         WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)
     }
 
+    func hasUniqueTitle(_ worktree: Worktree) -> Bool {
+        let title = WorktreePresentation.title(of: worktree)
+        return worktrees.count(where: { WorktreePresentation.title(of: $0) == title }) == 1
+    }
+
     var enabledWorktrees: [Worktree] { worktrees.filter(isEnabled) }
     /// The rows the person can go to, in order.
     private var rows: [String] { enabledWorktrees.map(\.path) + (showsCreate ? [Self.createRow] : []) }
@@ -152,13 +159,13 @@ final class WorktreePanelModel {
             isChosen = true
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
-        case .list:
+        case .list, .compare:
             let enabled = enabledWorktrees.map(\.path)
             let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
                 ?? enabled.first
             selectedPath = restored
             if let restored { scroll(to: restored) }
-        case .retry, .compare, .close:
+        case .retry, .close:
             break
         }
     }
@@ -194,8 +201,10 @@ final class WorktreePanelModel {
         scroll(to: chosen)
         guard isAnother else { return }
         if let worktree = worktrees.first(where: { $0.path == chosen }) {
+            let isOnly = worktrees.count == 1
             onAnnounce(WorktreePresentation.spokenName(
-                of: worktree, isOnly: worktrees.count == 1, summary: summaries[worktree.path]
+                of: worktree, isOnly: isOnly, summary: summaries[worktree.path],
+                isCleanOnly: isOnly && isOnlyWorktreeClean, hasUniqueTitle: hasUniqueTitle(worktree)
             ))
         } else {
             onAnnounce(WorktreePresentation.createTitle)
@@ -239,7 +248,7 @@ final class WorktreePanelModel {
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
                 + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
-                + P.footerHeight
+                + P.footerHeight(single: items.count == 1)
         }
         return P.header + Metrics.border + body
     }
@@ -411,6 +420,8 @@ private struct WorktreePanelView: View {
                                     isEnabled: model.isEnabled(worktree),
                                     isOnly: items.count == 1,
                                     summary: model.summaries[worktree.path],
+                                    isCleanOnly: items.count == 1 && model.isOnlyWorktreeClean,
+                                    hasUniqueTitle: model.hasUniqueTitle(worktree),
                                     selectedTitle: tokens.blue,
                                     tokens: tokens
                                 ) {
@@ -442,13 +453,13 @@ private struct WorktreePanelView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                footer
+                footer(isSingle: items.count == 1)
             }
         }
     }
 
     /// Prepared for two side-by-side footer buttons; currently only `Comparar` sits in the right slot.
-    private var footer: some View {
+    private func footer(isSingle: Bool) -> some View {
         let isEnabled = model.canCompareSelected
         return HStack(spacing: P.footerSpacing) {
             Spacer(minLength: 0)
@@ -468,7 +479,7 @@ private struct WorktreePanelView: View {
         }
         .padding(.leading, P.footerLeading)
         .padding(.trailing, P.footerTrailing)
-        .padding(.top, P.footerTop)
+        .padding(.top, isSingle ? P.singleFooterTop : P.footerTop)
         .padding(.bottom, P.footerBottom)
     }
 
@@ -519,6 +530,10 @@ struct WorktreeRowView: View {
     let isOnly: Bool
     /// Lightweight diff summary when available.
     var summary: WorktreeDiffSummary? = nil
+    /// Whether the single main worktree's status was read and confirmed clean.
+    var isCleanOnly: Bool = false
+    /// Whether this worktree's title is unique in its list.
+    var hasUniqueTitle: Bool = false
     /// The two panels differ in it.
     let selectedTitle: ColorValue
     let tokens: Tokens
@@ -526,10 +541,14 @@ struct WorktreeRowView: View {
 
     private var title: String { WorktreePresentation.title(of: worktree) }
     private var parts: (state: String?, folder: String) {
-        WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly, summary: summary)
+        WorktreePresentation.subtitleParts(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
     }
     private var spokenName: String {
-        WorktreePresentation.spokenName(of: worktree, isOnly: isOnly, summary: summary)
+        WorktreePresentation.spokenName(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
     }
 
     var body: some View {

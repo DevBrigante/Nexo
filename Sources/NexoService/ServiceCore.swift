@@ -186,6 +186,7 @@ public actor ServiceCore {
         channel.close()
         window.integrations.forEach { $0.ask() }
         windows[key] = nil
+        comparer.cancel(connection: key)
         checkIdle()
     }
 
@@ -286,9 +287,17 @@ public actor ServiceCore {
                 didFinishOpening()
             }
         case .compareWorktree(let request):
-            Task { send(.success(await comparer.compare(request)), call.n, window) }
+            let n = call.n, channel = window.channel
+            comparer.startCompare(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = Self.encodeCompareFrame(report, n: n) { channel.send(frame) }
+            }
         case .worktreeDiffSummary(let request):
-            Task { send(.success(await comparer.summary(request)), call.n, window) }
+            let n = call.n, channel = window.channel
+            comparer.startSummary(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = try? Message.encode(Result<WorktreeDiffSummaryReport, NexoError>.success(report), n: n) {
+                    channel.send(frame)
+                }
+            }
         case .startIntegration(let plan):
             // As with a worktree being made, the service stays until this is done.
             pendingOpens += 1
@@ -332,6 +341,15 @@ public actor ServiceCore {
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
         guard let frame = try? Message.encode(result, n: n) else { return }
         window.channel.send(frame)
+    }
+
+    /// Encodes a comparison response off the terminal actor, ensuring it never exceeds the wire frame limit.
+    private nonisolated static func encodeCompareFrame(_ report: WorktreeCompareReport, n: Int) -> Frame? {
+        if let frame = try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(report), n: n),
+           frame.body.count <= Frame.serviceToWindowLimit {
+            return frame
+        }
+        return try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(.problem(.failed)), n: n)
     }
 
     private func send(_ event: Event, _ window: Window) {
@@ -1258,7 +1276,8 @@ public actor ServiceCore {
     private func waitToExit() async {
         let deadline = ContinuousClock.now + timing.endLimit
         while integrator.isWriting || ContinuousClock.now < deadline
-              && (!terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 })) {
+              && (!terminating.allSatisfy(\.isGone) || maker.isWorking || comparer.isWorking
+                  || windows.values.contains(where: { $0.channel.queuedBytes > 0 })) {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

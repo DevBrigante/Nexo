@@ -40,6 +40,13 @@ public enum WorktreeDiffSummaryReport: Equatable, Sendable {
 
 /// Commits and metadata captured during a comparison, reused later when integrating.
 public struct WorktreeDiffHeader: Codable, Equatable, Sendable {
+    /// Whether uncommitted or untracked changes were checked in `sourcePath`.
+    public enum SourceStatus: String, Codable, Equatable, Sendable {
+        case clean
+        case dirty
+        case unknown
+    }
+
     public var sourceBranch: String
     public var targetBranch: String
     /// Full commit hash of `sourceBranch`.
@@ -48,19 +55,19 @@ public struct WorktreeDiffHeader: Codable, Equatable, Sendable {
     public var targetCommit: String
     /// Full commit hash of `merge-base(target, source)`, or `nil` when not applicable.
     public var mergeBase: String?
-    /// Whether `sourcePath` has uncommitted changes or untracked files excluded from the commit comparison.
-    public var sourceHasChanges: Bool
+    /// Uncommitted/untracked state of `sourcePath` (excluded from the commit comparison).
+    public var sourceStatus: SourceStatus
 
     public init(
         sourceBranch: String, targetBranch: String, sourceCommit: String, targetCommit: String,
-        mergeBase: String?, sourceHasChanges: Bool
+        mergeBase: String?, sourceStatus: SourceStatus
     ) {
         self.sourceBranch = sourceBranch
         self.targetBranch = targetBranch
         self.sourceCommit = sourceCommit
         self.targetCommit = targetCommit
         self.mergeBase = mergeBase
-        self.sourceHasChanges = sourceHasChanges
+        self.sourceStatus = sourceStatus
     }
 }
 

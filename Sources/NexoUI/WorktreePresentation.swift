@@ -25,12 +25,19 @@ enum WorktreePresentation {
     /// The first is short, and the folder may have any length and gives way.
     /// `isOnly` is for a project with no other worktree.
     static func subtitleParts(
-        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
     ) -> (state: String?, folder: String) {
         let main = isOnly ? "Principal" : "Branch principal"
         if let creation = creationText(worktree.creation) { return (creation, folderName(of: worktree)) }
+        if isOnly, isCleanOnly, worktree.isMain, worktree.folder == .ready, worktree.branch != nil {
+            return (main, "sem alterações")
+        }
         if !worktree.isMain, worktree.branch != nil, let summary, let text = panelSummary(summary) {
             return (FolderBadge(worktree.folder)?.text, text)
+        }
+        if !worktree.isMain, worktree.branch == nil, worktree.folder == .ready, hasUniqueTitle {
+            return (nil, detached)
         }
         let state = [
             FolderBadge(worktree.folder)?.text, worktree.isMain ? main : nil, worktree.branch == nil ? detached : nil,
@@ -47,18 +54,26 @@ enum WorktreePresentation {
         }
     }
 
-    static func subtitle(of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil) -> String {
-        let parts = subtitleParts(of: worktree, isOnly: isOnly, summary: summary)
+    static func subtitle(
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+    ) -> String {
+        let parts = subtitleParts(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
         return [parts.state, parts.folder].compactMap { $0 }.joined(separator: subtitleSeparator)
     }
 
     /// What VoiceOver says of a row, whether it reads it or the arrows get to it.
-    static func spokenName(of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil) -> String {
+    static func spokenName(
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+    ) -> String {
         if worktree.creation == .done, !worktree.isMain, worktree.branch != nil, let summary, summary.files > 0 {
             let parts = [FolderBadge(worktree.folder)?.text, spokenDiffSummary(summary)].compactMap { $0 }
             return "\(title(of: worktree)), \(parts.joined(separator: ", "))"
         }
-        return "\(title(of: worktree)), \(subtitle(of: worktree, isOnly: isOnly))"
+        return "\(title(of: worktree)), \(subtitle(of: worktree, isOnly: isOnly, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle))"
     }
 
     /// As Git tells them, with the main one, which it tells first, at the end.

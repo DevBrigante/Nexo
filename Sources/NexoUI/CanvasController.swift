@@ -167,10 +167,26 @@ final class CanvasController {
     private var isMakingInUse: Bool { making?.choice == areaChoice }
     /// Where the branches of the areas made here started, when not a branch (e.g. a commit hash). Only in memory.
     private var origins: [UUID: String] = [:]
-    /// Lightweight diff summaries keyed by worktree path, fetched sequentially after a worktree list read.
+    /// Identifies a cached worktree diff summary so stale results leave immediately when identity, branch, or target changes.
+    struct WorktreeSummaryKey: Hashable {
+        let path: String
+        let identity: String?
+        let branch: String
+        let target: String
+    }
+
+    /// Lightweight diff summaries keyed by worktree path for the current reported worktrees only.
     private(set) var worktreeSummaries: [String: WorktreeDiffSummary] = [:]
+    private var summariesByKey: [WorktreeSummaryKey: WorktreeDiffSummary] = [:]
+    /// Cached clean status for a single-worktree repository (`treesSingle`), evicted on any mismatch.
+    private var singleCleanKey: WorktreeSummaryKey?
     private var summaryTask: Task<Void, Never>?
     private static let maxSummaryWorktrees = 20
+
+    var isOnlyWorktreeClean: Bool {
+        guard reported.count == 1, let only = reported.first, let key = singleStatusKey(for: only) else { return false }
+        return singleCleanKey == key
+    }
     /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
     private weak var inUseBeforeDialog: TerminalFrameView?
     /// What was selected then.
@@ -678,6 +694,8 @@ final class CanvasController {
         lastWorktreeReadFailed = report == .unreadable
         if case .noRepository = report {
             lastKnownProjectBranch = nil
+            stopSummaries(clearing: true)
+            onWorktreesChange?()
         } else if case .repository(let worktrees, _) = report, let current = worktrees.first(where: \.isCurrent) {
             lastKnownProjectBranch = current.title
         }
@@ -706,32 +724,94 @@ final class CanvasController {
         compareTarget(for: worktree) != nil
     }
 
+    func summaryKey(for worktree: Worktree) -> WorktreeSummaryKey? {
+        guard worktree.folder == .ready, let branch = worktree.branch, let target = compareTarget(for: worktree) else {
+            return nil
+        }
+        return WorktreeSummaryKey(path: worktree.path, identity: worktree.identity, branch: branch, target: target)
+    }
+
+    private func singleStatusKey(for worktree: Worktree) -> WorktreeSummaryKey? {
+        guard worktree.isMain, worktree.folder == .ready, worktree.creation == .done, let branch = worktree.branch else {
+            return nil
+        }
+        return WorktreeSummaryKey(path: worktree.path, identity: worktree.identity, branch: branch, target: branch)
+    }
+
+    private func worktreeSummary(for worktree: Worktree) -> WorktreeDiffSummary? {
+        summaryKey(for: worktree).flatMap { summariesByKey[$0] }
+    }
+
+    /// Rebuilds the path-indexed dictionary strictly from entries matching the current reported worktrees.
+    private func syncVisibleSummaries(for worktrees: [Worktree]) -> Bool {
+        var visible: [String: WorktreeDiffSummary] = [:]
+        for worktree in worktrees {
+            if let key = summaryKey(for: worktree), let summary = summariesByKey[key] {
+                visible[worktree.path] = summary
+            }
+        }
+        guard visible != worktreeSummaries else { return false }
+        worktreeSummaries = visible
+        return true
+    }
+
     /// Fetches lightweight diff summaries one worktree at a time after a worktree list read, with no repeating timer.
+    /// Evicts any cached entry whose path, identity, branch, or target no longer matches the current worktree list.
     private func refreshSummaries(for worktrees: [Worktree]) {
         stopSummaries(clearing: false)
-        let validPaths = Set(worktrees.map(\.path))
-        let pruned = worktreeSummaries.filter { validPaths.contains($0.key) }
-        if pruned != worktreeSummaries {
-            worktreeSummaries = pruned
+        let validKeys = Set(worktrees.compactMap(summaryKey(for:)))
+        let pruned = summariesByKey.filter { validKeys.contains($0.key) }
+        summariesByKey = pruned
+        let expectedSingleKey: WorktreeSummaryKey? = worktrees.count == 1 ? singleStatusKey(for: worktrees[0]) : nil
+        let singleChanged = singleCleanKey != nil && singleCleanKey != expectedSingleKey
+        if singleChanged { singleCleanKey = nil }
+        let visibleChanged = syncVisibleSummaries(for: worktrees)
+        if visibleChanged || singleChanged {
             showAreas()
             onWorktreesChange?()
         }
         guard isOnScreen, let client = connection.client else { return }
+
+        // Single-worktree repository: check clean status once with the summary timeout so `treesSingle` can show
+        // "Principal · sem alterações" when confirmed clean.
+        if worktrees.count == 1, let key = expectedSingleKey {
+            let request = WorktreeCompareRequest(
+                project: workspace.folder, sourcePath: key.path,
+                sourceBranch: key.branch, targetBranch: key.target
+            )
+            summaryTask = Task { [weak self] in
+                guard !Task.isCancelled, let self, self.isOnScreen, self.connection.client === client else { return }
+                let report = try? await client.request(
+                    .worktreeDiffSummary(request), as: WorktreeDiffSummaryReport.self, isCancellable: true
+                )
+                guard !Task.isCancelled, self.isOnScreen, self.connection.client === client else { return }
+                guard self.reported.count == 1, let only = self.reported.first,
+                      self.singleStatusKey(for: only) == key else { return }
+                let nextKey: WorktreeSummaryKey? = if case .summary(let s)? = report,
+                    s.files == 0, s.addedLines == 0, s.removedLines == 0 { key } else { nil }
+                if self.singleCleanKey != nextKey {
+                    self.singleCleanKey = nextKey
+                    self.onWorktreesChange?()
+                }
+            }
+            return
+        }
+
         let onCanvas = onCanvasAreaFolders
         let eligible = worktrees
-            .filter { $0.folder == .ready && compareTarget(for: $0) != nil }
+            .filter { summaryKey(for: $0) != nil }
             .sorted { lhs, rhs in
                 let leftOn = onCanvas.contains(lhs.path), rightOn = onCanvas.contains(rhs.path)
                 return leftOn && !rightOn
             }
             .prefix(Self.maxSummaryWorktrees)
-        let requests: [(path: String, request: WorktreeCompareRequest)] = eligible.compactMap { worktree in
-            guard let sourceBranch = worktree.branch, let target = compareTarget(for: worktree) else { return nil }
+        let requests: [(key: WorktreeSummaryKey, request: WorktreeCompareRequest)] = eligible.compactMap { worktree in
+            guard let key = summaryKey(for: worktree) else { return nil }
             return (
-                worktree.path,
+                key,
                 WorktreeCompareRequest(
-                    project: workspace.folder, sourcePath: worktree.path,
-                    sourceBranch: sourceBranch, targetBranch: target
+                    project: workspace.folder, sourcePath: key.path,
+                    sourceBranch: key.branch, targetBranch: key.target
                 )
             )
         }
@@ -743,11 +823,14 @@ final class CanvasController {
                     .worktreeDiffSummary(item.request), as: WorktreeDiffSummaryReport.self, isCancellable: true
                 )
                 guard !Task.isCancelled, self.isOnScreen, self.connection.client === client else { return }
+                guard self.reported.contains(where: { self.summaryKey(for: $0) == item.key }) else { continue }
                 let updated: WorktreeDiffSummary? = if case .summary(let summary)? = report { summary } else { nil }
-                if self.worktreeSummaries[item.path] != updated {
-                    self.worktreeSummaries[item.path] = updated
-                    self.showAreas()
-                    self.onWorktreesChange?()
+                if self.summariesByKey[item.key] != updated {
+                    self.summariesByKey[item.key] = updated
+                    if self.syncVisibleSummaries(for: self.reported) {
+                        self.showAreas()
+                        self.onWorktreesChange?()
+                    }
                 }
             }
         }
@@ -756,7 +839,11 @@ final class CanvasController {
     private func stopSummaries(clearing: Bool) {
         summaryTask?.cancel()
         summaryTask = nil
-        if clearing { worktreeSummaries = [:] }
+        if clearing {
+            summariesByKey = [:]
+            worktreeSummaries = [:]
+            singleCleanKey = nil
+        }
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
@@ -878,7 +965,7 @@ final class CanvasController {
         var displays: [AreaDisplay] = []
         if let frame = liveBounds(of: nil), let label = projectAreaLabel {
             let current = reported.first(where: \.isCurrent)
-            let projectSummary = current.flatMap { !$0.isMain && $0.branch != nil ? worktreeSummaries[$0.path] : nil }
+            let projectSummary = current.flatMap(worktreeSummary(for:))
             displays.append(AreaDisplay(
                 id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
                 areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil),
@@ -889,7 +976,7 @@ final class CanvasController {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
             let areaWorktree = reported.first { model.area(of: $0.path, identity: $0.identity)?.id == area.id }
-            let areaSummary = areaWorktree.flatMap { !$0.isMain && $0.branch != nil ? worktreeSummaries[$0.path] : nil }
+            let areaSummary = areaWorktree.flatMap(worktreeSummary(for:))
             displays.append(AreaDisplay(
                 id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),

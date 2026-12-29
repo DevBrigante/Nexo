@@ -267,8 +267,10 @@ final class ActionButton: Clickable {
         label = TextLabel(
             text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
+        // Nothing covers the middle of a text without a background: a solid ring would hide its letters.
         focusOutline = FocusOutline(
-            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius, gap: style == .primary ? Metrics.border : 0
+            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius,
+            gap: style == .primary || style.isInLine ? Metrics.border : 0
         )
         super.init(label: text)
         focusOutline.isHidden = true
@@ -332,7 +334,7 @@ final class ActionButton: Clickable {
 
     override func keyDown(with event: NSEvent) {
         guard event.charactersIgnoringModifiers == " " else { return super.keyDown(with: event) }
-        if isEnabled { onClick?() }
+        if !event.isARepeat, isEnabled { onClick?() }
     }
 
     // MARK: Drawing

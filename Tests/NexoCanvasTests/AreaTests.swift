@@ -198,6 +198,7 @@ private func model(
         #expect(place("/p/src", project: "/p") == nil)
         // The project may be a worktree inside another.
         #expect(place("/w/app/inner/src", project: "//w/app/inner/") == nil)
+        #expect(place("/w/app/exportar/src", project: "/w") == export.id)
     }
 
     @Test func `area origin persists in layout files and legacy files without origin still decode`() throws {
@@ -249,7 +250,6 @@ private func model(
         #expect(decoded.areas.count == 1)
         #expect(decoded.areas[0].origin == nil)
         #expect(decoded.areas[0].branch == "feat/old")
-        #expect(place("/w/app/exportar/src", project: "/w") == export.id)
     }
 
     @Test func `when the service no longer has them, the area stays where the last one was`() {
