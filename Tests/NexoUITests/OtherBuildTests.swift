@@ -262,6 +262,7 @@ struct OtherBuildTests {
     @Test(arguments: [
         (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (protocolVersion + 1, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `a service that checks its windows ends by the signal, whatever its number`(version: Int, ending: String) async throws {
