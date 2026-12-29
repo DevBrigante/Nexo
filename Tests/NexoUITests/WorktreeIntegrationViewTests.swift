@@ -307,6 +307,7 @@ struct WorktreeIntegrationViewTests {
             scene.key(String(UnicodeScalar(key)!), [.function, .numericPad], code: code)
             #expect(modal.hasKeyboard(modal) && modal.model.isFilesFocused && outlines() == 1)
             scene.key(" ", code: 49)
+            scene.key("\r", code: 36)
             #expect(!modal.state.isIntegrating)
         }
         #expect(modal.state.selectedIndex == 1)
@@ -317,6 +318,7 @@ struct WorktreeIntegrationViewTests {
         #expect(modal.hasKeyboard(modal.integrateButton) && outlines() == 1)
         scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
         scene.key(" ", code: 49)
+        scene.key("\r", code: 36)
         #expect(modal.state.selectedIndex == 0 && !modal.state.isIntegrating && outlines() == 1)
         try await stage.settle()
         #expect(await stage.relay.plans.count == 1)
