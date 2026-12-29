@@ -30,7 +30,7 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
         guard let flow else { return false }
         if menuItem === command { return flow.canRunMenu }
         switch flow.state {
-        case .ask, .saving, .finished: return false
+        case .ask, .saving, .installing, .leaving, .finished: return false
         default: return true
         }
     }

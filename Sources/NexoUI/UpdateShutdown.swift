@@ -3,8 +3,8 @@ import NexoProtocol
 
 extension NexoClient {
     /// ServiceCore.quit returns busy before attempting to end. With no programs, end checks its nonnegative
-    /// millisecond clock against zero before finishEnding. Do not save, forget exited terminals or accept
-    /// any other answer (even an already ending service) as evidence that the session is idle.
+    /// millisecond clock against zero before finishEnding. This cannot end a session but can retry removal
+    /// of text files for already closed terminals. No other answer proves the session is idle.
     func programsForUpdate() async throws -> [RunningProgram] {
         do {
             let probe = Request.quit(confirmed: [], saving: false, until: 0)

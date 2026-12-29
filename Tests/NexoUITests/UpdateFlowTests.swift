@@ -81,11 +81,14 @@ private final class ReviewWindow: UpdateWindow {
     var saves: [UpdateLoss] = []
     var result = UpdateFlow.SaveResult.ended
     var finished = false
+    var saveGate: CheckedContinuation<UpdateFlow.SaveResult, Never>?
+    var holdSave = false
     func updateChanged() {}
     func updateResult(_ result: UpdateNotice) { results.append(result) }
     func inspectUpdateLoss() async -> UpdateLoss? { loss }
     func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
         saves.append(approved)
+        if holdSave { return await withCheckedContinuation { saveGate = $0 } }
         return result
     }
     func finishUpdate() { finished = true }
@@ -277,6 +280,56 @@ struct UpdateFlowTests {
         flow.answer(true)
         try #require(await waitUntil { window.finished })
         #expect(engine.packages.count == (step == .preflight ? 1 : 2))
+    }
+
+    @Test(arguments: [UpdateFlow.SaveResult.ended, .failed(noSpace: false)])
+    func `system exit during a save never hands off a package`(answer: UpdateFlow.SaveResult) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        window.holdSave = true
+        engine.flow.answer(true)
+        try #require(await waitUntil { window.saveGate != nil })
+        engine.flow.leave()
+        let save = try #require(engine.flow.pendingSave)
+        window.saveGate?.resume(returning: answer)
+        await save.value
+        #expect(engine.flow.state == (answer == .ended ? .finished : .leaving))
+        #expect(!window.finished && engine.installed.isEmpty && engine.discarded == engine.packages)
+        #expect(engine.history.takeOutcome(current: "1.1") == nil)
+    }
+
+    @Test(arguments: [true, false])
+    func `installer cannot block system exit or outlive the handoff deadline`(system: Bool) async throws {
+        let engine = TestUpdater(), window = ReviewWindow(), clock = ManualClock()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        engine.flow.installClock = clock
+        engine.pause = .install
+        engine.flow.answer(true)
+        try #require(await waitUntil { engine.paused && !clock.waits.isEmpty })
+        #expect(engine.flow.isEnding)
+        if system { engine.flow.leave() } else { clock.advance(by: engine.flow.installLimit) }
+        try #require(await waitUntil { engine.flow.state == .finished })
+        #expect(!engine.flow.isEnding && window.finished == !system)
+        engine.failure = (.install, .noAccess)
+        engine.resume()
+        try #require(await waitUntil { engine.resumed == 1 })
+        #expect(window.finished == !system && engine.discarded.isEmpty)
+        #expect(engine.history.takeOutcome(current: "1.1") == .failed(engine.release!, .installation))
+    }
+
+    @Test func `leaving releases a retained package exactly once without installing`() async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        window.loss = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        engine.flow.answer(true)
+        try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
+        engine.flow.answer(false)
+        engine.flow.leave()
+        engine.flow.leave()
+        #expect(engine.discarded == engine.packages && engine.installed.isEmpty)
     }
 
     @Test func `stale damaged and unrelated receipts cannot block startup`() {

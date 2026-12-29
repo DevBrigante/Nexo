@@ -185,6 +185,102 @@ struct UpdateWindowTests {
         #expect(shells.allSatisfy(\.terminated))
     }
 
+    @Test(arguments: [true, false])
+    func `ordinary quit only releases a download after consent`(stay: Bool) async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        _ = try await scene.open()
+        scene.service.shells[0].job = .program(name: "vim", agent: nil)
+        engine.pause = .download
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused })
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Encerrar o Nexo?")
+        #expect(engine.discarded.isEmpty)
+        if stay {
+            engine.resume()
+            try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+            #expect(scene.canvas.dialog === dialog && engine.installed.isEmpty)
+            scene.esc()
+            #expect(await quitting.value == false)
+            _ = try await scene.dialog("Encerrar tudo e atualizar?")
+            #expect(engine.discarded.isEmpty && engine.packages.count == 1)
+        } else {
+            scene.click(dialog.confirmButton)
+            #expect(await quitting.value)
+            engine.resume()
+            try #require(await waitUntil { engine.resumed == 1 })
+            #expect(engine.discarded == engine.packages)
+        }
+        #expect(engine.installed.isEmpty)
+    }
+
+    enum Saving: CaseIterable { case succeeds, fails, silent }
+
+    @Test(arguments: Saving.allCases)
+    func `system exit waits within its budget for an update save and never installs`(saving: Saving) async throws {
+        let engine = TestUpdater(), service = RestartingService()
+        engine.history.automatic = false
+        let scene = Scene(service: service.current, updates: engine.flow, connect: service.connect)
+        defer { service.holdsSave = false; scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        let frame = try await scene.open()
+        try #require(await waitUntil { service.text(frame.id) != nil })
+        service.holdsSave = true
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { service.requests.contains { if case .quit(_, true, _) = $0 { true } else { false } } })
+        let paths = [service.folder.path, service.folder.path + "/text"]
+        defer { paths.forEach { chmod($0, 0o700) } }
+        if saving == .fails {
+            paths.forEach { chmod($0, 0o500) }
+            service.current.shells[0].emit("changed")
+            try #require(await waitUntil { frame.text.contains("changed") })
+        }
+        let delegate = NexoApp.AppDelegate()
+        delegate.controller = scene.controller
+        scene.controller.environment.systemExitLimit = saving == .silent ? .zero : .seconds(60)
+        var ready = false
+        #expect(delegate.reply(systemExit: true) { ready = true } == .terminateLater)
+        #expect(!ready && engine.discarded == engine.packages)
+        if saving != .silent { service.holdsSave = false }
+        try #require(await waitUntil { ready })
+        #expect(engine.installed.isEmpty && scene.canvas.dialog == nil)
+        #expect(service.requests.contains(.systemExit) == (saving == .fails))
+        if saving == .succeeds { #expect(service.current.shells[0].terminated) }
+    }
+
+    @Test(arguments: [TestUpdater.Step.download, .install])
+    func `the system can always exit before and after service shutdown`(step: TestUpdater.Step) async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        _ = try await scene.open()
+        engine.pause = step
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused })
+        let delegate = NexoApp.AppDelegate()
+        delegate.controller = scene.controller
+        var ready = false
+        #expect(delegate.reply(systemExit: true) { ready = true } == .terminateLater)
+        try #require(await waitUntil { ready })
+        engine.resume()
+        try #require(await waitUntil { engine.resumed == 1 })
+        #expect(scene.service.shells[0].terminated && scene.quitRequests == 0)
+        #expect(engine.installed.count == (step == .install ? 1 : 0))
+    }
+
+    @Test func `ordinary quit works after a stalled install times out`() async throws {
+        let engine = TestUpdater(), scene = await start(engine), clock = ManualClock()
+        defer { scene.controller.shutDown(); engine.clean() }
+        engine.flow.installClock = clock
+        engine.pause = .install
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused && !clock.waits.isEmpty })
+        #expect(await scene.controller.quit() == false)
+        clock.advance(by: engine.flow.installLimit)
+        try #require(await waitUntil { scene.quitRequests == 1 })
+        #expect(await scene.controller.quit())
+    }
+
     @Test func `a final inspection catches a changed program in the same terminal and new choices`() async throws {
         let engine = TestUpdater(), scene = await start(engine)
         defer { scene.controller.shutDown(); engine.clean() }

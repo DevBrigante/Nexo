@@ -27,7 +27,9 @@ public enum UpdateFailure: String, Error, Sendable {
 /// An opaque package ID belongs to one download attempt. No file paths cross this boundary.
 /// Cancellation of the calling task cancels the operation, including a search in another process.
 /// Download, verification and preflight MUST leave the package inert, even on normal or unexpected app exit.
-/// Only an explicit install after successful shutdown authorizes replacement.
+/// Only an explicit install after successful shutdown authorizes replacement. Ordinary quit never installs.
+/// The engine owns all files. It cleans up unused packages on exit and sweeps leftovers on the next launch,
+/// preserving anything already handed off to an installer until that installer finishes.
 @MainActor
 public protocol UpdateEngine: AnyObject {
     func search() async throws(UpdateFailure) -> UpdateRelease?
@@ -38,8 +40,8 @@ public protocol UpdateEngine: AnyObject {
     func verify(_ package: UUID) async throws(UpdateFailure)
     /// Check free space and permission to replace the running app, including for a retained package.
     func preflight(_ package: UUID) async throws(UpdateFailure)
-    /// Idempotent. Stop work on this ID and discard even partial or late results.
+    /// The window will not use this ID again. Stop work and discard even partial or late results. Idempotent.
     func discard(_ package: UUID)
-    /// Hand off to the installer. The window exits as soon as this returns, including on failure.
+    /// Hand off to the installer. The window exits on return, failure, timeout or system shutdown.
     func install(_ package: UUID) async throws(UpdateFailure)
 }

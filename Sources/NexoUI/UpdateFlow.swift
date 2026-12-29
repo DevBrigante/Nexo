@@ -54,7 +54,7 @@ final class UpdateFlow {
         case ready(Package), confirm(Package, UpdateLoss), saving(Package)
         case notSaved(Package, noSpace: Bool)
         case problem(Offer, UpdateFailure), installationFailed(Offer, UpdateFailure), details(Offer, UpdateFailure)
-        case finished
+        case installing, leaving, finished
     }
 
     let current: String
@@ -64,6 +64,8 @@ final class UpdateFlow {
     weak var window: (any UpdateWindow)?
     var menuChanged: () -> Void = {}
     var now: () -> ContinuousClock.Instant = { .now }
+    var installClock: any Clock<Duration> = ContinuousClock()
+    let installLimit: Duration = .seconds(5)
     private var lastEdit: ContinuousClock.Instant?
     private var task: Task<Void, Never>?
     private(set) var state = State.idle {
@@ -81,6 +83,7 @@ final class UpdateFlow {
     }
 
     func opened() {
+        guard state != .leaving else { return }
         switch history.takeOutcome(current: current) {
         case .updated: window?.updateResult(.done(current))
         case .failed(let release, let failure): state = .installationFailed(Offer(release: release), failure)
@@ -116,7 +119,7 @@ final class UpdateFlow {
 
     var canRunMenu: Bool {
         switch state {
-        case .ask, .found, .confirm, .saving, .notSaved, .details, .finished: false
+        case .ask, .found, .confirm, .saving, .notSaved, .details, .installing, .leaving, .finished: false
         default: true
         }
     }
@@ -173,6 +176,43 @@ final class UpdateFlow {
         state = .idle
         if let discard { engine.discard(discard) }
     }
+
+    var isEnding: Bool {
+        switch state {
+        case .saving, .installing, .leaving: true
+        default: false
+        }
+    }
+
+    /// Called synchronously when macOS requests shutdown, or once ordinary quit has been accepted.
+    /// Only an outstanding save can still affect how the window leaves.
+    func leave() {
+        let discard: UUID?
+        switch state {
+        case .leaving, .finished: return
+        case .installing:
+            task?.cancel()
+            state = .finished
+            return
+        case .saving(let package):
+            state = .leaving
+            engine.discard(package.id)
+            return
+        case .downloading(let package, _, _), .checking(let package), .waiting(let package, _), .reviewing(let package),
+             .ready(let package), .confirm(let package, _), .notSaved(let package, _):
+            discard = package.id
+        case .available(let offer, _), .found(let offer), .problem(let offer, _),
+             .installationFailed(let offer, _), .details(let offer, _):
+            discard = offer.retained
+        case .idle, .ask, .searching: discard = nil
+        }
+        task?.cancel()
+        task = nil
+        state = .leaving
+        if let discard { engine.discard(discard) }
+    }
+
+    var pendingSave: Task<Void, Never>? { state == .leaving ? task : nil }
 
     func answer(_ proceed: Bool) {
         switch state {
@@ -260,22 +300,42 @@ final class UpdateFlow {
                 return
             }
             state = .saving(package)
-            switch await window.saveForUpdate(loss) {
+            let result = await window.saveForUpdate(loss)
+            if state == .leaving {
+                if result == .ended { state = .finished }
+                return
+            }
+            switch result {
             case .waiting: check(package, review)
             case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
             case .changed(let latest):
                 reviewChange(package, latest)
-            case .ended:
-                history.record(from: current, to: package.release.version)
-                do throws(UpdateFailure) {
-                    try await engine.install(package.id)
-                } catch {
-                    history.record(from: current, to: package.release.version, failure: error)
-                }
-                state = .finished
-                window.finishUpdate()
+            case .ended: await install(package)
             }
         }
+    }
+
+    /// Never wait for a non-cooperative installer once the service has ended.
+    private func install(_ package: Package) async {
+        state = .installing
+        history.record(from: current, to: package.release.version)
+        let timer = Task {
+            try? await installClock.sleep(for: installLimit)
+            guard !Task.isCancelled, state == .installing else { return }
+            task?.cancel()
+            state = .finished
+            window?.finishUpdate()
+        }
+        defer { timer.cancel() }
+        do throws(UpdateFailure) {
+            try await engine.install(package.id)
+        } catch {
+            guard state == .installing else { return }
+            history.record(from: current, to: package.release.version, failure: error)
+        }
+        guard state == .installing else { return }
+        state = .finished
+        window?.finishUpdate()
     }
 
     /// When all risks went away there is no longer a destructive action to describe. Return to the offer

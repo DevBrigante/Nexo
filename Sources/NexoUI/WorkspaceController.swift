@@ -258,7 +258,7 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
-        updates?.cancel()
+        updates?.leave()
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
         startChoice()
@@ -1236,12 +1236,19 @@ final class WorkspaceController {
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
+        let deadline = ContinuousClock.now + environment.systemExitLimit
+        if systemExit {
+            updates?.leave()
+            if let save = updates?.pendingSave {
+                let completed: Void? = await ServiceConnection.race(environment.systemExitLimit) { await save.value }
+                if completed == nil { return true }
+            }
+        } else if updates?.isEnding == true { return false }
         if updates?.state == .finished { return true }
-        if case .saving = updates?.state { return false }
-        updates?.cancel()
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
         if connection.isOfOtherVersion || isChoosingLayout {
+            updates?.leave()
             questions.isClosed = true
             return true
         }
@@ -1250,7 +1257,7 @@ final class WorkspaceController {
             questions.answer(nil)
             _ = saveEverything()
             // Nobody can give up on this one, so it may also arrive late.
-            _ = await connection.end(within: environment.systemExitLimit) { client, _ in
+            _ = await connection.end(within: max(.zero, deadline - .now)) { client, _ in
                 try await client.request(.systemExit, as: QuitResult.self)
             }
             return true
@@ -1280,6 +1287,7 @@ final class WorkspaceController {
             active.tellFailure()
             return false
         }
+        updates?.leave()
         finishSaving()
         return true
     }
@@ -1555,7 +1563,7 @@ extension WorkspaceController: UpdateWindow {
         guard !connection.keepsLayoutFiles, !connection.keepsPlaces, saveEverything(), !keepsListFile,
               canvases.values.allSatisfy(\.canSaveForUpdate) else { return .failed(noSpace: false) }
         let result = await connection.endForUpdate(
-            approved, within: environment.timeout, canEnd: { self.projectsAreIdle }
+            approved, within: environment.timeout, canEnd: { self.projectsAreIdle && self.updates?.state != .leaving }
         ) { self.conflictsForUpdate() }
         if result == .ended { finishSaving() }
         return result

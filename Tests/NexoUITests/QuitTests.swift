@@ -17,6 +17,7 @@ final class RestartingService: @unchecked Sendable {
     private var _isMute = false
     private var _stall: Stall?
     private var _holdsLists = false
+    private var _holdsSave = false
     private var _requests: [Request] = []
 
     /// The service stops reading at this point, and goes on from there when it is `nil` again.
@@ -53,6 +54,12 @@ final class RestartingService: @unchecked Sendable {
         set { lock.withLock { _stall = newValue } }
     }
 
+    /// Let update probes through and hold the actual saved quit.
+    var holdsSave: Bool {
+        get { lock.withLock { _holdsSave } }
+        set { lock.withLock { _holdsSave = newValue } }
+    }
+
     /// The list of terminals waits, and everything after it.
     var holdsLists: Bool {
         get { lock.withLock { _holdsLists } }
@@ -64,6 +71,7 @@ final class RestartingService: @unchecked Sendable {
     private func note(_ frame: Frame) async {
         guard frame.kind == .control, let request = try? Message.readCall(frame.body).request else { return }
         lock.withLock { _requests.append(request) }
+        if case .quit(_, true, _) = request { while holdsSave { try? await Task.sleep(for: .milliseconds(10)) } }
         if case .list = request { while holdsLists { try? await Task.sleep(for: .milliseconds(10)) } }
     }
 

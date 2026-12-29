@@ -170,7 +170,11 @@ public enum NexoApp {
         /// is no, and the app asks again when it may leave. Only macOS itself waits, and then there is no question.
         func reply(systemExit: Bool, whenReady: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
             guard let controller, !mayLeave else { return .terminateNow }
-            if case .saving = controller.updates?.state { return .terminateCancel }
+            if systemExit {
+                controller.updates?.leave()
+            } else if controller.updates?.isEnding == true {
+                return .terminateCancel
+            }
             Task {
                 guard await controller.quit(systemExit: systemExit) else { return }
                 mayLeave = true
