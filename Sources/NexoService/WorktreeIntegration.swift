@@ -61,7 +61,7 @@ struct WorktreeIntegration {
         var commit: String
         /// Of its worktree, without links. `nil` when none has it.
         var folder: String?
-        /// Where Git keeps what is of that worktree alone, or of the one of the project.
+        /// Where Git keeps what is of that worktree alone, or the whole repository when none has the branch.
         var record: String
         var identity: String?
         /// Where Git runs.
@@ -531,7 +531,8 @@ struct WorktreeIntegration {
         // With the same file saying the branch of the worktree all along, it is the one that Git holds.
         guard ends.isSame(as: seen) else { throw .problem(.failed) }
         if let folder = target.folder {
-            guard target.head != nil, Self.isThere(target.record + "/HEAD.lock") else { throw .problem(.gitBusy) }
+            guard target.head != nil, Self.isThere(target.record + "/HEAD.lock"), !Self.isThere(target.record + "/index.lock")
+            else { throw .problem(.gitBusy) }
             // Of another merge, that waits for its commit.
             guard !Self.isThere(target.record + "/SQUASH_MSG") else { throw .problem(.targetBusy) }
             try confirmFree(folder, merge.changes, until: deadline.within(limits.contents))
@@ -541,7 +542,7 @@ struct WorktreeIntegration {
         var writer = self
         writer.stop = GitCommand.Stop()
         if target.folder != nil { try writer.fill(merge, target, until: deadline) }
-        try writer.make(change, merge, target, repository, until: deadline)
+        try writer.make(change, merge, target, repository, until: deadline.within(limits.adding))
         try writer.confirmWritten(merge, target, repository)
     }
 
@@ -600,14 +601,15 @@ struct WorktreeIntegration {
         case .untracked: throw .problem(.wouldOverwrite)
         case nil: break
         }
-        // It may have ended before the first file, and only the folder tells.
-        guard (try? isUntouched(merge, target, until: .init(awakeFor: limits.check))) == true else { throw .problem(.targetUnfinished) }
+        // It may have ended before the first file, and only the folder tells. One that did not end by itself leaves its lock.
+        guard answer != nil || !Self.isThere(target.record + "/index.lock"),
+              (try? isUntouched(merge, target, until: .init(awakeFor: limits.check))) == true else { throw .problem(.targetUnfinished) }
         throw refusal
     }
 
-    /// Whether the folder is as it was, and nothing of Git is left in the middle.
+    /// Whether the folder and its index are as they were.
     private func isUntouched(_ merge: Merge, _ target: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
-        guard !Self.isThere(target.record + "/index.lock"), !Self.isThere(target.record + "/SQUASH_MSG") else { return false }
+        guard !Self.isThere(target.record + "/SQUASH_MSG") else { return false }
         guard try changedFiles(of: target, untracked: "all", until: deadline) == [] else { return false }
         // A new file that is ignored is in no list.
         try confirmFree(target.place, merge.changes, until: deadline)
