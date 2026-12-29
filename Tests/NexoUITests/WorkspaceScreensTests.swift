@@ -597,6 +597,44 @@ struct WorkspaceScreensTests {
         #expect((scene.listFile.read() == saved) == !isAllowed)
     }
 
+    /// The first project of the app is on the screen before its folder answers.
+    @Test(arguments: [true, false])
+    func `an area drawn while the first folder is still opening makes a terminal only if it may, and loses nothing`(
+        isAllowed: Bool
+    ) async throws {
+        defer { disk.cleanUp() }
+        let site = makeProject(try disk.folder("site")), answers = FolderAnswers()
+        let scene = makeScene(projects: [site], answers: answers)
+        let layout = LayoutFile(base: scene.base, id: site.id), complete = FolderCheck.git(knownCommit: nil)
+        let place = CGRect(x: 300, y: 200, width: 540, height: 342)
+        try layout.write(CanvasDocument(id: site.id, nodes: [CanvasNode(terminal: UUID(), frame: place)]))
+        let before = layout.read()
+        if !isAllowed {
+            try disk.close(site.folder)
+            scene.service.refusedFolders = [site.folder]
+        }
+        disk.hold(site.folder, onlyComplete: true)
+        let starting = Task { await scene.controller.start() }
+        try #require(await waitUntil { disk.checks(of: site.folder).contains(complete) })
+        scene.drawArea()
+        if isAllowed {
+            try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        } else {
+            // The shell did not open, and the window asks why.
+            try #require(await waitUntil { disk.checks(of: site.folder).count { $0 == complete } == 2 })
+            #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        }
+
+        disk.release(site.folder)
+        await starting.value
+        try await scene.wait(for: answers)
+        #expect(scene.canvas.dialog?.title.text == (isAllowed ? nil : "Sem acesso à pasta"))
+        #expect(scene.service.shells.map(\.folder) == (isAllowed ? [site.folder] : []))
+        #expect(scene.canvas.frameViews.count == (isAllowed ? 1 : 0))
+        #expect((scene.canvas.welcomeView == nil) == isAllowed && (layout.read() == before) == !isAllowed)
+        #expect(scene.controller.list.workspaces.map(\.id) == [site.id])
+    }
+
     @Test(arguments: [true, false])
     func `a project the person gave up on is not read all the way`(byEsc: Bool) async throws {
         defer { disk.cleanUp() }
@@ -625,7 +663,8 @@ struct WorkspaceScreensTests {
         let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))
         try await leaveTerminals(in: [a, b], store)
         for project in [a, b] { try FileManager.default.removeItem(atPath: project.folder) }
-        let found = try disk.folder("found"), asked = Record<Bool>(), released = Record<Bool>(), disk = self.disk
+        let found = try disk.folder("found"), asked = Record<Bool>(), released = Record<Bool>()
+        let disk = self.disk
         let service = TestService(folder: store, firstPID: 2000, inspectFolder: { folder, check in
             // The quick look is of the service, before it opens the shell there.
             if folder == found, check == .presence {
