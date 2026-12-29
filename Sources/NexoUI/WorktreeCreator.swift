@@ -1,3 +1,4 @@
+import Foundation
 import NexoProtocol
 
 /// Makes the worktrees of one project: the form, the lists of the branches and of the files, and what went wrong. The service
