@@ -49,6 +49,7 @@ struct RestorePoints {
         defer { if !published { try? FileManager.default.removeItem(at: stage) } }
         let copy = try Directory(Self.data, in: staging, create: true)
         let contents = try source.inventory(copyingTo: copy, disk: disk, original: true)
+        try Task.checkCancellation()
         let receipt = Receipt(name: name, source: base.lastPathComponent, inode: try staging.inode(),
                               created: disk.now(), contents: contents)
         let encoded = try JSONEncoder().encode(receipt)
@@ -59,6 +60,7 @@ struct RestorePoints {
         catch { throw Problem.system(error.reason) }
         _ = try verified(stage, named: name)
         try staging.sync()
+        try Task.checkCancellation()
         guard renamex_np(stage.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw Problem.system() }
         published = true
         try finish(name)

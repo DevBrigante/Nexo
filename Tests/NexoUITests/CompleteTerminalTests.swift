@@ -1115,22 +1115,23 @@ struct OtherVersionSwitchTests {
     }
 
     @Test func quitWhileCapturing() async throws {
-        let scene = Scene(), gate = DispatchSemaphore(value: 0), writing = Mutex(false)
+        let scene = Scene(), gate = DispatchSemaphore(value: 0), writes = Mutex(0)
         defer { gate.signal() }
         scene.controller.environment.openData = { base, _ in
             var store = DataStore(base: base, appVersion: "0.2.0", format: 2)
             store.disk.write = { file, bytes in
-                writing.withLock { $0 = true }
+                guard writes.withLock({ $0 += 1; return $0 }) == 1 else { throw DataStore.Problem.other }
                 guard gate.wait(timeout: .now() + .seconds(30)) == .success else { throw DataStore.Problem.other }
                 try file.write(contentsOf: bytes)
             }
             return try store.openWindow()
         }
         let starting = Task { await scene.controller.start() }
-        try #require(await waitUntil { writing.withLock { $0 } })
+        try #require(await waitUntil { writes.withLock { $0 } == 1 })
         #expect(await scene.controller.quit())
         gate.signal()
         await starting.value
+        #expect(writes.withLock { $0 } == 1)
         #expect(scene.service.connections == 0 && scene.canvas.dialog == nil)
         #expect(!PrivateFolder(scene.base).names().contains("data-version.json"))
         #expect(scene.controller.list.workspaces.isEmpty)
