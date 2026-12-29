@@ -298,11 +298,13 @@ final class ActionButton: Clickable {
 
     override func becomeFirstResponder() -> Bool {
         focusOutline.isHidden = false
+        face.needsDisplay = true
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
         focusOutline.isHidden = true
+        face.needsDisplay = true
         return super.resignFirstResponder()
     }
 
@@ -319,10 +321,12 @@ final class ActionButton: Clickable {
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
         case .link, .selection, .selectionUndo: return
         }
-        let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
+        let radius = Metrics.Dialog.buttonRadius
+        let hasBorder = style == .canvas || (style == .normal && focusOutline.isHidden)
+        let inset = hasBorder ? Metrics.border / 2 : 0
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()
-        if style == .normal || style == .canvas {
+        if hasBorder {
             tokens.buttonBorder.ns.setStroke()
             outline.stroke()
         }

@@ -469,16 +469,36 @@ struct CloseTests {
     func `the button in focus has a ring around it`(theme: Theme) async throws {
         let (scene, _, dialog) = try await withDialog()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        func ringed() throws -> [Bool] {
-            let image = try scene.screenshot()
-            return [dialog.cancelButton, dialog.confirmButton].map {
+        let tokens = Tokens.of(theme)
+        func ringed(_ image: NSBitmapImageRep) -> [Bool] {
+            [dialog.cancelButton, dialog.confirmButton].map {
                 let frame = scene.canvas.convert($0.bounds, from: $0)
-                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(Tokens.of(theme).blue)
+                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(tokens.blue)
             }
         }
-        #expect(try ringed() == [true, false])
+        func checkCancelEdge(_ image: NSBitmapImageRep, focused: Bool) {
+            let cancelFrame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
+            let expectedEdge = focused ? tokens.buttonBackground : tokens.buttonBorder
+            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY)).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.maxY) - 1).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.minX), Int(cancelFrame.midY)).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.maxX) - 1, Int(cancelFrame.midY)).isClose(expectedEdge))
+            if focused {
+                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 1).isClose(tokens.blue))
+                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 2).isClose(tokens.blue))
+            }
+        }
+        let focused = try scene.screenshot()
+        #expect(ringed(focused) == [true, false])
+        checkCancelEdge(focused, focused: true)
         scene.key("\t", code: 48)
-        #expect(try ringed() == [false, true])
+        let unfocused = try scene.screenshot()
+        #expect(ringed(unfocused) == [false, true])
+        checkCancelEdge(unfocused, focused: false)
+        scene.key("\t", code: 48)
+        let focusedAgain = try scene.screenshot()
+        #expect(ringed(focusedAgain) == [true, false])
+        checkCancelEdge(focusedAgain, focused: true)
     }
 
     @Test func `VoiceOver finds a modal dialog with its two buttons`() async throws {

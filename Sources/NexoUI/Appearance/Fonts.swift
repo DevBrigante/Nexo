@@ -43,7 +43,7 @@ enum Fonts {
     static var selectionCount: NSFont { inter(13, weight: 600) }
     static var selectionAction: NSFont { inter(13, weight: 400) }
     static var lassoCount: NSFont { inter(13, weight: 400) }
-    static var zoom: NSFont { inter(13, weight: 500) }
+    static var zoom: NSFont { inter(13, weight: 600) }
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 400) }
     static var workspaceBar: NSFont { inter(13, weight: 600) }
