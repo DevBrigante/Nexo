@@ -1166,7 +1166,7 @@ struct RealServiceTests {
         check(isThere, "started-in-another-folder")
     }
 
-    /// Not even the one inside the app of production, whose data it would open.
+    /// Here nobody says it, as when the program is run by hand.
     @Test func `a service that is told no folder opens none`() async throws {
         let home = TestFolder.new()
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)

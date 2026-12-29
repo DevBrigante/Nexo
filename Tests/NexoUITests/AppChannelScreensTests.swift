@@ -4,9 +4,25 @@ import NexoTestSupport
 @testable import NexoUI
 import Testing
 
-private final class ClosableWindow: NSWindow {
-    var wasClosed = false
-    override func close() { wasClosed = true }
+/// Stands for a window that has the keyboard, and never appears. Closing it is only counted.
+final class FrontWindow: NSWindow {
+    enum Kind { case panel, withoutCloseButton, sheet, withSheet }
+
+    private var over: NSWindow?
+    private var under: NSWindow?
+    var closings = 0
+
+    convenience init(_ kind: Kind) {
+        let style: NSWindow.StyleMask = kind == .withoutCloseButton ? [.titled] : [.titled, .closable]
+        self.init(contentRect: .zero, styleMask: style, backing: .buffered, defer: true)
+        isReleasedWhenClosed = false
+        if kind == .sheet { over = NSWindow() }
+        if kind == .withSheet { under = NSWindow() }
+    }
+
+    override var sheetParent: NSWindow? { over }
+    override var attachedSheet: NSWindow? { under }
+    override func close() { closings += 1 }
 }
 
 @MainActor @Suite(.serialized, .timeLimit(.minutes(2))) struct AppChannelScreensTests {
@@ -30,26 +46,73 @@ private final class ClosableWindow: NSWindow {
         }
     }
 
-    @Test func `⌘W closes the panel in front, and not the terminal behind it`() async throws {
-        let scene = Scene()
+    // MARK: ⌘W
+
+    private func closeItem() throws -> NSMenuItem {
+        try #require(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.item(withTitle: "Fechar terminal"))
+    }
+
+    @Test(arguments: [false, true])
+    func `⌘W closes the panel in front, with or without a terminal behind it`(hasTerminal: Bool) async throws {
+        let scene = Scene(), close = try closeItem(), panel = FrontWindow(.panel)
         await scene.controller.start()
-        let close = try #require(NexoApp.menu().item(withTitle: "Terminal")?.submenu?.item(withTitle: "Fechar terminal"))
-        #expect(!scene.window.validateMenuItem(close))
-        _ = try await scene.open()
+        if hasTerminal { _ = try await scene.open() }
+        #expect(scene.window.validateMenuItem(close) == hasTerminal)
         var asked = 0
         scene.window.onCloseTerminal = { asked += 1 }
 
-        let panel = ClosableWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
-        panel.isReleasedWhenClosed = false
         scene.window.otherWindow = panel
         #expect(scene.window.validateMenuItem(close))
         scene.window.closeTerminal(nil)
-        #expect(panel.wasClosed && asked == 0)
+        #expect(panel.closings == 1 && asked == 0)
 
         scene.window.otherWindow = nil
+        #expect(scene.window.validateMenuItem(close) == hasTerminal)
+    }
+
+    @Test func `⌘W with the canvas in front closes the terminal, and never the window`() async throws {
+        let scene = Scene(), close = try closeItem()
+        await scene.controller.start()
+        _ = try await scene.open()
+        var asked = 0
+        scene.window.onCloseTerminal = { asked += 1 }
+        scene.window.otherWindow = scene.window
+        // Or it would hold itself, and outlive the test.
+        defer { scene.window.otherWindow = nil }
         #expect(scene.window.validateMenuItem(close))
         scene.window.closeTerminal(nil)
         #expect(asked == 1)
+        #expect(CanvasWindow.panel(withKeyboard: scene.window) == nil)
+    }
+
+    /// Without a terminal, nothing else enables the item.
+    @Test(arguments: [.withoutCloseButton, .sheet, .withSheet] as [FrontWindow.Kind])
+    func `⌘W does not close a window without a close button, a sheet, or one that has a sheet`(kind: FrontWindow.Kind) async throws {
+        let scene = Scene(), close = try closeItem(), front = FrontWindow(kind)
+        await scene.controller.start()
+        scene.window.otherWindow = front
+        #expect(!scene.window.validateMenuItem(close))
+        scene.window.closeTerminal(nil)
+        #expect(front.closings == 0)
+    }
+
+    /// AppKit goes from the window of the canvas to the delegate of the app when that window is minimized.
+    @Test func `without the window of the canvas, the app itself closes the panel`() throws {
+        let delegate = NexoApp.AppDelegate(), close = try closeItem(), panel = FrontWindow(.panel)
+        let about = try #require(NexoApp.menu().items.first?.submenu?.items.first)
+        #expect(close.target == nil && delegate.responds(to: close.action))
+
+        delegate.keyboardOwner = { panel }
+        #expect(delegate.validateMenuItem(close) && delegate.validateMenuItem(about))
+        delegate.closeTerminal(nil)
+        #expect(panel.closings == 1)
+
+        for front in [nil, FrontWindow(.sheet)] {
+            delegate.keyboardOwner = { front }
+            #expect(!delegate.validateMenuItem(close) && delegate.validateMenuItem(about))
+            delegate.closeTerminal(nil)
+            #expect((front?.closings ?? 0) == 0)
+        }
     }
 
     // MARK: The program
@@ -76,5 +139,16 @@ private final class ClosableWindow: NSWindow {
     @Test func `the program outside an app is the one of debug`() async throws {
         let program = try #require(builtProgram("Nexo"))
         for channel in AppChannel.allCases { #expect(try await answers(program, to: channel) == (channel == .debug)) }
+    }
+
+    @Test func `the check of the service needs to be told a folder`() async throws {
+        let home = TestFolder.new()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let nexo = try ChildProcess(
+            #require(builtProgram("Nexo")), ["--check-service"], environment: ["NEXO_HOME": "", "CFFIXED_USER_HOME": home.path]
+        )
+        #expect(await waitUntil { nexo.exitCode() != nil })
+        #expect(nexo.exitCode() == EX_USAGE)
+        #expect(!FileManager.default.fileExists(atPath: home.appending(path: "Library/Application Support").path))
     }
 }

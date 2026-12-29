@@ -346,12 +346,16 @@ class CanvasWindow: NSWindow {
     /// Who has the keyboard in the app.
     var keyboardOwner: NSWindow? { NSApplication.shared.keyWindow }
 
-    /// One of its own over this window, such as the one about the app. AppKit still sends the commands here, and ⌘W is for it.
-    private var panelInFront: NSWindow? {
-        guard let front = keyboardOwner, !(front is CanvasWindow), front.sheetParent == nil, front.styleMask.contains(.closable)
-        else { return nil }
+    /// The window with the keyboard, when it is one of its own that ⌘W closes, such as the panel about the app. A sheet, or a
+    /// window that has one, waits for an answer.
+    static func panel(withKeyboard front: NSWindow?) -> NSWindow? {
+        guard let front, !(front is CanvasWindow), front.sheetParent == nil, front.attachedSheet == nil,
+              front.styleMask.contains(.closable) else { return nil }
         return front
     }
+
+    /// AppKit still sends the commands here with it in front.
+    private var panelInFront: NSWindow? { Self.panel(withKeyboard: keyboardOwner) }
 
     @objc func closeTerminal(_ sender: Any?) {
         if let panelInFront { return panelInFront.close() }
