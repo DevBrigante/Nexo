@@ -222,7 +222,7 @@ final class WorkspaceController {
             canvas.showTerminals()
         }
         syncWorkspaceUI()
-        noteGit(of: workspace.id, readAfter: earlier)
+        refreshGit(of: workspace.id, readAfter: earlier)
     }
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
@@ -279,18 +279,16 @@ final class WorkspaceController {
         active.activate()
         active.showTerminals()
         change { $0.touch(id) }
-        noteGit(of: id, readAfter: reading)
+        refreshGit(of: id, readAfter: reading)
         syncWorkspaceUI()
         saveList()
     }
 
     /// Without a reading after this one, another comes later, and holds nothing.
-    private func noteGit(of id: UUID, readAfter reading: Int) {
-        if let newest = newestReadings[id], newest.number > reading, case .ready(_, let git) = newest.report, git != .notChecked {
-            note(git, of: id)
-        } else {
-            Task { await readGit(of: id) }
-        }
+    private func refreshGit(of id: UUID, readAfter reading: Int) {
+        if let newest = newestReadings[id], newest.number > reading, case .ready(_, let git) = newest.report,
+           git != .notChecked { return }
+        Task { await readGit(of: id) }
     }
 
     private func isShowing(_ id: UUID) -> Bool { isShowingProject && id == active.workspace.id && active.isSettled }
@@ -605,7 +603,6 @@ final class WorkspaceController {
         }
         know(report, from: reading, of: id)
         if isShowing(id) {
-            note(git, of: id)
             syncWorkspaceUI()
             saveList()
         } else {
@@ -723,19 +720,27 @@ final class WorkspaceController {
     }
 
     /// Returns what counts from here on. On a busy Mac the answers come out of order, and one that began before the last
-    /// one known is already old.
+    /// one known is already old. What it says of Git goes to the list here and nowhere else, so the panel never takes for
+    /// certain something that the list does not have.
     @discardableResult
     private func know(_ report: FolderReport, from reading: Int, of id: UUID) -> FolderReport {
-        let hasGit = if case .ready(_, let git) = report { git != .notChecked } else { false }
+        let git: GitState = switch report {
+        case .ready(_, let git): git
+        case .denied: .unreadable
+        case .missing, .volumeMissing, .notResponding: .notChecked
+        }
+        let hasGit = report != .denied && git != .notChecked
         if let newest = newestReadings[id], newest.number > reading {
             // The newer one may have only opened the folder, and then this is the last that Git said.
             guard hasGit, case .ready(_, git: .notChecked) = newest.report, reading > newestGitReadings[id, default: 0]
             else { return newest.report }
             newestGitReadings[id] = reading
+            note(git, of: id)
             return report
         }
         if hasGit { newestGitReadings[id] = reading }
         newestReadings[id] = (reading, report)
+        note(git, of: id)
         switch report {
         case .denied: deniedProjects.insert(id)
         case .ready:
@@ -754,9 +759,7 @@ final class WorkspaceController {
         guard let presence = await inspect(workspace, .presence), isWanted() else { return nil }
         guard FolderProblem(presence) == nil else { return presence }
         let complete = await inspect(workspace, .git(knownCommit: workspace.firstCommit))
-        guard isWanted() else { return nil }
-        if complete == .denied { note(.unreadable, of: workspace.id) }
-        return complete
+        return isWanted() ? complete : nil
     }
 
     /// `path` is as on the disk, and was just opened. The list may have the same folder in another way: only the case of a
@@ -780,25 +783,17 @@ final class WorkspaceController {
               // The person may have shown another folder meanwhile.
               list.workspace(id)?.folder == workspace.folder
         else { return nil }
-        switch report {
-        case .ready(_, let git):
-            note(git, of: id)
-        case .denied:
-            note(.unreadable, of: id)
-            // While another folder is being read, it waits for the next time.
-            guard isShowing(id), !hasLiveTerminals(id), canvasView.dialog == nil, openingTask == nil,
-                  saidDenied.insert(id).inserted else { return report }
-            tell(.denied, about: workspace)
-        case .missing, .volumeMissing, .notResponding:
-            break
-        }
+        // While another folder is being read, it waits for the next time.
+        if report == .denied, isShowing(id), !hasLiveTerminals(id), canvasView.dialog == nil, openingTask == nil,
+           saidDenied.insert(id).inserted { tell(.denied, about: workspace) }
         return report
     }
 
+    /// Only for `know`.
     private func note(_ git: GitState, of id: UUID) {
         let commit = list.workspace(id)?.firstCommit
         switch git {
-        case .notChecked: break
+        case .notChecked: return
         case .none:
             noCommits.remove(id)
             change { $0.update(id, usesGit: false, branch: nil, firstCommit: nil) }
@@ -831,7 +826,6 @@ final class WorkspaceController {
             isOfProject ? inspect(workspace, .git(knownCommit: workspace.firstCommit)) : inspect(folder, .git(knownCommit: nil))
         )
         guard report == .denied, isShowing(id) else { return report }
-        if isOfProject { note(.unreadable, of: id) }
         guard isOfProject ? !saidDenied.contains(id) : !saidDeniedFolders.contains(folder) else { return report }
         guard canvasView.dialog == nil, openingTask == nil else { return nil }
         if isOfProject { saidDenied.insert(id) } else { saidDeniedFolders.insert(folder) }

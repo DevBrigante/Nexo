@@ -852,6 +852,43 @@ struct WorkspaceScreensTests {
         #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
     }
 
+    @Test func `what any reading finds out about Git goes to the list, whoever asked for it`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        var app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
+        app.usesGit = false
+        site.usesGit = true
+        site.branch = "main"
+        try await leaveTerminals(in: [app], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try await scene.wait(for: answers)
+        try #require(service.shells.count == 1 && scene.controller.list.workspace(app.id)?.usesGit == false)
+
+        // The one that looks for the reason of a shell that failed. No other asks about this folder.
+        let asked = disk.checks(of: app.folder).count
+        disk.answer(app.folder, .ready(
+            path: app.folder, git: .repository(branch: "fix", hasCommits: false, firstCommit: nil)
+        ))
+        service.shells[0].exit()
+        #expect(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "fix" })
+        #expect(scene.controller.list.workspace(app.id)?.usesGit == true)
+        #expect(disk.checks(of: app.folder).dropFirst(asked).allSatisfy { $0 == .git(knownCommit: nil) })
+
+        // The quick look of the panel.
+        disk.answer(site.folder, .denied)
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(await waitUntil { model.folderBadges[site.id] == .denied })
+        let known = try #require(scene.controller.list.workspace(site.id))
+        #expect(known.usesGit == nil && known.branch == nil)
+        #expect(disk.checks(of: site.folder) == [.presence])
+    }
+
     @Test func `a shell that fails in a project says nothing about another whose folder has it inside`() async throws {
         let store = TestFolder.new()
         defer {
