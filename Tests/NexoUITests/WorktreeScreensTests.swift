@@ -183,6 +183,15 @@ struct WorktreeScreensTests {
         #expect(scene.announcements.last == "feat/busca, busca")
     }
 
+    @Test func `a canvas that gave its place to another one leaves the memory`() async throws {
+        let scene = Scene()
+        weak var before = scene.window.controller
+        try #require(before != nil)
+        // The list of projects says which one comes first, and a canvas is made for it.
+        await scene.controller.start()
+        #expect(scene.window.controller != nil && before == nil)
+    }
+
     @Test func `Return goes only to a row in view, and skips what cannot be chosen`() {
         let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
         let gone = Worktree(path: "/wt/a", branch: "a", commit: detachedCommit, folder: .missing)

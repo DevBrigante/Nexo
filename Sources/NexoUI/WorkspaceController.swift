@@ -740,7 +740,8 @@ final class WorkspaceController {
             guard let self, isShowingProject else { return }
             Task { await self.readGit(of: workspace.id) }
         }
-        canvas.onWorktreesChange = { [weak self] in
+        // Weak, or the canvas would keep itself alive.
+        canvas.onWorktreesChange = { [weak self, weak canvas] in
             guard let self, active === canvas else { return }
             syncWorktreeUI()
         }
