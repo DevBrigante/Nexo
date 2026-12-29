@@ -82,6 +82,8 @@ public actor ServiceCore {
         var listLimit = Duration.seconds(2)
         /// How long what a window saw of a worktree is good to remove it.
         var ticketLimit = Duration.seconds(60)
+        /// How long a list of local files is good to create a worktree. The person reads it and chooses.
+        var localFilesLimit = Duration.seconds(10 * 60)
         /// How long a removal waits for the shells on their way. macOS may be asking the person about a folder.
         var openingLimit = Duration.seconds(45)
     }
@@ -307,12 +309,12 @@ public actor ServiceCore {
             }
             Task {
                 let answer = await maker.inspectLocalFiles(plan, call.n, stop)
-                guard localFiles.finish(window.channel, stop, answer.survey, lifetime: timing.ticketLimit) else {
+                guard localFiles.finish(window.channel, stop, answer.survey, lifetime: timing.localFilesLimit) else {
                     return send(.success(LocalFilesReport.git(.interrupted)), call.n, window)
                 }
                 if let frame = answer.frame { window.channel.send(frame) }
                 if answer.survey != nil {
-                    Task { [weak self, weak channel = window.channel, lifetime = timing.ticketLimit] in
+                    Task { [weak self, weak channel = window.channel, lifetime = timing.localFilesLimit] in
                         try? await Task.sleep(for: lifetime)
                         if let channel { await self?.expireLocalFiles(channel, stop) }
                     }

@@ -48,15 +48,52 @@ import Testing
     @Test func expiryAndOldClients() async throws {
         let site = try await LocalSite(), plan = site.plan
         try site.put("file")
-        let core = ServiceCore(timing: .init(ticketLimit: .zero), power: FakePower(), maker: site.maker())
+        let core = ServiceCore(timing: .init(localFilesLimit: .zero), power: FakePower(), maker: site.maker())
         let (client, _) = try window(core)
         defer { client.close() }
-        #expect(ServiceCore.Timing().ticketLimit == .seconds(60))
+        #expect(ServiceCore.Timing().localFilesLimit == .seconds(600))
         let early = try await preview(plan, client)
         #expect(try await client.createWorktreeWithFiles(plan, ticket: early.ticket, fileIDs: early.files.map(\.id)) == .refused(.reviewRequired))
         #expect(try await client.hello(as: 19).version == protocolVersion)
         await #expect(throws: NexoError.versionMismatch) { _ = try await client.inspectLocalFiles(plan) }
         #expect(!isPresent(plan.folder))
+    }
+
+    @Test func aListDoesNotEndWithTheTimeOfARemoval() async throws {
+        let site = try await LocalSite(), plan = site.plan
+        try site.put("file")
+        let core = ServiceCore(timing: .init(ticketLimit: .zero), power: FakePower(), maker: site.maker())
+        let (client, _) = try window(core)
+        defer { client.close() }
+        let list = try await preview(plan, client)
+        let result = try await client.createWorktreeWithFiles(plan, ticket: list.ticket, fileIDs: list.files.map(\.id))
+        guard case .created = result.outcome else { throw NexoError.invalidResponse }
+    }
+
+    @Test func threeListsAreKeptAndAWindowThatClosesLetsGoOfItsOwn() async throws {
+        let site = try await LocalSite(), core = ServiceCore(power: FakePower(), maker: site.maker())
+        try site.put("file")
+        let clients = try (0..<4).map { _ in try window(core).0 }
+        defer { for client in clients { client.close() } }
+        for client in clients.prefix(3) { _ = try await preview(site.plan, client) }
+        // A window that asks again takes the place of its own list.
+        let kept = try await preview(site.plan, clients[2])
+        #expect(try await clients[3].inspectLocalFiles(site.plan) == .git(.gitBusy))
+        clients[0].close()
+        #expect(try await waitUntil {
+            guard case .ready = try await clients[3].inspectLocalFiles(site.plan) else { return false }
+            return true
+        })
+        let result = try await clients[2].createWorktreeWithFiles(site.plan, ticket: kept.ticket, fileIDs: kept.files.map(\.id))
+        guard case .created = result.outcome else { throw NexoError.invalidResponse }
+    }
+
+    @Test func listsPastTheirTimeLeaveRoomForOthers() async throws {
+        let site = try await LocalSite()
+        let core = ServiceCore(timing: .init(localFilesLimit: .zero), power: FakePower(), maker: site.maker())
+        let clients = try (0..<5).map { _ in try window(core).0 }
+        defer { for client in clients { client.close() } }
+        for client in clients { _ = try await preview(site.plan, client) }
     }
 
     @Test func aCancelledInspectionFreesItsSlotBeforeTheWorkerReturns() async throws {
