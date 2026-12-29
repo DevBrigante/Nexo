@@ -913,6 +913,28 @@ struct DrawingTests {
         #expect(notice.text.frame.minX == 17)
         #expect(isClose(button.frame.midX - button.label.naturalWidth / 2, notice.frame.width - 70))
 
+        // From the two sides of the notice, in the design. Only one with an action has a minimum width, and only when it is
+        // not about the folder of a project.
+        for (kind, minX, maxX) in [
+            (.layout(.resizeCancelled), 451, 669), (.layout(.undone(.align)), 405, 715),
+            (.folderLocated(path: "/a", restored: false), 414.4, 705.6), (.alreadyOpen("app-pedidos"), 364.4, 755.6),
+        ] as [(CanvasNotice, CGFloat, CGFloat)] {
+            scene.canvas.show(notice: kind)
+            scene.window.layoutIfNeeded()
+            let frame = try #require(scene.canvas.notice).frame
+            // The width without an action is the one of the text, and AppKit does not measure it exactly as the browser.
+            let slack: CGFloat = kind.action == nil ? 2 : 1
+            #expect(abs(frame.minX - minX) <= slack && abs(frame.maxX - maxX) <= slack, "\(kind): \(frame)")
+        }
+        for kind in [
+            CanvasNotice.shellFailedToOpen, .layoutNotSaved, .alreadyOpen("a"), .folderLocated(path: "/a", restored: true),
+            .layout(.done(.move, count: 2)), .layout(.done(.align)), .layout(.undone(.align)), .layout(.redone(.move)),
+        ] { #expect(kind.isRounder, "\(kind)") }
+        for kind in [
+            CanvasNotice.destinationChanged, .damagedLayout, .newerLayout, .listFull, .serviceStopped, .textNotSaved,
+            .folderLocated(path: "/a", restored: false), .layout(.done(.move)), .layout(.done(.resize)), .layout(.resizeCancelled),
+        ] { #expect(!kind.isRounder, "\(kind)") }
+
         // In the smallest window every notice still fits, with the whole text.
         scene.window.setContentSize(Metrics.minWindow)
         for kind in [

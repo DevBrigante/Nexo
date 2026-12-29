@@ -220,10 +220,13 @@ enum Metrics {
 
     enum Notice {
         static let height: CGFloat = 46
-        static let radius: CGFloat = 12
+        static let radius: CGFloat = 11
+        /// See `CanvasNotice.isRounder`.
+        static let largeRadius: CGFloat = 12
         static let bottomInset: CGFloat = 80
         /// Between the two, when the panel takes the usual place of the notice.
         static let aboveZoomControls: CGFloat = 8
+        /// With an action, and not about the folder of a project.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
         static let margin: CGFloat = 17

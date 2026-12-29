@@ -123,6 +123,24 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
+    /// The design draws these with larger corners.
+    var isRounder: Bool {
+        switch self {
+        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true),
+             .layout(.undone), .layout(.redone), .layout(.done(.align, _)), .layout(.done(.distribute, _)): true
+        case .layout(.done(_, let count)): count > 1
+        default: false
+        }
+    }
+
+    /// About the folder of a project. The design gives these a stronger outline and no minimum width.
+    var isAboutFolder: Bool {
+        switch self {
+        case .alreadyOpen, .folderLocated: true
+        default: false
+        }
+    }
+
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
@@ -293,8 +311,9 @@ final class NoticeView: NSView {
         typealias A = Metrics.Notice
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
-            ? text.naturalWidth + A.margin * 2 : CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack
-        let width = min(max(wanted, A.minWidth), A.maxWidth, area.width - A.margin * 2)
+            ? text.naturalWidth + A.margin * 2
+            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.isAboutFolder ? 0 : A.minWidth)
+        let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
             width: width, height: A.height
@@ -321,6 +340,9 @@ final class NoticeView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        drawCard(bounds, radius: Metrics.Notice.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns)
+        drawCard(
+            bounds, radius: notice.isRounder ? Metrics.Notice.largeRadius : Metrics.Notice.radius,
+            background: tokens.toolbarBackground.ns, border: (notice.isAboutFolder ? tokens.frameBorder : tokens.toolbarBorder).ns
+        )
     }
 }
