@@ -92,7 +92,17 @@ import Testing
         try await site.disk.run(site.project, "update-index", "--add", "--cacheinfo", "160000,\(commit),module")
         try await site.disk.run(site.project, "commit", "-m", "gitlink")
         try site.put("selected")
-        #expect(try await site.survey().preview.files.map(\.path) == ["selected"])
+        let git = try site.disk.git(at: "status --porcelain", """
+        case " $* " in
+            *" --ignore-submodules=all "*) ;;
+            *) exit 1 ;;
+        esac
+        """)
+        let maker = site.maker(git)
+        let survey = try await site.survey(maker)
+        #expect(survey.preview.files.map(\.path) == ["selected"])
+        guard case .created(let tree) = await site.copy(survey, with: maker).outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(tree.path + "/selected"))
     }
 
     @Test func inspectionNeverRunsRepositoryPrograms() async throws {

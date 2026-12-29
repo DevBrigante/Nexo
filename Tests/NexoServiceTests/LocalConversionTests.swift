@@ -38,9 +38,9 @@ import Testing
             let contents = try Data(contentsOf: URL(filePath: project + "/" + path))
             #expect(try Data(contentsOf: URL(filePath: tree.path + "/" + path)) == contents)
         }
-        let status = try await disk.run(project, "status", "--porcelain=v1", "--no-renames")
+        let status = try await disk.run(project, "status", "--porcelain=v1", "--no-renames", "--ignore-submodules=all")
         #expect(status == " M a.sample\n M b.sample")
-        #expect(try await disk.run(tree.path, "status", "--porcelain=v1", "--no-renames") == status)
+        #expect(try await disk.run(tree.path, "status", "--porcelain=v1", "--no-renames", "--ignore-submodules=all") == status)
         #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
         #expect(await disk.worktrees(project).last?.creation == .done)
     }

@@ -70,7 +70,10 @@ struct LocalFileSurvey: GitWorker {
               let record = WorktreeRecords.record(of: tree.path), !Departure.isThere(record + "/locked")
         else { throw LocalFilesProblem.unavailable }
         if let destination {
-            guard !list.worktrees.contains(where: { FolderPlace.rest(of: destination, in: $0.path) != nil })
+            // An initial combining mark can form a single Character with the preceding slash.
+            guard !list.worktrees.contains(where: {
+                destination.utf8.starts(with: ($0.path + "/").utf8) || FolderPlace.rest(of: destination, in: $0.path) != nil
+            })
             else { throw WorktreeProblem.folderInvalid }
         }
         let owner = repository.records.owner(of: tree.path)
@@ -117,8 +120,9 @@ struct LocalFileSurvey: GitWorker {
     static func existingAncestor(of destination: String) throws -> String {
         var above = destination
         while !Departure.isThere(above) {
-            guard above != "/", !above.isEmpty else { throw WorktreeProblem.folderInvalid }
-            above = (above as NSString).deletingLastPathComponent
+            let bytes = above.utf8
+            guard above != "/", let slash = bytes.lastIndex(of: UInt8(ascii: "/")) else { throw WorktreeProblem.folderInvalid }
+            above = slash == bytes.startIndex ? "/" : String(decoding: bytes[..<slash], as: UTF8.self)
         }
         return above
     }
