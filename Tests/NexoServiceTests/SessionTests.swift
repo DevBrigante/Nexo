@@ -928,10 +928,11 @@ import Testing
             chmod(list, 0o600)
             shell.inForeground = .program(name: "vim", agent: nil)
         }
-        let checks = shell.checks
+        let checks = shell.jobChecks
         let quitting = Task { try await window.quit(confirmed: [], saving: true, before: .now + .seconds(60)) }
-        // One for the answer about what is running, and one right before saving.
-        try #require(await waitUntil { shell.checks >= checks + 2 })
+        // Only quitting looks behind the shell. From there to the disk nothing else runs in the service, and the program is
+        // found by its second look, after saving.
+        try #require(await waitUntil { shell.jobChecks > checks })
         disk.signal()
         #expect(try await quitting.value == .busy([RunningProgram(id: new, program: "vim", folder: api)]))
 
