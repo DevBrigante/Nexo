@@ -127,6 +127,8 @@ final class TextLabel: NSView {
 /// An area that responds to a click.
 class Clickable: NSView {
     var onClick: (() -> Void)?
+    /// Whether something above this control blocks clicks and accessibility presses.
+    var isCovered: (() -> Bool)?
     /// Otherwise it is there, and does nothing.
     var isEnabled = true {
         didSet {
@@ -189,11 +191,11 @@ class Clickable: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
-        if isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        if isEnabled, isCovered?() != true, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard isEnabled else { return false }
+        guard isEnabled, isCovered?() != true else { return false }
         onClick?()
         return true
     }
@@ -265,8 +267,10 @@ final class ActionButton: Clickable {
         label = TextLabel(
             text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
         )
+        // Nothing covers the middle of a text without a background: a solid ring would hide its letters.
         focusOutline = FocusOutline(
-            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius, gap: style == .primary ? Metrics.border : 0
+            color: tokens.blue.ns, radius: Metrics.Dialog.buttonRadius,
+            gap: style == .primary || style.isInLine ? Metrics.border : 0
         )
         super.init(label: text)
         focusOutline.isHidden = true
@@ -318,11 +322,13 @@ final class ActionButton: Clickable {
 
     override func becomeFirstResponder() -> Bool {
         focusOutline.isHidden = false
+        face.needsDisplay = true
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
         focusOutline.isHidden = true
+        face.needsDisplay = true
         return super.resignFirstResponder()
     }
 
@@ -341,10 +347,12 @@ final class ActionButton: Clickable {
         case .link, .selection, .selectionUndo: return
         }
         if !isEnabled { tokens.frameHeader.ns.setFill() }
-        let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
+        let radius = Metrics.Dialog.buttonRadius
+        let hasBorder = style == .canvas || (style == .normal && focusOutline.isHidden)
+        let inset = hasBorder ? Metrics.border / 2 : 0
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()
-        if style == .normal || style == .canvas {
+        if hasBorder {
             tokens.buttonBorder.ns.setStroke()
             outline.stroke()
         }

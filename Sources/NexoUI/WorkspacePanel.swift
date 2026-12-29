@@ -51,6 +51,14 @@ final class WorkspacePanelModel {
         case worktree(String)
     }
 
+    enum Focus: Hashable {
+        case filter
+        case clearFilter
+        case list
+        case openFolder
+        case close
+    }
+
     var theme: Theme
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
@@ -68,12 +76,17 @@ final class WorkspacePanelModel {
     var unconfirmed: Set<UUID> = []
     var query = "" {
         didSet {
+            if query != oldValue { showsFocusRing = false }
             syncSelection(reset: true)
             // What a filter found, or that it found nothing, is at the top, whatever got selected.
             scroll(to: isFiltering ? nil : selection)
         }
     }
     var selection: Selection?
+    var focus: Focus = .filter
+    var isFilterFocused = false
+    /// Blue ring shows only after Tab or Shift+Tab, and hides on click or typing.
+    var showsFocusRing = false
 
     var selectedID: UUID? {
         get { if case .project(let id) = selection { id } else { nil } }
@@ -94,6 +107,10 @@ final class WorkspacePanelModel {
     @ObservationIgnored private(set) var rowsOutOfView: Set<Selection> = []
     /// To VoiceOver.
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
+    /// Moves the keyboard back to the filter field when the focused stop disappears.
+    @ObservationIgnored var onFocusFilter: () -> Void = {}
+    /// Of the last key. The Esc that came with one takes only it away, and the panel stays.
+    @ObservationIgnored var pendingAccent: PendingAccent?
 
     let onSelect: (UUID) -> Void
     let onSelectWorktree: (Worktree) -> Void
@@ -213,12 +230,14 @@ final class WorkspacePanelModel {
             selection = nil
             return
         }
+        let enteredList = focus != .filter && focus != .list
+        if enteredList { focus = .list }
         let index = items.firstIndex { $0 == selection }
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen != selection
         selection = chosen
         scroll(to: chosen)
-        if isAnother, let name = spokenName(of: chosen) { onAnnounce(name) }
+        if isAnother || enteredList, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
 
     /// With the path, when the name alone does not tell which one it is.
@@ -244,6 +263,38 @@ final class WorkspacePanelModel {
         }
     }
 
+    var focusOrder: [Focus] {
+        var stops: [Focus] = [.filter]
+        if results.isEmpty { stops.append(.clearFilter) }
+        if !navigableItems.isEmpty { stops.append(.list) }
+        stops.append(.openFolder)
+        stops.append(.close)
+        return stops
+    }
+
+    static let closeTitle = "Fechar"
+    static let clearTitle = "Limpar filtro"
+    static let openFolderTitle = "Abrir outra pasta…"
+
+    func moveFocus(step: Int) {
+        let stops = focusOrder
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(of: focus) ?? 0
+        focus = stops[(current + step + stops.count) % stops.count]
+        showsFocusRing = true
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring, or which row is selected.
+        switch focus {
+        case .clearFilter: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
+        case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
+        case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
+        case .list:
+            if let name = selection.flatMap(spokenName) { onAnnounce(name) }
+        case .filter: break
+        }
+    }
+
+    func hideFocusRing() { showsFocusRing = false }
+
     func clearFilter() {
         query = ""
         selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
@@ -252,6 +303,10 @@ final class WorkspacePanelModel {
     private func syncSelection(reset: Bool = false) {
         let items = navigableItems
         let defaultSelection = activeID.map(Selection.project) ?? items.first
+        if !focusOrder.contains(focus) {
+            focus = .filter
+            onFocusFilter()
+        }
         if reset {
             // Only the arrows get to the projects in the background.
             selection = isFiltering ? results.first.map { Selection.project($0.id) } : defaultSelection
@@ -263,7 +318,7 @@ final class WorkspacePanelModel {
     }
 }
 
-/// AppKit container for the SwiftUI workspace switcher panel.
+/// AppKit container for the SwiftUI workspace switcher panel. The keyboard works here as in `SearchPanelHostView`.
 final class WorkspacePanelHostView: NSView {
     let model: WorkspacePanelModel
     private let hosting: NSHostingView<WorkspacePanelView>
@@ -273,7 +328,9 @@ final class WorkspacePanelHostView: NSView {
 
     init(model: WorkspacePanelModel) {
         self.model = model
-        hosting = NSHostingView(rootView: WorkspacePanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}))
+        hosting = NSHostingView(
+            rootView: WorkspacePanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}, onTab: { _ in })
+        )
         super.init(frame: .zero)
         hosting.rootView = WorkspacePanelView(
             model: model,
@@ -287,10 +344,14 @@ final class WorkspacePanelHostView: NSView {
             },
             onClearFocus: { [weak self] in
                 self?.focusFilter()
+            },
+            onTab: { [weak self] step in
+                self?.moveFocus(step: step)
             }
         )
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
+        model.onFocusFilter = { [weak self] in self?.focusFilter() }
     }
 
     @available(*, unavailable)
@@ -301,13 +362,73 @@ final class WorkspacePanelHostView: NSView {
     }
 
     func focusFilter() {
+        model.focus = .filter
         layoutSubtreeIfNeeded()
         if let filterField {
             pendingFocus = false
-            window?.makeFirstResponder(filterField)
+            if window?.firstResponder === filterField || window?.firstResponder === filterField.currentEditor() {
+                model.isFilterFocused = true
+            } else {
+                window?.makeFirstResponder(filterField)
+            }
         } else {
             pendingFocus = true
         }
+    }
+
+    func moveFocus(step: Int) {
+        model.moveFocus(step: step)
+        if model.focus == .filter {
+            focusFilter()
+        } else {
+            // The person went on before the field came.
+            pendingFocus = false
+            model.isFilterFocused = false
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    func activateFocused() {
+        switch model.focus {
+        case .filter, .list:
+            model.confirmSelection()
+        case .clearFilter:
+            model.clearFilter()
+            focusFilter()
+        case .openFolder:
+            model.onOpenFolder()
+        case .close:
+            model.onClose()
+        }
+    }
+
+    /// A press in the card, in points of the window. The ring goes away, and then no button may keep the keyboard: Return would
+    /// press one that nothing shows. The box around the field is for its text, as in `FormField`. Returns whether the press
+    /// ends here.
+    func takesPress(at point: CGPoint) -> Bool {
+        model.hideFocusRing()
+        guard let filterField, !filterField.bounds.contains(filterField.convert(point, from: nil)) else { return false }
+        let isInBox = box(of: filterField).contains(convert(point, from: nil))
+        guard isInBox || ![.filter, .list].contains(model.focus) else { return false }
+        if !filterField.hasKeyboard {
+            focusFilter()
+            filterField.goToEnd()
+        }
+        // A button under the pointer still gets it.
+        return !ClickArea.isShown(at: point, in: self)
+    }
+
+    private func box(of field: NSTextField) -> CGRect {
+        let text = convert(field.bounds, from: field), height = Metrics.WorkspacePanel.fieldHeight
+        return text.insetBy(dx: -Metrics.WorkspacePanel.fieldHorizontalPadding, dy: (text.height - height) / 2)
+    }
+
+    /// What is typed on the list or on a button goes on with the text of the field.
+    override func keyDown(with event: NSEvent) {
+        guard event.isOfText else { return super.keyDown(with: event) }
+        model.hideFocusRing()
+        focusFilter()
+        filterField?.typeAtEnd(event)
     }
 
     /// The menu does not have these for a text, and its ⌘Z is of the layout. A window asks its views before the menu.
@@ -337,6 +458,7 @@ final class WorkspacePanelHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
 }
 
 private struct WorkspacePanelView: View {
@@ -344,6 +466,7 @@ private struct WorkspacePanelView: View {
     @Bindable var model: WorkspacePanelModel
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
+    let onTab: (Int) -> Void
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var shape: P.Shape { model.shape }
@@ -366,6 +489,7 @@ private struct WorkspacePanelView: View {
                 .font(Fonts.workspacePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: model.onClose) {
                 SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
@@ -373,7 +497,8 @@ private struct WorkspacePanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
-            .accessibilityLabel("Fechar")
+            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
+            .accessibilityLabel(WorkspacePanelModel.closeTitle)
         }
         .padding(.leading, P.headerLeading)
         .padding(.trailing, P.closeTrailing)
@@ -391,13 +516,24 @@ private struct WorkspacePanelView: View {
                 theme: model.theme,
                 onMove: { model.moveSelection(delta: $0) },
                 onConfirm: { model.confirmSelection() },
-                onCancel: { model.onClose() },
+                onCancel: { editor in
+                    guard let accent = model.pendingAccent else { return model.onClose() }
+                    model.pendingAccent = nil
+                    accent.remove(from: editor)
+                },
+                onTab: onTab,
+                onClick: { model.hideFocusRing() },
+                onFocusChange: { isFocused in
+                    model.isFilterFocused = isFocused
+                    if isFocused { model.focus = .filter }
+                },
                 onReady: onFieldReady
             )
             .frame(height: P.fieldHeight)
             .padding(.horizontal, P.fieldHorizontalPadding)
             .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
             .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
+            .focusOutline(model.showsFocusRing && model.focus == .filter && model.isFilterFocused, radius: P.fieldRadius, tokens: tokens)
         }
         .padding(.leading, shape.fieldLeading)
         .padding(.trailing, shape.fieldTrailing)
@@ -429,6 +565,7 @@ private struct WorkspacePanelView: View {
                         Text("Em segundo plano")
                             .font(Fonts.sectionHeader.swiftUI)
                             .foregroundStyle(tokens.secondary.swiftUI)
+                            .accessibilityAddTraits(.isHeader)
                             .padding(.leading, shape.sectionLeading)
                             .padding(.trailing, shape.sectionTrailing)
                             .padding(.top, P.sectionTitleTop)
@@ -464,6 +601,7 @@ private struct WorkspacePanelView: View {
             Text("Neste workspace")
                 .font(Fonts.worktreesHeader.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.leading, P.rowLeading)
                 .padding(.top, P.worktreesTitleTop)
                 .padding(.bottom, P.worktreesTitleBottom)
@@ -498,10 +636,13 @@ private struct WorkspacePanelView: View {
             Text("Nenhum projeto encontrado.")
                 .font(Fonts.emptyPanel.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
-            SwiftUIButton(title: "Limpar filtro", style: .normal, tokens: tokens, width: P.clearButtonWidth) {
+            SwiftUIButton(
+                title: WorkspacePanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
+            ) {
                 model.clearFilter()
                 onClearFocus()
             }
+            .focusOutline(model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         }
         // Otherwise the list, with nothing as wide as itself, puts it in the middle.
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -564,11 +705,12 @@ private struct WorkspacePanelView: View {
 
     private var footer: some View {
         SwiftUIButton(
-            title: "Abrir outra pasta…", style: .normal, tokens: tokens,
+            title: WorkspacePanelModel.openFolderTitle, style: .normal, tokens: tokens,
             width: shape.buttonWidth
         ) {
             model.onOpenFolder()
         }
+        .focusOutline(model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, shape.footerPadding)
         .padding(.top, P.footerTop)
@@ -595,13 +737,16 @@ private struct FilterField: NSViewRepresentable {
     let theme: Theme
     let onMove: (Int) -> Void
     let onConfirm: () -> Void
-    let onCancel: () -> Void
+    let onCancel: (NSTextView) -> Void
+    let onTab: (Int) -> Void
+    let onClick: () -> Void
+    let onFocusChange: (Bool) -> Void
     let onReady: (NSTextField) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> FocusTrackingTextField {
+        let field = FocusTrackingTextField()
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -611,15 +756,21 @@ private struct FilterField: NSViewRepresentable {
         field.cell?.wraps = false
         field.font = Fonts.fieldText
         field.delegate = context.coordinator
+        field.onClick = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onClick()
+        }
+        field.onFocusChange = { [weak coordinator = context.coordinator] isFocused in
+            coordinator?.parent.onFocusChange(isFocused)
+        }
         field.setAccessibilityLabel("Filtrar projetos")
         applyTheme(to: field)
         onReady(field)
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
+    func updateNSView(_ field: FocusTrackingTextField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
+        if !field.isComposing, field.stringValue != text { field.stringValue = text }
         applyTheme(to: field)
         onReady(field)
     }
@@ -644,6 +795,11 @@ private struct FilterField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else {
+                guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+                textView.cancelComposition()
+                return true
+            }
             switch commandSelector {
             case #selector(NSResponder.moveDown(_:)):
                 parent.onMove(1)
@@ -655,11 +811,40 @@ private struct FilterField: NSViewRepresentable {
                 parent.onConfirm()
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                parent.onCancel()
+                parent.onCancel(textView)
+                return true
+            case #selector(NSResponder.insertTab(_:)):
+                parent.onTab(1)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTab(-1)
                 return true
             default:
                 return false
             }
+        }
+    }
+}
+
+private final class FocusTrackingTextField: NSTextField {
+    var onClick: (() -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+        super.mouseDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocusChange?(true) }
+        return accepted
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if window?.firstResponder !== self && window?.firstResponder !== currentEditor() {
+            onFocusChange?(false)
         }
     }
 }

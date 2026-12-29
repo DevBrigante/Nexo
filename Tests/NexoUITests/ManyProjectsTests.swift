@@ -224,6 +224,173 @@ struct ManyProjectsTests {
         #expect(await waitUntil { again.canvas.notice?.notice == .alreadyOpen("app-pedidos") })
     }
 
+    enum Returned: CaseIterable { case itself, withoutGit, another, nothing }
+
+    @Test(arguments: Returned.allCases)
+    func `giving up on showing the folder brings the shells back only if the project is in its place again`(
+        returned: Returned
+    ) async throws {
+        defer { cleanUp() }
+        var a = try project("app-pedidos")
+        let service = RestartingService(), away = place.appending(path: "away").path
+        let git = try #require(GitCommand(home: place.path))
+        func makeRepository(_ name: String) async throws -> String {
+            for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", name]] {
+                _ = try await runGit(git, home: place.path, in: a.folder, arguments)
+            }
+            return try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
+        }
+        if returned != .withoutGit { a.firstCommit = try await makeRepository("app-pedidos") }
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.isDown = true
+        service.crash()
+        _ = try await scene.notice("Reconectando…")
+        try FileManager.default.moveItem(atPath: a.folder, toPath: away)
+        service.isDown = false
+        let notice = try await scene.notice("A pasta app-pedidos não foi encontrada.")
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+        // What it reads from here on is only because of the folder picker.
+        let canvas = try #require(scene.window.controller)
+        try #require(await waitUntil { !canvas.isReadingWorktrees })
+
+        switch returned {
+        case .itself, .withoutGit:
+            scene.picker.whilePicking = { try FileManager.default.moveItem(atPath: away, toPath: a.folder) }
+            scene.click(try #require(notice.button))
+            // What stays is about the service, which did stop.
+            #expect(await waitUntil {
+                scene.canvas.frameViews.map(\.state.situation) == [.live]
+                    && scene.canvas.notice?.text.text != "A pasta app-pedidos não foi encontrada."
+            })
+            #expect(shells(service) == ["app-pedidos"])
+        case .another, .nothing:
+            if returned == .another {
+                try create(a.folder)
+                _ = try await makeRepository("outro")
+            }
+            // Only comes back when there is nothing else to try.
+            await scene.controller.locate(a.id)
+            #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.current.shells.isEmpty)
+            #expect(scene.canvas.notice === notice)
+        }
+        #expect(scene.picker.questions.count == 1 && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspaces.map(\.folder) == [a.folder])
+    }
+
+    /// The project may be the main worktree of its repository or a linked one.
+    @Test(arguments: [true, false], [true, false])
+    func `giving up on showing a folder inside the project brings its shell back only if the project is the same`(
+        isSame: Bool, isLinked: Bool
+    ) async throws {
+        defer { cleanUp() }
+        var a = try project("app-pedidos")
+        let repository = isLinked ? try project("principal").folder : a.folder
+        let another = try project("outro").folder, inside = a.folder + "/api", away = place.appending(path: "away").path
+        let service = RestartingService(), git = try #require(GitCommand(home: place.path))
+        for folder in [repository, another] {
+            for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", folder]] {
+                _ = try await runGit(git, home: place.path, in: folder, arguments)
+            }
+        }
+        if isLinked {
+            _ = try await runGit(git, home: place.path, in: repository, ["worktree", "add", "-b", "feat/linked", a.folder])
+        }
+        a.firstCommit = try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.current.shells[0].folder = inside
+        try #require(await waitUntil { scene.controller.connection.terminals.last?.folder == inside })
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+
+        let again = Scene(base: scene.base, connect: service.connect)
+        await again.controller.start()
+        let notice = try await again.notice("A pasta api não foi encontrada.")
+        let canvas = try #require(again.window.controller)
+        try #require(await waitUntil { !canvas.isReadingWorktrees })
+        // What that reading asked for by itself also ends first.
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        try #require(await waitUntil { !again.controller.connection.isReopening })
+        #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+        again.picker.whilePicking = {
+            if !isSame {
+                try FileManager.default.moveItem(atPath: a.folder, toPath: away)
+                try FileManager.default.moveItem(atPath: another, toPath: a.folder)
+            }
+            try create(inside)
+        }
+        // Only comes back when there is nothing else to try.
+        await canvas.locate(inside)
+        #expect(again.picker.questions == ["Localize a pasta api."])
+        if isSame {
+            #expect(await waitUntil { again.canvas.frameViews.map(\.state.situation) == [.live] })
+            #expect(shells(service) == ["app-pedidos/api"])
+        } else {
+            #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.current.shells.isEmpty)
+            #expect(again.canvas.notice === notice)
+        }
+    }
+
+    /// A reading of the worktrees is of whatever repository is in the folder, and says that it is ready.
+    @Test(arguments: [true, false])
+    func `no shell opens by itself while another repository is in the place of the project`(isLinked: Bool) async throws {
+        defer { cleanUp() }
+        var a = try project("app-pedidos")
+        // As Git tells it, or no worktree would have the terminal inside.
+        let resolved = try #require(realpath(a.folder, nil))
+        defer { free(resolved) }
+        a.folder = String(cString: resolved)
+        let repository = isLinked ? try project("principal").folder : a.folder
+        let another = try project("outro").folder, inside = a.folder + "/api", away = place.appending(path: "away").path
+        let service = RestartingService(), git = try #require(GitCommand(home: place.path))
+        for folder in [repository, another] {
+            for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", folder]] {
+                _ = try await runGit(git, home: place.path, in: folder, arguments)
+            }
+        }
+        if isLinked {
+            _ = try await runGit(git, home: place.path, in: repository, ["worktree", "add", "-b", "feat/linked", a.folder])
+        }
+        a.firstCommit = try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.current.shells[0].folder = inside
+        try #require(await waitUntil { scene.controller.connection.terminals.last?.folder == inside })
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+
+        try FileManager.default.moveItem(atPath: a.folder, toPath: away)
+        try FileManager.default.moveItem(atPath: another, toPath: a.folder)
+        let again = Scene(base: scene.base, connect: service.connect)
+        await again.controller.start()
+        let notice = try await again.notice("A pasta api não foi encontrada.")
+        let canvas = try #require(again.window.controller)
+        try #require(await waitUntil { !canvas.isReadingWorktrees })
+        try create(inside)
+        let before = service.requests.count
+        canvas.worktrees.refresh()
+        #expect(await !waitUntil(.seconds(1)) { !service.current.shells.isEmpty })
+        #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing] && again.canvas.notice === notice)
+        // It asked what is there, and did not go on asking. What came from the start may still count.
+        let looks = service.requests.dropFirst(before).count { if case .inspectFolder = $0 { true } else { false } }
+        #expect((1...3).contains(looks))
+
+        try FileManager.default.moveItem(atPath: a.folder, toPath: another)
+        try FileManager.default.moveItem(atPath: away, toPath: a.folder)
+        try create(inside)
+        canvas.worktrees.refresh()
+        #expect(await waitUntil { again.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(shells(service) == ["app-pedidos/api"])
+        // Nothing else opens a shell that waits.
+        #expect(lists(service.requests.dropFirst(before)) == 0)
+    }
+
     // MARK: Another folder in the old place
 
     /// `app-pedidos` after its folder went to `pedidos`, with the question about it already dismissed. It has a terminal in its

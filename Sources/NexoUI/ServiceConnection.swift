@@ -4,6 +4,16 @@ import NexoProtocol
 /// The only connection to the service, shared by all the projects, and what it says about their terminals.
 @MainActor
 final class ServiceConnection {
+    /// Outcome of an automatic shell-reopen batch.
+    enum AutomaticReopenResult: Equatable, Sendable {
+        /// Another reopen was already running, the task was already cancelled, or there was no client.
+        case notStarted
+        /// Cancelled or disconnected before every shell in the batch was tried.
+        case interrupted
+        /// Every shell in the batch was tried, even if the service refused some.
+        case completed
+    }
+
     private enum State {
         case disconnected
         case connected(NexoClient)
@@ -42,6 +52,8 @@ final class ServiceConnection {
     /// How many calls of `reopen` have not ended, and who waits for all of them.
     private var reopenings = 0
     private var waitingForShells: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// At most one automatic reopen batch runs at a time; explicit choices cancel and wait for it first.
+    private var automaticReopen: (id: UUID, task: Task<AutomaticReopenResult, Never>)?
 
     /// Connected, or not anymore.
     var onStateChange: (() -> Void)?
@@ -57,6 +69,8 @@ final class ServiceConnection {
     var onRecover: (() -> Void)?
     /// True when the terminals are on their way again, and false when they are not coming for now.
     var onWaiting: ((Bool) -> Void)?
+    /// Runs when every `reopen` batch has ended.
+    var onReopenIdle: (() -> Void)?
 
     init(
         environment: @escaping () -> WindowEnvironment, theme: @escaping () -> Theme, notices: NoticeBoard,
@@ -75,6 +89,8 @@ final class ServiceConnection {
     var isOfOtherVersion: Bool {
         if case .otherVersion = state { true } else { false }
     }
+
+    var isReopening: Bool { reopenings > 0 }
 
     /// The client in use, or a new one. `nil` when it failed, now or before, and the reason is already on the canvas.
     func connect() async -> NexoClient? {
@@ -104,6 +120,7 @@ final class ServiceConnection {
     /// The terminals stay in the service.
     func close() {
         generation += 1
+        cancelAutomaticReopen()
         client?.close()
         state = .disconnected
         terminals = []
@@ -146,21 +163,86 @@ final class ServiceConnection {
     /// A new shell for each of these terminals, in this folder or not at all. The ones that fail stay as they are. The new
     /// state comes as an event, in order: the response may be read after the shell has exited again. `chosen` is the folder
     /// the person has just shown.
+    ///
+    /// Explicit choices take priority: any automatic batch is cancelled and its in-flight request finishes first. A concurrent
+    /// `.list` cannot open a second shell because `ServiceCore` checks `process == nil` and `situation == .folderMissing` on
+    /// its actor before calling `startShell`.
     func reopen(_ shells: [(id: TerminalID, folder: String)], chosen: String? = nil) async {
-        guard let client else { return }
-        reopenings += 1
-        defer {
-            reopenings -= 1
-            if reopenings == 0 {
-                let waiting = waitingForShells
-                waitingForShells = [:]
-                waiting.values.forEach { $0.resume() }
-            }
+        guard !shells.isEmpty, let client else { return }
+        beginReopen()
+        defer { endReopen() }
+        await waitForAutomaticReopen(cancelling: true)
+        guard self.client === client, !Task.isCancelled else { return }
+        await sendReopen(shells, chosen: chosen, on: client)
+    }
+
+    /// Automatic recovery for waiting shells. Yields to explicit choices and stops between requests if cancelled or
+    /// disconnected.
+    @discardableResult
+    func reopenAutomatically(_ shells: [(id: TerminalID, folder: String)]) async -> AutomaticReopenResult {
+        guard !Task.isCancelled, !shells.isEmpty, reopenings == 0, automaticReopen == nil, let client else {
+            return .notStarted
         }
+        let id = UUID()
+        beginReopen()
+        let task = Task<AutomaticReopenResult, Never> { [weak self] in
+            defer {
+                if let self {
+                    if self.automaticReopen?.id == id { self.automaticReopen = nil }
+                    self.endReopen()
+                }
+            }
+            guard let self else { return .interrupted }
+            return await self.sendReopen(shells, chosen: nil, on: client) ? .completed : .interrupted
+        }
+        automaticReopen = (id: id, task: task)
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// Cancels any automatic reopen batch in progress. A request already sent still finishes normally.
+    func cancelAutomaticReopen() {
+        automaticReopen?.task.cancel()
+    }
+
+    private func waitForAutomaticReopen(cancelling: Bool) async {
+        while let automatic = automaticReopen {
+            if cancelling { automatic.task.cancel() }
+            _ = await automatic.task.value
+        }
+    }
+
+    private func beginReopen() {
+        reopenings += 1
+    }
+
+    private func endReopen() {
+        reopenings -= 1
+        if reopenings == 0 {
+            let waiting = waitingForShells
+            waitingForShells = [:]
+            waiting.values.forEach { $0.resume() }
+            onReopenIdle?()
+        }
+    }
+
+    /// Returns `true` when every shell in the batch was tried (including ones already live or refused by the service), and
+    /// `false` when cancelled or disconnected with shells still remaining.
+    @discardableResult
+    private func sendReopen(
+        _ shells: [(id: TerminalID, folder: String)], chosen: String?, on client: NexoClient
+    ) async -> Bool {
         for shell in shells {
+            guard !Task.isCancelled, self.client === client else { return false }
+            // An earlier request may have already brought this shell back in its own folder.
+            if terminals.first(where: { $0.id == shell.id })?.situation == .live { continue }
             let request = Request.reopen(shell.id, folder: shell.folder, isChosen: shell.folder == chosen)
             _ = try? await client.request(request, as: TerminalState.self)
         }
+        return true
     }
 
     /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the

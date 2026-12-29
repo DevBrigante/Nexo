@@ -222,6 +222,18 @@ class CanvasWindow: NSWindow {
     @objc func focusTerminalToTheRight(_ sender: Any?) { run { $0.focusNeighbor(.right) } }
     @objc func focusTerminalAbove(_ sender: Any?) { run { $0.focusNeighbor(.up) } }
     @objc func focusTerminalBelow(_ sender: Any?) { run { $0.focusNeighbor(.down) } }
+    @objc func toggleEnlargedTerminal(_ sender: Any?) { run { $0.toggleEnlargedFocused() } }
+    @objc func returnFocusToCanvas(_ sender: Any?) { run { $0.returnFocusToCanvas() } }
+
+    @objc func toggleWorktreePanel(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        if canvasView.canOpenWorktreePanel { canvasView.onToggleWorktreePanel?() }
+    }
+
+    @objc func performNoticeAction(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        canvasView.visibleNoticeButton?.onClick?()
+    }
 
     private func run(_ command: (CanvasController) -> Void) {
         canvasView.shortcutUsed()
@@ -231,16 +243,36 @@ class CanvasWindow: NSWindow {
     override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         switch menuItem.action {
         case #selector(zoomCanvasIn), #selector(zoomCanvasOut), #selector(showActualSize), #selector(fitAll):
-            canvasView.canMoveCamera
+            return canvasView.canMoveCamera
         case #selector(focusTerminalToTheLeft), #selector(focusTerminalToTheRight), #selector(focusTerminalAbove),
              #selector(focusTerminalBelow):
-            canvasView.takesCommands
-        case #selector(undoLayout): controller?.canUndoLayout == true
-        case #selector(redoLayout): controller?.canRedoLayout == true
-        case #selector(openFolder): canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
-        case #selector(switchProject): canvasView.canSwitchProject
-        case #selector(closeTerminal): controller?.canCloseTerminal == true
-        default: super.validateMenuItem(menuItem)
+            return canvasView.takesCommands
+        case #selector(toggleEnlargedTerminal):
+            menuItem.title = canvasView.enlarged != nil ? "Voltar ao canvas" : "Ampliar terminal"
+            return controller?.canToggleEnlarged == true
+        case #selector(returnFocusToCanvas):
+            return controller?.canReturnFocusToCanvas == true
+        case #selector(undoLayout):
+            return controller?.canUndoLayout == true
+        case #selector(redoLayout):
+            return controller?.canRedoLayout == true
+        case #selector(openFolder):
+            return canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(switchProject):
+            return canvasView.canSwitchProject
+        case #selector(toggleWorktreePanel):
+            return canvasView.canOpenWorktreePanel && canvasView.onToggleWorktreePanel != nil
+        case #selector(performNoticeAction):
+            if let button = canvasView.visibleNoticeButton {
+                menuItem.title = button.label.text
+                return true
+            }
+            menuItem.title = "Ação do aviso"
+            return false
+        case #selector(closeTerminal):
+            return controller?.canCloseTerminal == true
+        default:
+            return super.validateMenuItem(menuItem)
         }
     }
 

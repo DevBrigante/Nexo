@@ -32,8 +32,16 @@ struct WindowEnvironment {
     var creationCheck: Duration = .seconds(2)
     /// To VoiceOver.
     var announce: @MainActor (String) -> Void = { text in
+        Self.postAnnouncement(text, priority: .medium)
+    }
+    /// To VoiceOver, for errors.
+    var announceError: @MainActor (String) -> Void = { text in
+        Self.postAnnouncement(text, priority: .high)
+    }
+
+    private static func postAnnouncement(_ text: String, priority: NSAccessibilityPriorityLevel) {
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
-            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            .announcement: text, .priority: priority.rawValue,
         ])
     }
     /// For all that is asked of a service of another version after the person agrees to end it.

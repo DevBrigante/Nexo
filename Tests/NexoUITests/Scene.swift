@@ -413,8 +413,9 @@ final class Scene {
     private(set) var quitRequests = 0
     private var pressed: NSView?
     private let notifications = NotificationCenter()
-    /// What VoiceOver was told.
-    private(set) var announcements: [String] = []
+    /// What VoiceOver was told, with its priority.
+    private(set) var announced: [(text: String, priority: NSAccessibilityPriorityLevel)] = []
+    var announcements: [String] { announced.map(\.text) }
     static let home = "/private/tmp"
     static let project = UUID()
 
@@ -460,7 +461,8 @@ final class Scene {
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
-        controller.environment.announce = { [weak self] in self?.announcements.append($0) }
+        controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
+        controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }
         controller.environment.silenceLimit = .seconds(60)
         window.layoutIfNeeded()
     }
@@ -515,6 +517,12 @@ final class Scene {
         switch kind {
         case .leftMouseDown:
             pressed = canvas.hitTest(canvas.convert(CGPoint(x: x, y: y), to: canvas.superview))
+            // AppKit does not come back from a press in a text before the release, which here only comes after it.
+            // Nor may the release wait in the queue: a loop of AppKit also stops the one of the tests.
+            if let text = pressed, text is NSTextView || (text as? NSTextField)?.isEditable == true {
+                window.makeFirstResponder(text)
+                pressed = nil
+            }
             pressed?.mouseDown(with: event)
         case .leftMouseDragged: pressed?.mouseDragged(with: event)
         default:
