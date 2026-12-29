@@ -11,15 +11,56 @@ struct WorktreeFormState: Equatable {
     var name = ""
     var folder = ""
     var problem: FieldProblem?
+    var files = LocalFilesOption()
     /// Whether the worktree may be asked for.
     var isReady = true
+}
+
+/// What the form says of the files without a commit, which may go with the new worktree.
+struct LocalFilesOption: Equatable {
+    enum Choice: Equatable {
+        case off
+        case on(count: Int)
+        /// There were some, and what they were chosen for is no longer what is filled in.
+        case review
+    }
+
+    var choice = Choice.off
+    /// A worktree has the branch it starts from, and so there is somewhere to take them from.
+    var isAvailable = true
+
+    var isOn: Bool { choice != .off }
+    /// The person has to choose again or give them up: without them, the worktree would not be the one that was asked for.
+    var needsReview: Bool { choice == .review || (isOn && !isAvailable) }
+
+    var title: String {
+        let title = "Incluir alterações sem commit"
+        guard case .on(let count) = choice else { return title }
+        return title + WorktreePresentation.subtitleSeparator + (count == 1 ? "1 arquivo" : "\(count) arquivos")
+    }
+
+    /// In lines, as the design has them.
+    var note: [String] {
+        if !isAvailable { return [LocalFilesProblem.unavailable.text] }
+        if needsReview { return [LocalFilesProblem.reviewRequired.text] }
+        return ["Ficam de fora arquivos de ambiente, credenciais,", "caches e saídas de build."]
+    }
+
+    /// To VoiceOver, which reads it after the box.
+    var spokenReview: String {
+        if case .on(let count) = choice { return count == 1 ? "Rever o arquivo escolhido" : "Rever os \(count) arquivos escolhidos" }
+        return "Rever os arquivos"
+    }
+
+    /// The note, when nothing can be made before the person does something about it.
+    var warning: String? { needsReview ? note.first : nil }
 }
 
 /// Asks where a new worktree starts, the name of its branch and where it goes. It only shows and reports: `WorktreeCreator`
 /// decides.
 final class WorktreeFormView: CardModalView {
     enum Action: Equatable {
-        case back, create, useExisting, chooseFolder
+        case back, create, useExisting, chooseFolder, chooseFiles, leaveFiles
         case start(WorktreePlan.Base)
         case rename(String)
         case writeFolder(String)
@@ -31,6 +72,11 @@ final class WorktreeFormView: CardModalView {
     let existingButton: ActionButton
     let problem: TextLabel
     let help: TextLabel
+    let filesTitle: TextLabel
+    let filesBox: CheckBox
+    /// Says how many there are. With some, it leads back to them, and the box gives them up.
+    let filesButton: ActionButton
+    let filesNote: [TextLabel]
     /// The field that has the keyboard first.
     var firstField = WorktreeField.branch
     /// A menu keeps the main thread until it closes, and no test can wait for that.
@@ -39,6 +85,9 @@ final class WorktreeFormView: CardModalView {
     }
     private let labels: [TextLabel]
     private let line = LineView()
+    /// All that is above the line. It only moves in a window too short for it.
+    let scrollView = NSScrollView()
+    private let content = FormContentView()
     private let clipboard: any Clipboard
     private let onAction: (Action) -> Void
     private(set) var state = WorktreeFormState()
@@ -61,14 +110,30 @@ final class WorktreeFormView: CardModalView {
         existingButton.takesKeyboard = true
         problem = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
         help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.fieldLabel, color: secondary)
+        filesTitle = TextLabel("Arquivos locais", font: Fonts.formSection, color: Tokens.of(theme).text.ns)
+        filesBox = CheckBox(label: LocalFilesOption().title, theme: theme)
+        filesButton = ActionButton(LocalFilesOption().title, style: .selection, theme: theme)
+        filesButton.label.font = Fonts.fieldText
+        filesNote = LocalFilesOption().note.map { TextLabel($0, font: Fonts.fieldLabel, color: secondary) }
         super.init(title: "Nova worktree", back: "Cancelar", confirm: "Criar worktree", theme: theme) { onAction(.back) }
         for label in labels {
-            card.addSubview(label)
+            content.addSubview(label)
             // The field already has this name.
             label.setAccessibilityElement(false)
         }
-        let parts: [NSView] = [base, branch, existingButton, folder, problem, help, line]
-        for part in parts { card.addSubview(part) }
+        // The box already has it.
+        filesButton.label.setAccessibilityElement(false)
+        let parts: [NSView] = [
+            base, branch, existingButton, folder, problem, help, filesTitle, filesBox, filesButton,
+        ]
+        for part in parts { content.addSubview(part) }
+        for label in filesNote { content.addSubview(label) }
+        scrollView.drawsBackground = false
+        scrollView.automaticallyAdjustsContentInsets = false
+        scrollView.verticalScrollElasticity = .none
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.documentView = content
+        for part in [scrollView, line] { card.addSubview(part) }
         base.onClick = { [weak self] in self?.showBases() }
         branch.onChange = { onAction(.rename($0)) }
         folder.onChange = { onAction(.writeFolder($0)) }
@@ -79,12 +144,15 @@ final class WorktreeFormView: CardModalView {
         }
         folder.button?.onClick = { onAction(.chooseFolder) }
         existingButton.onClick = { onAction(.useExisting) }
+        filesBox.onClick = { [weak self] in onAction(self?.state.files.isOn == true ? .leaveFiles : .chooseFiles) }
+        filesButton.onClick = { onAction(.chooseFiles) }
         confirmButton.onClick = { onAction(.create) }
         showColors()
         show(state)
     }
 
     func show(_ state: WorktreeFormState) {
+        let before = self.state.problem
         self.state = state
         base.text = state.base
         branch.text = state.name
@@ -95,8 +163,37 @@ final class WorktreeFormView: CardModalView {
         problem.text = state.problem?.text ?? ""
         problem.isHidden = state.problem == nil
         help.isHidden = state.problem != nil
+        show(state.files)
         setConfirm(isEnabled: state.isReady)
         needsLayout = true
+        // What is wrong may be out of sight in a short window.
+        if let problem = state.problem, problem != before { reveal(view(of: problem.field)) }
+    }
+
+    private func show(_ files: LocalFilesOption) {
+        let hadKeyboard = hasKeyboard(filesBox) || hasKeyboard(filesButton)
+        // Without a worktree to take them from, all that is left is to give them up.
+        filesBox.isEnabled = files.isAvailable || files.isOn
+        filesBox.isOn = files.isOn
+        filesButton.isEnabled = files.isAvailable
+        filesButton.label.text = files.title
+        // While it is off both do the same, which would be read twice.
+        filesButton.takesKeyboard = files.isOn
+        filesButton.setAccessibilityElement(files.isOn)
+        filesButton.setAccessibilityLabel(files.spokenReview)
+        for (index, label) in filesNote.enumerated() {
+            label.text = files.note.indices.contains(index) ? files.note[index] : ""
+            label.isHidden = label.text.isEmpty
+        }
+        showNoteColor()
+        // Another branch to start from is what may bring them back.
+        if hadKeyboard, !stops.contains(where: { $0.acceptsFirstResponder && hasKeyboard($0) }) {
+            window?.makeFirstResponder(filesBox.isEnabled ? filesBox : base)
+        }
+    }
+
+    private func showNoteColor() {
+        for label in filesNote { label.color = (state.files.needsReview ? tokens.warning : tokens.secondary).ns }
     }
 
     override func apply(_ theme: Theme) {
@@ -105,12 +202,16 @@ final class WorktreeFormView: CardModalView {
         branch.apply(theme)
         folder.apply(theme)
         existingButton.apply(theme)
+        filesBox.apply(theme)
+        filesButton.apply(theme)
         showColors()
     }
 
     private func showColors() {
         for label in labels + [help] { label.color = tokens.secondary.ns }
         problem.color = tokens.error.ns
+        filesTitle.color = tokens.text.ns
+        showNoteColor()
         line.color = tokens.frameBorder.ns
     }
 
@@ -119,43 +220,85 @@ final class WorktreeFormView: CardModalView {
     override func layout() {
         super.layout()
         typealias F = Metrics.WorktreeForm
-        let fields: [(field: WorktreeField, view: NSView)] = [(.base, base), (.branch, branch), (.folder, folder)]
-        var pushed: CGFloat = 0
-        for (index, item) in fields.enumerated() {
-            let (field, view) = item
-            let top = pushed + CGFloat(index) * F.step
-            labels[index].place(x: F.x, midY: F.labelMiddle + top, width: F.fieldSize.width)
-            view.frame = CGRect(origin: CGPoint(x: F.x, y: F.fieldTop + top), size: F.fieldSize)
-            guard state.problem?.field == field else { continue }
-            let middle = field == .folder ? F.helpMiddle : F.problemMiddle
-            problem.place(x: F.x, midY: view.frame.maxY + middle, width: F.fieldSize.width)
-            if field != .folder { pushed += F.problemHeight }
+        typealias D = Metrics.Dialog
+        let size = CGSize(width: F.size.width, height: min(F.size.height, max(0, bounds.height - F.margin * 2)))
+        placeCard(size, aboveMiddle: F.aboveMiddle, titleX: F.titleX)
+        // In a short window the empty spaces give way first, and then the fields scroll.
+        var missing = F.size.height - size.height
+        func give(_ most: CGFloat) -> CGFloat {
+            let given = min(most, missing)
+            missing -= given
+            return given
         }
-        labels[1].frame.size.width = F.existingX - F.x
-        let existingWidth = existingButton.label.naturalWidth
-        existingButton.frame = CGRect(
-            x: F.existingX, y: branch.frame.minY - F.existingAboveField, width: existingWidth, height: F.existingHeight
-        )
-        help.place(x: F.x, midY: folder.frame.maxY + F.helpMiddle, width: F.fieldSize.width)
-
-        let lineTop = max(F.lineTop, folder.frame.maxY + F.fieldToLine)
-        var height = F.size.height + lineTop - F.lineTop
-        // In a short window the space above the buttons gives way.
-        let given = min(F.slack, max(0, height - (bounds.height - F.margin * 2)))
-        height -= given
-        placeCard(CGSize(width: F.size.width, height: height), aboveMiddle: F.aboveMiddle, titleX: F.titleX)
-        let buttonsTop = height - F.buttonsBottom - Metrics.Dialog.buttonHeight
-        line.frame = CGRect(
-            x: F.lineX, y: lineTop - (given / 2).rounded(), width: F.lineWidth, height: Metrics.border
-        )
+        let buttonsTop = size.height - (F.buttonsBottom - give(F.bottomSlack)) - D.buttonHeight
+        let lineTop = buttonsTop - (F.lineToButtons - give(F.buttonsSlack))
+        let aboveLine = give(F.lineSlack), aboveFiles = give(F.filesSlack)
+        line.frame = CGRect(x: F.lineX, y: lineTop, width: F.lineWidth, height: Metrics.border)
         confirmButton.frame = CGRect(
-            x: F.size.width - F.buttonsRight - F.createWidth, y: buttonsTop, width: F.createWidth,
-            height: Metrics.Dialog.buttonHeight
+            x: size.width - F.buttonsRight - F.createWidth, y: buttonsTop, width: F.createWidth, height: D.buttonHeight
         )
         backButton.frame = CGRect(
             x: confirmButton.frame.minX - F.buttonSpacing - F.cancelWidth, y: buttonsTop, width: F.cancelWidth,
-            height: Metrics.Dialog.buttonHeight
+            height: D.buttonHeight
         )
+
+        let contentTop = D.header + Metrics.border
+        scrollView.frame = CGRect(x: 0, y: contentTop, width: size.width, height: max(0, lineTop - contentTop))
+        let contentHeight = F.lineTop - contentTop - aboveLine - aboveFiles
+        content.frame = CGRect(x: 0, y: 0, width: size.width, height: max(contentHeight, scrollView.frame.height))
+        placeFields(from: contentTop)
+        placeFiles(from: contentTop + aboveFiles)
+    }
+
+    /// `start` is where the content is, from the top of the card.
+    private func placeFields(from start: CGFloat) {
+        typealias F = Metrics.WorktreeForm
+        var pushed = -start
+        for (index, field) in [WorktreeField.base, .branch, .folder].enumerated() {
+            let box = view(of: field), top = pushed + CGFloat(index) * F.step
+            labels[index].place(x: F.x, midY: F.labelMiddle + top, width: F.fieldSize.width)
+            box.frame = CGRect(origin: CGPoint(x: F.x, y: F.fieldTop + top), size: F.fieldSize)
+            guard state.problem?.field == field else { continue }
+            let middle = field == .folder ? F.helpMiddle : F.problemMiddle
+            problem.place(x: F.x, midY: box.frame.maxY + middle, width: F.fieldSize.width)
+            if field != .folder { pushed += F.problemHeight }
+        }
+        labels[1].frame.size.width = F.existingX - F.x
+        existingButton.frame = CGRect(
+            x: F.existingX, y: branch.frame.minY - F.existingAboveField, width: existingButton.label.naturalWidth,
+            height: F.existingHeight
+        )
+        help.place(x: F.x, midY: folder.frame.maxY + F.helpMiddle, width: F.fieldSize.width)
+    }
+
+    private func placeFiles(from start: CGFloat) {
+        typealias F = Metrics.WorktreeForm
+        filesTitle.place(x: F.x, midY: F.filesTitleMiddle - start, width: F.fieldSize.width)
+        let reach = F.filesBoxReach
+        filesBox.frame = CGRect(x: F.filesBox.x - reach / 2, y: F.filesBox.y - reach / 2 - start, width: reach, height: reach)
+        filesButton.frame = CGRect(
+            x: F.filesTextX, y: F.filesTextTop - start, width: filesButton.label.naturalWidth, height: F.filesTextHeight
+        )
+        for (index, label) in filesNote.enumerated() {
+            let middle = F.filesNoteMiddle + CGFloat(index) * F.filesNotePitch
+            label.place(x: F.x, midY: middle - start, width: F.fieldSize.width)
+        }
+    }
+
+    private func view(of field: WorktreeField) -> NSView {
+        switch field {
+        case .base: base
+        case .branch: branch
+        case .folder: folder
+        case .files: filesBox
+        }
+    }
+
+    /// Brings it to where the person sees it, when the window is too short for everything.
+    private func reveal(_ view: NSView) {
+        guard window != nil else { return }
+        layoutSubtreeIfNeeded()
+        view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -Metrics.WorktreeForm.reveal))
     }
 
     // MARK: Bases
@@ -189,10 +332,26 @@ final class WorktreeFormView: CardModalView {
     // MARK: Keyboard
 
     override var textFields: [NSTextField] { [branch.field, folder.field] }
-    override var stops: [NSView] { [base, branch.field, existingButton, folder.field, backButton, confirmButton] }
+    override var stops: [NSView] {
+        [base, branch.field, existingButton, folder.field, filesBox, filesButton, backButton, confirmButton]
+    }
 
-    override func takeKeyboard() {
-        window?.makeFirstResponder(firstField == .folder ? folder.field : branch.field)
+    override func takeKeyboard() { takeKeyboard(in: firstField) }
+
+    func takeKeyboard(in field: WorktreeField) {
+        let view: NSView = switch field {
+        case .base: base
+        case .folder: folder.field
+        case .files where filesBox.acceptsFirstResponder: filesBox
+        case .branch, .files: branch.field
+        }
+        window?.makeFirstResponder(view)
+        reveal(view)
+    }
+
+    override func moveFocus(by step: Int) {
+        super.moveFocus(by: step)
+        if let view = stops.first(where: hasKeyboard) { reveal(view) }
     }
 
     /// Return is for whatever has the keyboard. In a text field it comes to `onConfirm`, and not here.
@@ -206,6 +365,11 @@ final class WorktreeFormView: CardModalView {
         for field in [branch, folder] where field.edit(event, clipboard: clipboard) { return true }
         return super.performKeyEquivalent(with: event)
     }
+}
+
+/// Counts from the top, as everything else.
+private final class FormContentView: NSView {
+    override var isFlipped: Bool { true }
 }
 
 /// A line between two parts of a card.

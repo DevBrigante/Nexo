@@ -627,7 +627,7 @@ enum Metrics {
 
     /// Of a new worktree. The Y of each thing counts from the top of the card.
     enum WorktreeForm {
-        static let size = CGSize(width: 506, height: 477)
+        static let size = CGSize(width: 506, height: 645)
         /// From its middle to the middle of the canvas.
         static let aboveMiddle: CGFloat = 4
         static let titleX: CGFloat = 22
@@ -656,10 +656,18 @@ enum Metrics {
         static let existingHeight: CGFloat = 17
         static let lineX: CGFloat = 25
         static let lineWidth: CGFloat = 452
-        /// At the least, from the top of the card and from the bottom of the last field.
-        static let lineTop: CGFloat = 364
-        static let fieldToLine: CGFloat = 43
+        static let lineTop: CGFloat = 532
         static let lineToButtons: CGFloat = 46
+        /// Of the files without a commit. Nothing above pushes them.
+        static let filesTitleMiddle: CGFloat = 385.75
+        /// The middle of the box, and how much of what surrounds it also takes the click.
+        static let filesBox = CGPoint(x: 34.5, y: 422.5)
+        static let filesBoxReach: CGFloat = 25
+        static let filesTextX: CGFloat = 52
+        static let filesTextTop: CGFloat = 410
+        static let filesTextHeight: CGFloat = 22
+        static let filesNoteMiddle: CGFloat = 459.125
+        static let filesNotePitch: CGFloat = 20
         static let cancelWidth: CGFloat = 103
         static let createWidth: CGFloat = 185
         static let buttonSpacing: CGFloat = 10
@@ -667,8 +675,13 @@ enum Metrics {
         static let buttonsBottom: CGFloat = 35
         /// Around the card, in a window with little room.
         static let margin: CGFloat = 12
-        /// How much of the space above the buttons may go away there.
-        static let slack: CGFloat = 60
+        /// How much of each empty space may go away there, in this order. When that is not enough, what is above the line scrolls.
+        static let bottomSlack: CGFloat = 19
+        static let buttonsSlack: CGFloat = 30
+        static let lineSlack: CGFloat = 29
+        static let filesSlack: CGFloat = 36
+        /// What stays in sight around whatever has the keyboard.
+        static let reveal: CGFloat = 12
     }
 
     enum CheckBox {

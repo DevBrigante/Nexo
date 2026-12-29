@@ -1,14 +1,17 @@
 import NexoProtocol
 
-/// Makes the worktrees of one project: the form, the list of the branches, and what went wrong. The service does the work, and
-/// `CanvasController` has the area. What the person filled in stays here while the form is closed.
+/// Makes the worktrees of one project: the form, the lists of the branches and of the files, and what went wrong. The service
+/// does the work, and `CanvasController` has the area. What the person filled in stays here while the form is closed.
 @MainActor
 final class WorktreeCreator {
     weak var canvas: CanvasController?
     private(set) var draft: WorktreeDraft?
-    /// Never both.
+    /// Never two of these.
     private(set) var form: WorktreeFormView?
     private(set) var list: BranchListView?
+    private(set) var files: LocalFilesView?
+    /// What `files` shows, and for which plan.
+    private var shownFiles: LocalFilesChoice.List?
     private var branches: BranchReport?
     /// What the service said last of what is filled in.
     private var problem: WorktreeProblem?
@@ -20,6 +23,8 @@ final class WorktreeCreator {
     private(set) var lookup: Task<Void, Never>?
     /// The same, for the branches.
     private(set) var readingOfBranches: Task<Void, Never>?
+    /// The same, for the files without a commit. The service stops looking, too.
+    private(set) var readingOfFiles: Task<Void, Never>?
     private(set) var isPicking = false
     /// The service has one of this window to make. Another waits for the person to ask again.
     private(set) var isMaking = false
@@ -30,6 +35,8 @@ final class WorktreeCreator {
         let problem: WorktreeProblem
         let plan: WorktreePlan
         let draft: WorktreeDraft
+        /// Of one that was to take files with it, where that makes a difference.
+        var copy: CopyFailure?
     }
 
     private let canvasView: CanvasView
@@ -60,12 +67,12 @@ final class WorktreeCreator {
         showForm()
     }
 
-    private func showForm(startingAt field: WorktreeField = .branch) {
+    private func showForm(startingAt field: WorktreeField = .branch, because found: WorktreeProblem? = nil) {
         guard draft != nil else { return }
         let view = WorktreeFormView(theme: canvasView.theme, clipboard: environment().clipboard) { [weak self] in self?.act($0) }
         view.firstField = field
         form = view
-        problem = nil
+        problem = found
         needsName = false
         // The keyboard finds what is written.
         sync()
@@ -98,11 +105,34 @@ final class WorktreeCreator {
         check()
     }
 
+    /// The files that may go with what the form has. They were looked at before, or the service does it now. `because` says why
+    /// the person has to choose again.
+    private func showFiles(because notice: String? = nil) {
+        guard let draft, let plan = draft.newPlan else { return }
+        let view = LocalFilesView(theme: canvasView.theme) { [weak self] in self?.act($0) }
+        view.onAnnounce = { [weak self] in self?.environment().announce($0) }
+        let known = notice == nil && !draft.needsFilesReview ? draft.files : nil
+        view.show(filesState(of: plan, content: .waiting, notice: notice))
+        files = view
+        shownFiles = nil
+        questions.show(view) { [weak self, weak view] in
+            guard let self, files === view else { return }
+            files = nil
+            shownFiles = nil
+            stop()
+        }
+        guard files === view else { return }
+        if let notice { environment().announce(notice) }
+        if let known, let list = known.list { return show(list, picked: known.picked) }
+        readFiles(plan)
+    }
+
     /// Nothing that is still to be answered matters any more.
     private func stop() {
         lookup?.cancel()
         isStarting = false
         readingOfBranches?.cancel()
+        readingOfFiles?.cancel()
     }
 
     // MARK: What the person does
@@ -110,10 +140,17 @@ final class WorktreeCreator {
     private func act(_ action: WorktreeFormView.Action) {
         guard form != nil, !isStarting || action == .back else { return }
         switch action {
-        case .back: questions.answer(nil)
+        case .back:
+            // Nobody sees the box when it opens again, and what is in the folder may have changed.
+            draft?.files = nil
+            questions.answer(nil)
         case .create: create()
         case .useExisting: showList()
         case .chooseFolder: chooseFolder()
+        case .chooseFiles: chooseFiles()
+        case .leaveFiles:
+            draft?.files = nil
+            sync()
         case .start(let base):
             draft?.base = base
             sync()
@@ -149,6 +186,36 @@ final class WorktreeCreator {
             case .elsewhere, .unknown, nil: showForm()
             }
         }
+    }
+
+    private func act(_ action: LocalFilesView.Action) {
+        guard let files else { return }
+        switch action {
+        case .back: showForm(startingAt: .files)
+        case .retry:
+            if let plan = draft?.newPlan { readFiles(plan, reconnecting: true) }
+        case .toggle(let id):
+            var state = files.state
+            state.toggle(id)
+            files.show(state)
+        case .confirm:
+            guard files.state.isReady, let shownFiles else { return }
+            let picked = files.state.picked
+            // Without any, it is a worktree as any other.
+            draft?.files = picked.isEmpty ? nil : LocalFilesChoice(shownFiles, picked: picked)
+            showForm(startingAt: .files)
+        }
+    }
+
+    /// Only with a place to go: the service looks at the files for one worktree, and not for any.
+    private func chooseFiles() {
+        guard let form, let draft else { return }
+        if draft.isNameBlank {
+            needsName = true
+            check()
+        }
+        if let problem = form.state.problem { return form.takeKeyboard(in: problem.field) }
+        showFiles()
     }
 
     private func chooseFolder() {
@@ -215,6 +282,67 @@ final class WorktreeCreator {
         return true
     }
 
+    /// Asks for the files again. What was chosen before is of the former list, which the service takes no more.
+    private func readFiles(_ plan: WorktreePlan, reconnecting: Bool = false) {
+        guard let view = files else { return }
+        readingOfFiles?.cancel()
+        draft?.files?.forget()
+        shownFiles = nil
+        let notice = view.state.notice, delay = environment().openingDelay
+        view.show(filesState(of: plan, content: .waiting, notice: notice))
+        readingOfFiles = Task {
+            // Most of the time there is an answer before anybody could read this.
+            let waiting = Task {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, view === files, view.state.content == .waiting else { return }
+                let state = filesState(of: plan, content: .loading, notice: notice)
+                view.show(state)
+                if let text = state.message { environment().announce(text) }
+            }
+            defer { waiting.cancel() }
+            if reconnecting { await connection.retry() }
+            guard !Task.isCancelled else { return }
+            let answer = try? await connection.client?.inspectLocalFiles(plan)
+            guard !Task.isCancelled, view === files else { return }
+            settle(answer, plan, notice: notice)
+        }
+    }
+
+    private func settle(_ answer: LocalFilesReport?, _ plan: WorktreePlan, notice: String?) {
+        let content: LocalFilesState.Content
+        switch answer {
+        case .ready(let preview): return show(.init(plan: plan, preview: preview), notice: notice)
+        case .blocked(let problem): content = .init(problem)
+        case .git(let problem):
+            if avoidFolder(of: plan, after: problem), let plan = draft?.newPlan { return readFiles(plan) }
+            // Only the form can put it right. That one it would find right by itself.
+            if let field = FieldProblem(problem)?.field, problem != .folderInvalid {
+                return showForm(startingAt: field, because: problem)
+            }
+            content = .init(problem)
+        case nil: content = .init(nil as WorktreeProblem?)
+        }
+        let state = filesState(of: plan, content: content)
+        files?.show(state)
+        if let text = state.message { environment().announce(text) }
+    }
+
+    private func show(_ list: LocalFilesChoice.List, picked: Set<UUID> = [], notice: String? = nil) {
+        shownFiles = list
+        var state = filesState(of: list.plan, content: .files(list.preview), notice: notice)
+        state.picked = picked
+        files?.show(state)
+        if let text = state.message ?? state.footer?.text { environment().announce(text) }
+    }
+
+    private func filesState(
+        of plan: WorktreePlan, content: LocalFilesState.Content, notice: String? = nil
+    ) -> LocalFilesState {
+        LocalFilesState(
+            source: plan.origin ?? "", target: WorktreePresentation.cleanBranch(plan.branch), content: content, notice: notice
+        )
+    }
+
     private func readBranches(reconnecting: Bool = false) {
         guard let project = draft?.project else { return }
         readingOfBranches?.cancel()
@@ -253,6 +381,8 @@ final class WorktreeCreator {
         guard !isStarting else { return }
         needsName = true
         guard let plan, let draft else { return check() }
+        // Without what was chosen it would not be what the person asked for. The form says so.
+        guard form == nil || !filesOption(draft).needsReview else { return }
         lookup?.cancel()
         isStarting = true
         sync()
@@ -280,10 +410,24 @@ final class WorktreeCreator {
         isMaking = true
         self.draft = nil
         canvas?.startMaking(plan)
-        Task {
+        let chosen = plan.isNew ? draft.files : nil
+        // The service takes the list only once, however it goes.
+        var rest = draft
+        if chosen != nil { rest.files?.forget() }
+        Task { [rest] in
             let outcome: WorktreeOutcome
+            var copy: CopyFailure?
             do {
-                outcome = try await client.request(.createWorktree(plan), as: WorktreeOutcome.self)
+                if let list = chosen?.list, let ids = chosen?.ids, !ids.isEmpty {
+                    let answer = try await client.createWorktreeWithFiles(plan, ticket: list.preview.ticket, fileIDs: ids)
+                    outcome = answer.outcome
+                    copy = CopyFailure(answer)
+                } else {
+                    outcome = try await client.request(.createWorktree(plan), as: WorktreeOutcome.self)
+                }
+            } catch where chosen != nil {
+                outcome = .failed(.interrupted, leavesWorktree: true)
+                copy = .unknown
             } catch NexoError.channelClosed {
                 outcome = .failed(.interrupted, leavesWorktree: true)
             } catch {
@@ -294,7 +438,7 @@ final class WorktreeCreator {
             canvas?.finishMaking(made)
             // Also after a failure: only the list says what it left.
             canvas?.worktrees.readAnew()
-            if case .failed(let problem, _) = outcome { fail(Failure(problem: problem, plan: plan, draft: draft)) }
+            if case .failed(let problem, _) = outcome { fail(Failure(problem: problem, plan: plan, draft: rest, copy: copy)) }
         }
     }
 
@@ -317,6 +461,7 @@ final class WorktreeCreator {
         guard let failure, !questions.isLeaving, canvas?.isOnScreen == true, canvasView.modal == nil, canvasView.openingView == nil,
               canvasView.loading == nil else { return }
         self.failure = nil
+        if let copy = failure.copy { return tell(copy, of: failure) }
         // What a field can put right goes there. An occupied folder has a question of its own.
         if FieldProblem(failure.problem) != nil, !needsQuestion(failure.problem, failure.plan) { return goBack(to: failure) }
         let content = DialogContent.notCreated(failure.problem, folder: failure.plan.folder, home: environment().home)
@@ -335,6 +480,23 @@ final class WorktreeCreator {
                 if failure.plan.isNew { reviewFolder(of: failure) } else { goBack(to: failure) }
                 chooseFolder()
             }
+        }
+    }
+
+    private func tell(_ copy: CopyFailure, of failure: Failure) {
+        guard let content = copy.question else {
+            draft = failure.draft
+            if case .refused(let text) = copy { showFiles(because: text) }
+            return
+        }
+        questions.show(content) { [weak self] answer in
+            guard let self else { return }
+            guard let answer else {
+                // As below, leaving took it away.
+                if questions.isLeaving { self.failure = failure }
+                return
+            }
+            if answer == 1 { environment().revealFolder(failure.plan.folder) } else { goBack(to: failure) }
         }
     }
 
@@ -357,9 +519,10 @@ final class WorktreeCreator {
     func sync() {
         guard let draft else { return }
         if let form {
-            let before = form.state.problem
+            let before = form.state
             form.show(formState(draft))
-            if let problem = form.state.problem, problem != before { environment().announce(problem.text) }
+            if let problem = form.state.problem, problem != before.problem { environment().announce(problem.text) }
+            if let warning = form.state.files.warning, warning != before.files.warning { environment().announce(warning) }
         }
         if let list {
             let before = list.state.footer
@@ -371,14 +534,28 @@ final class WorktreeCreator {
     private func formState(_ draft: WorktreeDraft) -> WorktreeFormState {
         var state = WorktreeFormState(
             base: draft.base.title, bases: [draft.base], name: draft.name, folder: draft.shownFolder,
-            problem: FieldProblem(problem), isReady: problem == nil && !isStarting
+            problem: FieldProblem(problem), files: filesOption(draft)
         )
+        state.isReady = problem == nil && !isStarting && !state.files.needsReview
         if case .branches(let all, let isTruncated)? = branches {
             let known = all.map { WorktreePlan.Base.branch($0.name) }
             state.bases = known.contains(draft.base) ? known : [draft.base] + known
             state.isTruncated = isTruncated
         }
         return state
+    }
+
+    private func filesOption(_ draft: WorktreeDraft) -> LocalFilesOption {
+        var option = LocalFilesOption(isAvailable: hasFiles(draft.base))
+        if let files = draft.files { option.choice = draft.needsFilesReview ? .review : .on(count: files.ids.count) }
+        return option
+    }
+
+    /// Whether some worktree has the branch, as far as the window knows. The service has the last word.
+    private func hasFiles(_ base: WorktreePlan.Base) -> Bool {
+        guard case .branch(let name) = base else { return false }
+        guard case .branches(let all, let isTruncated)? = branches else { return true }
+        return all.first { $0.name == name }.map { $0.worktree != nil } ?? isTruncated
     }
 
     private func listState(_ draft: WorktreeDraft) -> BranchListState {
