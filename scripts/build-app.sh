@@ -48,6 +48,8 @@ case "$checked" in
     75) fail "the socket of the assembled app could not be checked here; the previous one was kept" ;;
     *) fail "the assembled app is not protected; the previous one was kept" ;;
 esac
+bash scripts/check-signals.sh "$app" ||
+    fail "the service of the assembled app does not end when asked to; the previous one was kept"
 
 target="dist/Nexo.app"
 if [ -e "$target" ]; then

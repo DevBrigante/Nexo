@@ -13,6 +13,7 @@ import Testing
     private var built: URL { folder.appending(path: "built", directoryHint: .isDirectory) }
     private var dist: URL { folder.appending(path: "dist/Nexo.app", directoryHint: .isDirectory) }
     private var stranger: URL { folder.appending(path: "scripts/probes/stranger.c") }
+    private var signals: URL { folder.appending(path: "scripts/check-signals.sh") }
 
     /// Loads its resources and confirms the service. With the stranger of `init`, nothing but the libraries is left to prove.
     private static let window = """
@@ -37,6 +38,8 @@ import Testing
             try files.createDirectory(at: folder.appending(path: path), withIntermediateDirectories: true)
         }
         try files.copyItem(at: Self.repository.appending(path: "scripts"), to: folder.appending(path: "scripts"))
+        // The small service listens to nothing. The tests of the signals put the real script back.
+        try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
         try "license".write(to: folder.appending(path: "Vendor/SwiftTerm/LICENSE"), atomically: true, encoding: .utf8)
         try "previous".write(to: dist.appending(path: "content"), atomically: true, encoding: .utf8)
         let swift = folder.appending(path: "bin/swift")
@@ -106,12 +109,12 @@ import Testing
     /// `loading` says in which programs the library counts as loaded. Both carry it, so whether this Mac also lets it in from
     /// outside, as one with SIP off does, changes nothing. With nil, the library is the real one, and this Mac decides.
     private func build(
-        window: String = ProtectionTests.window, accepting option: String = "", loading: Set<String>? = [],
-        environment: [String: String] = [:]
+        window: String = ProtectionTests.window, service: String = ProtectionTests.service, accepting option: String = "",
+        loading: Set<String>? = [], environment: [String: String] = [:]
     ) async throws -> (code: Int32, output: String) {
         if let loading { try replaceLibrary(loading: loading) }
         try await compile(window, "Nexo", accepting: "", carrying: loading != nil)
-        try await compile(Self.service, "nexo-service", accepting: option, carrying: loading != nil)
+        try await compile(service, "nexo-service", accepting: option, carrying: loading != nil)
         let path = "\(folder.path)/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         return try await run(
             "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path], environment: environment.merging(["PATH": path]) { $1 }
@@ -216,9 +219,10 @@ import Testing
         case leaves = "return 0;"
     }
 
-    /// Confirms the service, and leaves one of its own at the socket, for 20 seconds at most.
-    private static func serving(_ keys: Keys) -> String {
+    /// A socket where the service has its own, and what goes on there until `serve` returns.
+    private static func socketCode(_ keys: Keys) -> String {
         #"""
+        #include <signal.h>
         #include <stdio.h>
         #include <stdlib.h>
         #include <string.h>
@@ -226,21 +230,18 @@ import Testing
         #include <sys/stat.h>
         #include <sys/un.h>
         #include <unistd.h>
-        int main(int c, char *v[]) {
-            if (c != 2 || strcmp(v[1], "--check-service")) return 0;
+        static int openSocket(void) {
             struct sockaddr_un address = {.sun_family = AF_UNIX};
             const char *home = getenv("NEXO_HOME");
-            char folder[90];
+            char folder[104];
             snprintf(folder, sizeof folder, "%s/service", home);
             mkdir(home, 0700);
             mkdir(folder, 0700);
             snprintf(address.sun_path, sizeof address.sun_path, "%s/nexo.sock", folder);
             int listener = socket(AF_UNIX, SOCK_STREAM, 0);
-            if (bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 8)) return 1;
-            puts("ok");
-            fflush(stdout);
-            if (fork()) return 0;
-            alarm(20);
+            return bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 8) ? -1 : listener;
+        }
+        static int serve(int listener) {
             for (;;) {
                 int peer = accept(listener, 0, 0);
                 unsigned char header[5] = {0};
@@ -256,20 +257,76 @@ import Testing
                 close(peer);
             }
         }
+
         """#
+    }
+
+    /// Confirms the service, and leaves one of its own at the socket, for 20 seconds at most.
+    private static func serving(_ keys: Keys) -> String {
+        socketCode(keys) + """
+        int main(int c, char *v[]) {
+            if (c != 2 || strcmp(v[1], "--check-service")) return 0;
+            int listener = openSocket();
+            if (listener < 0) return 1;
+            puts("ok");
+            fflush(stdout);
+            if (fork()) return 0;
+            alarm(20);
+            return serve(listener);
+        }
+        """
     }
 
     /// With the real stranger. One that hears nothing was not refused.
     @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: Keys.allCases)
     func `only a service that ends the connection of a stranger, and goes on, is a pass`(keys: Keys) async throws {
-        try FileManager.default.removeItem(at: stranger)
-        try FileManager.default.copyItem(at: Self.repository.appending(path: "scripts/probes/stranger.c"), to: stranger)
+        try restore("scripts/probes/stranger.c")
         let result = try await build(window: Self.serving(keys))
         if keys == .endsTheConnection {
             #expect(result.code == 0, "\(result.output)")
         } else {
             #expect(result.code != 0 && result.output.contains("did not answer another program"), "\(result.output)")
             try expectPreviousApp()
+        }
+    }
+
+    /// The one of the repository, in the place of the one of `init`.
+    private func restore(_ path: String) throws {
+        let copy = folder.appending(path: path)
+        try FileManager.default.removeItem(at: copy)
+        try FileManager.default.copyItem(at: Self.repository.appending(path: path), to: copy)
+    }
+
+    // MARK: The signals
+
+    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after 5 seconds, as the real one.
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: [
+        ("leave", "leave", nil), ("SIG_IGN", "leave", "does not end on SIGTERM"), ("leave", "SIG_IGN", "does not end on SIGUSR1"),
+        ("SIG_DFL", "leave", "ends with 143 on SIGTERM"), ("leave", "crash", "ends with 1 on SIGUSR1"),
+    ] as [(String, String, String?)])
+    func `only a service that ends on both signals is installed`(term: String, usr1: String, failure: String?) async throws {
+        try restore("scripts/probes/stranger.c")
+        try restore("scripts/check-signals.sh")
+        let service = Self.socketCode(.endsTheConnection) + """
+        static void leave(int number) { _exit(0); }
+        __attribute__((unused)) static void crash(int number) { _exit(1); }
+        int main(int c, char *v[]) {
+            if (c > 1) return 64;
+            signal(SIGTERM, \(term));
+            signal(SIGUSR1, \(usr1));
+            signal(SIGALRM, leave);
+            alarm(5);
+            int listener = openSocket();
+            return listener < 0 ? 1 : serve(listener);
+        }
+        """
+        let result = try await build(window: Self.serving(.endsTheConnection), service: service)
+        if let failure {
+            #expect(result.code != 0 && result.output.contains("nexo-service: \(failure)"), "\(result.output)")
+            #expect(result.output.contains("does not end when asked to; the previous one was kept"), "\(result.output)")
+            try expectPreviousApp()
+        } else {
+            #expect(result.code == 0 && result.output.contains("signals: ok"), "\(result.output)")
         }
     }
 
