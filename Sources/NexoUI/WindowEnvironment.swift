@@ -44,4 +44,9 @@ struct WindowEnvironment {
     var loadingDelay: Duration = .milliseconds(250)
     /// Maximum time to wait for snapshots after the list arrives.
     var loadingLimit: Duration = .seconds(2)
+    /// For Git to answer before a project opens without it.
+    var gitLimit: Duration = .seconds(10)
+    /// While a folder is being read, how often the service has to show that it still answers, and how long it has for that.
+    var silenceCheck: Duration = .seconds(1)
+    var silenceLimit: Duration = .seconds(5)
 }

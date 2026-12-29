@@ -485,7 +485,7 @@ final class ServiceConnection {
     // MARK: Waiting
 
     /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
-    private static func race<R: Sendable>(
+    static func race<R: Sendable>(
         _ limit: Duration, _ work: @escaping @MainActor () async -> R
     ) async -> R? {
         let race = Race<R>()

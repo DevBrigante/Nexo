@@ -479,6 +479,64 @@ struct WorkspaceScreensTests {
         disk.release(a.folder)
     }
 
+    // MARK: A service that stopped answering
+
+    enum Waiting: CaseIterable { case switching, choosing, locating }
+
+    @Test(arguments: Waiting.allCases)
+    func `a service that answers nothing does not hold the reading, and what it says later changes nothing`(
+        waiting: Waiting
+    ) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site-pessoal"))
+        let service = RestartingService()
+        defer { service.stall = nil }
+        let scene = Scene(openingDelay: .milliseconds(20), projects: [app, site], connect: service.connect)
+        await scene.controller.start()
+        scene.controller.environment.silenceCheck = .milliseconds(20)
+        scene.controller.environment.silenceLimit = .milliseconds(200)
+        let folders = scene.controller.list.workspaces.map(\.folder)
+        scene.picker.answers = [try disk.folder("outra")]
+        service.stall = .everything
+        let reading = Task {
+            switch waiting {
+            case .switching: await scene.controller.enter(site.id)
+            case .choosing: await scene.controller.chooseFolder()
+            case .locating: await scene.controller.locate(site.id)
+            }
+        }
+        let title = waiting == .switching ? "Localizar site-pessoal" : "Não foi possível abrir a pasta"
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == title })
+        #expect(scene.canvas.openingView == nil && scene.controller.document.id == app.id)
+
+        service.stall = nil
+        await reading.value
+        #expect(scene.canvas.dialog?.title.text == title && scene.canvas.openingView == nil)
+        #expect(scene.controller.document.id == app.id && scene.controller.list.workspaces.map(\.folder) == folders)
+        scene.esc()
+        // From here on it answers, as fast as this machine lets it.
+        scene.controller.environment.silenceLimit = .seconds(60)
+        await scene.controller.enter(site.id)
+        #expect(scene.controller.document.id == site.id)
+    }
+
+    @Test func `a slow folder is not a service that stopped answering`() async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), slow = makeProject(try disk.folder("lento"))
+        let scene = makeScene(projects: [app, slow], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        scene.controller.environment.silenceCheck = .milliseconds(20)
+        // Enough for a busy machine, and still less than the folder takes.
+        scene.controller.environment.silenceLimit = .seconds(5)
+        disk.hold(slow.folder)
+        let entering = Task { await scene.controller.enter(slow.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(await !waitUntil(.seconds(7)) { scene.canvas.openingView == nil || scene.canvas.dialog != nil })
+        disk.release(slow.folder)
+        await entering.value
+        #expect(scene.controller.document.id == slow.id && scene.canvas.dialog == nil)
+    }
+
     // MARK: Sem acesso
 
     @Test(arguments: [true, false])
@@ -497,8 +555,7 @@ struct WorkspaceScreensTests {
             scene.window.switchProject(nil)
             return try #require(scene.canvas.workspacePanel).model
         }
-        for isActive in [true, false] {
-            if !isActive { await scene.controller.enter(app.id) }
+        for _ in 0..<2 {
             let asked = (disk.checks(of: api.folder).count, disk.checks(of: site.folder).count), model = try openPanel()
             #expect(model.folderBadges == [site.id: .denied])
             try #require(await waitUntil {

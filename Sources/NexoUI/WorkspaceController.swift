@@ -53,6 +53,10 @@ final class WorkspaceController {
     /// Projects whose folder macOS did not let Nexo read, until a complete reading proves otherwise. A quick one does not
     /// notice.
     private var deniedProjects: Set<UUID> = []
+    /// Counts the readings of folders, in the order they were asked for.
+    private var lastReading = 0
+    /// Of each project, the last complete reading that answered.
+    private var newestReadings: [UUID: (number: Int, report: FolderReport)] = [:]
     private var panelModel: WorkspacePanelModel?
     private var panelTask: Task<Void, Never>?
     /// Not `nil` while a folder is being read and the person waits for it.
@@ -179,10 +183,11 @@ final class WorkspaceController {
     /// The first project of the app goes through what `enter` does for the others: with a problem in its folder, nothing is
     /// put together, and the layout stays as it is.
     private func settle() async {
-        let canvas = active, workspace = canvas.workspace
+        let canvas = active, workspace = canvas.workspace, earlier = lastReading
         if !canvas.isSettled {
-            guard let report = await inspect(workspace, .presence), isShowingProject, canvas === active, !canvas.isSettled
-            else { return }
+            let isAlive = hasLiveTerminals(workspace.id)
+            guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace)),
+                  isShowingProject, canvas === active, !canvas.isSettled else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
                 showRecentOnly()
                 return tell(problem, about: workspace)
@@ -190,7 +195,7 @@ final class WorkspaceController {
             canvas.showTerminals()
         }
         syncWorkspaceUI()
-        Task { await readGit(of: workspace.id) }
+        noteGit(of: workspace.id, readAfter: earlier)
     }
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
@@ -210,7 +215,7 @@ final class WorkspaceController {
     /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
-        let choice = startChoice(changingWorkspace: true)
+        let choice = startChoice(changingWorkspace: true), earlier = lastReading
         defer { finishWorkspaceChange(of: choice) }
         readListAgain()
         // Without the service, the same.
@@ -218,10 +223,10 @@ final class WorkspaceController {
               let workspace = list.workspace(id)
         else { return }
         if !hasLiveTerminals(id) {
-            startOpeningIndicator(for: workspace.folder, choice: choice)
+            startOpeningIndicator(for: workspace.folder, choice: choice) { $0.tell(.moved, about: workspace) }
             // Whatever comes next may be a question, and the two are never together.
             defer { stopOpeningIndicator(of: choice) }
-            guard let report = await inspect(workspace, .presence), choice == self.choice else { return }
+            guard let report = await look(at: workspace), choice == self.choice else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(id) {
                 stopOpeningIndicator(of: choice)
                 return tell(problem, about: workspace)
@@ -230,12 +235,11 @@ final class WorkspaceController {
         }
         guard choice == self.choice, await canvas(of: workspace).readLayout(), choice == self.choice,
               connection.client != nil else { return }
-        show(id)
+        show(id, readAfter: earlier)
     }
 
-    /// Its layout was already read. `git` is what is already known of the folder. Without it, the reading comes later, and
-    /// holds nothing.
-    private func show(_ id: UUID, git: GitState? = nil) {
+    /// Its layout was already read, and maybe its folder too, in a reading after this one.
+    private func show(_ id: UUID, readAfter reading: Int) {
         guard let workspace = list.workspace(id) else { return }
         closePanel()
         notices.dismissTemporary()
@@ -247,10 +251,18 @@ final class WorkspaceController {
         active.activate()
         active.showTerminals()
         change { $0.touch(id) }
-        if let git { note(git, of: id) }
+        noteGit(of: id, readAfter: reading)
         syncWorkspaceUI()
         saveList()
-        if git == nil { Task { await readGit(of: id) } }
+    }
+
+    /// Without a reading after this one, another comes later, and holds nothing.
+    private func noteGit(of id: UUID, readAfter reading: Int) {
+        if let newest = newestReadings[id], newest.number > reading, case .ready(_, let git) = newest.report, git != .notChecked {
+            note(git, of: id)
+        } else {
+            Task { await readGit(of: id) }
+        }
     }
 
     private func isShowing(_ id: UUID) -> Bool { isShowingProject && id == active.workspace.id && active.isSettled }
@@ -412,8 +424,12 @@ final class WorkspaceController {
         defer { finishWorkspaceChange(of: choice) }
         // The project of this folder may be in the list that could not be read.
         readListAgain()
-        guard let report = await read(folder, .git(knownCommit: nil), choice) else { return }
-        guard case .ready(let path, let git) = report else {
+        let earlier = lastReading, reading = nextReading()
+        let answer = await read(folder, .git(knownCommit: nil), choice) {
+            $0.ask(.cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
+        }
+        guard let report = answer else { return }
+        guard case .ready(let path, _) = report else {
             stopOpeningIndicator(of: choice)
             let problem = report == .denied ? FolderProblem.denied : .cannotOpen
             return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
@@ -427,8 +443,9 @@ final class WorkspaceController {
             return notices.notifyForAMoment(.alreadyOpen(known.name))
         }
         guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
+        know(report, from: reading, of: workspace.id)
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
-        show(workspace.id, git: git)
+        show(workspace.id, readAfter: earlier)
     }
 
     /// The person gave up on the folder being read. Its answer changes nothing.
@@ -463,7 +480,11 @@ final class WorkspaceController {
             if locatingChoice == choice { locatingChoice = nil }
             finishWorkspaceChange(of: choice)
         }
-        guard let report = await read(folder, .git(knownCommit: workspace.firstCommit), choice) else { return }
+        let earlier = lastReading, reading = nextReading()
+        let answer = await read(folder, .git(knownCommit: workspace.firstCommit), choice) {
+            $0.ask(.cannotOpen, project: workspace.name, folder: folder) { await $0.locate(id) }
+        }
+        guard let report = answer else { return }
         func refuse(_ problem: FolderProblem) {
             stopOpeningIndicator(of: choice)
             ask(problem, project: workspace.name, folder: folder) { await $0.locate(id) }
@@ -487,13 +508,15 @@ final class WorkspaceController {
         change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path)
         saidDenied.remove(id)
-        deniedProjects.remove(id)
+        // What was known is of the other folder.
+        newestReadings[id] = nil
+        know(report, from: reading, of: id)
         if isShowing(id) {
             note(git, of: id)
             syncWorkspaceUI()
             saveList()
         } else {
-            show(id, git: git)
+            show(id, readAfter: earlier)
         }
         finishWorkspaceChange(of: choice)
         notices.notifyForAMoment(.folderLocated(path: path, restored: !canvasView.frameViews.isEmpty))
@@ -514,9 +537,11 @@ final class WorkspaceController {
 
     /// What the service says of a folder the person has just chosen. `nil` without an answer, or if meanwhile the person
     /// chose something else. With one, the card stays until `stopOpeningIndicator`: there may be more to wait for.
-    private func read(_ folder: String, _ check: FolderCheck, _ choice: Int) async -> FolderReport? {
+    private func read(
+        _ folder: String, _ check: FolderCheck, _ choice: Int, onSilence: @escaping @MainActor (WorkspaceController) -> Void
+    ) async -> FolderReport? {
         guard await connection.connect() != nil, choice == self.choice else { return nil }
-        startOpeningIndicator(for: folder, choice: choice)
+        startOpeningIndicator(for: folder, choice: choice, onSilence: onSilence)
         guard let report = await inspect(folder, check), choice == self.choice else {
             stopOpeningIndicator(of: choice)
             return nil
@@ -526,8 +551,11 @@ final class WorkspaceController {
         return report
     }
 
-    /// Says which folder is being read, once that takes a while.
-    private func startOpeningIndicator(for folder: String, choice: Int) {
+    /// Says which folder is being read, once that takes a while. `onSilence` is for a service that stopped answering anything,
+    /// and by then the choice was given up.
+    private func startOpeningIndicator(
+        for folder: String, choice: Int, onSilence: @escaping @MainActor (WorkspaceController) -> Void
+    ) {
         openingTask?.cancel()
         let delay = environment.openingDelay
         openingTask = Task { [weak self] in
@@ -537,7 +565,25 @@ final class WorkspaceController {
                 self?.cancelReading()
             }
             self.canvasView.show(opening: OpeningHostView(model: model))
+            guard await self.isServiceSilent(), !Task.isCancelled, self.choice == choice else { return }
+            self.startChoice()
+            onSilence(self)
         }
+    }
+
+    /// Only comes back when it is, or when nobody waits for the folder any more. A slow disk, a slow Git and the question of
+    /// macOS about the folder do not count: the service answers this from another place, and at once.
+    private func isServiceSilent() async -> Bool {
+        while let client = connection.client {
+            try? await Task.sleep(for: environment.silenceCheck)
+            guard !Task.isCancelled else { return false }
+            let answer = await ServiceConnection.race(environment.silenceLimit) {
+                _ = try? await client.request(.clock, as: Int.self)
+                return true
+            }
+            if answer == nil { return !Task.isCancelled }
+        }
+        return false
     }
 
     /// Another choice may already have its own.
@@ -560,15 +606,47 @@ final class WorkspaceController {
 
     /// Every reading of the folder of a project comes through here, to know whether macOS lets Nexo in.
     private func inspect(_ workspace: Workspace, _ check: FolderCheck) async -> FolderReport? {
-        let report = await inspect(workspace.folder, check)
+        let reading = nextReading()
+        guard let report = await inspect(workspace.folder, check) else { return nil }
         // The person may have shown another folder meanwhile.
         guard list.workspace(workspace.id)?.folder == workspace.folder else { return report }
-        switch (report, check) {
-        case (.denied?, _): deniedProjects.insert(workspace.id)
-        case (.ready?, .git): deniedProjects.remove(workspace.id)
-        default: break
+        if case .git = check { return know(report, from: reading, of: workspace.id) }
+        // A quick one says little, and nothing when a complete one that began later has already answered.
+        if let newest = newestReadings[workspace.id], newest.number > reading { return newest.report }
+        if report == .denied { deniedProjects.insert(workspace.id) }
+        return report
+    }
+
+    private func nextReading() -> Int {
+        lastReading += 1
+        return lastReading
+    }
+
+    /// Returns what counts from here on. On a busy Mac the answers come out of order, and one that began before the last
+    /// one known is already old.
+    @discardableResult
+    private func know(_ report: FolderReport, from reading: Int, of id: UUID) -> FolderReport {
+        if let newest = newestReadings[id], newest.number > reading { return newest.report }
+        newestReadings[id] = (reading, report)
+        switch report {
+        case .denied: deniedProjects.insert(id)
+        case .ready: deniedProjects.remove(id)
+        case .missing, .volumeMissing, .notResponding: break
         }
         return report
+    }
+
+    /// What the folder of a project has to say before anything on the canvas changes for it. Only a complete reading tells
+    /// that macOS does not let Nexo in. A Git that takes too long does not keep the project from opening.
+    private func look(at workspace: Workspace) async -> FolderReport? {
+        guard let presence = await inspect(workspace, .presence) else { return nil }
+        guard FolderProblem(presence) == nil else { return presence }
+        let answer = await ServiceConnection.race(environment.gitLimit) {
+            await self.inspect(workspace, .git(knownCommit: workspace.firstCommit))
+        }
+        guard let complete = answer else { return presence }
+        if complete == .denied { note(.unreadable, of: workspace.id) }
+        return complete
     }
 
     /// `path` is as on the disk, and was just opened. The list may have the same folder in another way: only the case of a
@@ -598,8 +676,6 @@ final class WorkspaceController {
         switch report {
         case .ready(_, let git):
             note(git, of: id)
-            // The branch waits for the next change in the list. What identifies the project does not.
-            if list.workspace(id)?.firstCommit != workspace.firstCommit { saveList() }
         case .denied:
             note(.unreadable, of: id)
             // While another folder is being read, it waits for the next time.
@@ -613,6 +689,7 @@ final class WorkspaceController {
     }
 
     private func note(_ git: GitState, of id: UUID) {
+        let commit = list.workspace(id)?.firstCommit
         switch git {
         case .notChecked: break
         case .none:
@@ -626,6 +703,8 @@ final class WorkspaceController {
             change { $0.update(id, usesGit: true, branch: branch, firstCommit: firstCommit) }
         }
         syncWorkspaceUI()
+        // The branch waits for the next change in the list. What identifies the project does not.
+        if list.workspace(id)?.firstCommit != commit { saveList() }
     }
 
     /// The shell did not open in a project. If its folder is why, says so.

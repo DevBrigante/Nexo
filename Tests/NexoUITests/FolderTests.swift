@@ -417,24 +417,103 @@ struct FolderProblemTests {
         #expect(reopened.canvas.frameViews.count == 1)
     }
 
-    @Test func `a folder macOS closes opens without a branch, and says so once`() async throws {
+    @Test func `a folder macOS closes leaves the project of before behind the question`() async throws {
         defer { disk.cleanUp() }
         let current = project(try disk.folder("a")), denied = project(try await disk.repository("negado").folder)
         try disk.close(denied.folder)
-        let scene = scene([current, denied])
+        let first = scene([current, denied])
+        await first.controller.start()
+        let frameView = try await first.open()
+        for _ in 0..<2 {
+            await first.controller.enter(denied.id)
+            #expect(first.said?.first == "Sem acesso à pasta")
+            #expect(first.controller.document.id == current.id && first.canvas.frameViews.map(\.id) == [frameView.id])
+            #expect(first.controller.list.workspaces.map(\.id) == [current.id, denied.id])
+            first.esc()
+        }
+        let known = try #require(first.controller.list.workspace(denied.id))
+        #expect(known.branch == nil && known.usesGit == nil)
+
+        // The app has no project of before when it starts, and shows the list.
+        let starting = scene([denied, current])
+        await starting.controller.start()
+        #expect(starting.said?.first == "Sem acesso à pasta")
+        #expect(starting.canvas.welcomeView?.model.mode == .recentOnly(starting.controller.list.workspaces))
+    }
+
+    @Test func `a folder macOS closes with its project on the screen is told once`() async throws {
+        defer { disk.cleanUp() }
+        let app = project(try await disk.repository("app-pedidos").folder), scene = scene([app])
         await scene.controller.start()
-        await scene.controller.enter(denied.id)
-        #expect(scene.controller.document.id == denied.id)
-        #expect(await waitUntil { scene.canvas.dialog != nil })
-        #expect(scene.said?.first == "Sem acesso à pasta")
-        #expect(scene.controller.list.workspace(denied.id)?.branch == nil && scene.controller.list.workspace(denied.id)?.usesGit == nil)
+        #expect(scene.controller.list.workspace(app.id)?.branch == "main")
+        try disk.close(app.folder)
+        // The tool looks at the folder.
+        scene.pickTool()
+        #expect(await waitUntil { scene.said?.first == "Sem acesso à pasta" })
+        #expect(scene.controller.document.id == app.id && scene.controller.list.workspace(app.id)?.usesGit == nil)
         scene.esc()
-        await scene.controller.enter(current.id)
-        await scene.controller.enter(denied.id)
+        if scene.canvas.isToolActive { scene.pickTool() }
+        scene.pickTool()
+        try #require(scene.canvas.isToolActive)
         // Whatever the second reading had to say comes before this.
-        _ = try await scene.controller.connection.client?.request(.inspectFolder(denied.folder, .git(knownCommit: nil)), as: FolderReport.self)
+        _ = try await scene.controller.connection.client?.request(.inspectFolder(app.folder, .git(knownCommit: nil)), as: FolderReport.self)
         _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
-        #expect(scene.canvas.dialog == nil && scene.controller.document.id == denied.id)
+        #expect(scene.canvas.dialog == nil && scene.controller.document.id == app.id)
+    }
+
+    @Test func `a Git that takes too long does not keep the project from opening, and its branch comes later`() async throws {
+        defer { disk.cleanUp() }
+        let current = project(try disk.folder("a")), slow = project(try await disk.repository("lento").folder)
+        let released = Record<Bool>(), disk = self.disk
+        let service = TestService(inspectFolder: { folder, check in
+            if case .git = check, folder == slow.folder {
+                while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            return await disk.inspect(folder, check)
+        })
+        let scene = Scene(service: service, projects: [current, slow])
+        await scene.controller.start()
+        scene.controller.environment.gitLimit = .milliseconds(100)
+        await scene.controller.enter(slow.id)
+        #expect(scene.controller.document.id == slow.id && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspace(slow.id)?.branch == nil)
+        released.add(true)
+        #expect(await waitUntil { scene.controller.list.workspace(slow.id)?.branch == "main" })
+    }
+
+    @Test func `an answer that comes late does not take the place of a newer one`() async throws {
+        defer { disk.cleanUp() }
+        let app = project(try disk.folder("app-pedidos")), readings = Record<String>()
+        let released = Record<Bool>(), late = Record<Bool>()
+        let service = TestService(inspectFolder: { folder, check in
+            func ready(_ branch: String) -> FolderReport {
+                .ready(path: folder, git: .repository(branch: branch, hasCommits: false, firstCommit: nil))
+            }
+            guard case .git = check else { return .ready(path: folder, git: .notChecked) }
+            readings.add(folder)
+            switch readings.all.count {
+            case 1: return ready("main")
+            case 2:
+                while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                late.add(true)
+                // The folder had a problem then, and that is over too.
+                return .denied
+            default: return ready("fix")
+            }
+        })
+        let scene = Scene(service: service, projects: [app])
+        await scene.controller.start()
+        #expect(scene.controller.list.workspace(app.id)?.branch == "main")
+        // Each time, the tool asks again.
+        scene.pickTool()
+        try #require(await waitUntil { readings.all.count == 2 })
+        scene.pickTool()
+        scene.pickTool()
+        try #require(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "fix" })
+        released.add(true)
+        try #require(await waitUntil { !late.all.isEmpty })
+        try? await Task.sleep(for: .milliseconds(300))
+        #expect(scene.controller.list.workspace(app.id)?.branch == "fix" && scene.canvas.dialog == nil)
     }
 
     // MARK: Locating

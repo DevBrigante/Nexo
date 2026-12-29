@@ -361,6 +361,8 @@ final class Scene {
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         controller.environment.announce = { [weak self] in self?.announcements.append($0) }
+        controller.environment.gitLimit = .seconds(60)
+        controller.environment.silenceLimit = .seconds(60)
         window.layoutIfNeeded()
     }
 
