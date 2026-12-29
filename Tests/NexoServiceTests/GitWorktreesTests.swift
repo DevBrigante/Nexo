@@ -249,6 +249,42 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         #expect(!GitCommand.isWorktree(place, WorktreeClaim(project: folder, identity: nil)))
     }
 
+    /// Whatever a link leads to is of somebody else, and its permission says nothing of the disk. Only the `.git` of the folder
+    /// may be one.
+    @Test func `a link in what Git keeps of a worktree makes it of nobody, and what it leads to is not asked for`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar", files = FileManager.default
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        let record = folder + "/.git/worktrees/exportar", outside = disk.base + "/outside"
+        for name in ["commondir", "gitdir"] {
+            try files.moveItem(atPath: record + "/" + name, toPath: outside)
+            try files.createSymbolicLink(atPath: record + "/" + name, withDestinationPath: outside)
+            for mode in [0o600, 0] as [mode_t] {
+                try #require(chmod(outside, mode) == 0)
+                #expect(WorktreeRecords(top: folder)?.owner(of: place) == .other)
+            }
+            try files.removeItem(atPath: record + "/" + name)
+            try #require(chmod(outside, 0o600) == 0)
+            try files.moveItem(atPath: outside, toPath: record + "/" + name)
+        }
+        try files.moveItem(atPath: place + "/.git", toPath: outside)
+        try files.createSymbolicLink(atPath: place + "/.git", withDestinationPath: outside)
+        guard case .linked? = WorktreeRecords(top: folder)?.owner(of: place) else { throw NexoError.invalidResponse }
+        try #require(chmod(outside, 0) == 0)
+        #expect(WorktreeRecords(top: folder)?.owner(of: place) == .unreadable(EACCES))
+    }
+
+    @Test(arguments: ["worktrees", "worktrees/exportar"])
+    func `a record behind a link says nothing of a folder`(name: String) async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar", files = FileManager.default
+        try await disk.run(folder, "worktree", "add", "--lock", "--reason", "mine", "-b", "feat/exportar", place)
+        let records = try #require(WorktreeRecords(top: folder)), git = folder + "/.git/", record = git + "worktrees/exportar"
+        #expect(records.isLocked(place, for: ["mine"]) && WorktreeRecords.leads(record, to: place))
+        try files.moveItem(atPath: git + name, toPath: disk.base + "/outside")
+        try files.createSymbolicLink(atPath: git + name, withDestinationPath: disk.base + "/outside")
+        try #require(isPresent(record + "/locked"))
+        #expect(!records.isLocked(place, for: ["mine"]) && !WorktreeRecords.leads(record, to: place))
+    }
+
     @Test func `a disk that refuses to answer does not say that there is no Git`() async throws {
         let disk = try Disk(), inside = try disk.folder("closed/inside"), plain = try disk.folder("plain")
         #expect(GitCommand.repository(around: inside) == .none && GitCommand.repository(around: plain + "/absent") == .none)

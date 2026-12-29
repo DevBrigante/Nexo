@@ -68,6 +68,25 @@ import Testing
         try await pair.expectMerged(outcome, isFast: isFast)
     }
 
+    /// Git makes no link there, and what one leads to may say anything of a rebase.
+    @Test(arguments: ["rebase-merge", "rebase-apply", "worktrees/other"])
+    func `a rebase behind a link may be of any branch`(name: String) async throws {
+        let pair = try await Pair(), disk = pair.disk, files = FileManager.default, link = pair.project + "/.git/" + name
+        try await disk.run(pair.project, "branch", "livre")
+        try await pair.commit("echo f > f.txt", in: pair.source)
+        let plan = try await pair.plan(into: "livre"), outside = disk.base + "/outside"
+        if name == "worktrees/other" {
+            try await disk.run(pair.project, "worktree", "add", "-b", "outra", disk.base + "/other")
+            try files.moveItem(atPath: link, toPath: outside)
+        }
+        let rebase = try disk.folder(name == "worktrees/other" ? "outside/rebase-merge" : "outside")
+        try "refs/heads/outra\n".write(toFile: rebase + "/head-name", atomically: true, encoding: .utf8)
+        try files.createSymbolicLink(atPath: link, withDestinationPath: outside)
+        try await pair.expectRefusal(.targetBusy, plan)
+        try files.removeItem(atPath: link)
+        guard case .merged = try await pair.integrate(plan) else { throw NexoError.invalidResponse }
+    }
+
     /// The attributes that say so may be only in one of the sides, and the merge may bring them.
     @Test(arguments: ["smudge", "process"], ["source", "target", "both", "info"])
     func `a file that needs a filter is refused, and no filter runs`(kind: String, side: String) async throws {

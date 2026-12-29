@@ -43,7 +43,7 @@ struct WorktreeRecords {
         let file = folder + "/.git"
         var info = stat()
         if stat(file, &info) != 0 { return Self.refusal(errno) }
-        guard let target = LocalGit.gitFolder(folder, info.st_mode) else { return Self.reason(file) }
+        guard let target = LocalGit.gitFolder(folder, info.st_mode) else { return Self.reason(file, followingLinks: true) }
         guard let record = GitCommand.resolved(target) else { return Self.refusal(errno) }
         if record == common { return .main }
 
@@ -103,9 +103,9 @@ struct WorktreeRecords {
         [ENOENT, ENOTDIR, ELOOP, ENAMETOOLONG].contains(reason) ? .other : .unreadable(reason)
     }
 
-    /// Why a file that is there gave nothing: the disk refuses it, or it is not one of Git.
-    private static func reason(_ file: String) -> Owner {
-        let descriptor = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    /// Why a file that is there gave nothing: the disk refuses it, or it is not one of Git. As it was read.
+    private static func reason(_ file: String, followingLinks: Bool = false) -> Owner {
+        let descriptor = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW_ANY))
         guard descriptor >= 0 else { return refusal(errno) }
         close(descriptor)
         return .other

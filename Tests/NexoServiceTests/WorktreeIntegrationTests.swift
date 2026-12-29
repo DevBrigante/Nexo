@@ -196,6 +196,16 @@ struct Pair {
         try await pair.expectRefusal(.nothingToMerge)
     }
 
+    /// Everything that is read of the repository starts where it really is.
+    @Test func `a project behind a link is as good as any other`() async throws {
+        let pair = try await Pair(), link = pair.disk.base + "/atalho"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: pair.disk.base)
+        try await pair.commit("echo f > f.txt", in: pair.source)
+        var plan = try await pair.plan(from: link + "/source")
+        plan.project = link + "/app/src"
+        try await pair.expectMerged(try await pair.integrate(plan), isFast: true)
+    }
+
     @Test(arguments: [true, false])
     func `a target that no worktree has only moves its branch`(isFast: Bool) async throws {
         let pair = try await Pair(), disk = pair.disk

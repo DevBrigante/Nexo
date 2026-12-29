@@ -307,6 +307,19 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         }
     }
 
+    /// Everything that is read of the repository starts where it really is.
+    @Test func `the project may be behind a link`() async throws {
+        let site = try await RemovalSite(), link = site.disk.base + "/atalho", maker = site.maker(), place = site.place
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: site.disk.base)
+        let claim = WorktreeClaim(project: link + "/app/src", identity: site.claim.identity)
+        let found = try #require(await site.look(claim, at: nil, maker).found)
+        #expect(await maker.remove(found, place, claim) { _ in nil }.outcome == .removed(branch: "feat/exportar"))
+        #expect(try site.whole() == [.trash])
+        let plan = WorktreePlan(project: claim.project, start: .existing(branch: "feat/exportar"), folder: place)
+        guard case .created = await maker.create(plan) else { throw NexoError.invalidResponse }
+        #expect(await site.disk.worktrees(site.project).contains { $0.path == place && $0.folder == .ready })
+    }
+
     @Test func `what a link inside it leads to stays, and a commit that only this worktree remembered can still be found`() async throws {
         let site = try await RemovalSite(), disk = site.disk, outside = try disk.folder("outside")
         try "x".write(toFile: outside + "/file", atomically: true, encoding: .utf8)
@@ -521,7 +534,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case staged, unstaged, deleted, untracked, hiddenUntracked, both, stashConflict
         case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule, submoduleOut
         case emptyPick, notesMerge, autostash, ownReference, bisectReference, deadReference, otherProgram, sparseWithAll
-        case hugeRecord, crowdedRecord, linkInRecord, pipeInRecord, gitLink
+        case hugeRecord, crowdedRecord, linkInRecord, pipeInRecord, gitLink, closedGitLink
         case moduleOfAnotherBranch
         case checkStat, fileMode, symlinks, caseOfDisk, nameOfCopy, registeredInside
         case cleanFilter, processFilter, includeIf, partial, locked, unfinished, detached, unborn, indexLock
@@ -646,8 +659,10 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .pipeInRecord:
             try #require(mkfifo(record + "/logs/pipe", 0o600) == 0)
             expected = .extraRecord
-        case .gitLink:
+        case .gitLink, .closedGitLink:
             try files.moveItem(atPath: place + "/.git", toPath: disk.base + "/pointer")
+            // What it leads to is not even asked for.
+            if reason == .closedGitLink { try #require(chmod(disk.base + "/pointer", 0) == 0) }
             try files.createSymbolicLink(atPath: place + "/.git", withDestinationPath: disk.base + "/pointer")
             expected = .linked
         case .otherProgram:

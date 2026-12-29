@@ -77,10 +77,12 @@ final class LocalGit: Sendable {
     }
 
     /// Without the line break at the end. The repository may come from anyone: only an ordinary and small file is read, and
-    /// opening a pipe does not wait for the other side. A link may lead to any file of the person. Git makes none of what it
+    /// opening a pipe does not wait for the other side. A link may lead to any file of the person. Git makes none in what it
     /// keeps, except for an old `HEAD`, and follows one in the place of `.git`.
+    ///
+    /// Without `followingLinks`, none in the whole path: whoever asks starts from a folder that has none.
     static func content(of path: String, followingLinks: Bool = false) -> String? {
-        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW))
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW_ANY))
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var information = stat()

@@ -24,8 +24,14 @@ final class OpenFolder {
     let descriptor: Int32
 
     /// `nil` also when it is a link.
-    init?(_ name: String, in folder: OpenFolder? = nil) {
-        descriptor = openat(folder?.descriptor ?? AT_FDCWD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    init?(_ name: String, in folder: OpenFolder) {
+        descriptor = openat(folder.descriptor, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+    }
+
+    /// `path` is absolute. `nil` also when any part of it is a link.
+    init?(_ path: String) {
+        descriptor = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
     }
 

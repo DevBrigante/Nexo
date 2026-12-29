@@ -66,7 +66,8 @@ struct WorktreeRemoval: GitWorker {
     private func look(_ branch: inout String?) throws(RemovalProblem) -> Found {
         guard GitCommand.isPath(folder), let repository = WorktreeCreation.Repository(project: claim.project),
               let project = GitCommand.resolved(claim.project) else { throw .git(.other) }
-        guard !WorktreeCreation.hasLink(in: "", to: folder) else { throw .linked }
+        // Git follows one in the place of `.git` too, and it would go to the Trash alone.
+        guard !WorktreeCreation.hasLink(in: "", to: folder), !WorktreeCreation.hasLink(in: folder, to: ".git") else { throw .linked }
         switch repository.records.owner(of: folder) {
         case .main: throw .mainWorktree
         case .linked(let identity): guard identity == claim.identity else { throw .gone }
@@ -80,7 +81,6 @@ struct WorktreeRemoval: GitWorker {
         let deadline = GitCommand.Deadline(awakeFor: limits.contents)
         guard let own = OpenFolder(record), let whole = OpenFolder(folder) else { throw .git(.denied) }
         try judge(own, until: deadline)
-        // Git follows one there, and it would go to the Trash alone.
         guard whole.kind(of: ".git") == S_IFREG else { throw .linked }
 
         // What changes after this is found in the folder, on its way to the Trash.
