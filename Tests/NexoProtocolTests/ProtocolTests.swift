@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 18 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 21 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -60,6 +60,10 @@ import Testing
             )),
             .worktreeDiffSummary(WorktreeCompareRequest(
                 project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main"
+            )),
+            .startIntegration(WorktreeIntegrationPlan(
+                project: "/tmp/naïve folder", sourcePath: "/wt/filtros", sourceBranch: "feat/\"a\"", targetBranch: "main",
+                expectedSourceCommit: String(repeating: "0a", count: 20), expectedTargetCommit: String(repeating: "0b", count: 20)
             )),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
