@@ -54,8 +54,8 @@ final class LocalInspections: Sendable {
     private let queue: DispatchQueue
     private struct Job: Sendable {
         let stop: GitCommand.Stop
-        let sender: AsyncStream<Answer>.Continuation
-        let run: @Sendable () -> Answer
+        let finish: @Sendable () -> Void
+        let run: @Sendable () -> (@Sendable () -> Void)
     }
     private struct Line {
         var jobs: [Job] = []
@@ -71,7 +71,7 @@ final class LocalInspections: Sendable {
         line.withLock { line in
             line.jobs.removeAll { previous in
                 guard previous.stop.isAsked else { return false }
-                previous.sender.finish()
+                previous.finish()
                 return true
             }
             guard line.jobs.count < 2 else { return false }
@@ -89,10 +89,10 @@ final class LocalInspections: Sendable {
             if line.jobs.isEmpty { line.running = false }
             return line.jobs.first
         }) {
-            let answer = job.run()
+            let reply = job.run()
             line.withLock { $0.jobs.removeAll { $0.stop === job.stop } }
-            job.sender.yield(answer)
-            job.sender.finish()
+            reply()
+            job.finish()
         }
     }
 
@@ -116,19 +116,49 @@ final class LocalInspections: Sendable {
         _ plan: WorktreePlan, _ number: Int, _ stop: GitCommand.Stop, git: GitCommand?, limits: WorktreeCreation.Limits
     ) async -> Answer {
         guard let git else { return Answer(.git(.other), number) }
-        guard !stop.isAsked else { return Answer(.git(.interrupted), number) }
-        let (answers, sender) = AsyncStream.makeStream(of: Answer.self)
-        let job = Job(stop: stop, sender: sender) { [self] in inspect(plan, number, stop, git, limits) }
-        guard schedule(job) else { return Answer(.git(.gitBusy), number) }
+        return await run(stop, within: limits.check + limits.contents, failure: { Answer(.git($0), number) }) { [self] in
+            inspect(plan, number, stop, git, limits)
+        }
+    }
+
+    func count(
+        project: String, branch: String, stop: GitCommand.Stop, git: GitCommand?, limit: Duration
+    ) async -> LocalFileCountReport {
+        guard let git else { return .git(.other) }
+        guard GitCommand.isPath(project), branch.utf8.first != UInt8(ascii: "-"), !["HEAD", "@"].contains(branch),
+              LocalGit.branchName(ofReference: "refs/heads/" + branch)?.utf8.elementsEqual(branch.utf8) == true
+        else { return .blocked(.unavailable) }
+        return await run(stop, within: limit, failure: { .git($0) }) {
+            guard let repository = WorktreeCreation.Repository(project: project) else { return .blocked(.unavailable) }
+            let worker = LocalFileSurvey(git: git, stop: stop, deadline: .init(awakeFor: limit), repository: repository)
+            do { return .ready(try Self.settled { try worker.count(branch) }) }
+            catch let problem as LocalFilesProblem { return .blocked(problem) }
+            catch let problem as WorktreeProblem { return .git(problem) }
+            catch { return .git(.other) }
+        }
+    }
+
+    private func run<Value: Sendable>(
+        _ stop: GitCommand.Stop, within limit: Duration, failure: (WorktreeProblem) -> Value,
+        work: @escaping @Sendable () -> Value
+    ) async -> Value {
+        guard !stop.isAsked else { return failure(.interrupted) }
+        let (answers, sender) = AsyncStream.makeStream(of: Value.self)
+        let job = Job(stop: stop, finish: { sender.finish() }) {
+            guard !stop.isAsked else { return {} }
+            let answer = work()
+            return { sender.yield(answer) }
+        }
+        guard schedule(job) else { return failure(.gitBusy) }
         let timer = Task {
-            try? await Task.sleep(for: limits.check + limits.contents, clock: .suspending)
+            try? await Task.sleep(for: limit, clock: .suspending)
             if !Task.isCancelled { sender.finish() }
         }
         defer { timer.cancel() }
         for await answer in answers { return answer }
-        if stop.isAsked { return Answer(.git(.interrupted), number) }
+        if stop.isAsked { return failure(.interrupted) }
         stop.ask()
-        return Answer(.git(.tooSlow), number)
+        return failure(.tooSlow)
     }
 
     private func inspect(
@@ -151,7 +181,7 @@ final class LocalInspections: Sendable {
 
     /// Agents work in the source during a reading. A change there asks for a new one, up to three times.
     /// All of them share the deadline of the worker, and no other refusal is worth repeating.
-    private static func settled(_ inspect: () throws -> LocalSurvey) throws -> LocalSurvey {
+    private static func settled<Value>(_ inspect: () throws -> Value) throws -> Value {
         for _ in 0..<3 {
             do { return try inspect() } catch LocalFilesProblem.reviewRequired {}
         }

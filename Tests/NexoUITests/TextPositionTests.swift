@@ -186,16 +186,24 @@ struct TextPositionTests {
             }
         }
         var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
+        state.files.count = .ready(3, source: "main, em ~/app-pedidos")
         form.show(state)
         expect([
             ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
             ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
             ("O terminal pode ser criado na área depois.", 26, 305, 13), ("Arquivos locais", 26, 377, 14),
             ("Incluir alterações sem commit", 52, 412, 14),
-            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 451, 13), ("caches e saídas de build.", 26, 471, 13),
+            ("3 arquivos de main, em ~/app-pedidos", 52, 434, 13),
+            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 463, 13), ("caches e saídas de build.", 26, 483, 13),
         ], in: form.card)
         #expect(form.card.frame == CGRect(x: 307, y: 64, width: 506, height: 645), "\(form.card.frame)")
         #expect(form.card.frame.minX + form.confirmButton.frame.minX == 599 && form.card.frame.minX + form.backButton.frame.minX == 486)
+        state.files.choice = .on(count: 2)
+        state.problem = FieldProblem(.folderOccupied)
+        form.show(state)
+        expect([("2 de 3 arquivos de main, em ~/app-pedidos", 52, 434, 13)], in: form.card)
+        #expect(form.filesAction.frame.maxX == 477 && form.filesAction.frame.minX > form.filesDetail.frame.maxX)
+        state.files.choice = .off
         state.problem = FieldProblem(.blankName)
         form.show(state)
         expect([
@@ -217,7 +225,7 @@ struct TextPositionTests {
         files.frame = CGRect(origin: .zero, size: Metrics.window)
         let chosen = LocalFile(id: UUID(), path: "Sources/App.swift", size: 1)
         files.show(LocalFilesState(source: "main", target: "feat/exportar", content: .files(LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
         )), picked: [chosen.id]))
         expect([
             ("Alterações locais", 22, 18, 18), ("Excluídos da cópia", 25, 315, 14),
@@ -529,7 +537,7 @@ struct TextPositionTests {
             (.noSpace, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
             (.folderOccupied, CGRect(x: 341, y: 253, width: 438, height: 260), 330, 354, [483, 585], 400),
         ] as [(WorktreeProblem, CGRect, CGFloat, CGFloat, [CGFloat], CGFloat)] {
-            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa"), theme: .light) { _ in }
+            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa", leavesWorktree: true), theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.window)
             dialog.layout()
             #expect(dialog.card.frame == card, "\(dialog.card.frame)")

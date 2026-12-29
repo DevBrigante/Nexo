@@ -42,10 +42,10 @@ enum WorktreeRemedy {
     case reveal
 
     /// `nil` where the form cannot change anything.
-    init?(_ problem: WorktreeProblem) {
+    init?(_ problem: WorktreeProblem, leavesWorktree: Bool) {
         switch problem {
         case .folderOccupied, .folderInvalid, .folderDenied: self = .chooseFolder
-        case .noSpace: self = .reveal
+        case .noSpace: self = leavesWorktree ? .reveal : .review
         case .needsPrograms, .conditionalSettings, .filesMissing: return nil
         default: self = .review
         }
@@ -65,9 +65,12 @@ extension DialogContent {
     static let gitBusySecondary = "Aguarde a conclusão antes de tentar novamente."
 
     /// The worktree was not made, or not all of it.
-    static func notCreated(_ problem: WorktreeProblem, folder: String, home: String) -> DialogContent {
+    static func notCreated(
+        _ problem: WorktreeProblem, folder: String, home: String, leavesWorktree: Bool = false
+    ) -> DialogContent {
         typealias D = Metrics.Dialog
-        let remedy = WorktreeRemedy(problem)
+        let remedy = WorktreeRemedy(problem, leavesWorktree: leavesWorktree)
+        let reviewDestination = "Confira a pasta de destino antes de tentar novamente."
         func content(
             _ title: String, _ text: String, _ secondary: String = "", layout: Layout = .worktree,
             back: CGFloat = D.alertBackWidth, other: CGFloat = D.alertPrimaryWidth
@@ -91,6 +94,7 @@ extension DialogContent {
         case .gitBusy:
             return content("Git ocupado", gitBusyText, gitBusySecondary)
         case .noSpace:
+            if !leavesWorktree { return content("Espaço insuficiente", reviewDestination) }
             return content(
                 "Espaço insuficiente", "A cópia não terminou. A origem foi preservada.",
                 "Confira a pasta parcial antes de tentar novamente."
@@ -106,7 +110,7 @@ extension DialogContent {
         case .denied: return notCreated("O macOS recusou a alteração da pasta de destino.")
         case .blankName, .invalidName, .branchExists, .nameConflict, .branchMissing, .branchInUse, .tooSlow,
              .interrupted, .other:
-            return notCreated("Confira a pasta de destino antes de tentar novamente.")
+            return notCreated(reviewDestination)
         }
     }
 }

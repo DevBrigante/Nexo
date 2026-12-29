@@ -78,7 +78,10 @@ public actor NexoClient {
     /// The answer takes the waiter away too, and whoever does it first is the one that goes on with it.
     private func stopWaiting(for n: Int, _ request: Request) {
         guard let waiter = waiters.removeValue(forKey: n) else { return }
-        if case .inspectLocalFiles = request { post(.cancelLocalFiles(request: n)) }
+        switch request {
+        case .countLocalFiles, .inspectLocalFiles: post(.cancelLocalFiles(request: n))
+        default: break
+        }
         waiter.continuation.resume(throwing: CancellationError())
     }
 

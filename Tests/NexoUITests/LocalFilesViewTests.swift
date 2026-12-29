@@ -9,7 +9,7 @@ private func file(_ path: String, _ size: Int = 1) -> LocalFile { LocalFile(id: 
 
 private func state(_ files: [LocalFile], hasProtected: Bool = true, hasIgnored: Bool = true) -> LocalFilesState {
     LocalFilesState(source: "main", target: "feat/exportar", content: .files(LocalFilesPreview(
-        ticket: UUID(), sourceBranch: "main", targetBranch: "feat/exportar", files: files, hasProtected: hasProtected,
+        ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "feat/exportar", files: files, hasProtected: hasProtected,
         hasIgnored: hasIgnored
     )))
 }
@@ -234,7 +234,7 @@ struct LocalFilesViewTests {
 
     @Test(arguments: [
         .files(LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "a", files: [], hasProtected: true, hasIgnored: true
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "a", files: [], hasProtected: true, hasIgnored: true
         )),
         .loading, .failed("a", canRetry: false),
     ] as [LocalFilesState.Content])

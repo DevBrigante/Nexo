@@ -201,6 +201,10 @@ final class WorktreeMaker: Sendable {
         return await perform { [self] _ in make(plan, git) }
     }
 
+    func countLocalFiles(project: String, branch: String, stop: GitCommand.Stop) async -> LocalFileCountReport {
+        await inspections.count(project: project, branch: branch, stop: stop, git: git, limit: limits.contents)
+    }
+
     func inspectLocalFiles(_ plan: WorktreePlan, _ number: Int, _ stop: GitCommand.Stop) async -> LocalInspections.Answer {
         await inspections.read(plan, number, stop, git: git, limits: limits)
     }

@@ -38,13 +38,15 @@ struct LocalFilesState: Equatable {
         if case .files(let preview) = content { preview.files } else { [] }
     }
 
+    static let noChanges = "Não há alterações disponíveis para copiar."
+
     /// What is in the place of the files.
     var message: String? {
         switch content {
         case .waiting: nil
         case .loading: "Lendo alterações locais…"
         case .failed(let text, _): text
-        case .files(let preview): preview.files.isEmpty ? "Não há alterações disponíveis para copiar." : nil
+        case .files(let preview): preview.files.isEmpty ? Self.noChanges : nil
         }
     }
 
