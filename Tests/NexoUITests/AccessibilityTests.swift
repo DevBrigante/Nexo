@@ -347,7 +347,7 @@ struct ReduceMotionTests {
 
         let scene = Scene(), tokens = Tokens.of(.light)
         let host = NSHostingView(
-            rootView: IndeterminateBar(tokens: tokens).environment(\.accessibilityReduceMotion, true)
+            rootView: IndeterminateBar(tokens: tokens, reduceMotion: true)
         )
         host.frame = CGRect(x: 0, y: 0, width: width, height: Metrics.Opening.barHeight)
         scene.canvas.addSubview(host)

@@ -136,8 +136,12 @@ struct SwiftUIButton: View {
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    /// Override for tests; `nil` follows the system Reduce Motion setting.
+    var reduceMotion: Bool? = nil
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var phase: CGFloat = 0
+
+    private var isMotionReduced: Bool { reduceMotion ?? systemReduceMotion }
 
     static func segmentOffset(width: CGFloat, segment: CGFloat, phase: CGFloat, reduceMotion: Bool) -> CGFloat {
         reduceMotion ? 0 : phase * (width - segment)
@@ -153,21 +157,21 @@ struct IndeterminateBar: View {
                 Capsule()
                     .fill(tokens.blue.swiftUI)
                     .frame(width: segment)
-                    .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: reduceMotion))
+                    .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
         }
         .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
         .onAppear {
             updateAnimation()
         }
-        .onChange(of: reduceMotion) { _, _ in
+        .onChange(of: isMotionReduced) { _, _ in
             updateAnimation()
         }
         .accessibilityLabel("Carregando")
     }
 
     private func updateAnimation() {
-        if reduceMotion {
+        if isMotionReduced {
             var transaction = Transaction()
             transaction.disablesAnimations = true
             withTransaction(transaction) { phase = 0 }
