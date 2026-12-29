@@ -25,7 +25,8 @@ final class WorkspaceController {
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
     /// Until the version is known, quitting cannot assume that the service is stopped.
-    private var dataCheck = DataCheck()
+    /// There is nothing to wait for until the window starts opening its data.
+    private var dataCheck = DataCheck(isFinished: true)
     private var waitingToQuit = false
     private var resumeOpening: CheckedContinuation<Void, Never>?
     var isOpeningPaused: Bool { resumeOpening != nil }
@@ -165,6 +166,8 @@ final class WorkspaceController {
     private func openData<C: Clock>(clock: C) async -> Bool where C.Duration == Duration {
         var mayReplace = true
         var deadline: C.Instant?
+        guard !questions.isClosed else { return false }
+        dataCheck = DataCheck()
         while !questions.isClosed {
             let open = environment.openData, base = environment.base, version = environment.appVersion
             let checked = dataCheck
@@ -1304,8 +1307,10 @@ final class WorkspaceController {
             var finished = false
             var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
         }
-        private let state = Mutex(State())
+        private let state: Mutex<State>
         var isFinished: Bool { state.withLock { $0.finished } }
+
+        init(isFinished: Bool = false) { state = Mutex(State(finished: isFinished)) }
 
         func finish() {
             let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
