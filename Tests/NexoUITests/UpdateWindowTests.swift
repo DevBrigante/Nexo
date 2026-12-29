@@ -80,6 +80,7 @@ struct UpdateWindowTests {
             engine.progress?(7_000_000, 18_000_000)
             #expect(scene.announcements == before)
             board.notifyForAMoment(.textNotSaved)
+            #expect(scene.announcements == before)
             #expect(scene.canvas.notice?.notice == .update(.downloading("1.2", received: 7_000_000, total: 18_000_000)))
             board.notify(.layoutNotSaved)
             engine.progress?(8_000_000, 18_000_000)
@@ -95,7 +96,10 @@ struct UpdateWindowTests {
         try #require(await waitUntil { engine.resumed == 1 })
         #expect(engine.flow.state == .idle && frame.isFocused)
         #expect(scene.canvas.enlarged === frame && engine.installed.isEmpty)
-        if step == .download { #expect(scene.canvas.notice?.notice == .textNotSaved) }
+        if step == .download {
+            #expect(scene.canvas.notice?.notice == .textNotSaved)
+            #expect(scene.announcements.last == CanvasNotice.textNotSaved.text)
+        }
     }
 
     @Test func `an idle command line defers for recent keys but never asks to stop a program`() async throws {

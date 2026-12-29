@@ -226,6 +226,8 @@ final class NoticeBoard {
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
+    /// Informational notices covered by progress get their first announcement when they actually appear.
+    private var waitingToAnnounce: [CanvasNotice] = []
     /// These leave by themselves. Only one at a time.
     private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
@@ -260,7 +262,7 @@ final class NoticeBoard {
                 return
             }
             notices.remove(at: index)
-            show()
+            if next == nil { show() }
         }
         if let next { notify(.update(next)) }
     }
@@ -276,12 +278,19 @@ final class NoticeBoard {
         notices.removeAll { $0 == notice }
         notices.append(notice)
         show()
-        if !wasShown {
-            if notice.tone == .error {
-                environment().announceError(notice.text)
-            } else {
-                environment().announce(notice.text)
-            }
+        guard !wasShown else { return }
+        if hasProgress, notice.action == nil {
+            if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
+        } else {
+            announce(notice)
+        }
+    }
+
+    private func announce(_ notice: CanvasNotice) {
+        if notice.tone == .error {
+            environment().announceError(notice.text)
+        } else {
+            environment().announce(notice.text)
         }
     }
 
@@ -306,6 +315,7 @@ final class NoticeBoard {
 
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
+        waitingToAnnounce.removeAll(where: isIncluded)
         if let interrupted, isIncluded(interrupted) { self.interrupted = nil }
         show()
         guard let temporary, !has(temporary) else { return }
@@ -360,7 +370,7 @@ final class NoticeBoard {
         let progress = hasProgress
         let current = progress ? notices.last(where: { $0.action != nil }) : notices.last ?? message.map(CanvasNotice.layout)
         if let temporary, has(temporary) {
-            if progress, temporary.action == nil {
+            if temporary.action == nil, current != temporary, progress || waitingToAnnounce.contains(temporary) {
                 temporaryEnd?.cancel()
                 temporaryEnd = nil
             } else if temporaryEnd == nil {
@@ -369,6 +379,10 @@ final class NoticeBoard {
         }
         canvasView.show(notice: current) { [weak self] in
             if let current { self?.onAction?(current) }
+        }
+        if let current, let index = waitingToAnnounce.firstIndex(of: current) {
+            waitingToAnnounce.remove(at: index)
+            announce(current)
         }
     }
 }
