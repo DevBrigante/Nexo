@@ -585,6 +585,46 @@ struct WorkspaceScreensTests {
         }
     }
 
+    @Test func `right after opening, a project whose shell did not open for lack of access does not say Sem Git`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site")), api = makeProject(try disk.folder("api"))
+        site.usesGit = false
+        api.usesGit = false
+        // A terminal in each of the others, from the last time.
+        let last = TestService(folder: store, inspectFolder: disk.inspect)
+        let client = NexoClient(channel: try last.connect()) { _ in }
+        for project in [site, api] {
+            _ = try await client.request(
+                .open(
+                    id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
+                    grid: Grid(columns: 63, rows: 13)
+                ), as: TerminalState.self
+            )
+        }
+        client.close()
+        last.crash()
+        try disk.close(site.folder)
+
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect)
+        service.refusedFolders = [site.folder]
+        let scene = Scene(service: service, projects: [app, site, api])
+        await scene.controller.start()
+        let asked = disk.checks(of: api.folder).count
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(model.subtitle(of: site) == "1 terminal" && model.subtitle(of: api) == "Sem Git  ·  1 terminal")
+        #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  1 terminal" })
+        #expect(await waitUntil { disk.checks(of: api.folder).count > asked })
+        // Only the one with the problem is read all the way.
+        #expect(disk.checks(of: api.folder).allSatisfy { $0 == .presence })
+        #expect(model.subtitle(of: api) == "Sem Git  ·  1 terminal" && scene.canvas.dialog == nil)
+    }
+
     // MARK: Return, and what VoiceOver hears
 
     @Test(arguments: [("\r", 36), ("\u{03}", 76)] as [(String, UInt16)])

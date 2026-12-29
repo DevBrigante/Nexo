@@ -332,6 +332,7 @@ final class WorkspaceController {
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
+        model.unconfirmed = projectsWithoutShell.filter { !isKnownToOpen($0) }
         panelModel = model
         syncPanelState()
         let panel = WorkspacePanelHostView(model: model)
@@ -345,7 +346,9 @@ final class WorkspaceController {
             guard let self else { return }
             if !self.isLocating { await self.connection.refreshTerminals { !self.isLocating } }
             guard !Task.isCancelled else { return }
-            let complete = self.deniedProjects.union(activeID.map { [$0] } ?? [])
+            let suspects = self.projectsWithoutShell
+            model.unconfirmed = suspects.filter { !self.isKnownToOpen($0) }
+            let complete = self.deniedProjects.union(suspects).union(activeID.map { [$0] } ?? [])
             await withTaskGroup(of: (UUID, FolderReport?).self) { group in
                 for workspace in workspaces {
                     let isComplete = complete.contains(workspace.id)
@@ -356,11 +359,28 @@ final class WorkspaceController {
                 }
                 for await (id, report) in group {
                     guard !Task.isCancelled, self.panelModel === model else { return }
-                    if let report { model.folderBadges[id] = self.badge(report, of: id) }
+                    guard let report else { continue }
+                    model.folderBadges[id] = self.badge(report, of: id)
+                    model.unconfirmed.remove(id)
                 }
             }
         }
         return true
+    }
+
+    /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
+    /// show. The other folders are not read all the way: that alone could make macOS ask the person about each of them.
+    private var projectsWithoutShell: Set<UUID> {
+        Set(list.workspaces.filter { workspace in
+            connection.terminals.contains {
+                $0.project == workspace.id && $0.situation == .shellFailed
+                    && ($0.folder == workspace.folder || $0.folder.hasPrefix(workspace.folder + "/"))
+            }
+        }.map(\.id))
+    }
+
+    private func isKnownToOpen(_ id: UUID) -> Bool {
+        if case .ready = newestReadings[id]?.report { true } else { false }
     }
 
     /// What is wrong now or, when nothing seems to be, that macOS did not let Nexo in.
