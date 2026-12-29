@@ -519,7 +519,7 @@ struct QuitTests {
             scene.mouse(.leftMouseDown, 10, 700)
             scene.mouse(.leftMouseDragged, 400, 300)
         case .selection:
-            scene.canvas.arrange.onSelect?([frames[0].id, frames[1].id])
+            scene.canvas.arrange.onSelect?([frames[0].elementID, frames[1].elementID])
         }
         let quitting = scene.startQuitting()
         if isBusy {

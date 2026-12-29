@@ -1,0 +1,141 @@
+import AppKit
+import NexoCanvas
+
+/// The frame of something on the canvas, whatever is in it. The canvas selects, moves, resizes, enlarges, scrolls and reads
+/// aloud every element through this, and asks nothing about what is inside. Each type draws itself in a class of its own.
+///
+/// The view frame is the layout one. The focus outline sits outside it.
+class ElementFrameView: NSView {
+    let element: CanvasElement
+    let elementID: UUID
+    /// What is inside, which takes the clicks and the keyboard. The rest of the frame is its bars.
+    let content: NSView
+    /// The strip at the top that moves the frame.
+    let headerHeight: CGFloat
+    /// A click asks for the keyboard. What is inside has to say so too: its clicks do not come through here.
+    var onClick: (() -> Void)?
+    /// On one of the bars.
+    var onDoubleClick: (() -> Void)?
+    /// The person took it off the canvas.
+    var onRemove: (() -> Void)?
+    private let outline: FocusOutline
+    private var tokens: Tokens
+
+    /// The subclass adds `content`, over what it draws. Once it has what `spokenName` needs, it calls `updateAccessibility`.
+    init(_ element: CanvasElement, id: UUID, content: NSView, headerHeight: CGFloat, radius: CGFloat, theme: Theme) {
+        self.element = element
+        elementID = id
+        self.content = content
+        self.headerHeight = headerHeight
+        tokens = .of(theme)
+        outline = FocusOutline(color: tokens.blue.ns, radius: radius)
+        super.init(frame: .zero)
+        outline.isHidden = true
+        addSubview(outline)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    // MARK: Of each type
+
+    /// For VoiceOver.
+    var spokenName: String { "" }
+    /// Whether Esc is for what is inside, which has the keyboard, and does not bring an enlarged element back to the canvas.
+    var takesEsc: Bool { false }
+    /// Over what is inside.
+    var contentCursor: NSCursor { .arrow }
+
+    func takeKeyboard() { window?.makeFirstResponder(content) }
+
+    /// Something came or left under the pointer, which may not have moved. Its buttons look again.
+    func updateHover() {}
+
+    /// Another gesture starts, and what is inside has it until the end.
+    func beginScroll() {}
+    /// `delta` and `point`, where the pointer is, are of this view.
+    func scroll(by delta: CGSize, at point: CGPoint) {}
+
+    /// `nil` when search has nothing to show. `place` is the name of the area it is in.
+    func searchItem(in place: String?) -> SearchItem? { nil }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        updateOutline()
+    }
+
+    // MARK: State
+
+    /// Whether the keyboard is inside. The subclass says so.
+    var isFocused = false { didSet { updateOutline() } }
+    /// Whether the next action of the canvas is about it.
+    var isSelected = false {
+        didSet {
+            if isSelected != oldValue {
+                updateOutline()
+                setAccessibilitySelected(isSelected)
+            }
+        }
+    }
+    /// Keeps the outline while the dialog has the keyboard.
+    var keepsOutline = false { didSet { updateOutline() } }
+    /// Highlighted above the dialog backdrop when the question is about it.
+    var isDialogTarget = false { didSet { updateOutline() } }
+    /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
+    var isEnlarged = false { didSet { updateOutline() } }
+    var isOutlined: Bool { !outline.isHidden }
+    var focusFrame: CGRect { outline.frame }
+
+    /// After `spokenName` changes.
+    func updateAccessibility() {
+        setAccessibilityLabel(spokenName)
+        setAccessibilitySelected(isSelected)
+    }
+
+    private func updateOutline() {
+        if isDialogTarget, !isEnlarged {
+            outline.color = tokens.text.ns
+            outline.isHidden = false
+        } else {
+            outline.color = tokens.blue.ns
+            outline.isHidden = isEnlarged || !(isFocused || isSelected || keepsOutline)
+        }
+    }
+
+    // MARK: View
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        outline.surround(bounds)
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+        if event.clickCount == 2 { onDoubleClick?() }
+    }
+}
+
+/// A type of element that the service knows nothing about. It is on the canvas as soon as it is drawn, and comes back from
+/// the layout file.
+struct ElementType {
+    let element: CanvasElement
+    let makeView: @MainActor (_ node: CanvasNode, _ theme: Theme) -> ElementFrameView
+}
+
+/// How many there are, as the canvas says it.
+enum ElementCount {
+    static func text(_ count: Int, areTerminals: Bool) -> String {
+        switch (count, areTerminals) {
+        case (1, true): "1 terminal"
+        case (_, true): "\(count) terminais"
+        case (1, false): "1 item"
+        case (_, false): "\(count) itens"
+        }
+    }
+}

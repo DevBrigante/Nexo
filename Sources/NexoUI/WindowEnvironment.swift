@@ -14,6 +14,8 @@ struct WindowEnvironment {
     /// Without a default, so that no test holds the keyboard of the real Mac.
     var secureInput: any SecureInputSystem
     var folderPicker: any FolderPicker
+    /// What the canvas shows besides the terminals.
+    var elementTypes: [ElementType] = []
     var revealFolder: @MainActor (String) -> Void = { folder in
         Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
     }

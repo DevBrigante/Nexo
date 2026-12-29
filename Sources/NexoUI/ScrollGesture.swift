@@ -1,10 +1,10 @@
 import AppKit
-import NexoProtocol
 
 /// Who gets a gesture.
 enum ScrollTarget: Equatable {
     case canvas
-    case terminal(TerminalID)
+    /// What is in this element of the canvas.
+    case element(UUID)
     /// The panel, the welcome screen or the reading of a folder.
     case card(NSView)
 }

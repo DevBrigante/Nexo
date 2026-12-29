@@ -10,6 +10,7 @@ struct SearchItem: Equatable, Identifiable, Sendable {
         case worktree(Worktree)
         case area(UUID)
         case terminal(TerminalID)
+        case element(UUID)
         case project(UUID)
     }
 

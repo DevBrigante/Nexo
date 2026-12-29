@@ -83,23 +83,26 @@ private extension CGRect {
     }
 }
 
-/// The dashed rectangle where the terminal will appear.
+/// The dashed rectangle where the element will appear.
 final class TerminalPreviewView: NSView {
     let folder: TextLabel
     let branch: TextLabel
     private var tokens: Tokens
     private var fullFolder: String
     private var fullBranch: String?
+    /// Whether what is being drawn starts in a folder.
+    private let hasDestination: Bool
     private(set) var showsIcon = false
     /// The point where the drawing began, on the corner that stays.
     private(set) lazy var origin = FaceView { [unowned self] in drawOrigin() }
     /// Where the drawing began, in the same points as the frame of this view.
     var start = CGPoint.zero
 
-    init(theme: Theme, folder: String = "~", branch: String? = nil) {
+    init(theme: Theme, folder: String = "~", branch: String? = nil, hasDestination: Bool = true) {
         tokens = .of(theme)
         fullFolder = folder
         fullBranch = branch
+        self.hasDestination = hasDestination
         self.folder = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
         self.branch = TextLabel(font: Fonts.preview, color: tokens.blue.ns)
         super.init(frame: .zero)
@@ -131,7 +134,7 @@ final class TerminalPreviewView: NSView {
 
     private func placeTexts() {
         typealias P = Metrics.TerminalPreview
-        guard bounds.height >= P.minHeightForText else {
+        guard hasDestination, bounds.height >= P.minHeightForText else {
             hideDestination()
             return
         }

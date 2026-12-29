@@ -385,7 +385,7 @@ struct CloseDialogClarityTests {
             second.id: CGRect(x: 540, y: 120, width: 440, height: 280),
         ])
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
-        scene.canvas.arrange.onSelect?([first.id, second.id])
+        scene.canvas.arrange.onSelect?([first.elementID, second.elementID])
         try #require(first.isSelected && second.isSelected)
 
         scene.click(first.closeButton)

@@ -589,7 +589,9 @@ final class WorkspaceController {
         case .area(let id):
             active.chooseArea(id)
         case .terminal(let id):
-            active.openTerminalFromSearch(id)
+            active.openElementFromSearch(id.value)
+        case .element(let id):
+            active.openElementFromSearch(id)
         case .project(let id):
             Task.immediate { await self.enter(id) }
         }
@@ -597,9 +599,9 @@ final class WorkspaceController {
 
     private func buildSearchItems() -> (all: [SearchItem], recent: [SearchItem]) {
         let worktrees = active.searchWorktreeItems()
-        let terminals = active.searchTerminalItems()
+        let elements = active.searchElementItems()
         let projects = searchProjectItems()
-        return (all: worktrees + terminals + projects, recent: terminals + projects)
+        return (all: worktrees + elements + projects, recent: elements + projects)
     }
 
     private func searchProjectItems() -> [SearchItem] {
@@ -915,7 +917,7 @@ final class WorkspaceController {
             show(id, readAfter: earlier)
         }
         finishWorkspaceChange(of: choice)
-        notices.notifyForAMoment(.folderLocated(path: path, restored: !canvasView.frameViews.isEmpty))
+        notices.notifyForAMoment(.folderLocated(path: path, restored: !canvasView.elementViews.isEmpty))
         // Only these, each one in its own folder. The whole list would also look at the old one, where there may be another.
         await active.reopenShells(movedFrom: workspace.folder, to: path)
     }
@@ -1167,7 +1169,7 @@ final class WorkspaceController {
         }
     }
 
-    /// ⌘W. See `CanvasView.terminalToClose`.
+    /// ⌘W. See `CanvasController.closeFocused`.
     func closeFocused() { active.closeFocused() }
 
     private func canvas(of workspace: Workspace) -> CanvasController {

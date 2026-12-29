@@ -405,6 +405,19 @@ final class TestWindow: CanvasWindow {
     override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
+/// The tests about terminals name them by the id the service knows.
+extension CanvasView {
+    func place(_ frames: [TerminalID: CGRect]) {
+        place(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }))
+    }
+
+    func show(enlarged id: TerminalID) { show(enlarged: id.value) }
+
+    func show(selection: Set<TerminalID>, canUndo: Bool) {
+        show(selection: Set(selection.map(\.value)), canUndo: canUndo)
+    }
+}
+
 extension CanvasController {
     /// Comes back when nothing is about to be told: whatever waits, waits for something else.
     func finishTelling() async {
@@ -422,6 +435,8 @@ final class Scene {
     let picker = FakeFolderPicker()
     private(set) var revealedFolders: [String] = []
     let service: TestService
+    /// What the canvas shows besides the terminals, which in the app is nothing.
+    private let elementTypes: [ElementType]
     let window: TestWindow
     let controller: WorkspaceController
     /// How many times the window asked the app to quit.
@@ -449,11 +464,12 @@ final class Scene {
         versionSwitchTimeout: Duration = .seconds(60), relapse: Duration = .seconds(60),
         loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
         openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
-        projects: [Workspace]? = [Workspace(id: project, folder: home)],
+        projects: [Workspace]? = [Workspace(id: project, folder: home)], elementTypes: [ElementType] = [],
         connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
+        self.elementTypes = elementTypes
         self.home = home
         self.base = base ?? TestFolder.new()
         window = TestWindow(screenArea: screen, notifications: notifications)
@@ -462,7 +478,7 @@ final class Scene {
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
             base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
-            revealFolder: { person.scene?.revealedFolders.append($0) },
+            elementTypes: elementTypes, revealFolder: { person.scene?.revealedFolders.append($0) },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
             versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
@@ -490,7 +506,9 @@ final class Scene {
     /// Closes this window and opens another, with the same service and the same folder.
     func reopen(screen: CGRect = .infinite, connect: (@Sendable () async throws -> Channel)? = nil) async -> Scene {
         controller.shutDown()
-        let reopened = Scene(service: service, base: base, home: home, screen: screen, connect: connect)
+        let reopened = Scene(
+            service: service, base: base, home: home, screen: screen, elementTypes: elementTypes, connect: connect
+        )
         await reopened.controller.start()
         return reopened
     }

@@ -4,8 +4,8 @@ import NexoProtocol
 
 /// What happened to the places of the terminals. Shows for a moment, and only when there is nothing wrong to tell.
 enum LayoutMessage: Equatable, Sendable {
-    /// `count` is of the terminals that changed.
-    case done(LayoutChange.Kind, count: Int = 1)
+    /// `count` is of the elements that changed.
+    case done(LayoutChange.Kind, count: Int = 1, areTerminals: Bool = true)
     case undone(LayoutChange.Kind)
     case redone(LayoutChange.Kind)
     /// By Esc, before the release.
@@ -13,12 +13,13 @@ enum LayoutMessage: Equatable, Sendable {
 
     var text: String {
         switch self {
-        case .done(.move, count: 1): "Terminal reposicionado pelo topo."
-        case .done(.move, let count): "\(count) terminais movidos juntos."
-        case .done(.resize, count: 1): "Terminal redimensionado."
-        case .done(.resize, let count): "\(count) terminais redimensionados."
-        case .done(.align, _): "Terminais alinhados."
-        case .done(.distribute, _): "Terminais distribuídos."
+        case .done(.move, 1, let areTerminals): "\(areTerminals ? "Terminal" : "Item") reposicionado pelo topo."
+        case .done(.move, let count, let areTerminals): "\(ElementCount.text(count, areTerminals: areTerminals)) movidos juntos."
+        case .done(.resize, 1, let areTerminals): "\(areTerminals ? "Terminal" : "Item") redimensionado."
+        case .done(.resize, let count, let areTerminals):
+            "\(ElementCount.text(count, areTerminals: areTerminals)) redimensionados."
+        case .done(.align, _, let areTerminals): "\(areTerminals ? "Terminais" : "Itens") alinhados."
+        case .done(.distribute, _, let areTerminals): "\(areTerminals ? "Terminais" : "Itens") distribuídos."
         case .undone(.move): "Movimento desfeito."
         case .undone(.resize): "Tamanho desfeito."
         case .undone(.align): "Alinhamento desfeito."
@@ -150,8 +151,8 @@ enum CanvasNotice: Equatable, Sendable {
     var isRounder: Bool {
         switch self {
         case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
-             .layout(.undone), .layout(.redone), .layout(.done(.align, _)), .layout(.done(.distribute, _)): true
-        case .layout(.done(_, let count)): count > 1
+             .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)), .layout(.done(.distribute, _, _)): true
+        case .layout(.done(_, let count, _)): count > 1
         default: false
         }
     }
@@ -227,7 +228,7 @@ final class NoticeBoard {
     private(set) var interrupted: CanvasNotice?
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
-    private var messageTerminals: Set<UUID> = []
+    private var messageElements: Set<UUID> = []
     private var messageEnd: Task<Void, Never>?
 
     init(canvasView: CanvasView, environment: @escaping () -> WindowEnvironment) {
@@ -299,12 +300,12 @@ final class NoticeBoard {
     // MARK: Message about the layout
 
     /// With a notice on the canvas, only VoiceOver tells.
-    func tell(_ replacement: LayoutMessage, about terminals: Set<UUID> = []) {
+    func tell(_ replacement: LayoutMessage, about elements: Set<UUID> = []) {
         dropMessage()
         environment().announce(replacement.text)
         guard notices.isEmpty else { return }
         message = replacement
-        messageTerminals = terminals
+        messageElements = elements
         show()
         messageEnd = Task { [weak self, duration = environment().noticeDuration] in
             try? await Task.sleep(for: duration)
@@ -315,15 +316,15 @@ final class NoticeBoard {
     func dropMessage() {
         messageEnd?.cancel()
         messageEnd = nil
-        messageTerminals = []
+        messageElements = []
         guard message != nil else { return }
         message = nil
         show()
     }
 
-    /// Without this terminal, what it offers would be about something else.
-    func dropMessage(about terminal: UUID) {
-        if messageTerminals.contains(terminal) { dropMessage() }
+    /// Without this element, what it offers would be about something else.
+    func dropMessage(about element: UUID) {
+        if messageElements.contains(element) { dropMessage() }
     }
 
     private func show() {
