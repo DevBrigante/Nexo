@@ -242,6 +242,37 @@ actor SnapshotHolder {
     }
 }
 
+/// Stands between a window and the service, and knows which questions about folders still have no answer. The service
+/// answers each one when it can, so an answer to something asked later says nothing about them.
+actor FolderAnswers {
+    private(set) var asked = 0
+    private var waiting: Set<Int> = []
+    var areAllThere: Bool { waiting.isEmpty }
+
+    func connect(to far: Channel) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        waiting = []
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body), case .inspectFolder = call.request {
+                    asked += 1
+                    waiting.insert(call.n)
+                }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                near.send(frame)
+                if frame.kind == .control, let n = try? Message.readNumber(frame.body) { waiting.remove(n) }
+            }
+            near.close()
+        }
+        return windowSide
+    }
+}
+
 /// What happened, in order. A reference, so that a task of any thread may write in it.
 final class Record<Item: Sendable>: Sendable {
     private let items = Mutex<[Item]>([])
@@ -429,6 +460,16 @@ final class Scene {
         let reopened = Scene(service: service, base: base, home: home, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
+    }
+
+    /// Comes back when the window has dealt with everything it had asked about folders.
+    func wait(for answers: FolderAnswers) async throws {
+        // What was asked goes out in order, and what arrives is read in order: this comes after what is on its way.
+        _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        try #require(await waitUntil { await answers.areAllThere })
+        _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        // Whoever waited for an answer already has it, and goes on in a turn of its own.
+        try await Task.sleep(for: .milliseconds(100))
     }
 
     /// The same, with this layout in the file.

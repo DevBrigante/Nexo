@@ -443,7 +443,9 @@ struct FolderProblemTests {
 
     @Test func `a folder macOS closes with its project on the screen is told once`() async throws {
         defer { disk.cleanUp() }
-        let app = project(try await disk.repository("app-pedidos").folder), scene = scene([app])
+        let app = project(try await disk.repository("app-pedidos").folder), answers = FolderAnswers()
+        let service = TestService(inspectFolder: disk.inspect)
+        let scene = Scene(service: service, projects: [app], connect: { try await answers.connect(to: service.connect()) })
         await scene.controller.start()
         #expect(scene.controller.list.workspace(app.id)?.branch == "main")
         try disk.close(app.folder)
@@ -453,11 +455,11 @@ struct FolderProblemTests {
         #expect(scene.controller.document.id == app.id && scene.controller.list.workspace(app.id)?.usesGit == nil)
         scene.esc()
         if scene.canvas.isToolActive { scene.pickTool() }
+        let asked = await answers.asked
         scene.pickTool()
         try #require(scene.canvas.isToolActive)
-        // Whatever the second reading had to say comes before this.
-        _ = try await scene.controller.connection.client?.request(.inspectFolder(app.folder, .git(knownCommit: nil)), as: FolderReport.self)
-        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        try #require(await waitUntil { await answers.asked > asked })
+        try await scene.wait(for: answers)
         #expect(scene.canvas.dialog == nil && scene.controller.document.id == app.id)
     }
 
@@ -486,7 +488,7 @@ struct FolderProblemTests {
     @Test func `an answer that comes late does not take the place of a newer one`() async throws {
         defer { disk.cleanUp() }
         let app = project(try disk.folder("app-pedidos")), readings = Record<String>()
-        let released = Record<Bool>(), late = Record<Bool>()
+        let released = Record<Bool>(), answers = FolderAnswers()
         let service = TestService(inspectFolder: { folder, check in
             func ready(_ branch: String) -> FolderReport {
                 .ready(path: folder, git: .repository(branch: branch, hasCommits: false, firstCommit: nil))
@@ -497,13 +499,12 @@ struct FolderProblemTests {
             case 1: return ready("main")
             case 2:
                 while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
-                late.add(true)
                 // The folder had a problem then, and that is over too.
                 return .denied
             default: return ready("fix")
             }
         })
-        let scene = Scene(service: service, projects: [app])
+        let scene = Scene(service: service, projects: [app], connect: { try await answers.connect(to: service.connect()) })
         await scene.controller.start()
         #expect(scene.controller.list.workspace(app.id)?.branch == "main")
         // Each time, the tool asks again.
@@ -513,10 +514,7 @@ struct FolderProblemTests {
         scene.pickTool()
         try #require(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "fix" })
         released.add(true)
-        try #require(await waitUntil { !late.all.isEmpty })
-        // The late answer comes before these.
-        _ = try await scene.controller.connection.client?.request(.inspectFolder(app.folder, .presence), as: FolderReport.self)
-        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        try await scene.wait(for: answers)
         #expect(scene.controller.list.workspace(app.id)?.branch == "fix" && scene.canvas.dialog == nil)
     }
 
