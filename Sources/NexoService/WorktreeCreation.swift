@@ -60,7 +60,7 @@ struct WorktreeCreation {
             let work = try look(repository)
             try lookAtFiles(work, repository)
             guard reserve(work.folder) else { throw .folderOccupied }
-            // The files may have taken long, and another program or another worktree may have come in the meantime.
+            // The files may have taken long, and another program, branch or worktree may have come in the meantime.
             let deadline = GitCommand.Deadline(awakeFor: limits.check)
             try confirmOff(work.programs, repository, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
@@ -131,9 +131,13 @@ struct WorktreeCreation {
 
         let folder = try place(plan.folder, for: isNew ? branch : nil, repository, until: deadline)
         let listed = try demand(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
+        let worktrees = GitCommand.parseWorktrees(listed.data).worktrees
+        // One without any commit is not in the list of the branches, and Git only finds out after it wrote something.
+        if isNew, let other = worktrees.first(where: { $0.branch?.lowercased() == branch.lowercased() }) {
+            throw .branchInUse(folder: GitCommand.hasControls(other.path) ? nil : other.path)
+        }
         // Git may still have a worktree in a folder that is gone.
-        guard !GitCommand.parseWorktrees(listed.data).worktrees.contains(where: { $0.path.lowercased() == folder.lowercased() })
-        else { throw .folderOccupied }
+        guard !worktrees.contains(where: { $0.path.lowercased() == folder.lowercased() }) else { throw .folderOccupied }
 
         let settings = try demand(GitPrograms.question, in: repository.top, until: deadline, limit: GitPrograms.limit)
         guard let programs = GitPrograms(settings.data) else { throw .other }
@@ -203,9 +207,15 @@ struct WorktreeCreation {
         let common = repository.records.common, folder = try Self.destination(folder, outside: common)
         guard !Self.hasLink(in: common, to: "worktrees"), !Self.hasLink(in: common, to: "reftable") else { throw .other }
         if let branch {
-            let reference = "refs/heads/" + branch
-            guard !Self.hasLink(in: common, to: reference), !Self.hasLink(in: common, to: "logs/" + reference)
-            else { throw .other }
+            let reference = "refs/heads/" + branch, log = "logs/" + reference
+            guard !Self.hasLink(in: common, to: reference), !Self.hasLink(in: common, to: log) else { throw .other }
+            // One that leads to a branch that does not exist is in no list, and Git would make that other one. The question
+            // to Git is for a repository that keeps its branches in some other way than files.
+            guard Self.links(ofFile: common + "/" + reference) == 0, try ask(
+                ["symbolic-ref", "--quiet", reference], in: repository.top, until: deadline, settings: Self.keeping(branch)
+            ).code == 1 else { throw .branchExists }
+            // What Git writes there would also go to every other name of the same file.
+            guard Self.links(ofFile: common + "/" + log) <= 1 else { throw .other }
         }
         return folder
     }
@@ -220,6 +230,18 @@ struct WorktreeCreation {
             if info.st_mode & S_IFMT == S_IFLNK { return true }
         }
         return false
+    }
+
+    /// How many names the file has: zero when there is none. An empty folder may be left from another branch, and Git takes it
+    /// away. Anything that is not a plain file, or that cannot be told, has too many.
+    private static func links(ofFile path: String) -> Int {
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return errno == ENOENT || errno == ENOTDIR ? 0 : .max }
+        switch info.st_mode & S_IFMT {
+        case S_IFDIR: return 0
+        case S_IFREG: return Int(info.st_nlink)
+        default: return .max
+        }
     }
 
     /// The folder without links, that is empty or does not exist, and where the person may write. `common` is where Git keeps

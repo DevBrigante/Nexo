@@ -195,6 +195,57 @@ func isPresent(_ path: String) -> Bool {
         #expect(try disk.contents(project) == before)
     }
 
+    /// Git shows it in no list, and would make the other branch, or write what it keeps of it through the other name.
+    @Test(arguments: [
+        ("git symbolic-ref refs/heads/nova refs/heads/outra", .branchExists), ("echo broken > .git/refs/heads/nova", .branchExists),
+        ("printf '%040d\\n' 0 > .git/refs/heads/nova", .branchExists), ("ln -s ../../../outside .git/refs/heads/nova", .other),
+        ("mkdir -p .git/logs/refs/heads; ln ../outside .git/logs/refs/heads/nova", .other),
+        ("mkdir -p .git/logs/refs/heads; mkfifo .git/logs/refs/heads/nova", .other),
+    ] as [(String, WorktreeProblem)])
+    func `something that already has the name of a new branch is left as it is`(text: String, problem: WorktreeProblem) async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new", outside = disk.base + "/outside"
+        try "outside\n".write(toFile: outside, atomically: true, encoding: .utf8)
+        let script = "cd '\(project)' || exit 1\ngit() { '\(disk.git.executable)' \"$@\"; }\n\(text)"
+        let start = WorktreePlan.Start.new(branch: "nova", from: .branch("main"))
+        // While the files are looked at, and from the start.
+        let late = try disk.git(at: "rev-list", script.replacing("git() {", with: "careful() {"))
+        for git in [late, disk.git] {
+            #expect(await disk.make(project, start, at: place, git: git) == .failed(problem, leavesWorktree: false))
+            #expect(try await disk.branches(project) == ["main"])
+            #expect(!isPresent(place) && !isPresent(project + "/.git/refs/heads/outra") && !isPresent(project + "/.git/worktrees/new"))
+            #expect(try String(contentsOfFile: outside, encoding: .utf8) == "outside\n")
+        }
+    }
+
+    /// Where branches are not files, only Git tells.
+    @Test func `the name of a new branch is also looked for where Git keeps no file of it`() async throws {
+        let disk = try Disk(), project = try disk.folder("app")
+        let made = try await runToEnd(
+            disk.git.executable, ["init", "-b", "main", "--ref-format=reftable", project], environment: ["HOME": disk.base]
+        )
+        // An older Git does not have it.
+        guard made.code == 0 else { return }
+        try await disk.run(project, "commit", "--allow-empty", "-m", "first")
+        try await disk.run(project, "symbolic-ref", "refs/heads/nova", "refs/heads/outra")
+        func new(_ name: String) -> WorktreePlan.Start { .new(branch: name, from: .branch("main")) }
+        #expect(await disk.make(project, new("nova"), at: disk.base + "/new") == .failed(.branchExists, leavesWorktree: false))
+        #expect(try await disk.branches(project) == ["main"])
+        guard case .created = await disk.make(project, new("livre"), at: disk.base + "/new") else { throw NexoError.invalidResponse }
+    }
+
+    /// It is in no list of branches, and Git only finds out after it wrote in what it keeps of `HEAD`.
+    @Test func `a branch without a commit is in use by the worktree that has it`() async throws {
+        let disk = try Disk(), project = try await disk.project(), other = disk.base + "/other"
+        try await disk.run(project, "worktree", "add", "--detach", other)
+        try await disk.run(other, "symbolic-ref", "HEAD", "refs/heads/nova")
+        let before = try disk.contents(project)
+        for name in ["nova", "Nova"] {
+            #expect(await disk.make(project, .new(branch: name, from: .branch("main")), at: disk.base + "/new")
+                == .failed(.branchInUse(folder: other), leavesWorktree: false))
+        }
+        #expect(try disk.contents(project) == before && !isPresent(disk.base + "/new"))
+    }
+
     /// The two ways of writing the same letter, each one the name of another branch for Git.
     @Test(arguments: ["feat/n\u{E3}o", "feat/na\u{303}o"])
     func `a name with an accent is the branch it says, or is refused with nothing changed`(name: String) async throws {
