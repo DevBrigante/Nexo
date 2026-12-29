@@ -519,7 +519,7 @@ struct WorktreeRemovalScreensTests {
         case .anotherProject: await scene.controller.enter(other.id)
         case .form: panel.onCreate()
         }
-        #expect(remover.checked == nil && remover.state == .none && !panel.isChecking || leaving != .anotherRow)
+        #expect((remover.checked == nil && remover.state == .none && !panel.isChecking) || leaving != .anotherRow)
         #expect(remover.checked == nil && remover.inspection == nil)
         removals.change { $0.holdsLooking = false }
         try #require(await waitUntil { removals.answeredLooks == 1 })

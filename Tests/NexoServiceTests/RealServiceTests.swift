@@ -831,9 +831,11 @@ struct RealServiceTests {
         defer { queue.sync { process.terminate() } }
         let output = Mutex(Data())
         queue.sync { process.monitor(onOutput: { bytes in output.withLock { $0 += bytes } }, onFinish: {}) }
-        #expect(await waitUntil { queue.sync { process.folders() } == ["/", "/usr", "/sbin", "/bin"] })
-        // Otherwise it would be found as any other child, and prove nothing.
-        #expect(await waitUntil { output.withLock { String(decoding: $0, as: UTF8.self) }.contains("own-session") })
+        // Before that it would be found as any other child, and prove nothing.
+        try #require(await waitUntil { output.withLock { String(decoding: $0, as: UTF8.self) }.contains("own-session") })
+        let folders: Set = ["/", "/usr", "/sbin", "/bin"]
+        #expect(await waitUntil { queue.sync { process.folders() } == folders })
+        #expect(queue.sync { process.folders() } == folders)
     }
 
     /// The Trash of this process is a folder of the test, and the real service only finds what it left.

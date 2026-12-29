@@ -298,22 +298,38 @@ import Testing
         #expect(try await life.remove(preview.ticket) == removed)
     }
 
-    @Test func `with two questions at the same time, only the ticket of the last one is good`() async throws {
-        let site = try await RemovalSite(), first = site.disk.base + "/first", release = site.disk.base + "/release"
-        // Git takes its time with the first one.
-        let life = try Life(site, git: site.disk.git(at: "status", """
-            if /bin/mkdir '\(first)' 2>/dev/null; then while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done; fi; git "$@"; exit $?
-            """))
+    /// When the ticket of the first question is used. Its answer comes alone, before the last one.
+    enum OldTicket: CaseIterable { case never, betweenAnswers, afterBoth }
+
+    @Test(arguments: OldTicket.allCases)
+    func `with two questions at the same time, only the ticket of the last one is good`(old use: OldTicket) async throws {
+        let site = try await RemovalSite(), names = ["first", "second"].map { site.disk.base + "/" + $0 }
+        // Git takes its time with each.
+        let life = try Life(site, git: site.disk.git(at: "status", names.map { name in """
+            if /bin/mkdir '\(name)' 2>/dev/null; then
+            while [ ! -e '\(name)/release' ]; do /bin/sleep 0.05; done; git "$@"; exit $?
+            fi
+            """ }.joined(separator: "\n")))
+        func release(_ name: String) throws { try Data().write(to: URL(filePath: name + "/release")) }
         let asking = Task { try await life.ticket() }
-        try #require(await waitUntil { isPresent(first) })
-        // It waits for the first one.
+        try #require(await waitUntil { isPresent(names[0]) })
         let last = Task { try await life.ticket() }
+        // Behind the second question, which the service has by then.
         _ = try await life.client.request(.clock, as: Int.self)
-        try await Task.sleep(for: .milliseconds(200))
-        try Data().write(to: URL(filePath: release))
-        let (old, new) = (try await asking.value, try await last.value)
+        try release(names[0])
+        let old = try await asking.value
+        try #require(await waitUntil { isPresent(names[1]) })
+        if use == .betweenAnswers {
+            #expect(try await life.remove(old) == .expired)
+            #expect(try site.whole() == [.home] && site.journal.names().isEmpty)
+        }
+        try release(names[1])
+        let new = try await last.value
         #expect(old != new)
-        #expect(try await life.remove(new) == removed)
+        if use == .afterBoth { #expect(try await life.remove(old) == .expired) }
+        // Using the other one takes this one away too.
+        #expect(try await life.remove(new) == (use == .never ? removed : .expired))
+        if use != .never { try await site.expectUntouched() }
     }
 
     @Test(arguments: [true, false])
