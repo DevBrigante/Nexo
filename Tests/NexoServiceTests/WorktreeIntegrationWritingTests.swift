@@ -461,14 +461,15 @@ import Testing
                 try await pair.commit("echo f > f.txt", in: pair.source)
                 let plan = try await pair.plan(), before = try pair.everything()
                 let (git, note, release) = try holding(pair.disk, part), stop = GitCommand.Stop()
-                let integrator = WorktreeIntegrator(git: git, maker: WorktreeMaker(git: git, limits: patient), limits: patientIntegration)
+                let maker = WorktreeMaker(git: git, limits: patient)
+                let integrator = WorktreeIntegrator(git: git, maker: maker, limits: patientIntegration)
                 async let merging = integrator.integrate(plan, stop: stop)
                 try await arrival(note)
-                #expect(integrator.isWriting == isLate)
+                #expect(maker.isWriting == isLate)
                 if isEnding { integrator.stop() } else { stop.ask() }
                 if isLate { try letGo(release) }
                 let outcome = await merging
-                #expect(!integrator.isWriting)
+                #expect(!maker.isWriting)
                 if isLate {
                     try await pair.expectMerged(outcome, isFast: true)
                 } else {

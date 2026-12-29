@@ -52,6 +52,8 @@ public actor ServiceCore {
     /// Shells on their way, whose folder or branch is still being read, and worktrees being made. The window may leave
     /// meanwhile, and they still come.
     private var pendingOpens = 0
+    /// Of the worktrees being made or removed, the ones whose window has no answer yet.
+    private var pendingChanges = 0
     /// The shells among these. A worktree on its way out waits for the ones that were first, and the others wait for nothing:
     /// they find that it is leaving.
     private var openings: Set<Int> = []
@@ -311,12 +313,11 @@ public actor ServiceCore {
         case .checkWorktree(let plan):
             Task { send(.success(await maker.check(plan)), call.n, window) }
         case .createWorktree(let plan):
-            // The window may leave, and the service stays until this is done.
-            pendingOpens += 1
+            startChange()
             Task {
                 let outcome = await maker.create(plan)
                 send(.success(outcome), call.n, window)
-                didFinishOpening()
+                didFinishChange()
             }
         case .compareWorktree(let request):
             let n = call.n, channel = window.channel
@@ -354,11 +355,11 @@ public actor ServiceCore {
             guard let survey = localFiles.take(window.channel, ticket: ticket) else {
                 return send(.success(LocalFilesOutcome.refused(.reviewRequired)), call.n, window)
             }
-            pendingOpens += 1
+            startChange()
             Task {
                 let result = await maker.createWithFiles(plan, survey, ids)
                 send(.success(result), call.n, window)
-                didFinishOpening()
+                didFinishChange()
             }
         case .inspectRemoval(let folder, let claim, let projects):
             let request = RemovalRequest(folder: folder, claim: claim, projects: projects), number = startInspection(window)
@@ -381,7 +382,7 @@ public actor ServiceCore {
             guard let confirmed, confirmed.ticket == ticket, ContinuousClock.now < confirmed.end else {
                 return send(.success(RemovalOutcome.expired), call.n, window)
             }
-            pendingOpens += 1
+            startChange()
             Task {
                 let request = confirmed.request
                 let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
@@ -391,7 +392,7 @@ public actor ServiceCore {
                 case .changed(let look): .changed(report(look, request, number, window))
                 }
                 send(.success(outcome), call.n, window)
-                didFinishOpening()
+                didFinishChange()
             }
         case .dismissStranded(let id):
             Task {
@@ -414,6 +415,17 @@ public actor ServiceCore {
         lastOpening += 1
         openings.insert(lastOpening)
         return lastOpening
+    }
+
+    /// The window may leave, and the service stays until this is done.
+    private func startChange() {
+        pendingOpens += 1
+        pendingChanges += 1
+    }
+
+    private func didFinishChange() {
+        pendingChanges -= 1
+        didFinishOpening()
     }
 
     private var whereBusy: @Sendable () -> [String] { { [weak self] in self?.busyFolders() ?? [] } }
@@ -1523,16 +1535,17 @@ public actor ServiceCore {
     }
 
     /// Until no process is left, also of the terminals closed just before and of a worktree, and the windows got their
-    /// responses. An integration that is already writing goes to its end, however long it takes.
+    /// responses. What is already writing in a repository gets to its end, however long it takes: an integration does all of
+    /// it, and a worktree being made or removed stops where it can be told of or put back.
     private func waitToExit() async {
-        // The clock of the integration too: with the Mac asleep, no time passes for either.
+        // The clock of the changes too: with the Mac asleep, no time passes for either.
         var deadline = SuspendingClock.now + timing.endLimit
         while true {
-            if integrator.isWriting {
+            if maker.isWriting {
                 // What comes after it, such as its answer, gets the whole time again.
                 deadline = .now + timing.endLimit
             } else {
-                let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || comparer.isWorking
+                let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || pendingChanges > 0 || comparer.isWorking
                     || windows.values.contains { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }
                 guard isWaiting, SuspendingClock.now < deadline else { return }
             }

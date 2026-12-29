@@ -48,6 +48,8 @@ struct WorktreeCreation: GitWorker {
     var limits = Limits()
     let stop: GitCommand.Stop
     var copy: LocalFileCopy? = nil
+    /// Asked once, right before anything is written.
+    var mayWrite: () -> Bool = { true }
 
     /// Everything that can be told quickly, and without changing anything.
     func check(in repository: Repository) -> WorktreeProblem? {
@@ -73,6 +75,7 @@ struct WorktreeCreation: GitWorker {
             try confirmOff(work.programs, in: repository.top, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
             else { throw .other }
+            guard mayWrite() else { throw .interrupted }
             try copy?.willWrite()
             folder = work.folder
             return .created(try write(work, repository))

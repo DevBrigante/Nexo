@@ -2,13 +2,12 @@ import Foundation
 import NexoProtocol
 import Synchronization
 
-/// Runs the integrations away from the queue of the terminals. A repository that is making a worktree integrates nothing
-/// meanwhile, and the other way around.
+/// Runs the integrations away from the queue of the terminals. `WorktreeMaker` has the repositories: one that is making a
+/// worktree or removing one integrates nothing meanwhile, and the other way around.
 final class WorktreeIntegrator: Sendable {
     private struct State {
         /// Of the ones that may still be stopped, or that are past that.
         var stops: [UUID: GitCommand.Stop] = [:]
-        var writing: Set<UUID> = []
         var isEnding = false
     }
 
@@ -23,9 +22,6 @@ final class WorktreeIntegrator: Sendable {
         self.maker = maker
         self.limits = limits
     }
-
-    /// Something is being written, and the service has to wait for it.
-    var isWriting: Bool { state.withLock { !$0.writing.isEmpty } }
 
     /// For good. Nothing starts to write after this, and what is already being written goes to its end.
     func stop() {
@@ -53,7 +49,7 @@ final class WorktreeIntegrator: Sendable {
         guard let git else { return .problem(.failed) }
         return await withCheckedContinuation { continuation in
             queue.async { [self] in
-                let report = following(stop) { _ -> ConflictReport in
+                let report = following(stop) { () -> ConflictReport in
                     guard let repository = WorktreeCreation.Repository(project: query.plan.project) else { return .problem(.notRepository) }
                     let integration = WorktreeIntegration(
                         git: git, plan: query.plan, limits: limits, stop: stop, busyFolders: { [] }, mayWrite: { false }
@@ -66,20 +62,15 @@ final class WorktreeIntegrator: Sendable {
     }
 
     /// With the end of the service asking it to stop too. `nil` when that already came.
-    private func following<Value>(_ stop: GitCommand.Stop, _ work: (UUID) -> Value) -> Value? {
+    private func following<Value>(_ stop: GitCommand.Stop, _ work: () -> Value) -> Value? {
         let id = UUID()
         guard state.withLock({ state in
             guard !state.isEnding else { return false }
             state.stops[id] = stop
             return true
         }) else { return nil }
-        defer {
-            state.withLock {
-                $0.stops[id] = nil
-                $0.writing.remove(id)
-            }
-        }
-        return work(id)
+        defer { state.withLock { $0.stops[id] = nil } }
+        return work()
     }
 
     private func integrate(
@@ -87,17 +78,14 @@ final class WorktreeIntegrator: Sendable {
         _ busyFolders: @escaping () -> [String]
     ) -> IntegrationOutcome {
         guard let repository = WorktreeCreation.Repository(project: plan.project) else { return .problem(.notRepository) }
-        return following(stop) { id in
+        let common = repository.records.common
+        return following(stop) {
             let integration = WorktreeIntegration(
                 git: git, plan: plan, choices: choices, limits: limits, stop: stop, busyFolders: busyFolders
             ) { [self] in
-                state.withLock { state in
-                    guard !state.isEnding, !stop.isAsked else { return false }
-                    state.writing.insert(id)
-                    return true
-                }
+                !stop.isAsked && maker.startWriting(in: common)
             }
-            return maker.holding(repository.records.common) { integration.integrate(in: repository) } ?? .problem(.gitBusy)
+            return maker.holding(common) { integration.integrate(in: repository) } ?? .problem(.gitBusy)
         } ?? .problem(.cancelled)
     }
 }

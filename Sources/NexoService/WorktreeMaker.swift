@@ -4,11 +4,14 @@ import NexoStorage
 import Synchronization
 
 /// Everything it takes to make a worktree or to remove one, away from the queue of the terminals. Two at the same time are
-/// always of different repositories.
+/// always of different repositories, and an integration counts as one more.
 final class WorktreeMaker: Sendable {
     private struct State {
-        /// Where Git keeps each repository that is making or removing one.
-        var repositories: Set<String> = []
+        /// Where Git keeps each repository that has something changing it here, and whether that already writes. The folder
+        /// somebody opened does not matter: every worktree of a repository leads to the same one.
+        var repositories: [String: Bool] = [:]
+        /// Nothing starts to write anymore.
+        var isEnding = false
         /// Only copies reserve memory for a selected file. Plain creation and removal have no such limit.
         var copies: [String: String] = [:]
         /// Of the ones with something being written.
@@ -21,6 +24,13 @@ final class WorktreeMaker: Sendable {
         var stranded: [UUID: StrandedFolder] = [:]
         /// The ones that the person does not want to hear of anymore.
         var dismissed: Set<UUID> = []
+
+        /// Whoever gets it takes it out of `repositories` in the end.
+        mutating func hold(_ common: String) -> Bool {
+            guard repositories[common] == nil else { return false }
+            repositories[common] = false
+            return true
+        }
 
         /// Not when another one has it, is inside it or has it inside, also of another repository.
         func mayReserve(_ folder: String) -> Bool {
@@ -87,17 +97,32 @@ final class WorktreeMaker: Sendable {
 
     var folders: Set<String> { state.withLock { $0.folders } }
     var isWorking: Bool { state.withLock { !$0.repositories.isEmpty } }
+    /// Something is being written, whatever it is, and the service has to wait for it.
+    var isWriting: Bool { state.withLock { $0.repositories.values.contains(true) } }
 
     /// Nobody makes a worktree in this repository, nor changes it in any other way here, while `work` goes on. `nil` when
     /// somebody already does. `common` is where Git keeps it.
     func holding<Value>(_ common: String, _ work: () -> Value) -> Value? {
-        guard state.withLock({ $0.repositories.insert(common).inserted }) else { return nil }
-        defer { state.withLock { _ = $0.repositories.remove(common) } }
+        guard state.withLock({ $0.hold(common) }) else { return nil }
+        defer { state.withLock { $0.repositories[common] = nil } }
         return work()
     }
 
+    /// Whoever holds the repository asks right before the first thing it writes. False once the service is ending. Otherwise
+    /// the service waits until the repository is free again.
+    func startWriting(in common: String) -> Bool {
+        state.withLock { state in
+            guard !state.isEnding, state.repositories[common] != nil else { return false }
+            state.repositories[common] = true
+            return true
+        }
+    }
+
     /// For good. What is being made stays as it is, and is `unfinished`.
-    func stop() { end.ask() }
+    func stop() {
+        state.withLock { $0.isEnding = true }
+        end.ask()
+    }
 
     func branches(of folder: String) async -> BranchReport {
         guard let git, GitCommand.isPath(folder) else { return .unreadable }
@@ -142,19 +167,20 @@ final class WorktreeMaker: Sendable {
         }
         let key = repository.records.common
         guard state.withLock({ state in
-            guard copy == nil || state.copies.count < 2, state.repositories.insert(key).inserted else { return false }
+            guard copy == nil || state.copies.count < 2, state.hold(key) else { return false }
             state.copies[key] = copy?.survey.destination
             return true
         }) else { return .failed(.gitBusy, leavesWorktree: false) }
         defer {
             state.withLock {
                 $0.copies[key] = nil
-                $0.repositories.remove(key)
+                $0.repositories[key] = nil
             }
         }
         var reserved: String?
         defer { if let reserved { state.withLock { _ = $0.folders.remove(reserved) } } }
-        return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end, copy: copy).create(in: repository) { folder in
+        let creation = WorktreeCreation(git: git, plan: plan, limits: limits, stop: end, copy: copy) { [self] in startWriting(in: key) }
+        return creation.create(in: repository) { folder in
             guard state.withLock({ $0.mayReserve(folder) && $0.folders.insert(folder).inserted }) else { return false }
             reserved = folder
             return true
@@ -187,15 +213,14 @@ final class WorktreeMaker: Sendable {
             // Where it waits is as closed as where it was.
             let id = UUID(), places = [folder, Departure.room(of: folder, id)]
             guard state.withLock({ state in
-                guard !state.repositories.contains(key), state.mayReserve(folder) else { return false }
-                state.repositories.insert(key)
+                guard state.mayReserve(folder), state.hold(key) else { return false }
                 state.leaving.formUnion(places)
                 state.departures.insert(id)
                 return true
             }) else { return .changed(.blocked(.git(.gitBusy), branch: confirmed.branch)) }
             defer {
                 state.withLock {
-                    $0.repositories.remove(key)
+                    $0.repositories[key] = nil
                     $0.leaving.subtract(places)
                     $0.departures.remove(id)
                 }
@@ -204,6 +229,7 @@ final class WorktreeMaker: Sendable {
             guard case .found(let found) = look, found.isSame(as: confirmed) else { return .changed(look) }
             // From here on the answer is what happened, however long it takes.
             guard reply.hold() else { return late }
+            guard startWriting(in: key) else { return .changed(.blocked(.git(.interrupted), branch: confirmed.branch)) }
             switch removal.remove(found, as: id, journal, moves) {
             case .trashed(isWhole: true): return .ended(.removed(branch: found.branch))
             case .trashed(isWhole: false): return .ended(.trashed(branch: found.branch))
@@ -240,13 +266,15 @@ final class WorktreeMaker: Sendable {
             // One that is of this service is not halfway, and a repository that is busy gets it back next time.
             guard state.withLock({ state in
                 !state.departures.contains(id) && !state.dismissed.contains(id) && state.mayReserve(departure.folder)
-                    && state.repositories.insert(key).inserted
+                    && state.hold(key)
             }) else { continue }
+            defer { state.withLock { $0.repositories[key] = nil } }
+            // The next service finds it where it is.
+            guard startWriting(in: key) else { return }
             let recovery = departure.recover(answers)
             if recovery == .over { journal.remove(id) }
             if recovery == .invalid { journal.setAside(id) }
             state.withLock { state in
-                state.repositories.remove(key)
                 guard case .stranded(let place) = recovery, !state.dismissed.contains(id) else {
                     state.stranded[id] = nil
                     return
@@ -287,7 +315,7 @@ final class WorktreeMaker: Sendable {
     func dismiss(_ id: UUID) async -> Bool {
         guard let journal else { return true }
         return await dismissals.read(id, within: WorktreeReader.limit) { [self] in
-            guard !state.withLock({ $0.departures.contains(id) }) else { return false }
+            guard state.withLock({ !$0.isEnding && !$0.departures.contains(id) }) else { return false }
             if let departure = journal.departures(moves)?.first(where: { $0.id == id }) {
                 guard departure.dismiss(), journal.remove(id) else { return false }
             } else if journal.has(id) {
