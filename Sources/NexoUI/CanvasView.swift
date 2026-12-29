@@ -1162,6 +1162,7 @@ final class CanvasView: NSView {
             panel.model.moveFocus(step: -1)
             return true
         case "\r", "\u{03}", " ":
+            tookSpace = event.charactersIgnoringModifiers == " "
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
