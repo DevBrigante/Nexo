@@ -240,7 +240,10 @@ final class CanvasController {
             default: false
             }
         }
-        if saveFailed { showSaveFailure() }
+        if saveFailed {
+            notices.dismiss(.layoutNotSaved)
+            showSaveFailure()
+        }
     }
 
     /// The enlarged terminal is about to leave the screen, and its program goes on with the grid of the frame.
@@ -940,9 +943,10 @@ final class CanvasController {
         notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 
-    /// The notice names the project only when it is not the one on the screen.
+    /// The notice names the project only when it is not the one on the screen. Out of it, the one without a name is of
+    /// another project.
     private func showSaveFailure() {
-        notices.dismiss(isActive ? .otherLayoutNotSaved(workspace) : .layoutNotSaved)
+        if isActive { notices.dismiss(.otherLayoutNotSaved(workspace)) }
         notices.notify(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 }
