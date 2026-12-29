@@ -92,9 +92,13 @@ final class CanvasView: NSView {
     /// The question or the form over everything else.
     private(set) var modal: ModalView?
     var dialog: DialogView? { modal as? DialogView }
+    /// The terminal lifted above the dialog backdrop while a close question is about it.
+    private(set) var highlightedFrame: TerminalFrameView?
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
     private weak var tipOwner: TerminalFrameView?
+    /// All frames in logical drawing order (last is in front), even while one sits in `highlightedFrameLayer`.
+    private var allFrames: [TerminalFrameView] = []
     /// Area labels and empty boxes stay behind all terminal frames.
     private let areasLayer = WorldView()
     /// Only frames, so that reordering them does not disturb what sits above.
@@ -107,6 +111,8 @@ final class CanvasView: NSView {
     private let loadingLayer = LayerView()
     private let panelLayer = LayerView()
     private let openingLayer = LayerView()
+    private let backdropLayer: BackdropView
+    private let highlightedFrameLayer = WorldView()
     private let dialogLayer = LayerView()
     private(set) lazy var arrange = ArrangeInteraction(canvas: self)
 
@@ -118,6 +124,7 @@ final class CanvasView: NSView {
         worktreeBar = WorktreeBar(theme: theme)
         searchButton = SearchButton(theme: theme)
         emptyCanvasView = EmptyCanvasView(theme: theme)
+        backdropLayer = BackdropView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
         emptyCanvasView.frame = bounds
@@ -126,7 +133,7 @@ final class CanvasView: NSView {
         // From the bottom to the top.
         for layerView in [
             areasLayer, framesLayer, previewLayer, arrange.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
-            panelLayer, openingLayer, dialogLayer,
+            panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -168,10 +175,17 @@ final class CanvasView: NSView {
 
     /// In drawing order: the last one is in front.
     var frameViews: [TerminalFrameView] {
-        get { framesLayer.subviews.compactMap { $0 as? TerminalFrameView } }
+        get { allFrames }
         // Replacing the list reorders without taking any view out of the window, so the keyboard and the current drag go on.
         set {
-            framesLayer.subviews = newValue
+            allFrames = newValue
+            if let highlighted = highlightedFrame, !newValue.contains(where: { $0 === highlighted }) {
+                highlighted.isDialogTarget = false
+                highlighted.removeFromSuperview()
+                highlightedFrame = nil
+                backdropLayer.isHidden = true
+            }
+            framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
             if !arrange.hasItsTerminals { cancelArranging() }
             hideOtherFrames()
@@ -333,6 +347,7 @@ final class CanvasView: NSView {
             x: E.side, y: E.top, width: bounds.width - E.side * 2, height: bounds.height - E.top - E.bottom
         )
         placeEnlargedLabel()
+        modal?.needsLayout = true
     }
 
     /// The same label as on the canvas, at its real size and never over the button.
@@ -371,7 +386,8 @@ final class CanvasView: NSView {
     }
 
     private func applyCamera() {
-        [areasLayer, framesLayer, previewLayer].forEach { $0.show(shownCamera) }
+        [areasLayer, framesLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
+        modal?.needsLayout = true
         needsDisplay = true
     }
 
@@ -430,9 +446,16 @@ final class CanvasView: NSView {
         return notice?.button
     }
 
-    /// What has a list of its own, the one on top first. A question has nothing to scroll.
+    /// The modal view when it has scrollable content of its own.
+    private var modalCard: NSView? {
+        guard let modal else { return nil }
+        if let dialog = modal as? DialogView { return dialog.hasProgramList ? dialog : nil }
+        return modal
+    }
+
+    /// What has a list of its own, the one on top first. A question without a list has nothing to scroll.
     private var cards: [NSView] {
-        let cards: [NSView?] = [dialog == nil ? modal : nil, openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
+        let cards: [NSView?] = [modalCard, openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
         return cards.compactMap { $0 }
     }
 
@@ -476,7 +499,7 @@ final class CanvasView: NSView {
     /// A gesture that started on a card is of that card until the inertia ends. Out of it, only its list goes on hearing of
     /// the movement: neither a terminal nor the camera gets any of it.
     private func keep(_ gesture: PointerGesture, _ event: NSEvent?, in card: NSView) -> Bool {
-        guard dialog == nil else {
+        guard modal == nil || modal === card else {
             settleList()
             cancelGestures()
             return true
@@ -497,9 +520,10 @@ final class CanvasView: NSView {
         scrolledList.reflectScrolledClipView(content)
     }
 
-    /// `nil` when there is no card here, or a question is over all of them.
+    /// `nil` when there is no card here, or a question without a list is over all of them.
     private func startOnCard(at point: CGPoint) -> ScrollTarget? {
-        dialog == nil ? card(at: point).map(ScrollTarget.card) : nil
+        if modal != nil { return modalCard.flatMap { $0.frame.contains(point) ? .card($0) : nil } }
+        return card(at: point).map(ScrollTarget.card)
     }
 
     private func list(in view: NSView, at point: CGPoint) -> NSScrollView? {
@@ -820,6 +844,8 @@ final class CanvasView: NSView {
         if modal != nil || replacement != nil { ignoresSecondClick = true }
         modal?.removeFromSuperview()
         modal = replacement
+        let target = (replacement as? DialogView)?.terminal.flatMap(frameView)
+        highlight(frame: target)
         cancelGesturesOfGoneCards()
         guard let replacement else {
             takeLostKeyboard()
@@ -832,10 +858,50 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
+        replacement.drawsOverlay = highlightedFrame == nil
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
+        if let dialog = replacement as? DialogView, let target = highlightedFrame {
+            dialog.targetRects = { [weak dialog, weak target] in
+                guard let dialog, let target, target.window != nil, dialog.window != nil else { return nil }
+                return DialogView.TargetRects(
+                    frame: dialog.convert(target.bounds, from: target),
+                    header: dialog.convert(
+                        CGRect(x: 0, y: 0, width: target.bounds.width, height: Metrics.TerminalFrame.header), from: target
+                    ),
+                    outline: dialog.convert(target.bounds.insetBy(dx: -Metrics.focus, dy: -Metrics.focus), from: target)
+                )
+            }
+        }
         replacement.takeKeyboard()
+    }
+
+    private func highlight(frame replacement: TerminalFrameView?) {
+        let target = replacement.flatMap { candidate in allFrames.contains(where: { $0 === candidate }) ? candidate : nil }
+        guard target !== highlightedFrame else { return }
+        if let old = highlightedFrame {
+            highlightedFrame = nil
+            old.isDialogTarget = false
+            if allFrames.contains(where: { $0 === old }) {
+                old.surface.screen.isMovingLayer = true
+                defer { old.surface.screen.isMovingLayer = false }
+                old.removeFromSuperview()
+                framesLayer.subviews = allFrames
+            } else {
+                old.removeFromSuperview()
+            }
+        }
+        if let target {
+            highlightedFrameLayer.show(shownCamera)
+            highlightedFrame = target
+            target.isDialogTarget = true
+            target.surface.screen.isMovingLayer = true
+            defer { target.surface.screen.isMovingLayer = false }
+            target.removeFromSuperview()
+            highlightedFrameLayer.addSubview(target)
+        }
+        backdropLayer.isHidden = highlightedFrame == nil
     }
 
     // MARK: Tool
@@ -1600,6 +1666,7 @@ final class CanvasView: NSView {
         openingView?.apply(newTheme)
         notice?.apply(newTheme)
         loading?.apply(newTheme)
+        backdropLayer.apply(newTheme)
         modal?.apply(newTheme)
         onThemeChange?(newTheme)
     }
@@ -1636,6 +1703,7 @@ final class CanvasView: NSView {
         guard changed else { return }
         placeEnlarged()
         updateShowItems()
+        modal?.needsLayout = true
         if !inLiveResize { onResize?() }
     }
 
@@ -1760,5 +1828,32 @@ extension Direction {
 extension Theme {
     init(_ appearance: NSAppearance) {
         self = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? .dark : .light
+    }
+}
+
+/// The veil drawn behind a highlighted terminal while a close question is about it.
+private final class BackdropView: NSView {
+    private var tokens: Tokens
+
+    init(theme: Theme) {
+        tokens = .of(theme)
+        super.init(frame: .zero)
+        isHidden = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        tokens.dialogOverlay.ns.setFill()
+        bounds.fill()
     }
 }

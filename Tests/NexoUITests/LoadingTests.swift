@@ -425,7 +425,10 @@ struct ScreenPolishTests {
         scene.key("\t", code: 48)
         #expect(buttons.map { $0.isAccessibilityFocused() } == [false, false, true])
         let texts = children.compactMap { ($0 as? TextLabel)?.text }
-        #expect(texts.contains("O Nexo se encerra sozinho 30 minutos depois que tudo terminar."))
+        #expect(texts.contains("Em execução  ·  2 programas"))
+        #expect(texts.contains("Encerrar tudo interrompe os programas. Ao reabrir, os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho."))
+        let listRows = try #require(dialog.programList?.rows)
+        #expect(listRows.map { $0.accessibilityValue() as? String } == ["claude, filtros", "npm, api"])
     }
 
     @Test(arguments: Theme.allCases)

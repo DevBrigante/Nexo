@@ -704,6 +704,8 @@ extension DialogView {
     var titles: [String] { buttons.map(\.label.text) }
     /// What it says between the title and the buttons.
     var lines: [TextLabel] { [text, secondary, note].compactMap(\.self).filter { !$0.text.isEmpty } }
+    /// Program rows displayed in the scrollable list, as `(name, folder)`.
+    var programItems: [ProgramList.Item] { programList?.items ?? [] }
 }
 
 extension TerminalFrameView {

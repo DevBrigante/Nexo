@@ -155,6 +155,8 @@ enum Metrics {
             var lastButtonSpacing: CGFloat?
             /// Between one line and the next.
             var lineSpacing: CGFloat = 8
+            /// At the least, between the last text and the buttons.
+            var textToButtons: CGFloat = Dialog.textToButtons
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
             /// From one line of the secondary text to the next. `nil` as the font has it.
@@ -170,8 +172,8 @@ enum Metrics {
             )
             /// With three buttons.
             static let quit = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 26,
-                buttonsBottom: 33, lastButtonSpacing: 13
+                size: CGSize(width: 490, height: 258), textY: 76, secondaryY: 116, titleX: 22, buttonsRight: 26,
+                buttonsBottom: 25, lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 32, secondaryPitch: 17.5
             )
             static let save = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
@@ -208,8 +210,22 @@ enum Metrics {
         static let closeInset: CGFloat = 38
         static let closeY: CGFloat = 20
         static let textLines = 3
+        /// For multi-line explanations and long program or folder names.
+        static let explanationLines = 5
         /// For a list of programs, all with long names.
         static let listLines = 12
+        static let programHeadingY: CGFloat = 76
+        static let programListY: CGFloat = 102
+        static let programRowHeight: CGFloat = 25
+        static let programMaxUnscrolledRows = 6
+        static let programListHeight: CGFloat = 170
+        static let programListFade: CGFloat = 30
+        static let programFolderX: CGFloat = 150
+        static let programColumnGap: CGFloat = 12
+        static let programListToText: CGFloat = 18
+        static let programScrollSlack: CGFloat = 0.5
+        /// Clearance between a displaced close dialog and the terminal header or outline.
+        static let targetGap: CGFloat = 8
         /// Of a path, so that it fits in the lines above.
         static let pathLetters = 90
         /// Of the name of a project with words after it, for the same reason.

@@ -532,7 +532,7 @@ final class CanvasController {
         } else {
             // It waits for the end of the question.
             inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
-            outlinedUnderDialog = inUseBeforeDialog
+            outlinedUnderDialog = canvasView.dialog?.terminal == nil ? inUseBeforeDialog : nil
         }
         remover.showProgress()
         if let layoutNotice, !alive.isEmpty {
@@ -2034,7 +2034,7 @@ final class CanvasController {
         // Behind something else, or without the service, the terminal in use is still waiting for the keyboard.
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.frameView)
         selectionBeforeDialog = model.selection
-        outlinedUnderDialog = inUseBeforeDialog ?? frameView
+        outlinedUnderDialog = frameView == nil ? inUseBeforeDialog : nil
         select([])
     }
 

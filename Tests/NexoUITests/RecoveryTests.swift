@@ -896,7 +896,8 @@ struct OtherVersionTests {
         let scene = Scene { try await other.connect() }
         let start = Task { await scene.controller.start() }
         var dialog = try await scene.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar: claude em filtros e npm em api.")
+        #expect(dialog.text.text == "Encerrar vai parar  ·  2 programas")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api")], by: ==))
         #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
         #expect(await other.requests == [Self.hello])
@@ -933,10 +934,10 @@ struct OtherVersionTests {
         let other = Other(version: version, busy, next: TestService())
         let scene = Scene { try await other.connect() }
         var expected: [Request] = []
-        for (terminals, text) in [
-            (busy, "Encerrar vai parar: claude em filtros e npm em api."),
-            ([.init(program: nil, folder: "/tmp")], "Nenhum programa está rodando."),
-        ] as [([HelloResponse.Summary], String)] {
+        for (terminals, text, names) in [
+            (busy, "Encerrar vai parar  ·  2 programas", ["claude", "npm"]),
+            ([.init(program: nil, folder: "/tmp")], "Nenhum programa está rodando.", []),
+        ] as [([HelloResponse.Summary], String, [String])] {
             await other.change(terminals)
             if let button = scene.canvas.notice?.button {
                 scene.click(button)
@@ -944,7 +945,7 @@ struct OtherVersionTests {
                 Task { await scene.controller.start() }
             }
             let dialog = try await scene.dialog(Self.title)
-            #expect(dialog.text.text == text && dialog.secondary.text == ending)
+            #expect(dialog.text.text == text && dialog.programItems.map(\.name) == names && dialog.secondary.text == ending)
             scene.click(dialog.buttons[1])
             try #require(await waitUntil { scene.canvas.notice != nil })
             #expect(scene.canvas.dialog == nil)
@@ -1094,7 +1095,10 @@ struct OtherVersionTests {
         let ends = await other.requests.endings
         scene.click(full.buttons[1])
         let again = try await scene.dialog(Self.title)
-        #expect(again.text.text == "Encerrar vai parar: claude em filtros, npm em api e vim em docs.")
+        #expect(again.text.text == "Encerrar vai parar  ·  3 programas")
+        #expect(again.programItems.map { ($0.name, $0.folder) }.elementsEqual(
+            [("claude", "filtros"), ("npm", "api"), ("vim", "docs")], by: ==
+        ))
         #expect(await other.requests.endings == ends)
         #expect(other.next.connections == 0)
         scene.click(again.buttons[1])

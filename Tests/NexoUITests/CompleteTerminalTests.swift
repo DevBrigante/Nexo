@@ -943,7 +943,7 @@ struct DestinationNoticeCloseTests {
             // Close filtros (agent).
             if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(filters.closeButton) }
             try #require(await waitUntil { scene.canvas.dialog != nil })
-            #expect(scene.canvas.dialog?.text.text == "Claude Code está em execução em filtros.")
+            #expect(scene.canvas.dialog?.text.text == "Claude Code está em execução na pasta filtros.")
             scene.click(try #require(scene.canvas.dialog?.cancelButton))
             #expect(scene.canvas.dialog == nil && !scene.service.shells[1].terminated)
 
@@ -959,7 +959,7 @@ struct DestinationNoticeCloseTests {
             if useShortcut { scene.window.closeTerminal(nil) } else { scene.click(api.closeButton) }
             try #require(await waitUntil { scene.canvas.dialog != nil })
             #expect(api.name.text == "zsh")
-            #expect(scene.canvas.dialog?.text.text == "Um programa está em execução em api.")
+            #expect(scene.canvas.dialog?.text.text == "Um programa está em execução na pasta api.")
             scene.click(try #require(scene.canvas.dialog?.confirmButton))
             try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
             #expect(scene.service.shells[0].terminated)
@@ -1019,7 +1019,8 @@ struct OtherVersionSwitchTests {
         let starting = Task { await scene.controller.start() }
         if hasTerminal {
             let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
-            #expect(dialog.text.text == "Encerrar vai parar: npm em api.")
+            #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+            #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==))
             #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
             #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
             #expect(await old.requests == [.hello(version: protocolVersion)])
@@ -1060,7 +1061,8 @@ struct OtherVersionSwitchTests {
             return oldNow ? try await old.connect() : try fresh.connect()
         }
         let dialog = try await start(scene)
-        #expect(dialog.text.text == "Encerrar vai parar: npm em api e vim em web.")
+        #expect(dialog.text.text == "Encerrar vai parar  ·  2 programas")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api"), ("vim", "web")], by: ==))
         #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.cancelButton.label.text == "Sair")
         #expect(dialog.confirmButton.label.text == "Encerrar e continuar")
@@ -1071,7 +1073,10 @@ struct OtherVersionSwitchTests {
             .init(program: nil, folder: "/tmp/web"),
         ])
         scene.click(dialog.confirmButton)
-        #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: npm em api." })
+        #expect(await waitUntil {
+            scene.canvas.dialog?.text.text == "Encerrar vai parar  ·  1 programa"
+                && scene.canvas.dialog?.programItems.map(\.name) == ["npm"]
+        })
         #expect(await old.requests.endings == 0)
 
         // Second click shuts down the old service and connects to the new one with an empty canvas.
@@ -1108,9 +1113,9 @@ struct OtherVersionSwitchTests {
             return oldNow ? try await old.connect() : try fresh.connect()
         }
         let dialog = try await start(scene)
-        let shown = "Encerrar vai parar: npm em api, abcdefghijklmnopqrstuvw… em web, top em worker, sleep em four, "
-            + "less em five, man em six e mais 1."
+        let shown = "Encerrar vai parar  ·  7 programas"
         #expect(dialog.text.text == shown)
+        #expect(dialog.programItems.count == 7)
 
         if index < terminals.count { terminals[index] = change } else { terminals.append(change) }
         let changed = HelloResponse(version: old.version, terminals: terminals)
@@ -1310,7 +1315,10 @@ struct OtherVersionSwitchTests {
         }
         let starting = Task { await scene.controller.start() }
         scene.click(try await scene.dialog(Self.title).confirmButton)
-        #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: npm em api e vim em web." })
+        #expect(await waitUntil {
+            scene.canvas.dialog?.text.text == "Encerrar vai parar  ·  2 programas"
+                && scene.canvas.dialog?.programItems.map(\.name) == ["npm", "vim"]
+        })
         // It looked again, and nothing else is asked before the click.
         let hello = Request.hello(version: protocolVersion), ids = old.ids
         let refused: [Request] = [hello] + Array(requestsToEnd(version, running: [ids[0]]).prefix(request - 1)) + [hello]
@@ -1476,7 +1484,9 @@ struct OtherVersionSwitchTests {
         let newer = FakeOtherVersionService(version: 8, terminals: [])
         await newer.setTerminals([npm], atRequest: 2)
         let other = Scene { try await newer.connect() }
-        #expect(try await start(other).text.text == "Encerrar vai parar: npm em api.")
+        let dialog = try await start(other)
+        #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==))
         // During the question the service has nothing to tell this window.
         #expect(await waitUntil { await newer.requests == [hello, .hello(version: 8), hello] })
         other.controller.shutDown()

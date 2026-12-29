@@ -16,6 +16,8 @@ final class TextLabel: NSView {
     private let truncation: NSLineBreakMode
     /// From one line to the next, where the design has them further apart than the font does.
     var linePitch: CGFloat? { didSet { needsDisplay = true } }
+    /// Drawn in a stronger font and color at the start of `text`, when `text` starts with it.
+    var leadIn: (prefix: String, font: NSFont, color: NSColor)? { didSet { needsDisplay = true } }
     /// Set by `place`, from the top of the view. Without it the text starts at the top.
     private var letterLine: CGFloat?
 
@@ -56,13 +58,25 @@ final class TextLabel: NSView {
         return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
-    var naturalWidth: CGFloat { (text as NSString).size(withAttributes: attributes).width.rounded(.up) }
+    private var attributedText: NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: attributes)
+        if let leadIn, text.hasPrefix(leadIn.prefix) {
+            let range = NSRange(location: 0, length: (leadIn.prefix as NSString).length)
+            result.addAttributes([.font: leadIn.font, .foregroundColor: leadIn.color], range: range)
+        }
+        return result
+    }
+
+    var naturalWidth: CGFloat {
+        let size = leadIn == nil ? (text as NSString).size(withAttributes: attributes) : attributedText.size()
+        return size.width.rounded(.up)
+    }
     var lineHeight: CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
 
     /// The height the text takes at this width, up to the line limit.
     func height(forWidth width: CGFloat) -> CGFloat {
         let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
-        let measured = (text as NSString).boundingRect(with: limit, options: .usesLineFragmentOrigin, attributes: attributes)
+        let measured = attributedText.boundingRect(with: limit, options: .usesLineFragmentOrigin, context: nil)
         return min(measured.height.rounded(.up), (linePitch ?? lineHeight) * CGFloat(lines))
     }
 
@@ -76,7 +90,7 @@ final class TextLabel: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard lines == 1 else {
             let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-            return (text as NSString).draw(with: bounds, options: options, attributes: attributes)
+            return attributedText.draw(with: bounds, options: options, context: nil)
         }
         guard let context = NSGraphicsContext.current?.cgContext, let line = fittedLine else { return }
         let x = centered ? (bounds.width - Self.width(of: line)) / 2 : 0
