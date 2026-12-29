@@ -967,6 +967,8 @@ enum Metrics {
         static let contentHeaderHeight: CGFloat = 17
         static let contentHeaderBottom: CGFloat = 18
         static let codeLineHeight: CGFloat = 30
+        /// To the side, of one press of an arrow.
+        static let codeStep: CGFloat = 60
         static let codeTextInset: CGFloat = 14
         /// The box of the text starts 6 points below the top of its line, and not in the middle of it.
         static let codeTextOffset: CGFloat = -0.875

@@ -347,7 +347,7 @@ final class WorktreeConflictView: CardModalView {
         case "\t": moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
         case "\u{19}": moveFocus(by: -1)
         case "\u{1B}": onAction(.abort)
-        default: break
+        default: if hasKeyboard(self) { (state.selectedConflict == nil ? changes : lines).scroll(with: chars) }
         }
     }
 

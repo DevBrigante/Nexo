@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 
 /// Lines of code that scroll both ways. Only the ones in view are made, so that a file with tens of thousands of them opens as
@@ -126,6 +127,27 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let isInView = CGFloat(row + 1) * height <= contentSize.height
         let middle = CGFloat(row) * height + height / 2 - contentSize.height / 2
         contentView.scroll(to: CGPoint(x: 0, y: isInView ? 0 : max(0, min(middle, end))))
+        reflectScrolledClipView(contentView)
+    }
+
+    /// With a key of whoever has the keyboard. At once, also without Reduce Motion. Up and down are for the files.
+    func scroll(with key: String?) {
+        // A line of one page is still in view in the next.
+        let page = max(look.lineHeight, contentSize.height - look.lineHeight), step = Metrics.Diff.codeStep
+        var place = contentView.bounds.origin
+        switch key {
+        case String(UnicodeScalar(NSPageDownFunctionKey)!): place.y += page
+        case String(UnicodeScalar(NSPageUpFunctionKey)!): place.y -= page
+        case String(UnicodeScalar(NSHomeFunctionKey)!): place.y = 0
+        case String(UnicodeScalar(NSEndFunctionKey)!): place.y = .greatestFiniteMagnitude
+        case Direction.right.key: place.x += step
+        case Direction.left.key: place.x -= step
+        default: return
+        }
+        contentView.scroll(to: CGPoint(
+            x: max(0, min(place.x, table.frame.width - contentSize.width)),
+            y: max(0, min(place.y, table.frame.height - contentSize.height))
+        ))
         reflectScrolledClipView(contentView)
     }
 

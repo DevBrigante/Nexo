@@ -649,6 +649,34 @@ struct WorktreeConflictViewTests {
         #expect(short.frame.width == line.frame.width)
     }
 
+    @Test func `the keyboard scrolls what is on the screen, of a file in conflict or of another`() throws {
+        let scene = Scene(), long = Array(repeating: String(repeating: "W", count: 400), count: 80)
+        let other = DiffFile(path: "other.txt", change: .modified, kind: .text, hunks: [
+            DiffHunk(header: "@@ -1 +1 @@", lines: long.map { DiffLine(kind: .added, text: "+" + $0) }),
+        ])
+        var state = makeState([list], others: [other])
+        state.text = ConflictText(segments: [.conflict(target: long, source: ["curta"])])
+        let view = WorktreeConflictView(state: state, theme: .light) { _ in }
+        scene.canvas.show(dialog: view)
+        func press(_ key: Int) {
+            scene.window.layoutIfNeeded()
+            scene.key(String(UnicodeScalar(key)!), [.function, .numericPad])
+        }
+        for key in [NSPageDownFunctionKey, NSRightArrowFunctionKey] { press(key) }
+        #expect(view.lines.contentView.bounds.origin == CGPoint(
+            x: Metrics.Diff.codeStep, y: view.lines.contentSize.height - Metrics.Diff.codeLineHeight
+        ))
+        #expect(view.changes.contentView.bounds.origin == .zero)
+
+        state.selectedIndex = 1
+        view.show(state)
+        // SwiftUI may still be giving it a place.
+        view.changes.frame.size = CGSize(width: 300, height: 200)
+        view.changes.fit()
+        scene.key(String(UnicodeScalar(NSPageDownFunctionKey)!), [.function, .numericPad])
+        #expect(view.changes.contentView.bounds.minY > 0 && view.lines.isHidden)
+    }
+
     // MARK: Sizes
 
     @Test func `long names leave the words in sight, and everything fits in the smallest window`() throws {

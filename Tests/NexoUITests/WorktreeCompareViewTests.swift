@@ -289,8 +289,10 @@ struct WorktreeCompareViewTests {
     }
 
     /// In the window, with its code in place.
-    private func open(_ state: WorktreeCompareState, in scene: Scene) async throws -> WorktreeCompareView {
-        let modal = WorktreeCompareView(state: state, theme: .light) { _ in }
+    private func open(
+        _ state: WorktreeCompareState, in scene: Scene, onAction: @escaping (WorktreeCompareView.Action) -> Void = { _ in }
+    ) async throws -> WorktreeCompareView {
+        let modal = WorktreeCompareView(state: state, theme: .light, onAction: onAction)
         scene.canvas.show(dialog: modal)
         try #require(await waitUntil {
             scene.window.layoutIfNeeded()
@@ -327,6 +329,44 @@ struct WorktreeCompareViewTests {
             return table.frame.width == code.contentSize.width
         })
         #expect(table.numberOfRows == 2 && code.contentView.bounds.origin == .zero)
+    }
+
+    @Test func `the keyboard scrolls the code while the files have it, and the arrows still change the file`() async throws {
+        let scene = Scene()
+        let state = compared(Array(repeating: "+ meio", count: 60) + ["+" + String(repeating: "W", count: 460)])
+        var actions: [WorktreeCompareView.Action] = []
+        let modal = try await open(state, in: scene) { actions.append($0) }, code = modal.code
+        func press(_ key: Int) { scene.key(String(UnicodeScalar(key)!), [.function, .numericPad]) }
+        var place: CGPoint { code.contentView.bounds.origin }
+        let page = code.contentSize.height - Metrics.Diff.codeLineHeight
+        let end = CGPoint(x: code.table.frame.width - code.contentSize.width, y: code.table.frame.height - code.contentSize.height)
+        try #require(page > 0 && end.y > page * 2 && end.x > Metrics.Diff.codeStep * 2)
+        #expect(modal.hasKeyboard(modal))
+        press(NSPageDownFunctionKey)
+        press(NSPageDownFunctionKey)
+        #expect(place == CGPoint(x: 0, y: page * 2))
+        press(NSRightArrowFunctionKey)
+        press(NSRightArrowFunctionKey)
+        press(NSLeftArrowFunctionKey)
+        press(NSPageUpFunctionKey)
+        #expect(place == CGPoint(x: Metrics.Diff.codeStep, y: page))
+        // It stops at both ends.
+        press(NSEndFunctionKey)
+        press(NSPageDownFunctionKey)
+        #expect(place == CGPoint(x: Metrics.Diff.codeStep, y: end.y))
+        for _ in 0...Int(end.x / Metrics.Diff.codeStep) { press(NSRightArrowFunctionKey) }
+        #expect(place == end)
+        press(NSHomeFunctionKey)
+        press(NSPageUpFunctionKey)
+        #expect(place == CGPoint(x: end.x, y: 0) && actions.isEmpty)
+        press(NSDownArrowFunctionKey)
+        #expect(place == CGPoint(x: end.x, y: 0) && actions == [.selectFile(1)])
+
+        // A button has the keyboard.
+        modal.moveFocus(by: 1)
+        try #require(modal.hasKeyboard(modal.backButton))
+        press(NSPageDownFunctionKey)
+        #expect(place == CGPoint(x: end.x, y: 0))
     }
 
     @Test func `every line of the code comes with its color, and one that was cut says so`() throws {

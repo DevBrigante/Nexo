@@ -355,7 +355,7 @@ final class WorktreeCompareView: CardModalView {
         case "\u{1B}":
             onAction(.close)
         default:
-            break
+            if currentFocusStop == .files { code.scroll(with: chars) }
         }
     }
 
