@@ -1058,6 +1058,34 @@ import Testing
         }
     }
 
+    @Test func `what is typed before the prompt does not give up the previous text, and a clear at the prompt does`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id])
+        let shell = second.shells.created[0], clear = "\u{1B}[H\u{1B}[2J\u{1B}[3J"
+        func press(_ key: String, thenPrint text: String) async throws {
+            let typed = shell.typed + key
+            again.sendInput(id, Data(key.utf8))
+            try #require(await waitUntil { shell.typed == typed })
+            shell.emit(clear + text)
+            try #require(await waitUntil { await shown.text[id]?.contains(text) == true })
+        }
+        shell.readingKeys = false
+        try await press("a", thenPrint: "opening")
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        #expect(await lines(shown, id) == ["one", "two", "", mark, "", "opening"])
+        shell.readingKeys = true
+        try await press("b", thenPrint: "in use")
+        #expect(await lines(shown, id) == ["in use"])
+    }
+
     @Test func `what a shell leaves on when it exits by itself does not reach the next one`() async throws {
         let first = Service(folder)
         let (client, _) = try first.window()

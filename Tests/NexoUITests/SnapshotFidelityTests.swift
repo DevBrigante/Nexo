@@ -184,6 +184,25 @@ private final class WindowEngine: TerminalDelegate {
         }
     }
 
+    /// While a new shell opens below the text of the last one, the service changes some of what it asks.
+    @Test(arguments: 0..<4)
+    func `any mix of sequences below restored text looks the same in the window, now and reopened`(seed: Int) {
+        var random = Seeded(state: UInt64(4200 + seed))
+        for _ in 0..<100 {
+            let pieces = (0..<Int.random(in: 1...25, using: &random)).map { _ in
+                (Self.vocabulary + ["\u{1B}c", "\u{1B}[1J", "\u{1B}[H\u{1B}[J"]).randomElement(using: &random)!
+            }
+            let live = WindowEngine(Self.small, history: historyLines), reopened = WindowEngine(Self.small, history: historyLines)
+            let service = service(Self.small)
+            live.feed(service.showPrevious(Data("one\ntwo\nthree".utf8)))
+            live.feed(service.markRestored(at: "09:18"))
+            live.feed(service.feed(Data(pieces.joined().utf8)))
+            reopened.show(snapshot: service.snapshot())
+            let found = allDifferences(live, [("reopened", reopened)])
+            #expect(found.isEmpty, "\(pieces): \(found.first ?? "")")
+        }
+    }
+
     private static let vocabulary = [
         "abc", "x", "ção", "日本", "👩‍💻", "🇧🇷", "🐈", "e\u{301}", "qqq", String(repeating: "=", count: 24), "\r\n", "\n", "\r", "\u{08}", "\t",
         "\u{1B}[?1049h", "\u{1B}[?1049l", "\u{1B}[?47h", "\u{1B}[?47l", "\u{1B}[?1047h", "\u{1B}[?1047l", "\u{1B}[?1;1049;25l",

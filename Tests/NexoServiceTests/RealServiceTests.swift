@@ -652,6 +652,10 @@ struct RealServiceTests {
         let end = text.range(of: "before-the-end\n")?.upperBound, mark = text.range(of: "── Sessão restaurada")?.lowerBound
         let isInOrder = end.flatMap { end in mark.map { end < $0 } } == true
         check(isInOrder, "previous-text-before-mark")
+
+        // The person is at the prompt, and what is erased now is gone.
+        _ = try await again.run(id, "printf '\\e[H\\e[2J\\e[3J'")
+        check(await !shown().contains("before-the-end"), "erased-at-the-prompt")
         withExtendedLifetime(second) {}
     }
 

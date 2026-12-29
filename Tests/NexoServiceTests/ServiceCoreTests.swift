@@ -20,6 +20,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _inBackground = false
     private var _ignoresHangUp = false
     private var _hidesInput = false
+    private var _readsKeys = true
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
@@ -67,6 +68,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         get { lock.withLock { _hidesInput } }
         set { lock.withLock { _hidesInput = newValue } }
     }
+    /// False as in a shell that still reads its configuration.
+    var readingKeys: Bool {
+        get { lock.withLock { _readsKeys } }
+        set { lock.withLock { _readsKeys = newValue } }
+    }
     var folder: String {
         get { lock.withLock { _folder } }
         set { lock.withLock { _folder = newValue } }
@@ -108,6 +114,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     }
     func currentFolder() -> String? { folder }
     func hidesInput() -> Bool { hidingInput }
+    func readsKeys() -> Bool { readingKeys }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }

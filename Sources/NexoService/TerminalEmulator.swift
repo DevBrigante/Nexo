@@ -24,6 +24,9 @@ final class TerminalEmulator {
     /// `nil` until the first window reports the theme. Without it, there is nothing to answer.
     private var colors: TerminalColors?
     private var grid: Grid
+    /// Where the new shell starts, below the text of the one that ended, counted as in `screenTop`. Only while it opens, and
+    /// `nil` in any other terminal.
+    private var restoredEnd: Int?
 
     /// The one of the screen in use, and the only one that answers.
     private var engine: SwiftTerm.Terminal {
@@ -63,7 +66,12 @@ final class TerminalEmulator {
             forWindows.append(contentsOf: pending)
             pending.removeAll(keepingCapacity: true)
         }
-        splitter.split(bytes) { piece in
+        /// In the place of what the program sent, so the engine and the windows get the same.
+        func rewrite(_ output: String) {
+            var parts = SequenceSplitter()
+            parts.split(output.utf8, take)
+        }
+        func take(_ piece: SequenceSplitter.Piece) {
             switch piece {
             case .text(let text):
                 textLimit.pass(text, cellSize: {
@@ -80,6 +88,10 @@ final class TerminalEmulator {
             case .other(let sequence):
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
                     deliverPending()
+                    if restoredEnd != nil {
+                        if alternate != nil { rewrite("\u{1B}[?47h\u{1B}[r\u{1B}[?1047l") }
+                        return rewrite(modesReset + "\u{1B}[r\u{1B}[m\u{1B}[H\u{1B}[2J")
+                    }
                     settleMain()
                     alternate = nil
                     stoppedModes = ModeTracker()
@@ -96,6 +108,11 @@ final class TerminalEmulator {
                     // Colors change no mode and leave the cursor where it is, so what is known of its cell stays true.
                     pending += sequence
                     return
+                }
+                if restoredEnd != nil, let part = Self.erasedPart(sequence) {
+                    if part == 3 { return }
+                    deliverPending()
+                    rewrite(movingRestoredUp(erasing: part))
                 }
                 for step in modes.steps(of: sequence) {
                     if let change = modes.screenChange(step) {
@@ -115,6 +132,7 @@ final class TerminalEmulator {
                 interpret(content, terminator, &forWindows)
             }
         }
+        splitter.split(bytes, take)
         deliverPending()
         return forWindows
     }
@@ -170,13 +188,14 @@ final class TerminalEmulator {
 
     /// As in the window, the main screen only takes a new size when it is shown again.
     private func settleMain() {
-        if main.cols != grid.columns || main.rows != grid.rows { main.resize(cols: grid.columns, rows: grid.rows) }
+        guard main.cols != grid.columns || main.rows != grid.rows else { return }
+        followingRestoredEnd { main.resize(cols: grid.columns, rows: grid.rows) }
     }
 
     func resize(_ grid: Grid) {
         self.grid = grid
         if modes.screen == .main {
-            main.changeWidth(columns: grid.columns, rows: grid.rows)
+            followingRestoredEnd { main.changeWidth(columns: grid.columns, rows: grid.rows) }
             settleMain()
         }
         alternate?.resize(cols: grid.columns, rows: grid.rows)
@@ -637,12 +656,57 @@ final class TerminalEmulator {
         let width = min(grid.columns, Self.markWidth)
         let mark = "── Sessão restaurada  ·  \(time) ".padding(toLength: width, withPad: "─", startingAt: 0)
         let isLineEmpty = main.getCursorLocation().x == 0
-        return feed(Data(((isLineEmpty ? "" : "\r\n") + "\r\n" + Self.previousPen + mark + "\u{1B}[m\r\n\r\n").utf8))
+        let shown = feed(Data(((isLineEmpty ? "" : "\r\n") + "\r\n" + Self.previousPen + mark + "\u{1B}[m\r\n\r\n").utf8))
+        restoredEnd = main.screenTop + main.getCursorLocation().y
+        return shown
     }
 
     /// ANSI 8 by index, so it follows the theme.
     private static let previousPen = "\u{1B}[90m"
     private static let markWidth = 43
+
+    // MARK: A new shell that clears the screen
+
+    /// The new shell is in use. From here on it erases what it asks to, as in any other terminal.
+    func stopKeepingRestored() { restoredEnd = nil }
+
+    /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`.
+    private static func erasedPart(_ csi: ArraySlice<UInt8>) -> Int? {
+        guard csi.last == UInt8(ascii: "J") else { return nil }
+        let number = csi.dropFirst(2).dropLast().drop { $0 == UInt8(ascii: "?") }.prefix { (0x30...0x39).contains($0) }
+        return Int(String(decoding: number, as: UTF8.self)) ?? 0
+    }
+
+    /// Scrolls the restored rows that are still on the screen up to the history, before the shell erases them. What the shell
+    /// wrote goes up along with its cursor, as if the screen had started with it. Nothing when they are not in the way.
+    private func movingRestoredUp(erasing part: Int) -> String {
+        guard let restoredEnd, modes.screen == .main, !modes.hasMargins, !modes.hasOrigin else { return "" }
+        let (column, row) = main.getCursorLocation(), count = restoredEnd - main.screenTop
+        // A prompt erases what is below it all the time.
+        guard count > 0, part == 1 || part == 2 || (part == 0 && row < count) else { return "" }
+        let buffer = main.buffer, hasRegion = buffer.scrollTop != 0 || buffer.scrollBottom != main.rows - 1
+        // Only the last row of the whole screen scrolls into the history, and the new row takes the background in use. A window
+        // that is changing its size may have more rows.
+        return "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
+            // With the cursor above all of its rows, the shell erases them too.
+            + (part == 0 ? "\u{1B}[H\u{1B}[\(main.rows)M" : "")
+            + (hasRegion ? "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r" : "") + Self.pen(main.currentAttribute)
+            + "\u{1B}[\((row < count ? row : row - count) + 1);\(column + 1)H"
+    }
+
+    /// What a full reset does besides erasing. The reset itself would take the history away.
+    private var modesReset: String {
+        ModeTracker().handover(to: .main, from: modes, position: "", pen: "") + "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2026l"
+    }
+
+    /// A new size changes how many rows the text takes. The blank line below the mark is still the same object.
+    private func followingRestoredEnd(_ resize: () -> Void) {
+        let blank = restoredEnd.flatMap { main.getScrollInvariantLine(row: $0 - 1) }
+        resize()
+        guard let blank else { return }
+        let rows = main.buffer.totalLinesTrimmed..<(main.screenTop + main.rows)
+        restoredEnd = rows.last { main.getScrollInvariantLine(row: $0) === blank }.map { $0 + 1 }
+    }
 }
 
 private extension Palette {

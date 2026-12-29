@@ -15,6 +15,8 @@ protocol TerminalProcess: AnyObject {
     func foregroundGroup() -> pid_t?
     /// Whether what is typed now is a line the program does not show.
     func hidesInput() -> Bool
+    /// Whether what is typed now goes key by key to who reads it, as at the prompt of a shell.
+    func readsKeys() -> Bool
     func currentFolder() -> String?
     /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
     /// the system does not tell.
@@ -28,6 +30,7 @@ protocol TerminalProcess: AnyObject {
 /// For who has none to tell.
 extension TerminalProcess {
     func foregroundGroup() -> pid_t? { nil }
+    func readsKeys() -> Bool { true }
 }
 
 typealias ProcessOpener = (UserShell, _ folder: String, Grid, DispatchQueue) throws(NexoError) -> any TerminalProcess
@@ -165,6 +168,8 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     }
 
     func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
+
+    func readsKeys() -> Bool { released || nexo_reads_keys(master) != 0 }
 
     /// The shell, or the program that took its place.
     private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }
