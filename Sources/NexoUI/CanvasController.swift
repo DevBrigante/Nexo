@@ -696,6 +696,10 @@ final class CanvasController {
             ))
         }
         canvasView.show(areas: displays)
+        let enlarged = canvasView.enlarged.flatMap { frameView in
+            model.document.nodes.first { $0.id == frameView.id.value }
+        }
+        canvasView.show(enlargedArea: enlarged.flatMap { node in displays.first { $0.id == node.area } })
     }
 
     /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come
@@ -1117,6 +1121,7 @@ final class CanvasController {
         focus(id)
         notices.dropMessage()
         canvasView.show(enlarged: id)
+        showAreas()
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
 

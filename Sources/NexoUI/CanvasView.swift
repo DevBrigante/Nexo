@@ -58,6 +58,9 @@ final class CanvasView: NSView {
     private(set) var enlarged: TerminalFrameView?
     /// Of the enlarged terminal, in the document.
     private var savedFrame = CGRect.zero
+    /// The name of the area of the enlarged terminal, above it. `nil` when there is none to tell, as without Git.
+    private(set) var enlargedLabel: AreaView?
+    private var enlargedArea: AreaDisplay?
     private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var workspacePanel: WorkspacePanelHostView?
@@ -259,6 +262,7 @@ final class CanvasView: NSView {
             replacement.surface.screen.wasUsed = false
         }
         ignoresSecondClick = true
+        enlargedArea = nil
         updateChromeVisibility()
         hideOtherFrames()
         applyCamera()
@@ -266,6 +270,12 @@ final class CanvasView: NSView {
         contentChanged()
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
+    }
+
+    /// What the canvas shows above the terminals of this area, while one of them is enlarged.
+    func show(enlargedArea replacement: AreaDisplay?) {
+        enlargedArea = enlarged == nil ? nil : replacement
+        placeEnlargedLabel()
     }
 
     private func updateChromeVisibility() {
@@ -276,6 +286,7 @@ final class CanvasView: NSView {
         areasLayer.isHidden = !showCanvasChrome
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
+        enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !frameViews.isEmpty || !areaViews.isEmpty || isToolActive
     }
 
@@ -288,6 +299,30 @@ final class CanvasView: NSView {
         enlarged?.frame = CGRect(
             x: E.side, y: E.top, width: bounds.width - E.side * 2, height: bounds.height - E.top - E.bottom
         )
+        placeEnlargedLabel()
+    }
+
+    /// The same label as on the canvas, at its real size and never over the button.
+    private func placeEnlargedLabel() {
+        typealias E = Metrics.Enlarged
+        guard let enlargedArea else {
+            enlargedLabel?.removeFromSuperview()
+            enlargedLabel = nil
+            return
+        }
+        let start = max((bounds.midX - E.labelBeforeMiddle).rounded(), E.exit.maxX + E.labelGap)
+        let display = AreaDisplay(
+            id: enlargedArea.id, title: enlargedArea.title, isDetached: enlargedArea.isDetached, folder: "",
+            areaFrame: CGRect(
+                x: start, y: E.labelY + CanvasMetrics.areaLabel, width: max(0, bounds.width - E.side - start), height: 0
+            ),
+            isEmpty: false, isHighlighted: true
+        )
+        if let enlargedLabel { return enlargedLabel.update(display) }
+        let label = AreaView(display, theme: theme, showsEmptyContent: false)
+        label.isHidden = exitButton.isHidden
+        overlayLayer.addSubview(label)
+        enlargedLabel = label
     }
 
     // MARK: Camera
@@ -1105,6 +1140,7 @@ final class CanvasView: NSView {
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
         exitButton.apply(newTheme)
+        enlargedLabel?.apply(newTheme)
         areaViews.forEach { $0.apply(newTheme) }
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)

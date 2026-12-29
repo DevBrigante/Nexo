@@ -127,6 +127,11 @@ enum Metrics {
         static let top: CGFloat = 76
         static let bottom: CGFloat = 46
         static let exit = CGRect(x: 114, y: 16, width: 150, height: 32)
+        /// Of the name of its area, which starts this much before the middle of the canvas.
+        static let labelY: CGFloat = 24
+        static let labelBeforeMiddle: CGFloat = 67
+        /// At the least, after the button.
+        static let labelGap: CGFloat = 12
     }
 
     enum Dialog {
