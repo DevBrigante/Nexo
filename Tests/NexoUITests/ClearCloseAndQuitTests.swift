@@ -132,6 +132,8 @@ struct CloseDialogClarityTests {
         await scene.controller.start()
         let busy = try await scene.open(at: 60, 560)
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        let sample = (x: 15, y: 215)
+        let clearPixel = try scene.screenshot().color(sample.x, sample.y)
 
         scene.window.closeTerminal(nil)
         let dialog = try await scene.dialog("Fechar este terminal?")
@@ -159,16 +161,93 @@ struct CloseDialogClarityTests {
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.highlightedFrame == nil)
         #expect(dialog.drawsOverlay)
-        let shot = try scene.screenshot()
-        let canvas = Tokens.of(.light).canvas, overlay = Tokens.of(.light).dialogOverlay
-        func blend(_ below: UInt8, _ above: UInt8) -> UInt8 {
-            UInt8((CGFloat(below) * (1 - overlay.alpha) + CGFloat(above) * overlay.alpha).rounded())
-        }
-        let dimmedCanvas = ColorValue(
-            r: blend(canvas.r, overlay.color.r), g: blend(canvas.g, overlay.color.g), b: blend(canvas.b, overlay.color.b)
-        )
-        #expect(shot.color(15, 215).isClose(dimmedCanvas))
+        let dimmedPixel = try scene.screenshot().color(sample.x, sample.y)
+        let expected = Self.blend(clearPixel, over: Tokens.of(.light).dialogOverlay)
+        #expect(dimmedPixel.isClose(expected) && !dimmedPixel.isClose(clearPixel))
         scene.esc()
+    }
+
+    @Test func `enlarged terminal keeps the normal veil without highlight and toggling enlarged never drops the veil`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let busy = try await scene.open(at: 60, 560)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        let overlay = Tokens.of(.light).dialogOverlay
+        let margin = (x: 15, y: 215), header = (x: 560, y: 85)
+        let canvasPixel = try scene.screenshot().color(margin.x, margin.y)
+        let dimmedCanvas = Self.blend(canvasPixel, over: overlay)
+
+        scene.click(busy.enlargeButton)
+        try #require(scene.canvas.enlarged === busy)
+        let enlargedShot = try scene.screenshot()
+        let enlargedMargin = enlargedShot.color(margin.x, margin.y)
+        let enlargedHeader = enlargedShot.color(header.x, header.y)
+        let dimmedEnlargedMargin = Self.blend(enlargedMargin, over: overlay)
+        let dimmedEnlargedHeader = Self.blend(enlargedHeader, over: overlay)
+
+        scene.window.closeTerminal(nil)
+        let dialog = try await scene.dialog("Fechar este terminal?")
+        #expect(scene.canvas.highlightedFrame == nil)
+        #expect(!busy.isDialogTarget && !busy.isOutlined)
+        #expect(dialog.drawsOverlay)
+        let openShot = try scene.screenshot()
+        #expect(openShot.color(margin.x, margin.y).isClose(dimmedEnlargedMargin))
+        #expect(openShot.color(header.x, header.y).isClose(dimmedEnlargedHeader))
+
+        // Leaving enlarged while open restores the highlight above the backdrop without losing the veil.
+        scene.canvas.show(enlarged: nil)
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.highlightedFrame === busy && busy.isDialogTarget && busy.isOutlined)
+        #expect(!dialog.drawsOverlay)
+        #expect(try scene.screenshot().color(margin.x, margin.y).isClose(dimmedCanvas))
+
+        // Re-enlarging while open drops the highlight and returns the veil to the dialog itself.
+        scene.canvas.show(enlarged: busy.id)
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.highlightedFrame == nil && !busy.isDialogTarget && !busy.isOutlined)
+        #expect(dialog.drawsOverlay)
+        let reEnlargedShot = try scene.screenshot()
+        #expect(reEnlargedShot.color(margin.x, margin.y).isClose(dimmedEnlargedMargin))
+        #expect(reEnlargedShot.color(header.x, header.y).isClose(dimmedEnlargedHeader))
+        scene.esc()
+    }
+
+    @Test func `stale mouseExited from a detached tracking area does not clear hover after cancelling close dialog`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let close = try await scene.open(at: 60, 560).closeButton
+        if close.trackingAreas.isEmpty { close.updateTrackingAreas() }
+        let beforeOpen = try #require(close.trackingAreas.first)
+        let point = scene.center(close)
+        close.mouseEntered(with: scene.pointer(.mouseEntered, point))
+        try #require(close.isHovered && scene.canvas.tip != nil)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+
+        scene.window.closeTerminal(nil)
+        _ = try await scene.dialog("Fechar este terminal?")
+        #expect(!close.isHovered && scene.canvas.tip == nil)
+        let duringDialog = try #require(close.trackingAreas.first)
+        #expect(duringDialog !== beforeOpen)
+        // A delayed exit from the pre-dialog tracking area does not discard the saved pointer position.
+        close.mouseExited(area: beforeOpen)
+
+        scene.esc()
+        #expect(close.isHovered && scene.canvas.tip != nil)
+        let afterCancel = try #require(close.trackingAreas.first)
+        #expect(afterCancel !== duringDialog)
+
+        // A delayed exit from the highlighted-layer tracking area is ignored; exiting the current area clears hover and tip.
+        close.mouseExited(area: duringDialog)
+        #expect(close.isHovered && scene.canvas.tip != nil)
+        close.mouseExited(area: afterCancel)
+        #expect(!close.isHovered && scene.canvas.tip == nil)
+    }
+
+    private static func blend(_ below: ColorValue, over overlay: AlphaColor) -> ColorValue {
+        func mix(_ b: UInt8, _ a: UInt8) -> UInt8 {
+            UInt8((CGFloat(b) * (1 - overlay.alpha) + CGFloat(a) * overlay.alpha).rounded())
+        }
+        return ColorValue(r: mix(below.r, overlay.color.r), g: mix(below.g, overlay.color.g), b: mix(below.b, overlay.color.b))
     }
 
     @Test func `terminal behind another rises above it during close question and returns behind it on cancel`() async throws {
@@ -300,7 +379,11 @@ struct CloseDialogClarityTests {
         let scene = Scene()
         await scene.controller.start()
         let first = try await scene.open(at: 40, 120)
-        let second = try await scene.open(at: 520, 120)
+        let second = try await scene.open(at: 540, 120)
+        scene.canvas.place([
+            first.id: CGRect(x: 40, y: 120, width: 440, height: 280),
+            second.id: CGRect(x: 540, y: 120, width: 440, height: 280),
+        ])
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.canvas.arrange.onSelect?([first.id, second.id])
         try #require(first.isSelected && second.isSelected)
@@ -393,6 +476,8 @@ struct QuitDialogClarityTests {
 
         // Explanation widths wrap before "30 minutos" and after "Ao reabrir, os" / "prontos para novos".
         let note = try #require(five.note)
+        #expect(five.secondary.frame.height == 35)
+        #expect(note.frame.height == 52.5)
         #expect(Self.wrappedLines(of: five.secondary) == [
             "Deixar rodando fecha só a janela. O Nexo se encerra",
             "30 minutos depois que o último programa terminar.",
@@ -502,6 +587,8 @@ struct QuitDialogClarityTests {
         let listCenter = scene.center(list)
         try #require(scene.shownFrame(under).contains(listCenter))
         try #require(list.canScroll && list.scrollOffset == 0)
+        let hit = try #require(scene.canvas.hitTest(scene.canvas.convert(listCenter, to: scene.canvas.superview)))
+        #expect(hit.isDescendant(of: list) && !hit.isDescendant(of: under))
 
         for phase in [1, 2, 4] as [Int64] {
             let event = try Self.scrollEvent(in: scene, deltaY: phase == 4 ? 0 : -40, at: listCenter, phase: phase)

@@ -80,6 +80,26 @@ final class TextLabel: NSView {
         return min(measured.height.rounded(.up), (linePitch ?? lineHeight) * CGFloat(lines))
     }
 
+    /// Number of wrapped lines at this width, up to the line limit.
+    func lineCount(forWidth width: CGFloat) -> Int {
+        guard !text.isEmpty, width > 0 else { return 0 }
+        let storage = NSTextStorage(attributedString: attributedText)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        var count = 0, index = 0
+        while index < layout.numberOfGlyphs {
+            var range = NSRange(location: 0, length: 0)
+            layout.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
+            count += 1
+            index = NSMaxRange(range)
+        }
+        return min(count, lines)
+    }
+
     /// Shows all of `whole`, or, where it would take more than `height`, the start and the end. VoiceOver gets all of it.
     func fit(_ whole: String, width: CGFloat, height: CGFloat) {
         func fits(_ shown: String) -> Bool {
@@ -175,6 +195,8 @@ class Clickable: NSView {
             hoverChanged()
         }
     }
+    /// True while a parent frame moves between layers in the same window so hover tracking is not discarded.
+    var isMovingLayer = false
     /// In window points, while the pointer is over this area, even if something covers it.
     private var pointer: CGPoint?
 
@@ -204,7 +226,15 @@ class Clickable: NSView {
 
     override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
     override func mouseMoved(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { pointerMoved(to: nil) }
+    override func mouseExited(with event: NSEvent) {
+        mouseExited(area: event.type == .mouseExited ? event.trackingArea : nil)
+    }
+
+    func mouseExited(area: NSTrackingArea?) {
+        // Ignore stale exit events from a tracking area removed while moving between canvas layers.
+        if let area, !trackingAreas.contains(where: { $0 === area }) { return }
+        pointerMoved(to: nil)
+    }
 
     private func pointerMoved(to point: CGPoint?) {
         pointer = point
@@ -233,7 +263,9 @@ class Clickable: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // A view that leaves the window is not told that the pointer left.
-        if window == nil { pointerMoved(to: nil) }
+        if window == nil, !isMovingLayer { pointerMoved(to: nil) }
+        // Rotate tracking areas immediately on same-window layer moves so delayed exits from the old area are ignored.
+        if window != nil, isMovingLayer { updateTrackingAreas() }
     }
 }
 

@@ -98,13 +98,17 @@ final class DialogView: ModalView {
         let width = size.width - D.margin * 2
 
         let secondaryWidth = min(width, shape.secondaryWidth ?? width)
-        let secondaryHeight = secondary.height(forWidth: secondaryWidth)
         let noteWidth = min(width, shape.noteWidth ?? width)
-        let noteHeight = note?.height(forWidth: noteWidth) ?? 0
         let bottomChrome = shape.textToButtons + D.buttonHeight + shape.buttonsBottom
         let maxHeight = max(0, bounds.height - D.margin * 2)
 
         if let programList {
+            func pitchedHeight(_ label: TextLabel, width: CGFloat) -> CGFloat {
+                if let pitch = shape.secondaryPitch { return CGFloat(label.lineCount(forWidth: width)) * pitch }
+                return label.height(forWidth: width)
+            }
+            let secondaryHeight = pitchedHeight(secondary, width: secondaryWidth)
+            let noteHeight = note.map { pitchedHeight($0, width: noteWidth) } ?? 0
             let headingHeight = text.height(forWidth: width)
             text.frame = CGRect(x: D.margin, y: D.programHeadingY, width: width, height: headingHeight)
             let listY = max(D.programListY, text.frame.maxY)
@@ -122,6 +126,8 @@ final class DialogView: ModalView {
                 x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         } else {
+            let secondaryHeight = secondary.height(forWidth: secondaryWidth)
+            let noteHeight = note?.height(forWidth: noteWidth) ?? 0
             let naturalTextHeight = text.height(forWidth: width)
             let belowText = shape.lineSpacing + secondaryHeight
                 + (note != nil ? shape.lineSpacing + noteHeight : 0) + bottomChrome

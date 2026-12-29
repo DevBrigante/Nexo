@@ -316,7 +316,11 @@ struct QuitFlowTests {
                 let unlimited = TextLabel(label.text, font: label.font, color: label.color, lines: 100)
                 unlimited.linePitch = label.linePitch
                 unlimited.leadIn = label.leadIn
-                #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
+                if dialog.programList != nil, let pitch = label.linePitch {
+                    #expect(label.frame.height == CGFloat(unlimited.lineCount(forWidth: label.frame.width)) * pitch, "\(label.text)")
+                } else {
+                    #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
+                }
             }
             if let list = dialog.programList {
                 #expect(list.frame.minY >= dialog.text.frame.maxY)

@@ -1594,40 +1594,32 @@ struct NarrowWindowLayoutTests {
         }
     }
 
-    @Test func `dialog with long list stays inside 640x480 window without pushing title or buttons`() {
+    @Test func `dialog with long list stays inside 640x480 window without pushing title or buttons`() throws {
         let scene = Scene()
-        let longText = (1...20).map { "programa-muito-longo-\($0) em pasta-muito-longa-\($0)" }.joined(separator: ", ")
-        let content = DialogContent(
-            layout: .quit,
-            title: "Encerrar o Nexo?",
-            text: "Em execução: \(longText).",
-            textLines: 12,
-            secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
-            note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
-            buttons: [
-                DialogContent.Button(title: "Cancelar", width: Metrics.Dialog.quitCancelWidth),
-                DialogContent.Button(title: "Deixar rodando", width: Metrics.Dialog.quitLeaveWidth),
-                DialogContent.Button(title: "Encerrar tudo", style: .destructive, width: Metrics.Dialog.quitEndWidth),
-            ]
-        )
-        let dialog = DialogView(content, theme: .light) { _ in }
+        let programs = (1...20).map {
+            RunningProgram(id: TerminalID(), program: "programa-muito-longo-\($0)", folder: "\(scene.home)/pasta-muito-longa-\($0)")
+        }
+        let dialog = DialogView(.question(.running(programs), home: scene.home), theme: .light) { _ in }
         scene.window.setContentSize(Metrics.minWindow)
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
+        let list = try #require(dialog.programList)
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
         #expect(dialog.title.frame.maxY <= Metrics.Dialog.header)
-        #expect(dialog.text.frame.maxY < dialog.secondary.frame.minY)
+        #expect(dialog.text.text == "Em execução  ·  20 programas")
+        #expect(dialog.text.frame.maxY <= list.frame.minY)
+        #expect(list.frame.maxY < dialog.secondary.frame.minY)
         #expect((dialog.note?.frame.maxY ?? dialog.secondary.frame.maxY) < dialog.buttons[0].frame.minY)
         #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
-        // Text was clamped below its natural 12-line height so it truncates with ellipsis instead of overflowing.
-        #expect(dialog.text.frame.height < dialog.text.height(forWidth: dialog.text.frame.width))
+        // The list shrinks below its 170 pt cap so title, explanations and buttons stay visible at 640×480.
+        #expect(list.frame.height < list.naturalHeight && list.canScroll)
 
-        // At 1120×780, the full 12-line height fits without clamping.
+        // At 1120×780, the list expands to its full 170 pt scrollable height.
         scene.window.setContentSize(Metrics.window)
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
-        #expect(dialog.text.frame.height == dialog.text.height(forWidth: dialog.text.frame.width))
+        #expect(list.frame.height == Metrics.Dialog.programListHeight && list.canScroll)
     }
 
     @Test func `occupied dialog respects secondary width and pitch while clamping tall text at 640x480`() throws {

@@ -311,6 +311,7 @@ final class CanvasView: NSView {
         enlargedArea = nil
         updateChromeVisibility()
         hideOtherFrames()
+        syncDialogHighlight()
         applyCamera()
         placeEnlarged()
         contentChanged()
@@ -867,7 +868,8 @@ final class CanvasView: NSView {
     /// Keeps the highlighted terminal, backdrop, dialog overlay flag and target geometry in sync so a dialog never loses its veil.
     private func syncDialogHighlight() {
         let dialog = modal as? DialogView
-        let target = dialog?.terminal.flatMap(frameView)
+        // An enlarged terminal fills the window alone, so the normal modal veil covers it without extra highlight or outline.
+        let target = enlarged == nil ? dialog?.terminal.flatMap(frameView) : nil
         highlight(frame: target)
         backdropLayer.isHidden = highlightedFrame == nil
         modal?.drawsOverlay = highlightedFrame == nil
@@ -894,11 +896,15 @@ final class CanvasView: NSView {
         if let old = highlightedFrame {
             highlightedFrame = nil
             old.isDialogTarget = false
-            if allFrames.contains(where: { $0 === old }) {
-                old.surface.screen.isMovingLayer = true
-                defer { old.surface.screen.isMovingLayer = false }
-                old.removeFromSuperview()
-                framesLayer.subviews = allFrames
+            if let index = allFrames.firstIndex(where: { $0 === old }) {
+                old.movingLayer {
+                    old.removeFromSuperview()
+                    if let above = allFrames[(index + 1)...].first(where: { $0.superview === framesLayer }) {
+                        framesLayer.addSubview(old, positioned: .below, relativeTo: above)
+                    } else {
+                        framesLayer.addSubview(old)
+                    }
+                }
             } else {
                 old.removeFromSuperview()
             }
@@ -907,10 +913,10 @@ final class CanvasView: NSView {
             highlightedFrameLayer.show(shownCamera)
             highlightedFrame = target
             target.isDialogTarget = true
-            target.surface.screen.isMovingLayer = true
-            defer { target.surface.screen.isMovingLayer = false }
-            target.removeFromSuperview()
-            highlightedFrameLayer.addSubview(target)
+            target.movingLayer {
+                target.removeFromSuperview()
+                highlightedFrameLayer.addSubview(target)
+            }
         }
     }
 

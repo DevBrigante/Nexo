@@ -132,8 +132,21 @@ final class TerminalFrameView: NSView {
         state.agent?.displayName ?? state.shell
     }
 
+    /// Preserves terminal rendering and button hover state while moving this frame between canvas layers in the same window.
+    func movingLayer(_ work: () -> Void) {
+        surface.screen.isMovingLayer = true
+        closeButton.isMovingLayer = true
+        enlargeButton.isMovingLayer = true
+        defer {
+            surface.screen.isMovingLayer = false
+            closeButton.isMovingLayer = false
+            enlargeButton.isMovingLayer = false
+        }
+        work()
+    }
+
     private func updateOutline() {
-        if isDialogTarget {
+        if isDialogTarget, !isEnlarged {
             outline.color = tokens.text.ns
             outline.isHidden = false
         } else {

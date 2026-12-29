@@ -178,7 +178,7 @@ enum Metrics {
             /// Note: line 1 takes 361, line 2 takes 383, line 1 with "terminais" 426 (midpoint 404).
             static let quit = Shape(
                 size: CGSize(width: 490, height: 258), titleX: 22, buttonsRight: 26, buttonsBottom: 25,
-                lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 33, secondaryPitch: 17.5,
+                lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 32.5, secondaryPitch: 17.5,
                 secondaryWidth: 362, noteWidth: 404
             )
             static let save = Shape(
