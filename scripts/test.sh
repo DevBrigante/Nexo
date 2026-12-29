@@ -32,7 +32,7 @@ fi
 event_prefix='^[^[:space:]]+[[:space:]]+((●)+[[:space:]]+)?'
 completed=$(count "$event_prefix"'Test .*(\)|")( with [1-9][0-9]* test cases?)? passed after [0-9].*\.$')
 if [ "$completed" -eq 0 ]; then
-    echo "test.sh: no completed tests reported by Swift Testing" >&2
+    echo "test.sh: no passing tests reported by Swift Testing" >&2
     [ "$status" -ne 0 ] || status=1
 fi
 

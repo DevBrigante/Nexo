@@ -75,3 +75,15 @@ jobs:
           key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved') }}
       - name: Build the app
         run: bash scripts/build-app.sh
+      - name: Archive the QA app
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        run: tar -czf "$RUNNER_TEMP/Nexo.tar.gz" -C dist Nexo.app
+      - name: Upload the QA app
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nexo-macos-${{ github.sha }}
+          path: ${{ runner.temp }}/Nexo.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
