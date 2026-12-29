@@ -180,11 +180,11 @@ struct WorktreeCreation {
 
     /// A branch is also a file, and the disk of a Mac does not tell `Feat` from `feat`.
     static func conflict(of name: String, with branches: [BranchRecord]) -> WorktreeProblem? {
-        let name = name.lowercased()
+        let name = name.lowercased(), parts = GitCommand.parts(name)
         if branches.contains(where: { $0.name.lowercased() == name }) { return .branchExists }
         let found = branches.first {
-            let other = $0.name.lowercased()
-            return other.hasPrefix(name + "/") || name.hasPrefix(other + "/")
+            let other = GitCommand.parts($0.name.lowercased())
+            return other.starts(with: parts) || parts.starts(with: other)
         }
         // By what it is made of: a single character may be of any size.
         return found.map { found in
@@ -211,7 +211,7 @@ struct WorktreeCreation {
     /// Whether something on the way from `folder` to `path` leads somewhere else. Git would write there.
     private static func hasLink(in folder: String, to path: String) -> Bool {
         var file = folder, info = stat()
-        for part in path.split(separator: "/") {
+        for part in GitCommand.parts(path) {
             file += "/" + part
             // What is not there Git makes itself. What cannot be told is as good as a link.
             guard lstat(file, &info) == 0 else { return errno != ENOENT && errno != ENOTDIR }
@@ -223,7 +223,7 @@ struct WorktreeCreation {
     /// The folder without links, that is empty or does not exist, and where the person may write. `common` is where Git keeps
     /// the repository.
     static func destination(_ path: String, outside common: String) throws(WorktreeProblem) -> String {
-        var parts = path.split(separator: "/").map(String.init)
+        var parts = GitCommand.parts(path)
         guard GitCommand.isPath(path), !parts.isEmpty, !parts.contains(where: { [".", ".."].contains($0) }),
               !GitCommand.hasControls(path)
         else { throw .folderInvalid }
@@ -255,9 +255,9 @@ struct WorktreeCreation {
         guard let above = GitCommand.resolved(join(parts)), stat(above, &info) == 0, info.st_mode & S_IFMT == S_IFDIR
         else { throw .folderInvalid }
         guard access(above, W_OK | X_OK) == 0 else { throw .folderDenied }
-        let folder = join(above.split(separator: "/").map(String.init) + below)
+        let folder = join(GitCommand.parts(above) + below)
         // Of any repository.
-        guard GitCommand.isPath(folder), !folder.lowercased().split(separator: "/").contains(".git"),
+        guard GitCommand.isPath(folder), !GitCommand.parts(folder.lowercased()).contains(".git"),
               !isInside(above, common) else { throw .folderInvalid }
         return folder
     }

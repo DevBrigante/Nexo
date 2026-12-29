@@ -19,13 +19,8 @@ final class WorktreeMaker: Sendable {
 
         /// The disk of a Mac does not tell `Feat` from `feat`.
         private static func overlap(_ one: String, _ other: String) -> Bool {
-            let one = parts(one), other = parts(other)
+            let one = GitCommand.parts(one.lowercased()), other = GitCommand.parts(other.lowercased())
             return one.starts(with: other) || other.starts(with: one)
-        }
-
-        /// By the bytes: a mark after a bar makes one character with it.
-        private static func parts(_ path: String) -> [String] {
-            path.lowercased().utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
         }
     }
 

@@ -127,16 +127,18 @@ private struct Traps {
     @Test(arguments: [
         ("worktrees", true), ("refs/heads/feat", true), ("logs/refs/heads/feat", true), ("logs/refs", true),
         ("logs/refs/heads/feat/nova", false),
-    ])
-    func `a link in the repository takes nothing out of it`(path: String, isFolder: Bool) async throws {
+    ], ["feat/nova", "feat/\u{301}nova"])
+    func `a link in the repository takes nothing out of it`(link place: (path: String, isFolder: Bool), branch: String) async throws {
+        let (path, isFolder) = (place.path.replacing("feat/nova", with: branch), place.isFolder)
         let traps = try await Traps(), disk = traps.disk, outside = try disk.folder("outside"), files = FileManager.default
         let link = traps.project + "/.git/" + path, target = isFolder ? outside : outside + "/file"
         if !isFolder { try Data().write(to: URL(filePath: target)) }
-        try files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        let above = "/" + GitCommand.parts(link).dropLast().joined(separator: "/")
+        try files.createDirectory(atPath: above, withIntermediateDirectories: true)
         // `logs/refs` is there, with what Git keeps of `main`.
         try? files.removeItem(atPath: link)
         try files.createSymbolicLink(atPath: link, withDestinationPath: target)
-        let before = try disk.files(outside), start = WorktreePlan.Start.new(branch: "feat/nova", from: .branch("main"))
+        let before = try disk.files(outside), start = WorktreePlan.Start.new(branch: branch, from: .branch("main"))
         #expect(await disk.make(traps.project, start, at: disk.base + "/new") == .failed(.other, leavesWorktree: false))
         #expect(try disk.files(outside) == before && !isPresent(disk.base + "/new"))
         #expect(try await disk.branches(traps.project) == ["main"])
@@ -148,7 +150,7 @@ private struct Traps {
 
         // Git finds no way back from a record that is out of it, and takes away what it wrote there.
         guard path != "worktrees" else { return }
-        await traps.careless("worktree", "add", "-b", "feat/nova", disk.base + "/careless")
+        await traps.careless("worktree", "add", "-b", branch, disk.base + "/careless")
         try #require(try disk.files(outside) != before)
     }
 

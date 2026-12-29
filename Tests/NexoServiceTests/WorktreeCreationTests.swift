@@ -275,6 +275,8 @@ func isPresent(_ path: String) -> Bool {
             (disk.base + "/link", .folderInvalid), (disk.base + "/link/", .folderInvalid), (disk.base + "/broken/a", .folderInvalid),
             (disk.base + "/file/a", .folderInvalid), (project + "/.git/a", .folderInvalid), (project + "/.git/worktrees/a", .folderInvalid),
             (disk.base + "/inside/a", .folderInvalid), (disk.base + "/new/.GIT/a", .folderInvalid),
+            // A mark after a bar makes one character with it, and for the disk it is still a bar.
+            (disk.base + "/new/.git/\u{301}a", .folderInvalid), (disk.base + "/new/../\u{301}a", .folderInvalid),
             (full, .folderOccupied), (disk.base + "/file", .folderOccupied), (project, .folderOccupied),
             (disk.base + "/gone", .folderOccupied), (disk.base + "/closed/a", .folderDenied),
         ] as [(String, WorktreeProblem)] {
@@ -720,6 +722,8 @@ func isPresent(_ path: String) -> Bool {
         #expect(shown.hasPrefix("a/") && shown.unicodeScalars.count == 255)
         #expect(GitCommand.parseBranches(Data()) == [])
         #expect(GitCommand.parseBranches(data.dropLast(3)) == nil && GitCommand.parseBranches(Data("fatal".utf8 + [0, 0, 0, 0])) == nil)
+        // A mark after a bar is the name of another file.
+        #expect(WorktreeCreation.conflict(of: "a", with: [BranchRecord(name: "a/\u{301}b", commit: commit, isUsable: true)]) != nil)
         // Two that Swift takes as the same one.
         #expect(!BranchRecord(name: "\u{E9}", commit: commit, isUsable: true).isNamed("e\u{301}"))
     }

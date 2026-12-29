@@ -67,6 +67,11 @@ extension GitCommand {
         path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= pathLimit
     }
 
+    /// Of a path or of a reference. By the bytes, as the disk does: a mark after a bar makes one character with it.
+    static func parts(_ path: String) -> [String] {
+        path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// Blocks its thread until it is done, and starts nothing after `deadline`.
     ///
     /// `worktree list` only reads: it runs no hook and no filter, and `run` turns off the rest that a repository may ask for.

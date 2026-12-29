@@ -47,8 +47,8 @@ struct WorktreeRecords {
         guard let record = GitCommand.resolved(target) else { return Self.refusal(errno) }
         if record == common { return .main }
 
-        let parts = record.split(separator: "/", omittingEmptySubsequences: false)
-        guard let name = parts.last, parts.dropLast().joined(separator: "/") == common + "/worktrees" else { return .other }
+        let parts = GitCommand.parts(record)
+        guard let name = parts.last, "/" + parts.dropLast().joined(separator: "/") == common + "/worktrees" else { return .other }
         // The path of a record does not prove whose it is: Git goes by what this says.
         guard let shared = LocalGit.content(of: record + "/commondir") else { return Self.reason(record + "/commondir") }
         guard GitCommand.resolved(Self.path(shared, in: record)) == common else { return .other }
