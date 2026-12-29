@@ -94,11 +94,11 @@ private struct DataFixture {
     @Test(arguments: [
         "workspaces.json", "workspaces.json.previous", "projects/a.json", "projects/a.json.previous",
         "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
-    ])
-    func inspectHeaders(_ path: String) throws {
+    ], [true, false])
+    func inspectHeaders(_ path: String, damagedMarker: Bool) throws {
         let f = DataFixture()
         try f.seed()
-        try f.folder.write(DataStore.marker, Data([0xff]))
+        if damagedMarker { try f.folder.write(DataStore.marker, Data([0xff])) }
         let file = f.base.appending(path: path)
         let version = path.hasPrefix("projects/") ? 3 : 2
         let newer = Data("{\"version\":\(version)}".utf8)
@@ -106,7 +106,7 @@ private struct DataFixture {
         let names = f.folder.names()
         #expect(throws: DataStore.Problem.newer) { try f.first.openWindow() }
         #expect(throws: DataStore.Problem.newer) { try f.first.openService() }
-        #expect(try Data(contentsOf: f.marker) == Data([0xff]))
+        #expect(f.folder.read(DataStore.marker, limit: 1) == (damagedMarker ? .data(Data([0xff])) : .missing))
         #expect(try Data(contentsOf: file) == newer)
         try #require(chmod(file.path, 0) == 0)
         defer { chmod(file.path, 0o600) }

@@ -1014,6 +1014,19 @@ struct OtherVersionSwitchTests {
         #expect(folder.read("workspaces.json", limit: 4) == .data(Data([0xff])))
     }
 
+    @Test func newerListBeforeInitialMarker() async throws {
+        let scene = Scene(), folder = PrivateFolder(scene.base)
+        let newer = Data(#"{"version":99}"#.utf8)
+        try folder.write("workspaces.json", newer)
+        let starting = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog("Estes dados são de uma versão mais nova")
+        scene.click(dialog.cancelButton)
+        await starting.value
+        #expect(scene.quitRequests == 1 && scene.service.connections == 0)
+        #expect(folder.read("workspaces.json", limit: newer.count) == .data(newer))
+        #expect(folder.read("data-version.json", limit: 1) == .missing)
+    }
+
     @Test(arguments: [true, false])
     func initialDataWithLiveService(sameBuild: Bool) async throws {
         let current = TestService()

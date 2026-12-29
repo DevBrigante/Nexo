@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoStorage
 import NexoTestSupport
 @testable import NexoUI
 import Testing
@@ -938,6 +939,7 @@ struct WorkspaceStorageTests {
         defer { folders.cleanUp() }
         let a = try folders.project("a"), first = Scene()
         let file = first.base.appending(path: "workspaces.json"), copy = URL(filePath: file.path + ".previous")
+        try DataStore(base: first.base, appVersion: DataStore.initialAppVersion).openWindow().close()
         let newer = Data(#"{"version":99,"groups":[]}"#.utf8)
         try newer.write(to: copy)
         if let current { try Data(current.utf8).write(to: file) } else { try FileManager.default.removeItem(at: file) }
@@ -961,6 +963,7 @@ struct WorkspaceStorageTests {
         b.firstCommit = String(repeating: "0b", count: 20)
         try first.listFile.write(WorkspaceList([b, a]))
         let file = first.base.appending(path: "workspaces.json")
+        try DataStore(base: first.base, appVersion: DataStore.initialAppVersion).openWindow().close()
         try #require(chmod(file.path, 0) == 0)
         return (file, first.base, a, b)
     }
@@ -1093,6 +1096,7 @@ struct WorkspaceStorageTests {
         )
         let first = Scene(service: service)
         let file = first.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
+        try DataStore(base: first.base, appVersion: DataStore.initialAppVersion).openWindow().close()
         try newer.write(to: file)
         let scene = await first.reopen()
         #expect(scene.canvas.notice?.text.text == "Esta lista de projetos é de uma versão mais nova do Nexo.")

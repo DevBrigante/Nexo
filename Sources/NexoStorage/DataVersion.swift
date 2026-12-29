@@ -24,6 +24,7 @@ extension DataStore {
 
         var record: Version {
             if case .saved(let version) = self { return version }
+            // Revisit the v1 backup name for a damaged marker before introducing format 2.
             return .initial
         }
 
@@ -56,7 +57,9 @@ extension DataStore {
         } else if errno != ENOENT { throw Problem.opening() }
         let folder = PrivateFolder(base)
         switch folder.read(Self.marker, limit: 8 << 20) {
-        case .missing: return .missing
+        case .missing:
+            try checkFiles(folder)
+            return .missing
         case .invalid: throw Problem.unreadable
         case .unreadable: throw Problem.opening()
         case .data(let bytes):

@@ -3,6 +3,7 @@ import Foundation
 import NexoCanvas
 import NexoProtocol
 @testable import NexoService
+import NexoStorage
 import NexoTestSupport
 import Testing
 
@@ -29,6 +30,7 @@ import Testing
         }
     }
     try verify()
+    try DataStore(base: base, appVersion: DataStore.initialAppVersion).openWindow().close()
     var workspace = Workspace(id: project, folder: "/demo/project")
     workspace.usesGit = true
     workspace.branch = "main"
