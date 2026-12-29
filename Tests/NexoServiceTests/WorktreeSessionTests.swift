@@ -54,7 +54,7 @@ import Testing
                 return await inspector.inspect(folder, check)
             },
             lookInto: { await inspector.look(into: $0) },
-            checkWorktree: check ?? { await reader.isStill($0, $1) }
+            checkWorktree: check ?? { await reader.isStill($0, $1) }, findPlace: { await reader.place(of: $0, in: $1) }
         )
         let (client, inbox) = try window(core)
         return Life(client: client, inbox: inbox, shells: shells, inspectedGit: inspectedGit)
@@ -126,6 +126,61 @@ import Testing
         #expect(try await second.list().map(\.situation) == [.live, .live, .live])
         #expect(Set(second.shells.created.map(\.folder)) == [place, inside, outside])
         #expect(await waitUntil { await second.inbox.text[top]?.contains("Sessão restaurada") == true })
+    }
+
+    /// How macOS may write the folder that Git has as `Projetos/exportar`.
+    enum Spelling: CaseIterable {
+        case letters, link
+
+        /// Only a disk that ignores case has the first one.
+        static let onThisDisk = allCases.filter { $0 == .link || FileManager.default.fileExists(atPath: "/PRIVATE/TMP") }
+        var folder: String { self == .letters ? "projetos" : "atalho" }
+    }
+
+    @Test(arguments: Spelling.onThisDisk)
+    func `a folder that macOS writes in another way is still the one of the worktree`(spelling: Spelling) async throws {
+        let (folder, _) = try await disk.repository("app"), place = try disk.folder("Projetos") + "/exportar"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        _ = try disk.folder("Projetos/exportar/api")
+        if spelling == .link {
+            let link = disk.base + "/atalho"
+            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: disk.base + "/Projetos")
+        }
+        let shown = disk.base + "/" + spelling.folder + "/exportar", away = disk.base + "/longe"
+        let first = try start(), claim = try await claim(place, from: folder)
+        for path in [shown, shown + "/api"] {
+            _ = try await first.open(place, claim)
+            let shell = try #require(first.shells.created.last)
+            shell.folder = path
+        }
+        try await first.quit()
+        try await disk.run(folder, "worktree", "move", place, away)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+        _ = try disk.folder("Projetos/exportar/api")
+
+        let second = try start(), states = try await second.list()
+        #expect(states.map(\.situation) == [.folderMissing, .folderMissing] && second.shells.created.isEmpty)
+        #expect(states.map(\.folder) == [shown, shown + "/api"])
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "move", away, place)
+        #expect(try await second.list().map(\.situation) == [.live, .live])
+    }
+
+    @Test func `a folder is found in another by the disk, and by its name when it is gone`() throws {
+        let place = try disk.folder("Projetos"), link = disk.base + "/atalho"
+        _ = try disk.folder("Projetos/loja/api")
+        _ = try disk.folder("Projetos/loja-2")
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: place)
+        for (path, folder, rest) in [
+            ("/loja", "/loja", ""), ("/loja/api", "/loja", "/api"), ("/loja-2", "/loja", nil), ("", "/loja", nil),
+            ("/gone/api", "/gone", "/api"), ("/gone-2", "/gone", nil), ("/gone", "/loja", nil), ("/loja", "/gone", nil),
+        ] as [(String, String, String?)] {
+            #expect(FolderPlace.rest(of: place + path, in: place + folder) == rest, "\(path) in \(folder)")
+            #expect(FolderPlace.rest(of: link + path, in: place + folder) == rest, "\(path) through a link, in \(folder)")
+            #expect(FolderPlace.rest(of: place + path, in: link + folder) == rest, "\(path) in \(folder), through a link")
+        }
+        #expect(FolderPlace.rest(of: place, in: "/") == place && FolderPlace.rest(of: "/", in: place) == nil)
+        #expect(["/a/", "/a//", "/a", "/"].map(FolderPlace.normal) == ["/a", "/a", "/a", "/"])
     }
 
     @Test func `the main worktree is told from another repository, also after the project moves`() async throws {

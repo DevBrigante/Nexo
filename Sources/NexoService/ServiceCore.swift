@@ -21,6 +21,7 @@ public actor ServiceCore {
     private let lookInto: FolderLooking
     private let readWorktrees: WorktreeReading
     private let checkWorktree: WorktreeChecking
+    private let findPlace: FolderPlacing
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -92,7 +93,8 @@ public actor ServiceCore {
         inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
         lookInto: @escaping FolderLooking = FolderInspector.localLook(),
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
-        checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck()
+        checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
+        findPlace: @escaping FolderPlacing = WorktreeReader.localPlace()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -104,6 +106,7 @@ public actor ServiceCore {
         self.lookInto = lookInto
         self.readWorktrees = readWorktrees
         self.checkWorktree = checkWorktree
+        self.findPlace = findPlace
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -402,7 +405,8 @@ public actor ServiceCore {
 
     /// Only after `isPresent`.
     private func occupant(of folder: String, _ origin: TerminalStore.Origin?) async -> Occupant {
-        guard let origin, origin.contains(folder) else { return .same }
+        // A shell that went somewhere else has nothing to do with the worktree anymore.
+        guard let origin, await findPlace(folder, origin.folder) != nil else { return .same }
         if await isStill(origin) { return .same }
         // macOS may be asking the person, who needs more time than a disk.
         switch await lookInto(origin.folder) {
@@ -410,6 +414,13 @@ public actor ServiceCore {
         case .ready: return await isStill(origin) ? .same : .other
         case .missing, .volumeMissing, .notResponding: return .other
         }
+    }
+
+    /// What the terminal waits for after its folder `old` went to `new`.
+    private func moved(_ origin: TerminalStore.Origin?, from old: String, to new: String) async -> TerminalStore.Origin? {
+        guard let origin, old != new, let rest = await findPlace(old, origin.folder),
+              await findPlace(new, origin.folder) == nil else { return origin }
+        return origin.moved(rest, to: new)
     }
 
     private func isStill(_ origin: TerminalStore.Origin) async -> Bool {
@@ -617,8 +628,10 @@ public actor ServiceCore {
     /// one, without `isChosen`, the shell only opens while the worktree is still there.
     private func reopen(_ id: TerminalID, _ folder: String, _ isChosen: Bool) async -> Result<TerminalState, NexoError> {
         guard let known = terminals[id] else { return .failure(.unknownTerminal) }
-        let before = known.state.folder, origin = known.origin?.moved(from: before, to: folder)
+        // The panel of macOS may leave a slash at the end.
+        let folder = FolderPlace.normal(folder), before = known.state.folder, previous = known.origin
         guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        let origin = await moved(previous, from: before, to: folder)
         let occupant = await self.occupant(of: folder, origin)
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }

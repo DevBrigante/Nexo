@@ -142,18 +142,16 @@ private func permissions(_ url: URL) throws -> Int {
     }
 
     @Test(arguments: [
-        // The worktree itself, also as the panel of macOS may write it.
-        ("/a/w", "/b/w", "/b/w"), ("/a/w", "/b/w/", "/b/w"), ("/a/w/api", "/b/w/api", "/b/w"), ("/a/w/api", "/b/w/api/", "/b/w"),
+        // The worktree itself, and a folder in it.
+        ("", "/b/w", "/b/w"), ("/api", "/b/w/api", "/b/w"), ("/api", "/b/w/api/api", "/b/w/api"),
         // Not the same part of it, and then the folder is all there is.
-        ("/a/w/api", "/b/w", "/b/w"),
-        // Still in it, or already out.
-        ("/a/w", "/a/w/", "/a/w"), ("/a/w/api", "/a/w/web", "/a/w"), ("/a/w2", "/b/w2", "/a/w"),
+        ("/api", "/b/w", "/b/w"), ("/api", "/b/minha-api", "/b/minha-api"),
         // Up to the root.
-        ("/a/w", "/", "/"), ("/a/w/api", "/api", "/"), ("/a/w/api", "/", "/"),
+        ("", "/", "/"), ("/api", "/api", "/"), ("/api", "/", "/"),
     ])
-    func `the worktree goes with the folder the person shows`(old: String, new: String, expected: String) {
+    func `the worktree goes with the folder the person shows`(rest: String, new: String, expected: String) {
         let origin = TerminalStore.Origin(folder: "/a/w", claim: WorktreeClaim(project: "/a", identity: "w@1.2"))
-        #expect(origin.moved(from: old, to: new) == TerminalStore.Origin(folder: expected, claim: origin.claim))
+        #expect(origin.moved(rest, to: new) == TerminalStore.Origin(folder: expected, claim: origin.claim))
     }
 
     @Test func `an empty folder is an empty session`() {

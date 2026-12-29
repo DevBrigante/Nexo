@@ -16,20 +16,11 @@ final class TerminalStore: Sendable {
 
     /// The worktree a terminal was opened in. The path alone does not tell: another one may come to the same folder.
     struct Origin: Codable, Hashable, Sendable {
-        /// Of the worktree. The shell may have gone to one inside it.
+        /// Of the worktree, as Git writes it: that is how its record is found. The shell may have gone to one inside it.
         var folder: String
         var claim: WorktreeClaim
 
-        /// False for a shell that went somewhere else, which has nothing to do with the worktree anymore.
-        func contains(_ path: String) -> Bool { FolderPlace.writtenRest(of: path, in: folder) != nil }
-
-        /// After what was in one folder of the worktree went to another, out of it.
-        func moved(from old: String, to new: String) -> Origin {
-            guard let rest = FolderPlace.writtenRest(of: old, in: folder), !contains(new) else { return self }
-            return moved(rest, to: FolderPlace.normal(new))
-        }
-
-        /// After what was at `rest` in the worktree, as `FolderPlace` tells it, went to `new`.
+        /// After what was at `rest` in the worktree, as `FolderPlace` tells it, went to `new`, out of it.
         func moved(_ rest: String, to new: String) -> Origin {
             let top = new.hasSuffix(rest) ? String(new.dropLast(rest.count)) : new
             var moved = self

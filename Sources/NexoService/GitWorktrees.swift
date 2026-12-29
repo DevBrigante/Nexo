@@ -3,6 +3,8 @@ import NexoProtocol
 
 typealias WorktreeReading = @Sendable (_ folder: String) async -> WorktreeReport
 typealias WorktreeChecking = @Sendable (_ folder: String, _ claim: WorktreeClaim) async -> Bool
+/// As `FolderPlace.rest`.
+typealias FolderPlacing = @Sendable (_ path: String, _ folder: String) async -> String?
 
 /// Reads the worktrees of a project, away from the queue of the terminals.
 struct WorktreeReader: Sendable {
@@ -14,10 +16,16 @@ struct WorktreeReader: Sendable {
         var claim: WorktreeClaim
     }
 
+    private struct Pair: Hashable {
+        var path: String
+        var folder: String
+    }
+
     private let git: GitCommand?
     private let timeout: Duration
     private let lists: FreshReadings<String, WorktreeReport>
     private let checks: FreshReadings<Check, Bool>
+    private let places: FreshReadings<Pair, String?>
 
     init(git: GitCommand?, timeout: Duration = WorktreeReader.limit) {
         self.git = git
@@ -25,6 +33,7 @@ struct WorktreeReader: Sendable {
         let queue = DispatchQueue(label: "nexo.worktrees", attributes: .concurrent)
         lists = FreshReadings(queue: queue)
         checks = FreshReadings(queue: queue)
+        places = FreshReadings(queue: queue)
     }
 
     /// The Git of this Mac.
@@ -37,6 +46,11 @@ struct WorktreeReader: Sendable {
     static func localCheck() -> WorktreeChecking {
         let reader = WorktreeReader(git: nil)
         return { await reader.isStill($0, $1) }
+    }
+
+    static func localPlace() -> FolderPlacing {
+        let reader = WorktreeReader(git: nil)
+        return { await reader.place(of: $0, in: $1) }
     }
 
     func read(_ folder: String) async -> WorktreeReport {
@@ -54,6 +68,16 @@ struct WorktreeReader: Sendable {
         return await checks.read(Check(folder: folder, claim: claim), within: timeout) {
             GitCommand.isWorktree(folder, claim)
         } ?? false
+    }
+
+    /// Asks the disk only when the way they are written does not tell. Without an answer, they are not one in the other: it
+    /// is for a `path` that was just there, so only the disk of `folder` is stuck, which is then another one.
+    func place(of path: String, in folder: String) async -> String? {
+        if let rest = FolderPlace.writtenRest(of: path, in: folder) { return rest }
+        let rest = await places.read(Pair(path: path, folder: folder), within: timeout) {
+            FolderPlace.rest(of: path, in: folder)
+        }
+        return rest ?? nil
     }
 }
 
