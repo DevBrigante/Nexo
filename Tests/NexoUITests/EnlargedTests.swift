@@ -111,6 +111,35 @@ struct EnlargedTests {
         try #require(isBack(scene))
         #expect(button.isHovered == isBackThere)
         #expect(!a.closeButton.isHovered && scene.canvas.tip == nil)
+        guard !isBackThere else { return }
+
+        // The pointer goes on, and later a button passes by where it was: nothing lights up there.
+        let left = scene.canvas.convert(try #require(scene.window.pointer), from: nil)
+        scene.window.pointer = .zero
+        for passing in [button, a.closeButton] {
+            let center = scene.center(passing), scale = scene.canvas.camera.scale
+            scene.canvas.place([a.id: a.frame.offsetBy(dx: (left.x - center.x) / scale, dy: (left.y - center.y) / scale)])
+            try #require(abs(scene.center(passing).x - left.x) < 1 && abs(scene.center(passing).y - left.y) < 1)
+            #expect(!passing.isHovered && scene.canvas.tip == nil)
+        }
+    }
+
+    /// The other terminals leave the canvas and come back without macOS telling that the pointer left them.
+    @Test func `the buttons of the other terminals let go of the pointer while one is enlarged`() async throws {
+        let (scene, a, b) = try await scene()
+        for button in [b.enlargeButton, b.closeButton] {
+            let point = scene.center(button)
+            scene.window.pointer = scene.canvas.convert(point, to: nil)
+            button.mouseEntered(with: scene.pointer(.mouseEntered, point))
+            try #require(button.isHovered)
+            scene.click(a.enlargeButton)
+            try #require(scene.canvas.enlarged === a)
+            #expect(!button.isHovered && scene.canvas.tip == nil)
+            scene.window.pointer = .zero
+            scene.esc()
+            try #require(isBack(scene))
+            #expect(!button.isHovered && scene.canvas.tip == nil)
+        }
     }
 
     enum Way: CaseIterable { case header, footer, icon, button, esc }

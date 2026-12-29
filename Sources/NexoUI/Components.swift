@@ -252,7 +252,9 @@ class Clickable: NSView {
     /// For after a menu, or a move of this control, when macOS may keep to itself that the pointer left.
     func findPointer() {
         let point = window?.mouseLocationOutsideOfEventStream
-        pointerMoved(to: point.flatMap { visibleRect.contains(convert($0, from: nil)) ? $0 : nil })
+        // A view that does not clip sees past its own edges.
+        let area = bounds.intersection(visibleRect)
+        pointerMoved(to: point.flatMap { area.contains(convert($0, from: nil)) ? $0 : nil })
     }
 
     override func mouseDown(with event: NSEvent) {}

@@ -241,7 +241,10 @@ final class CanvasView: NSView {
     private func contentChanged() {
         layoutSubtreeIfNeeded()
         arrange.refresh()
-        frameViews.forEach { $0.closeButton.updateHover() }
+        frameViews.forEach {
+            $0.closeButton.updateHover()
+            $0.enlargeButton.updateHover()
+        }
         updateCursor()
     }
 
@@ -299,7 +302,6 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
-        let moved = [enlarged, replacement].compactMap { $0 }
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -316,8 +318,11 @@ final class CanvasView: NSView {
         applyCamera()
         placeEnlarged()
         contentChanged()
-        // Their buttons went from under the pointer, or came back to where it no longer is, and macOS tells of neither.
-        moved.forEach { [$0.closeButton, $0.enlargeButton].forEach { $0.findPointer() } }
+        // Buttons went from under the pointer, or came back to where it no longer is, and macOS tells of neither.
+        frameViews.forEach {
+            $0.closeButton.findPointer()
+            $0.enlargeButton.findPointer()
+        }
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
     }
