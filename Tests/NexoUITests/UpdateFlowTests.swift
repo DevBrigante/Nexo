@@ -80,6 +80,7 @@ private final class ReviewWindow: UpdateWindow {
     var loss: UpdateLoss? = UpdateLoss()
     var saves: [UpdateLoss] = []
     var result = UpdateFlow.SaveResult.ended
+    var onSave: (() -> Void)?
     var finished = false
     var saveGate: CheckedContinuation<UpdateFlow.SaveResult, Never>?
     var holdSave = false
@@ -88,6 +89,7 @@ private final class ReviewWindow: UpdateWindow {
     func inspectUpdateLoss() async -> UpdateLoss? { loss }
     func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
         saves.append(approved)
+        onSave?()
         if holdSave { return await withCheckedContinuation { saveGate = $0 } }
         return result
     }
@@ -280,6 +282,65 @@ struct UpdateFlowTests {
         flow.answer(true)
         try #require(await waitUntil { window.finished })
         #expect(engine.packages.count == (step == .preflight ? 1 : 2))
+    }
+
+    @Test(arguments: [true, false])
+    func `disappearing risks allow installation after a clean inspection`(atSave: Bool) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        let busy = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        window.loss = busy
+        engine.flow.answer(true)
+        try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
+        if atSave {
+            window.onSave = { [weak window] in
+                window?.loss = UpdateLoss()
+                window?.result = window?.saves.count == 1 ? .changed(UpdateLoss()) : .ended
+            }
+        } else { window.loss = UpdateLoss() }
+        engine.flow.answer(true)
+        try #require(await waitUntil { window.finished })
+        #expect(window.saves == (atSave ? [busy, UpdateLoss()] : [UpdateLoss()]))
+        #expect(engine.steps.count(where: { $0 == .preflight }) == (atSave ? 3 : 2))
+        #expect(engine.installed == engine.packages)
+    }
+
+    @Test func `inconsistent final inspections stop after two retries`() async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        window.result = .changed(UpdateLoss())
+        engine.flow.answer(true)
+        try #require(await waitUntil { if case .found = engine.flow.state { true } else { false } })
+        #expect(window.saves.count == 3 && engine.installed.isEmpty)
+        window.result = .ended
+        engine.flow.answer(true)
+        try #require(await waitUntil { window.finished })
+        #expect(engine.packages.count == 1)
+    }
+
+    @Test func `cancelling a retained package check preserves the verified download`() async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        window.loss = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        engine.flow.answer(true)
+        try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
+        engine.flow.answer(false)
+        engine.pause = .preflight
+        engine.flow.runMenu()
+        engine.flow.answer(true)
+        try #require(await waitUntil { engine.paused })
+        engine.flow.runMenu()
+        engine.resume()
+        try #require(await waitUntil { engine.resumed == 1 })
+        #expect(engine.discarded.isEmpty && engine.installed.isEmpty)
+        window.loss = UpdateLoss()
+        engine.flow.runMenu()
+        engine.flow.answer(true)
+        try #require(await waitUntil { window.finished })
+        #expect(engine.packages.count == 1 && engine.installed == engine.packages)
     }
 
     @Test(arguments: [UpdateFlow.SaveResult.ended, .failed(noSpace: false)])

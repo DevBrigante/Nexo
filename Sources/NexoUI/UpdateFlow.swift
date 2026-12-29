@@ -31,6 +31,7 @@ final class UpdateFlow {
     struct Package: Equatable {
         let release: UpdateRelease
         let id: UUID
+        var retained = false
     }
 
     struct Offer: Equatable {
@@ -39,7 +40,7 @@ final class UpdateFlow {
     }
 
     enum Review: Equatable {
-        case automatic, requested, approved(UpdateLoss)
+        case automatic, requested, approved(UpdateLoss), rechecking(Int)
     }
 
     enum SaveResult: Equatable {
@@ -169,6 +170,10 @@ final class UpdateFlow {
         switch state {
         case .searching: discard = nil
         case .downloading(let package, _, _), .checking(let package), .waiting(let package, _), .reviewing(let package):
+            if package.retained {
+                task?.cancel()
+                return retain(package)
+            }
             discard = package.id
         default: return
         }
@@ -232,7 +237,7 @@ final class UpdateFlow {
     }
 
     private func prepare(_ offer: Offer) {
-        let package = Package(release: offer.release, id: offer.retained ?? UUID())
+        let package = Package(release: offer.release, id: offer.retained ?? UUID(), retained: offer.retained != nil)
         if offer.retained != nil { return check(package, .automatic) }
         state = .downloading(package, received: 0, total: 0)
         task = Task {
@@ -292,9 +297,6 @@ final class UpdateFlow {
                 state = .notSaved(package, noSpace: false)
                 return
             }
-            if case .approved(let previous) = review, previous != loss {
-                return reviewChange(package, loss)
-            }
             if !loss.isEmpty, review != .approved(loss) {
                 state = .confirm(package, loss)
                 return
@@ -309,7 +311,17 @@ final class UpdateFlow {
             case .waiting: check(package, review)
             case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
             case .changed(let latest):
-                reviewChange(package, latest)
+                guard latest.isEmpty else {
+                    state = .confirm(package, latest)
+                    return
+                }
+                // The last probe found nothing to end. Read again without carrying any previous consent.
+                let retries = if case .rechecking(let count) = review { count } else { 0 }
+                if retries < 2 {
+                    check(package, .rechecking(retries + 1))
+                } else {
+                    state = .found(Offer(release: package.release, retained: package.id))
+                }
             case .ended: await install(package)
             }
         }
@@ -336,13 +348,5 @@ final class UpdateFlow {
         guard state == .installing else { return }
         state = .finished
         window?.finishUpdate()
-    }
-
-    /// When all risks went away there is no longer a destructive action to describe. Return to the offer
-    /// with the verified package instead of shutting down under a different set of circumstances.
-    private func reviewChange(_ package: Package, _ latest: UpdateLoss) {
-        state = latest.isEmpty
-            ? .found(Offer(release: package.release, retained: package.id))
-            : .confirm(package, latest)
     }
 }
