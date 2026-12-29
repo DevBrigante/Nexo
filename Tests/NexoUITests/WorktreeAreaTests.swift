@@ -932,7 +932,8 @@ struct WorktreeAreaTests {
         git.replace(folder, by: "exportar@1")
         let before = git.checkedFolders.count
         let observer = Task<Bool, Never> {
-            guard await waitUntil({ picker.isOpen }) else { return false }
+            let isOpen = await waitUntil { picker.isOpen }
+            guard isOpen else { return false }
             let quiet = await !waitUntil(.milliseconds(150)) {
                 git.checkedFolders.dropFirst(before).contains(folder)
             }
