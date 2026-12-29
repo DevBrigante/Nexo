@@ -1408,9 +1408,9 @@ final class CanvasController {
             isActive && isSettled && connection.terminals.contains { $0.project == workspace.id && waits($0) }
         }
         guard isWaiting() else { return }
-        // Of a linked worktree the service knows the identity. In the rest of the project any repository would do.
+        // Of another worktree the service knows the identity. In the one of the project, linked or not, any repository would do.
         let project = workspace.folder
-        if FolderPath.rest(of: folder, in: project) != nil, worktree(around: folder)?.isMain != false {
+        if FolderPath.rest(of: folder, in: project) != nil, worktree(around: folder)?.isCurrent != false {
             let isInPlace = await isProjectInPlace?() == true
             guard isWaiting(), workspace.folder == project else { return }
             // The person is showing a folder again, and what was read may no longer be so. It is read again after that.

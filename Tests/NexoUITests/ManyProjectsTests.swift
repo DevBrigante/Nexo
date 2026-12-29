@@ -279,18 +279,23 @@ struct ManyProjectsTests {
         #expect(scene.controller.list.workspaces.map(\.folder) == [a.folder])
     }
 
-    @Test(arguments: [true, false])
+    /// The project may be the main worktree of its repository or a linked one.
+    @Test(arguments: [true, false], [true, false])
     func `giving up on showing a folder inside the project brings its shell back only if the project is the same`(
-        isSame: Bool
+        isSame: Bool, isLinked: Bool
     ) async throws {
         defer { cleanUp() }
         var a = try project("app-pedidos")
+        let repository = isLinked ? try project("principal").folder : a.folder
         let another = try project("outro").folder, inside = a.folder + "/api", away = place.appending(path: "away").path
         let service = RestartingService(), git = try #require(GitCommand(home: place.path))
-        for folder in [a.folder, another] {
+        for folder in [repository, another] {
             for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", folder]] {
                 _ = try await runGit(git, home: place.path, in: folder, arguments)
             }
+        }
+        if isLinked {
+            _ = try await runGit(git, home: place.path, in: repository, ["worktree", "add", "-b", "feat/linked", a.folder])
         }
         a.firstCommit = try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
         let scene = Scene(projects: [a], connect: service.connect)
@@ -307,6 +312,9 @@ struct ManyProjectsTests {
         let notice = try await again.notice("A pasta api não foi encontrada.")
         let canvas = try #require(again.window.controller)
         try #require(await waitUntil { !canvas.isReadingWorktrees })
+        // What that reading asked for by itself also ends first.
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        try #require(await waitUntil { !again.controller.connection.isReopening })
         #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing])
         again.picker.whilePicking = {
             if !isSame {
