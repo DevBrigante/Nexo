@@ -506,6 +506,23 @@ struct WorktreeFormTests {
         #expect(scene.canvas.modal == nil && scene.window.firstResponder === scene.canvas)
     }
 
+    @Test(arguments: [Theme.light, .dark])
+    func `the ring around "Usar existente" leaves its letters in sight`(theme: Theme) async throws {
+        let scene = try await start(), form = try await scene.openForm()
+        form.apply(theme)
+        let tokens = Tokens.of(theme), button = form.existingButton
+        let inside = button.convert(button.bounds, to: form)
+        // Its first and last points of height have no letters.
+        let top = CGRect(x: inside.minX + 8, y: inside.minY, width: inside.width - 16, height: 1)
+        let above = top.offsetBy(dx: 0, dy: -Metrics.focus)
+        #expect(try !scene.screenshot(form).has(tokens.blue, in: above))
+
+        try #require(scene.window.makeFirstResponder(button))
+        let focused = try scene.screenshot(form)
+        #expect(focused.has(tokens.blue, in: above))
+        #expect(!focused.has(tokens.blue, in: top))
+    }
+
     @Test func `nothing that is done in the form gets to the terminal behind it`() async throws {
         // Return asks for it, and the form stays.
         repository.change { $0.problems["a"] = .branchExists }
