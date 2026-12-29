@@ -14,9 +14,16 @@ final class WorktreePanelModel {
         case list([Worktree], truncated: Bool)
     }
 
+    enum Focus: Hashable {
+        case list
+        case retry
+        case create
+        case close
+    }
+
     var theme: Theme
     var report: WorktreeReport? { didSet { syncSelection() } }
-    var isReading: Bool
+    var isReading: Bool { didSet { if isReading != oldValue { syncSelection() } } }
     /// Folder of the active area, or `nil` for the project area.
     var activeFolder: String? {
         didSet {
@@ -31,10 +38,17 @@ final class WorktreePanelModel {
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
     /// Of the selected row, or `createRow`.
     private(set) var selectedPath: String?
+    var focus: Focus = .list
+    /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
+    var showsFocusRing = false
     /// Stands for the path of the last row. No worktree has this one, which is not absolute.
     static let createRow = "+"
     /// The arrows chose the selected row. Until then it is the one of the active area.
     private var isChosen = false
+    /// Tab or Shift+Tab moved focus to a specific stop.
+    private var isFocusChosen = false
+    /// Last selected worktree row, restored when Tab returns to the list from the create row.
+    private var lastWorktreePath: String?
 
     struct Scroll: Equatable {
         fileprivate(set) var count = 0
@@ -93,6 +107,45 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
+    var focusOrder: [Focus] {
+        var stops: [Focus] = []
+        if content == .unreadable {
+            stops.append(.retry)
+        } else if !enabledWorktrees.isEmpty {
+            stops.append(.list)
+        }
+        if showsCreate { stops.append(.create) }
+        stops.append(.close)
+        return stops
+    }
+
+    func hideFocusRing() { showsFocusRing = false }
+
+    func moveFocus(step: Int) {
+        let stops = focusOrder
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(of: focus) ?? 0
+        let next = stops[(current + step + stops.count) % stops.count]
+        isFocusChosen = true
+        showsFocusRing = true
+        focus = next
+        switch next {
+        case .create:
+            if let selectedPath, selectedPath != Self.createRow { lastWorktreePath = selectedPath }
+            isChosen = true
+            selectedPath = Self.createRow
+            scroll(to: Self.createRow)
+        case .list:
+            let enabled = enabledWorktrees.map(\.path)
+            let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
+                ?? enabled.first
+            selectedPath = restored
+            if let restored { scroll(to: restored) }
+        case .retry, .close:
+            break
+        }
+    }
+
     func select(_ worktree: Worktree) {
         guard isEnabled(worktree) else { return }
         onSelect(worktree)
@@ -113,6 +166,9 @@ final class WorktreePanelModel {
         let chosen = rows[index.map { min(max($0 + delta, 0), rows.count - 1) } ?? 0]
         let isAnother = chosen != selectedPath
         selectedPath = chosen
+        if chosen != Self.createRow { lastWorktreePath = chosen }
+        focus = chosen == Self.createRow ? .create : .list
+        isFocusChosen = false
         scroll(to: chosen)
         guard isAnother else { return }
         if let worktree = worktrees.first(where: { $0.path == chosen }) {
@@ -122,12 +178,25 @@ final class WorktreePanelModel {
         }
     }
 
-    /// Goes only to what the person sees selected, or retries when reading failed. A selected row out of view just comes back into it.
+    /// Goes only to what the person sees selected, or activates the focused control. A selected row out of view just comes back into it.
     func confirmSelection() {
-        if content == .unreadable { return onRetry() }
-        guard let selectedPath, rows.contains(selectedPath) else { return }
-        if rowsOutOfView.contains(selectedPath) { return scroll(to: selectedPath) }
-        if let worktree = enabledWorktrees.first(where: { $0.path == selectedPath }) { onSelect(worktree) } else { onCreate() }
+        switch focus {
+        case .retry:
+            if content == .unreadable { onRetry() }
+        case .close:
+            onClose()
+        case .create:
+            guard showsCreate else { return }
+            if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
+        case .list:
+            guard let selectedPath, rows.contains(selectedPath) else { return }
+            if rowsOutOfView.contains(selectedPath) { return scroll(to: selectedPath) }
+            if let worktree = enabledWorktrees.first(where: { $0.path == selectedPath }) {
+                onSelect(worktree)
+            } else if showsCreate {
+                onCreate()
+            }
+        }
     }
 
     var shape: Metrics.WorktreePanel.Shape { content == .noRepository ? .noGit : .regular }
@@ -163,9 +232,20 @@ final class WorktreePanelModel {
 
     private func syncSelection() {
         let paths = rows
-        if isChosen, let selectedPath, paths.contains(selectedPath) { return }
-        isChosen = false
-        selectedPath = activePath.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
+        if !isChosen || selectedPath.map({ !paths.contains($0) }) != false {
+            isChosen = false
+            selectedPath = activePath.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
+        }
+        if let selectedPath, selectedPath != Self.createRow { lastWorktreePath = selectedPath }
+        let stops = focusOrder
+        if !isFocusChosen || !stops.contains(focus) {
+            isFocusChosen = false
+            if selectedPath == Self.createRow, stops.contains(.create) {
+                focus = .create
+            } else {
+                focus = stops.first ?? .close
+            }
+        }
     }
 }
 
@@ -212,6 +292,7 @@ final class WorktreePanelHostView: NSView {
 private struct WorktreePanelView: View {
     private typealias P = Metrics.WorktreePanel
     @Bindable var model: WorktreePanelModel
+    @FocusState private var focusedControl: WorktreePanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
 
@@ -223,6 +304,15 @@ private struct WorktreePanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedControl) { _, target in
+            if let target { model.focus = target }
+        }
+        .onChange(of: model.focus) { _, focus in
+            switch focus {
+            case .close, .retry, .create: focusedControl = focus
+            case .list: focusedControl = nil
+            }
+        }
     }
 
     private var header: some View {
@@ -239,6 +329,8 @@ private struct WorktreePanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
+            .focused($focusedControl, equals: .close)
+            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
@@ -273,6 +365,8 @@ private struct WorktreePanelView: View {
                 SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
                     model.onRetry()
                 }
+                .focused($focusedControl, equals: .retry)
+                .focusOutline(model.showsFocusRing && model.focus == .retry, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
                 .padding(.top, P.retryTop - P.messageGap)
             }
         case .list(let items, let truncated):
@@ -336,6 +430,8 @@ private struct WorktreePanelView: View {
             )
         }
         .buttonStyle(.clickable)
+        .focused($focusedControl, equals: .create)
+        .focusOutline(model.showsFocusRing && model.focus == .create, radius: P.rowRadius, tokens: tokens)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(WorktreePanelModel.createRow, isInView: $0) }
         .id(WorktreePanelModel.createRow)

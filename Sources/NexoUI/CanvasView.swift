@@ -800,7 +800,10 @@ final class CanvasView: NSView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
             if let workspacePanel {
-                if workspacePanel.frame.contains(point) { return false }
+                if workspacePanel.frame.contains(point) {
+                    workspacePanel.model.hideFocusRing()
+                    return false
+                }
                 if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
                     forward(event, to: worktreeBar)
                     return true
@@ -810,7 +813,10 @@ final class CanvasView: NSView {
                 return true
             }
             if let worktreePanel {
-                if worktreePanel.frame.contains(point) { return false }
+                if worktreePanel.frame.contains(point) {
+                    worktreePanel.model.hideFocusRing()
+                    return false
+                }
                 if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
                     forward(event, to: workspaceBar)
                     return true
@@ -893,15 +899,16 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
-            if let panel = workspacePanel, modal == nil, takesPanelKey(event, in: panel) {
+            if let panel = workspacePanel, modal == nil, openingView == nil, loading == nil, takesPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = worktreePanel, modal == nil, takesWorktreePanelKey(event, in: panel) {
+            if let panel = worktreePanel, modal == nil, openingView == nil, loading == nil, takesWorktreePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
             if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
+               workspacePanel == nil, worktreePanel == nil, window?.attachedSheet == nil,
                takesWelcomeKey(event, in: welcome) {
                 tookKey = true
                 return true
@@ -930,7 +937,10 @@ final class CanvasView: NSView {
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            panel.model.hideFocusRing()
+            return false
+        }
         switch event.charactersIgnoringModifiers {
         case String(UnicodeScalar(NSDownArrowFunctionKey)!):
             panel.model.moveSelection(delta: 1)
@@ -952,6 +962,7 @@ final class CanvasView: NSView {
             if !event.isARepeat, panel.model.focus != .list { panel.activateFocused() }
             return true
         default:
+            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
             return false
         }
     }
@@ -965,7 +976,13 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
-        case "\r", "\u{03}":
+        case "\t":
+            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.model.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}", " ":
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:

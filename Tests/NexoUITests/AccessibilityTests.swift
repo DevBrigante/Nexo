@@ -371,17 +371,36 @@ struct KeyboardAccessibilityTests {
         try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
         #expect(panel.model.focus == .filter)
         #expect(panel.model.isFilterFocused)
+        // Freshly opened panel keeps the gray field border with no blue focus ring until Tab/Shift+Tab.
+        #expect(!panel.model.showsFocusRing)
+        let tokens = Tokens.of(.light)
+        let filterLeftRing = CGRect(x: 16, y: 104, width: 3, height: 20)
+        let initialShot = try scene.screenshot(panel)
+        #expect(!initialShot.has(tokens.blue, in: filterLeftRing))
 
-        // Tabbing through all panel stops never leaks to the terminal behind it.
+        // Tabbing through all panel stops never leaks to the terminal behind it, and brings back the blue ring on filter.
         var visited: [WorkspacePanelModel.Focus] = [panel.model.focus]
-        for _ in 0..<(panel.model.focusOrder.count + 1) {
+        for _ in 0..<panel.model.focusOrder.count {
             scene.key("\t", code: 48)
             visited.append(panel.model.focus)
+            #expect(panel.model.showsFocusRing)
             #expect(!frameView.isFocused)
             #expect(!(scene.window.firstResponder is TerminalScreenView))
         }
         #expect(visited.contains(.openFolder) && visited.contains(.close))
+        #expect(panel.model.focus == .filter && panel.model.isFilterFocused && panel.model.showsFocusRing)
+        #expect(try scene.screenshot(panel).has(tokens.blue, in: filterLeftRing))
         #expect(shell.typed.isEmpty)
+
+        // Typing hides the focus ring; Shift+Tab brings it back; clicking inside the panel hides it again.
+        scene.key("a")
+        #expect(!panel.model.showsFocusRing)
+        #expect(try !scene.screenshot(panel).has(tokens.blue, in: filterLeftRing))
+        panel.model.query = ""
+        scene.key("\t", .shift, code: 48)
+        #expect(panel.model.showsFocusRing)
+        scene.click(at: CGPoint(x: panel.frame.minX + 40, y: panel.frame.minY + 115))
+        #expect(!panel.model.showsFocusRing)
 
         // Return while focused on Close closes the panel instead of opening a project.
         while panel.model.focus != .close { scene.key("\t", code: 48) }
@@ -407,17 +426,179 @@ struct KeyboardAccessibilityTests {
         #expect(scene.canvas.workspacePanel == nil)
     }
 
-    @Test func `worktree panel Return retries on read error`() {
-        var retried = 0
-        let scene = Scene()
-        let model = WorktreePanelModel(
-            theme: .light, report: .unreadable, isReading: false, activeFolder: nil, onCanvasFolders: [],
-            onSelect: { _ in }, onRetry: { retried += 1 }, onClose: {}
+    @Test func `workspace panel arrows from buttons move focus to list and missing list restores real filter focus`() async throws {
+        let a = Workspace(id: UUID(), folder: "/private/tmp/a")
+        let b = Workspace(id: UUID(), folder: "/private/tmp/b")
+        var selected: [UUID] = []
+        var openedFolder = 0
+        var closed = 0
+        let scene = Scene(projects: [a, b])
+        let model = WorkspacePanelModel(
+            theme: .light, list: WorkspaceList([a, b]), activeID: a.id, home: "/private/tmp",
+            onSelect: { selected.append($0) }, onOpenFolder: { openedFolder += 1 }, onClose: { closed += 1 }
         )
-        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: model))
-        #expect(model.content == .unreadable)
+        let panel = WorkspacePanelHostView(model: model)
+        scene.canvas.show(panel: panel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
+
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        func tab(to target: WorkspacePanelModel.Focus) throws {
+            var steps = 0
+            while model.focus != target && steps < model.focusOrder.count {
+                scene.key("\t", code: 48)
+                steps += 1
+            }
+            try #require(model.focus == target)
+        }
+
+        // Tab -> Open folder -> Down -> Return selects from the list instead of opening the folder picker.
+        try tab(to: .openFolder)
+        scene.key(down)
+        #expect(model.focus == .list && model.selectedID == b.id)
         scene.key("\r", code: 36)
-        #expect(retried == 1)
+        #expect(selected == [b.id] && openedFolder == 0 && closed == 0)
+
+        // Same from Close.
+        selected = []
+        model.selectedID = a.id
+        try tab(to: .close)
+        scene.key(down)
+        #expect(model.focus == .list && model.selectedID == b.id)
+        scene.key("\r", code: 36)
+        #expect(selected == [b.id] && closed == 0)
+
+        // Same from Clear filter when a background project keeps the list visible.
+        selected = []
+        model.terminalCounts = [b.id: 1]
+        model.query = "zzz"
+        try tab(to: .clearFilter)
+        scene.key(down)
+        #expect(model.focus == .list && model.selectedID == b.id)
+        scene.key("\r", code: 36)
+        #expect(selected == [b.id] && model.query == "zzz")
+
+        // When the list disappears while focused, keyboard focus actually moves back to the filter field.
+        #expect(model.focus == .list && scene.window.firstResponder === panel)
+        model.terminalCounts = [:]
+        #expect(model.focus == .filter)
+        #expect(model.isFilterFocused)
+        let field = try #require(panel.filterField)
+        #expect(scene.window.firstResponder === field || scene.window.firstResponder === field.currentEditor())
+    }
+
+    @Test func `worktree panel Tab, Shift+Tab, Return, and Space traverse and activate controls`() throws {
+        let commit = String(repeating: "0a", count: 20)
+        let main = Worktree(path: "/private/tmp", branch: "main", commit: commit, isMain: true, isCurrent: true)
+        let other = Worktree(path: "/private/tmp/wt-b", branch: "feat/b", commit: commit)
+
+        // List with "Nova worktree" row enabled.
+        var selected: [String] = [], created = 0, closed = 0
+        let scene = Scene()
+        let listModel = WorktreePanelModel(
+            theme: .light, report: .repository([main, other], .complete), isReading: false, activeFolder: nil,
+            onCanvasFolders: [], onSelect: { selected.append($0.path) }, onRetry: {}, onClose: { closed += 1 }
+        )
+        listModel.canCreate = true
+        listModel.onCreate = { created += 1 }
+        let panel = WorktreePanelHostView(model: listModel)
+        scene.canvas.show(worktreePanel: panel)
+        #expect(listModel.focusOrder == [.list, .create, .close])
+        #expect(listModel.focus == .list && !listModel.showsFocusRing)
+
+        // Tab -> Nova worktree, Space and Return activate it.
+        scene.key("\t", code: 48)
+        #expect(listModel.focus == .create && listModel.showsFocusRing)
+        scene.key(" ", code: 49)
+        scene.key("\r", code: 36)
+        #expect(created == 2 && selected.isEmpty && closed == 0)
+
+        // Tab -> Fechar, Space and Return activate it.
+        scene.key("\t", code: 48)
+        #expect(listModel.focus == .close && listModel.showsFocusRing)
+        scene.key(" ", code: 49)
+        scene.key("\r", code: 36)
+        #expect(closed == 2)
+
+        // Shift+Tab -> Nova worktree -> list, Space selects the worktree.
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(listModel.focus == .create)
+        scene.key("\t", .shift, code: 48)
+        #expect(listModel.focus == .list && listModel.selectedPath == main.path)
+        scene.key(" ", code: 49)
+        #expect(selected == [main.path])
+
+        // Clicking inside the panel clears the focus ring.
+        scene.click(at: CGPoint(x: panel.frame.midX, y: panel.frame.midY))
+        #expect(!listModel.showsFocusRing)
+
+        // Without "Nova worktree", Tab alternates between list and Close.
+        listModel.canCreate = false
+        #expect(listModel.focusOrder == [.list, .close])
+
+        // On read error, Tab traverses Retry and Close; Return and Space activate the focused button.
+        var retried = 0, retryClosed = 0
+        let retryModel = WorktreePanelModel(
+            theme: .light, report: .unreadable, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: { retried += 1 }, onClose: { retryClosed += 1 }
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: retryModel))
+        #expect(retryModel.content == .unreadable && retryModel.focusOrder == [.retry, .close])
+        #expect(retryModel.focus == .retry)
+        scene.key("\r", code: 36)
+        scene.key(" ", code: 49)
+        #expect(retried == 2 && retryClosed == 0)
+
+        scene.key("\t", code: 48)
+        #expect(retryModel.focus == .close && retryModel.showsFocusRing)
+        scene.key(" ", code: 49)
+        scene.key("\r", code: 36)
+        #expect(retryClosed == 2)
+
+        scene.key("\t", .shift, code: 48)
+        #expect(retryModel.focus == .retry)
+        scene.key(" ", code: 49)
+        #expect(retried == 3)
+    }
+
+    @Test func `welcome card ignores keys while covered by workspace panel with marked text or worktree panel`() async throws {
+        let a = Workspace(id: UUID(), folder: "/private/tmp/a")
+        let b = Workspace(id: UUID(), folder: "/private/tmp/b")
+        var openedFolder = 0, selectedProjects: [UUID] = []
+        let scene = Scene(projects: [a, b])
+        let welcomeModel = WelcomeModel(
+            mode: .recentOnly([a, b]), theme: .light, home: "/private/tmp",
+            onOpenFolder: { openedFolder += 1 }, onSelectProject: { selectedProjects.append($0) }
+        )
+        scene.canvas.show(welcome: WelcomeHostView(model: welcomeModel))
+        let panelModel = WorkspacePanelModel(
+            theme: .light, list: WorkspaceList([a, b]), activeID: nil, home: "/private/tmp",
+            onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+        )
+        let panel = WorkspacePanelHostView(model: panelModel)
+        scene.canvas.show(panel: panel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() is NSTextView })
+        let editor = try #require(panel.filterField?.currentEditor() as? NSTextView)
+        editor.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+        try #require(editor.hasMarkedText())
+
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        scene.key(down)
+        scene.key("\t", code: 48)
+        scene.key("\r", code: 36)
+        #expect(welcomeModel.selectedID == nil && openedFolder == 0 && selectedProjects.isEmpty)
+        #expect(scene.canvas.workspacePanel === panel)
+
+        // Same while covered by the worktree panel.
+        scene.canvas.show(panel: nil)
+        let wtModel = WorktreePanelModel(
+            theme: .light, report: .noRepository, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: {}, onClose: {}
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: wtModel))
+        scene.key(down)
+        scene.key("\t", code: 48)
+        scene.key("\r", code: 36)
+        #expect(welcomeModel.selectedID == nil && openedFolder == 0 && selectedProjects.isEmpty)
     }
 
     @Test func `welcome card handles arrows and Return and regains focus after dialog`() {
