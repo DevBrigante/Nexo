@@ -46,14 +46,22 @@ struct WorktreeRecords {
 
         let parts = record.split(separator: "/", omittingEmptySubsequences: false)
         guard let name = parts.last, parts.dropLast().joined(separator: "/") == common + "/worktrees" else { return .other }
+        // The path of a record does not prove whose it is: Git goes by what this says.
+        guard let shared = LocalGit.content(of: record + "/commondir") else { return Self.reason(record + "/commondir") }
+        guard GitCommand.resolved(Self.path(shared, in: record)) == common else { return .other }
         guard let back = LocalGit.content(of: record + "/gitdir") else { return Self.reason(record + "/gitdir") }
         let ending = "/.git"
         guard back.hasSuffix(ending) else { return .other }
         let place = String(back.dropLast(ending.count))
         // The text has to be the same: behind a link there may be another worktree of this same repository. Git may also
         // write a path from the record, and then it tells the folder without links.
-        guard place.hasPrefix("/") ? place == folder : GitCommand.resolved(record + "/" + place) == GitCommand.resolved(folder)
-        else { return .other }
+        if place.hasPrefix("/") {
+            guard place == folder else { return .other }
+        } else {
+            guard let told = GitCommand.resolved(record + "/" + place), let here = GitCommand.resolved(folder)
+            else { return Self.refusal(errno) }
+            guard told == here else { return .other }
+        }
         guard stat(record, &info) == 0 else { return Self.refusal(errno) }
         let birth = info.st_birthtimespec
         return .linked(identity: "\(name)@\(birth.tv_sec).\(birth.tv_nsec)")

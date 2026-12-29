@@ -162,7 +162,7 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         #expect(!GitCommand.isWorktree(before, WorktreeClaim(project: disk.base, identity: second)))
     }
 
-    enum Intruder: CaseIterable { case nothing, repository, link, linkToSibling, copyOfSibling }
+    enum Intruder: CaseIterable { case nothing, repository, link, linkToSibling, copyOfSibling, copyOfMain }
 
     @Test(arguments: Intruder.allCases)
     func `a folder that gave its place to something else is not its worktree any more`(intruder: Intruder) async throws {
@@ -178,14 +178,38 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         case .link: try files.createSymbolicLink(atPath: place, withDestinationPath: other)
         case .linkToSibling: try files.createSymbolicLink(atPath: place, withDestinationPath: sibling)
         case .copyOfSibling: try files.copyItem(atPath: sibling, toPath: place)
+        // It is in the repository, and is not the worktree the list has here.
+        case .copyOfMain:
+            _ = try disk.folder("exportar")
+            try "gitdir: \(folder)/.git\n".write(toFile: place + "/.git", atomically: true, encoding: .utf8)
         }
         let worktrees = try listed(await disk.read(folder))
         #expect(worktrees.first { $0.path == place }?.folder == .missing)
         #expect(worktrees.first { $0.path == sibling }?.folder == .ready)
         let reader = WorktreeReader(git: nil, timeout: .seconds(30))
         #expect(await !reader.isStill(place, WorktreeClaim(project: folder, identity: identity)))
-        #expect(await !reader.isStill(place, WorktreeClaim(project: folder, identity: nil)))
+        if intruder != .copyOfMain { #expect(await !reader.isStill(place, WorktreeClaim(project: folder, identity: nil))) }
         #expect(await reader.isStill(sibling, WorktreeClaim(project: folder, identity: nil)))
+    }
+
+    /// The folder and its record still name each other.
+    @Test(arguments: ["other", "absent", nil] as [String?])
+    func `a record that says it is of another repository is not of this one`(target: String?) async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar"
+        _ = try await disk.repository("other")
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        let identity = try #require(try listed(await disk.read(folder)).last?.identity)
+        let claim = WorktreeClaim(project: folder, identity: identity), pointer = folder + "/.git/worktrees/exportar/commondir"
+        try #require(GitCommand.isWorktree(place, claim))
+        if let target {
+            try "\(disk.base)/\(target)/.git\n".write(toFile: pointer, atomically: true, encoding: .utf8)
+        } else {
+            try FileManager.default.removeItem(atPath: pointer)
+        }
+        #expect(!GitCommand.isWorktree(place, claim))
+        let output = record(folder) + record(place, "branch refs/heads/feat/exportar")
+        let worktrees = try listed(await disk.read(folder, try disk.saying(output)))
+        #expect(worktrees.map(\.folder) == [.ready, .missing] && worktrees.last?.identity == nil)
     }
 
     /// The folder was moved by hand, and a link was left where it was.
@@ -208,6 +232,9 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         try write("../../../../exportar/.git\n", folder + "/.git/worktrees/exportar/gitdir")
         #expect(GitCommand.isWorktree(place, WorktreeClaim(project: folder, identity: nil)))
         #expect(!GitCommand.isWorktree(folder + "/src", WorktreeClaim(project: folder, identity: nil)))
+        // One that leads nowhere is equal to nothing.
+        try write("../../../../absent/.git\n", folder + "/.git/worktrees/exportar/gitdir")
+        #expect(!GitCommand.isWorktree(place, WorktreeClaim(project: folder, identity: nil)))
     }
 
     @Test func `a disk that refuses to answer does not say that there is no Git`() async throws {

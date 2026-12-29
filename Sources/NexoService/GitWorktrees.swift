@@ -100,7 +100,7 @@ extension GitCommand {
         for i in worktrees.indices {
             guard ContinuousClock.now < deadline else { return .unreadable }
             if current == nil, Self.resolved(worktrees[i].path) == top { current = i }
-            (worktrees[i].folder, worktrees[i].identity) = Self.look(at: worktrees[i].path, records)
+            (worktrees[i].folder, worktrees[i].identity) = Self.look(at: worktrees[i], records)
         }
         if let current { worktrees[current].isCurrent = true }
         return .repository(worktrees, isTruncated ? .truncated : parsed.isWhole && current != nil ? .complete : .partial)
@@ -157,16 +157,17 @@ extension GitCommand {
     }
 
     /// Whether a shell can go in, and which worktree it finds there.
-    private static func look(at path: String, _ records: WorktreeRecords) -> (Worktree.Folder, identity: String?) {
+    private static func look(at worktree: Worktree, _ records: WorktreeRecords) -> (Worktree.Folder, identity: String?) {
+        let path = worktree.path
         var info = stat()
         guard stat(path, &info) == 0 else { return (problem(errno, path), nil) }
         guard info.st_mode & S_IFMT == S_IFDIR else { return (.missing, nil) }
         guard access(path, X_OK) == 0 else { return (problem(errno, path), nil) }
         return switch records.owner(of: path) {
-        case .main: (.ready, nil)
-        case .linked(let identity): (.ready, identity)
+        case .main where worktree.isMain: (.ready, nil)
+        case .linked(let identity) where !worktree.isMain: (.ready, identity)
         // Something else came to the place of the one Git still has here.
-        case .other: (.missing, nil)
+        case .main, .linked, .other: (.missing, nil)
         case .unreadable(let reason): (problem(reason, path), nil)
         }
     }
