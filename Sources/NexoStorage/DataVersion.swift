@@ -1,7 +1,7 @@
 import Foundation
 
 /// The readers and the check of a damaged marker must agree about each file.
-package enum FileVersion {
+package enum StorageFileVersion {
     package static let workspaces = 1
     package static let layout = 2
     package static let terminals = 1
@@ -95,16 +95,16 @@ extension DataStore {
         }
         let service = root.subfolder("service")
         for suffix in ["", ".previous"] {
-            try check(root, "workspaces.json" + suffix, upTo: FileVersion.workspaces)
-            try check(service, "terminals.json" + suffix, upTo: FileVersion.terminals)
+            try check(root, "workspaces.json" + suffix, upTo: StorageFileVersion.workspaces)
+            try check(service, "terminals.json" + suffix, upTo: StorageFileVersion.terminals)
         }
         let projects = root.subfolder("projects"), removals = service.subfolder("removals")
         guard let layouts = projects.readNames(), let journal = removals.readNames() else { throw Problem.opening() }
         for name in layouts where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
-            try check(projects, name, upTo: FileVersion.layout, layout: true)
+            try check(projects, name, upTo: StorageFileVersion.layout, layout: true)
         }
         for name in journal where name.hasSuffix(".json") || name.hasSuffix(".json.previous") {
-            try check(removals, name, upTo: FileVersion.removal)
+            try check(removals, name, upTo: StorageFileVersion.removal)
         }
     }
 }

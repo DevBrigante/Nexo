@@ -24,7 +24,7 @@ public struct Workspace: Codable, Equatable, Identifiable, Sendable {
 
 /// The projects the person opened, the most recent first.
 public struct WorkspaceList: Codable, Equatable, Sendable {
-    static let currentVersion = FileVersion.workspaces
+    static let currentVersion = StorageFileVersion.workspaces
     static let limit = 1000
 
     private(set) var version = currentVersion

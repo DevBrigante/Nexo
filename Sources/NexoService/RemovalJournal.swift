@@ -260,7 +260,7 @@ final class Departure {
 struct RemovalJournal: Sendable {
     /// Where the worktree waits is not here: it comes from the folder and from the name of the entry.
     private struct Entry: Codable {
-        var version = FileVersion.removal
+        var version = StorageFileVersion.removal
         var folder: String
         var record: String
         /// `nil` until the folders where it waits are made.
@@ -316,8 +316,8 @@ struct RemovalJournal: Sendable {
         case .missing, .unreadable: return nil
         }
         // One of a newer Nexo is for it to finish.
-        if let version = try? JSONDecoder().decode(Version.self, from: data), version.version > FileVersion.removal { return nil }
-        guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == FileVersion.removal else {
+        if let version = try? JSONDecoder().decode(Version.self, from: data), version.version > StorageFileVersion.removal { return nil }
+        guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == StorageFileVersion.removal else {
             setAside(id)
             return nil
         }
