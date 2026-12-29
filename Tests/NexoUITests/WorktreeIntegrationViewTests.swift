@@ -157,6 +157,13 @@ private final class Stage {
         try #require(await waitUntil { await self.relay.plans.count == before + 1 })
     }
 
+    /// Comes back when the window knows of it, and had the time to say it.
+    func answer(_ outcome: IntegrationOutcome) async throws {
+        try await relay.answer(outcome)
+        try #require(await waitUntil { !self.scene.project.comparer.isUnanswered })
+        try await settle()
+    }
+
     /// Comes back when the window has dealt with everything the service said until now.
     func settle() async throws {
         _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
@@ -555,6 +562,17 @@ struct WorktreeIntegrationViewTests {
         #expect(scene.canvas.modal === (isShown ? stage.modal : nil))
         try await stage.settle()
         #expect(scene.canvas.dialog == nil)
+    }
+
+    @Test func `once the person decided to leave, nothing else is asked`() async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrate()
+        let quitting = scene.startQuitting()
+        // The service stays, and still answers.
+        scene.click(try await scene.dialog("Encerrar o Nexo?").buttons[1])
+        #expect(await quitting.value)
+        try await stage.answer(.problem(.unconfirmed))
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil)
     }
 
     @Test func `a window that closes says nothing of the integration it leaves behind`() async throws {

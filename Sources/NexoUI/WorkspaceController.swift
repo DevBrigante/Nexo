@@ -1188,7 +1188,10 @@ final class WorkspaceController {
     func quit(systemExit: Bool = false) async -> Bool {
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
-        if connection.isOfOtherVersion || isChoosingLayout { return true }
+        if connection.isOfOtherVersion || isChoosingLayout {
+            questions.isClosed = true
+            return true
+        }
         if systemExit {
             questions.isClosed = true
             questions.answer(nil)
@@ -1224,6 +1227,8 @@ final class WorkspaceController {
             active.tellWhatWaited()
             return false
         }
+        // The app is going, and whatever still arrives has nobody to be told to.
+        questions.isClosed = true
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
