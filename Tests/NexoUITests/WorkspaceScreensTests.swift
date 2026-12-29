@@ -738,7 +738,7 @@ struct WorkspaceScreensTests {
                 disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
             })
             try await scene.wait(for: answers)
-            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso")
+            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso  ·  Vazio")
             #expect(scene.canvas.dialog == nil)
             scene.esc()
         }
@@ -1475,10 +1475,10 @@ struct WorkspaceScreensTests {
                 && panel.model.folderBadges[volume.id] == .volumeMissing
                 && panel.model.folderBadges[closed.id] == .denied
         })
-        #expect(panel.model.subtitle(of: moved) == "Pasta movida")
-        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível")
-        #expect(panel.model.subtitle(of: volume) == "Disco desconectado")
-        #expect(panel.model.subtitle(of: closed) == "Sem acesso")
+        #expect(panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio")
+        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio")
+        #expect(panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio")
+        #expect(panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio")
         scene.esc()
 
         // Menu items disable while a dialog is open.

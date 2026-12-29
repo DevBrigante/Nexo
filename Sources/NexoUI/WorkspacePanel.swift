@@ -170,10 +170,10 @@ final class WorkspacePanelModel {
 
     /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.
     /// The first may have any length, and gives way to the second.
-    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
+    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String) {
         let count = terminalCount(of: workspace.id)
         let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
-        if let badge = folderBadges[workspace.id] { return (badge.text, count > 0 ? countText : nil) }
+        if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
         if isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
@@ -538,10 +538,8 @@ private struct WorkspacePanelView: View {
                             Text(descriptor)
                                 .truncationMode(.middle)
                         }
-                        if let count = parts.count {
-                            Text(parts.descriptor == nil ? count : WorkspacePanelModel.subtitleSeparator + count)
-                                .fixedSize()
-                        }
+                        Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count)
+                            .fixedSize()
                     }
                     .font(Fonts.rowSubtitle.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
