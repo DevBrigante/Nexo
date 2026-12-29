@@ -30,12 +30,14 @@ public struct DataStore: Sendable {
         }
     }
 
+    public static let initialAppVersion = "0.1.0"
+
     struct Version: Codable, Equatable {
         let version: Int
         let minimumReader: String
         let writtenBy: String
 
-        static let initial = Version(version: 1, minimumReader: "0.1.0", writtenBy: "0.1.0")
+        static let initial = Version(version: 1, minimumReader: initialAppVersion, writtenBy: initialAppVersion)
     }
 
     static let marker = "data-version.json"
@@ -43,7 +45,7 @@ public struct DataStore: Sendable {
     private let target: Version
     var disk = PrivateFolder.Disk()
 
-    public init(base: URL, appVersion: String, format: Int = 1, minimumReader: String = "0.1.0") {
+    public init(base: URL, appVersion: String, format: Int = 1, minimumReader: String = DataStore.initialAppVersion) {
         self.base = base
         target = Version(version: format, minimumReader: minimumReader, writtenBy: appVersion)
     }
