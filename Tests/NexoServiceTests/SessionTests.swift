@@ -1173,6 +1173,92 @@ import Testing
         #expect(try await list(try Service(folder).window().client).terminals.map(\.situation) == [.live, .live, .live])
     }
 
+    @Test func `restarts with a shell that clears the screen keep the text once, in every window and on the disk`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        var expected = ["one", "two"]
+        for opening in 1...3 {
+            let service = Service(folder)
+            let (window, shown) = try service.window()
+            _ = try await list(window)
+            try await attach(window, [id])
+            service.shells.created[0].emit("\u{1B}[H\u{1B}[2J\u{1B}[3Jready \(opening)")
+            try #require(await waitUntil { await shown.text[id]?.contains("ready \(opening)") == true })
+            expected += ["", mark, "", "ready \(opening)"]
+            #expect(await lines(shown, id) == expected)
+
+            let (late, seen) = try service.window()
+            try await attach(late, [id])
+            try #require(await waitUntil { await seen.snapshots[id] == 1 })
+            #expect(await lines(seen, id) == expected)
+            #expect(try await quit(window) == .ended)
+            #expect(folder.text(id) == expected.joined(separator: "\n"))
+        }
+    }
+
+    @Test func `what is typed before the prompt does not give up the previous text, and a clear at the prompt does`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        client.sendInput(id, Data("x".utf8))
+        try #require(await waitUntil { first.shells.created[0].typed == "x" })
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id])
+        let shell = second.shells.created[0], clear = "\u{1B}[H\u{1B}[2J\u{1B}[3J"
+        func press(_ key: String, thenPrint text: String) async throws {
+            let typed = shell.typed + key
+            again.sendInput(id, Data(key.utf8))
+            try #require(await waitUntil { shell.typed == typed })
+            shell.emit(clear + text)
+            try #require(await waitUntil { await shown.text[id]?.contains(text) == true })
+        }
+        shell.readingKeys = false
+        try await press("a", thenPrint: "opening")
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        #expect(await lines(shown, id) == ["one", "two", "", mark, "", "opening"])
+        shell.readingKeys = true
+        try await press("b", thenPrint: "in use")
+        #expect(await lines(shown, id) == ["in use"])
+        // From then on, and in a terminal that was not restored, a key costs nothing more.
+        #expect(shell.keyChecks == 2)
+        try await press("c", thenPrint: "again")
+        #expect(shell.keyChecks == 2)
+        #expect(first.shells.created[0].keyChecks == 0)
+    }
+
+    /// The shell clears the screen and goes to the prompt, and the first key gets to the service before that output.
+    @Test func `a clear still unread when the first key arrives keeps the previous text`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id])
+        let shell = second.shells.created[0]
+        shell.unread = "\u{1B}[H\u{1B}[2J\u{1B}[3Jprompt"
+        again.sendInput(id, Data("a".utf8))
+        try #require(await waitUntil { shell.typed == "a" })
+        // One already read by then is not delivered by the key.
+        shell.emit(shell.unread + " in use")
+        try #require(await waitUntil { await shown.text[id]?.contains(" in use") == true })
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        #expect(await lines(shown, id) == ["one", "two", "", mark, "", "prompt in use"])
+    }
+
     @Test func `what a shell leaves on when it exits by itself does not reach the next one`() async throws {
         let first = Service(folder)
         let (client, _) = try first.window()

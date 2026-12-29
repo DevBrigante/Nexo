@@ -47,6 +47,7 @@ struct ModeTracker {
     private static let screenModes: Set = [47, 1047, 1049]
 
     var hasMargins: Bool { isOn(Self.margins) }
+    var hasOrigin: Bool { isOn(Self.origin) }
 
     private func isOn(_ mode: String) -> Bool { Self.initiallyOn.contains(mode) != changed.contains(mode) }
 

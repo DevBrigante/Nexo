@@ -16,6 +16,7 @@ import Foundation
 /// 10: a session that cannot be read now stays on the disk as it is, and comes back in the next service that can read it.
 /// 11: `inspectFolder` tells of the folder even when Git takes too long, with Git as not checked, unless the window waits
 /// for Git. What it says of Git and of a branch always comes from a reading that started after the request.
+/// 12: the text of the last session, and its mark, stay above a new shell that clears the screen while it opens.
 /// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
 /// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
 public let protocolVersion = 13
