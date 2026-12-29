@@ -372,6 +372,11 @@ final class CanvasView: NSView {
         dialog == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
+    var visibleNoticeButton: ActionButton? {
+        guard dialog == nil, loading == nil, openingView == nil, workspacePanel == nil, worktreePanel == nil,
+              window?.attachedSheet == nil else { return nil }
+        return notice?.button
+    }
 
     /// The SwiftUI cards on the canvas, the one on top first.
     private var cards: [NSView] {
@@ -547,8 +552,15 @@ final class CanvasView: NSView {
         cancelGesturesOfGoneCards()
         if hasCard, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
         takeLostKeyboard()
+        restoreWelcomeFocus()
         contentChanged()
         if hadCard, !hasCard { onUncover?() }
+    }
+
+    private func restoreWelcomeFocus() {
+        guard dialog == nil, openingView == nil, loading == nil, workspacePanel == nil, worktreePanel == nil,
+              let welcomeView else { return }
+        if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
     }
 
     func show(panel replacement: WorkspacePanelHostView?) {
@@ -688,7 +700,11 @@ final class CanvasView: NSView {
         if dialog != nil || replacement != nil { ignoresSecondClick = true }
         dialog?.removeFromSuperview()
         dialog = replacement
-        guard let replacement else { return takeLostKeyboard() }
+        guard let replacement else {
+            takeLostKeyboard()
+            restoreWelcomeFocus()
+            return
+        }
         cancelArranging()
         deactivateTool()
         show(panel: nil)
@@ -870,6 +886,11 @@ final class CanvasView: NSView {
                 tookKey = true
                 return true
             }
+            if let welcome = welcomeView, dialog == nil, openingView == nil, loading == nil,
+               takesWelcomeKey(event, in: welcome) {
+                tookKey = true
+                return true
+            }
             let isForTerminal = window?.firstResponder is TerminalScreenView
             // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
             // terminal got the keyboard meanwhile.
@@ -902,9 +923,18 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
+        case "\t":
+            panel.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.moveFocus(step: -1)
+            return true
         case "\r", "\u{03}":
             // Held down after it brought the selected row into view, it would open the project before the person looks.
-            if !event.isARepeat { panel.model.confirmSelection() }
+            if !event.isARepeat { panel.activateFocused() }
+            return true
+        case " " where panel.model.focus != .filter && !panel.model.isFilterFocused:
+            if !event.isARepeat, panel.model.focus != .list { panel.activateFocused() }
             return true
         default:
             return false
@@ -922,6 +952,26 @@ final class CanvasView: NSView {
             return true
         case "\r", "\u{03}":
             if !event.isARepeat { panel.model.confirmSelection() }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func takesWelcomeKey(_ event: NSEvent, in welcome: WelcomeHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            welcome.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            welcome.model.moveSelection(delta: -1)
+            return true
+        case "\t", "\u{19}":
+            welcome.model.toggleFocusSection()
+            return true
+        case "\r", "\u{03}":
+            if !event.isARepeat { welcome.model.confirmSelection() }
             return true
         default:
             return false

@@ -213,4 +213,15 @@ extension View {
     func cardChrome(radius: CGFloat, background: ColorValue, border: ColorValue, shadow: CGFloat, tokens: Tokens) -> some View {
         modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
     }
+
+    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control.
+    func focusOutline(_ active: Bool, radius: CGFloat, tokens: Tokens) -> some View {
+        overlay {
+            if active {
+                RoundedRectangle(cornerRadius: radius + Metrics.focus / 2)
+                    .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
+                    .padding(-Metrics.focus / 2)
+            }
+        }
+    }
 }

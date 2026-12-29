@@ -51,6 +51,14 @@ final class WorkspacePanelModel {
         case worktree(String)
     }
 
+    enum Focus: Hashable {
+        case filter
+        case clearFilter
+        case list
+        case openFolder
+        case close
+    }
+
     var theme: Theme
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
@@ -74,6 +82,8 @@ final class WorkspacePanelModel {
         }
     }
     var selection: Selection?
+    var focus: Focus = .filter
+    var isFilterFocused = false
 
     var selectedID: UUID? {
         get { if case .project(let id) = selection { id } else { nil } }
@@ -244,6 +254,22 @@ final class WorkspacePanelModel {
         }
     }
 
+    var focusOrder: [Focus] {
+        var stops: [Focus] = [.filter]
+        if results.isEmpty { stops.append(.clearFilter) }
+        if !navigableItems.isEmpty { stops.append(.list) }
+        stops.append(.openFolder)
+        stops.append(.close)
+        return stops
+    }
+
+    func moveFocus(step: Int) {
+        let stops = focusOrder
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(of: focus) ?? 0
+        focus = stops[(current + step + stops.count) % stops.count]
+    }
+
     func clearFilter() {
         query = ""
         selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
@@ -252,6 +278,7 @@ final class WorkspacePanelModel {
     private func syncSelection(reset: Bool = false) {
         let items = navigableItems
         let defaultSelection = activeID.map(Selection.project) ?? items.first
+        if !focusOrder.contains(focus) { focus = .filter }
         if reset {
             // Only the arrows get to the projects in the background.
             selection = isFiltering ? results.first.map { Selection.project($0.id) } : defaultSelection
@@ -273,7 +300,9 @@ final class WorkspacePanelHostView: NSView {
 
     init(model: WorkspacePanelModel) {
         self.model = model
-        hosting = NSHostingView(rootView: WorkspacePanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}))
+        hosting = NSHostingView(
+            rootView: WorkspacePanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}, onTab: { _ in })
+        )
         super.init(frame: .zero)
         hosting.rootView = WorkspacePanelView(
             model: model,
@@ -287,6 +316,9 @@ final class WorkspacePanelHostView: NSView {
             },
             onClearFocus: { [weak self] in
                 self?.focusFilter()
+            },
+            onTab: { [weak self] step in
+                self?.moveFocus(step: step)
             }
         )
         hosting.autoresizingMask = [.width, .height]
@@ -301,12 +333,41 @@ final class WorkspacePanelHostView: NSView {
     }
 
     func focusFilter() {
+        model.focus = .filter
         layoutSubtreeIfNeeded()
         if let filterField {
             pendingFocus = false
-            window?.makeFirstResponder(filterField)
+            if window?.firstResponder === filterField || window?.firstResponder === filterField.currentEditor() {
+                model.isFilterFocused = true
+            } else {
+                window?.makeFirstResponder(filterField)
+            }
         } else {
             pendingFocus = true
+        }
+    }
+
+    func moveFocus(step: Int) {
+        model.moveFocus(step: step)
+        if model.focus == .filter {
+            focusFilter()
+        } else {
+            model.isFilterFocused = false
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    func activateFocused() {
+        switch model.focus {
+        case .filter, .list:
+            model.confirmSelection()
+        case .clearFilter:
+            model.clearFilter()
+            focusFilter()
+        case .openFolder:
+            model.onOpenFolder()
+        case .close:
+            model.onClose()
         }
     }
 
@@ -348,6 +409,7 @@ final class WorkspacePanelHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
 }
 
 private struct WorkspacePanelView: View {
@@ -355,6 +417,8 @@ private struct WorkspacePanelView: View {
     @Bindable var model: WorkspacePanelModel
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
+    let onTab: (Int) -> Void
+    @FocusState private var focusedButton: WorkspacePanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var shape: P.Shape { model.shape }
@@ -369,6 +433,15 @@ private struct WorkspacePanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedButton) { _, target in
+            if let target { model.focus = target }
+        }
+        .onChange(of: model.focus) { _, focus in
+            switch focus {
+            case .close, .clearFilter, .openFolder: focusedButton = focus
+            case .filter, .list: focusedButton = nil
+            }
+        }
     }
 
     private var header: some View {
@@ -385,6 +458,8 @@ private struct WorkspacePanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
+            .focused($focusedButton, equals: .close)
+            .focusOutline(model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
@@ -404,12 +479,18 @@ private struct WorkspacePanelView: View {
                 onMove: { model.moveSelection(delta: $0) },
                 onConfirm: { model.confirmSelection() },
                 onCancel: { model.onClose() },
+                onTab: onTab,
+                onFocusChange: { isFocused in
+                    model.isFilterFocused = isFocused
+                    if isFocused { model.focus = .filter }
+                },
                 onReady: onFieldReady
             )
             .frame(height: P.fieldHeight)
             .padding(.horizontal, P.fieldHorizontalPadding)
             .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
             .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border))
+            .focusOutline(model.isFilterFocused, radius: P.fieldRadius, tokens: tokens)
         }
         .padding(.leading, shape.fieldLeading)
         .padding(.trailing, shape.fieldTrailing)
@@ -516,6 +597,8 @@ private struct WorkspacePanelView: View {
                 model.clearFilter()
                 onClearFocus()
             }
+            .focused($focusedButton, equals: .clearFilter)
+            .focusOutline(model.focus == .clearFilter, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         }
         // Otherwise the list, with nothing as wide as itself, puts it in the middle.
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -583,6 +666,8 @@ private struct WorkspacePanelView: View {
         ) {
             model.onOpenFolder()
         }
+        .focused($focusedButton, equals: .openFolder)
+        .focusOutline(model.focus == .openFolder, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, shape.footerPadding)
         .padding(.top, P.footerTop)
@@ -610,12 +695,14 @@ private struct FilterField: NSViewRepresentable {
     let onMove: (Int) -> Void
     let onConfirm: () -> Void
     let onCancel: () -> Void
+    let onTab: (Int) -> Void
+    let onFocusChange: (Bool) -> Void
     let onReady: (NSTextField) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> FocusTrackingTextField {
+        let field = FocusTrackingTextField()
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -625,13 +712,16 @@ private struct FilterField: NSViewRepresentable {
         field.cell?.wraps = false
         field.font = Fonts.fieldText
         field.delegate = context.coordinator
+        field.onFocusChange = { [weak coordinator = context.coordinator] isFocused in
+            coordinator?.parent.onFocusChange(isFocused)
+        }
         field.setAccessibilityLabel("Filtrar projetos")
         applyTheme(to: field)
         onReady(field)
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
+    func updateNSView(_ field: FocusTrackingTextField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
         applyTheme(to: field)
@@ -671,9 +761,32 @@ private struct FilterField: NSViewRepresentable {
             case #selector(NSResponder.cancelOperation(_:)):
                 parent.onCancel()
                 return true
+            case #selector(NSResponder.insertTab(_:)):
+                parent.onTab(1)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTab(-1)
+                return true
             default:
                 return false
             }
+        }
+    }
+}
+
+private final class FocusTrackingTextField: NSTextField {
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocusChange?(true) }
+        return accepted
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if window?.firstResponder !== self && window?.firstResponder !== currentEditor() {
+            onFocusChange?(false)
         }
     }
 }

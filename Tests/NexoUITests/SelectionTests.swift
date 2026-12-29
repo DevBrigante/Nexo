@@ -486,10 +486,12 @@ struct KeyboardTests {
 
         let items = NexoApp.menu().item(withTitle: "Terminal")!.submenu!.items.filter { !$0.isSeparatorItem }
         #expect(items.map(\.title) == [
-            "Fechar terminal", "Terminal à esquerda", "Terminal à direita", "Terminal acima", "Terminal abaixo",
+            "Fechar terminal", "Ampliar terminal", "Ir para o canvas",
+            "Terminal à esquerda", "Terminal à direita", "Terminal acima", "Terminal abaixo",
         ])
-        #expect(items.dropFirst().map(\.keyEquivalent) == [Direction.left, .right, .up, .down].map(\.key))
-        #expect(items.dropFirst().allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] })
+        let neighborItems = items.suffix(4)
+        #expect(neighborItems.map(\.keyEquivalent) == [Direction.left, .right, .up, .down].map(\.key))
+        #expect(neighborItems.allSatisfy { $0.keyEquivalentModifierMask == [.command, .option] })
     }
 
     @Test func `with the question open, a terminal enlarged or a gesture going on, nothing is picked`() async throws {

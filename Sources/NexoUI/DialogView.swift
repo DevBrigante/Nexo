@@ -133,7 +133,7 @@ final class DialogView: NSView {
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
         case "\u{1B}": onAnswer(0)
-        case "\t": moveFocus(by: 1)
+        case "\t": moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
         // Shift+Tab.
         case "\u{19}": moveFocus(by: -1)
         default: break

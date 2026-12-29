@@ -107,8 +107,9 @@ final class WorktreePanelModel {
         if isAnother { onAnnounce(WorktreePresentation.spokenName(of: chosen, isOnly: worktrees.count == 1)) }
     }
 
-    /// Goes only to what the person sees selected. A selected row out of view just comes back into it.
+    /// Goes only to what the person sees selected, or retries when reading failed. A selected row out of view just comes back into it.
     func confirmSelection() {
+        if content == .unreadable { return onRetry() }
         guard let target = enabledWorktrees.first(where: { $0.path == selectedPath }) else { return }
         if rowsOutOfView.contains(target.path) { scroll(to: target.path) } else { onSelect(target) }
     }

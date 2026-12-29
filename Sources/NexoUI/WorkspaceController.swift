@@ -332,6 +332,7 @@ final class WorkspaceController {
                 Task.immediate { await self?.enter(id) }
             }
         )
+        model.onAnnounce = { [weak self] in self?.environment.announce($0, .medium) }
         canvasView.show(welcome: WelcomeHostView(model: model))
     }
 

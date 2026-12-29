@@ -12,11 +12,20 @@ enum WelcomeMode: Equatable {
 @Observable
 @MainActor
 final class WelcomeModel {
-    var mode: WelcomeMode
+    var mode: WelcomeMode { didSet { syncSelection() } }
     var theme: Theme
     let home: String
     let onOpenFolder: () -> Void
     let onSelectProject: (UUID) -> Void
+    private(set) var selectedID: UUID?
+
+    struct Scroll: Equatable {
+        fileprivate(set) var count = 0
+        fileprivate(set) var target: UUID?
+    }
+    private(set) var scroll = Scroll()
+    @ObservationIgnored private(set) var rowsOutOfView: Set<UUID> = []
+    @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
 
     init(
         mode: WelcomeMode, theme: Theme, home: String,
@@ -27,6 +36,58 @@ final class WelcomeModel {
         self.home = home
         self.onOpenFolder = onOpenFolder
         self.onSelectProject = onSelectProject
+    }
+
+    var recentProjects: [Workspace] {
+        if case .recentOnly(let projects) = mode { projects } else { [] }
+    }
+
+    func rowMoved(_ id: UUID, isInView: Bool) {
+        if isInView { rowsOutOfView.remove(id) } else { rowsOutOfView.insert(id) }
+    }
+
+    func moveSelection(delta: Int) {
+        let items = recentProjects
+        guard !items.isEmpty else {
+            selectedID = nil
+            return
+        }
+        let index = items.firstIndex { $0.id == selectedID }
+        let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
+        let isAnother = chosen.id != selectedID
+        selectedID = chosen.id
+        scroll(to: chosen.id)
+        if isAnother { onAnnounce(CleanName.clean(chosen.name)) }
+    }
+
+    func toggleFocusSection() {
+        let items = recentProjects
+        guard !items.isEmpty else { return }
+        if selectedID == nil {
+            selectedID = items[0].id
+            scroll(to: items[0].id)
+            onAnnounce(CleanName.clean(items[0].name))
+        } else {
+            selectedID = nil
+        }
+    }
+
+    func confirmSelection() {
+        if let id = selectedID, recentProjects.contains(where: { $0.id == id }) {
+            if rowsOutOfView.contains(id) { scroll(to: id) } else { onSelectProject(id) }
+        } else {
+            onOpenFolder()
+        }
+    }
+
+    private func scroll(to id: UUID) {
+        scroll.count += 1
+        scroll.target = id
+        rowsOutOfView.remove(id)
+    }
+
+    private func syncSelection() {
+        if let id = selectedID, !recentProjects.contains(where: { $0.id == id }) { selectedID = nil }
     }
 }
 
@@ -67,6 +128,7 @@ final class WelcomeHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
 }
 
 private struct WelcomeCardView: View {
@@ -153,17 +215,23 @@ private struct WelcomeCardView: View {
                     .accessibilityAddTraits(.isHeader)
                     .padding(.top, W.recentHeaderTop)
                     .padding(.horizontal, P.rowLeading)
-                ScrollView {
-                    VStack(spacing: W.recentRowSpacing) {
-                        ForEach(projects) { workspace in
-                            recentRow(workspace)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(spacing: W.recentRowSpacing) {
+                            ForEach(projects) { workspace in
+                                recentRow(workspace)
+                                    .id(workspace.id)
+                            }
                         }
+                        .padding(.top, W.recentListTop)
+                        .padding(.bottom, W.recentPadding)
                     }
-                    .padding(.top, W.recentListTop)
-                    .padding(.bottom, W.recentPadding)
+                    // As in the workspace panel.
+                    .scrollIndicators(.never)
+                    .onChange(of: model.scroll) { _, scroll in
+                        if let target = scroll.target { proxy.scrollTo(target) }
+                    }
                 }
-                // As in the workspace panel.
-                .scrollIndicators(.never)
             }
             .padding(.leading, W.recentRightLeading)
             .padding(.trailing, W.recentRightTrailing)
@@ -172,12 +240,13 @@ private struct WelcomeCardView: View {
     }
 
     private func recentRow(_ workspace: Workspace) -> some View {
+        let isSelected = model.selectedID == workspace.id
         let name = CleanName.clean(workspace.name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: model.home))
         let path = truncateMiddle(abbreviated, to: Metrics.Welcome.pathLetters)
         return Button(action: { model.onSelectProject(workspace.id) }) {
             HStack(spacing: P.rowIconGap) {
-                SwiftUIIcon(icon: .folder, size: P.rowIcon, color: tokens.secondary)
+                SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
                     .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
                     Text(name)
@@ -198,10 +267,18 @@ private struct WelcomeCardView: View {
             .padding(.leading, P.rowLeading)
             .padding(.trailing, P.rowTrailing)
             .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: P.rowRadius)
+                        .fill(tokens.selectedRowBackground.swiftUI)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.clickable)
         .accessibilityLabel("\(name), \(abbreviated)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onRowMoved { model.rowMoved(workspace.id, isInView: $0) }
     }
 }
 
@@ -252,6 +329,7 @@ final class OpeningHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
 }
 
 private struct OpeningCardView: View {

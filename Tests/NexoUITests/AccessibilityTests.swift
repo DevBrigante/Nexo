@@ -149,3 +149,188 @@ struct VoiceOverAccessibilityTests {
         #expect(!tip.text.isAccessibilityElement())
     }
 }
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct KeyboardAccessibilityTests {
+    private func item(_ menuTitle: String, action: Selector) throws -> NSMenuItem {
+        let menu = try #require(NexoApp.menu().item(withTitle: menuTitle)?.submenu)
+        return try #require(menu.items.first { $0.action == action })
+    }
+
+    @Test func `new menu items have no shortcuts, validate properly, and follow button paths`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+
+        let enlarge = try item("Terminal", action: #selector(CanvasWindow.toggleEnlargedTerminal))
+        let toCanvas = try item("Terminal", action: #selector(CanvasWindow.returnFocusToCanvas))
+        let worktrees = try item("Projeto", action: #selector(CanvasWindow.toggleWorktreePanel))
+        let noticeAction = try item("Projeto", action: #selector(CanvasWindow.performNoticeAction))
+
+        // No new keyboard shortcuts.
+        for menuItem in [enlarge, toCanvas, worktrees, noticeAction] {
+            #expect(menuItem.keyEquivalent.isEmpty)
+        }
+
+        // Without terminals or notice: enlarge, focus-to-canvas, and notice action are disabled; Worktrees is enabled.
+        #expect(!scene.window.validateMenuItem(enlarge))
+        #expect(enlarge.title == "Ampliar terminal")
+        #expect(!scene.window.validateMenuItem(toCanvas))
+        #expect(scene.window.validateMenuItem(worktrees))
+        #expect(!scene.window.validateMenuItem(noticeAction))
+
+        // Worktrees menu item toggles the worktree panel just like the bar button.
+        scene.window.toggleWorktreePanel(nil)
+        #expect(scene.canvas.worktreePanel != nil)
+        scene.window.toggleWorktreePanel(nil)
+        #expect(scene.canvas.worktreePanel == nil)
+
+        // With a focused terminal: enlarge and focus-to-canvas are enabled.
+        let frameView = try await scene.open(at: 120, 120)
+        #expect(frameView.isFocused)
+        #expect(scene.window.validateMenuItem(enlarge))
+        #expect(enlarge.title == "Ampliar terminal")
+        #expect(scene.window.validateMenuItem(toCanvas))
+
+        // Enlarging via menu switches title to "Voltar ao canvas" and disables Worktrees and focus-to-canvas.
+        scene.window.toggleEnlargedTerminal(nil)
+        #expect(scene.canvas.enlarged === frameView)
+        #expect(scene.window.validateMenuItem(enlarge))
+        #expect(enlarge.title == "Voltar ao canvas")
+        #expect(!scene.window.validateMenuItem(worktrees))
+        #expect(!scene.window.validateMenuItem(toCanvas))
+
+        // Returning to canvas via menu restores normal view and focus.
+        scene.window.toggleEnlargedTerminal(nil)
+        #expect(scene.canvas.enlarged == nil && frameView.isFocused)
+
+        // Returning focus to canvas takes focus off the terminal without sending keys to the shell.
+        scene.window.returnFocusToCanvas(nil)
+        #expect(!frameView.isFocused && scene.window.firstResponder === scene.canvas)
+        #expect(!scene.window.validateMenuItem(toCanvas))
+
+        // Visible notice with action updates the menu title to the button's text and triggers it.
+        var triggered = false
+        scene.canvas.show(notice: .folderLocated(path: scene.home, restored: false)) { triggered = true }
+        #expect(scene.window.validateMenuItem(noticeAction))
+        #expect(noticeAction.title == "Ver pasta")
+        scene.window.performNoticeAction(nil)
+        #expect(triggered)
+
+        // Notice without action keeps the menu item disabled.
+        scene.canvas.show(notice: .reconnecting)
+        #expect(!scene.window.validateMenuItem(noticeAction))
+    }
+
+    @Test func `workspace panel Tab stays inside panel, Return respects focused button, and filter shows focus`() async throws {
+        let other = Workspace(id: UUID(), folder: "/private/tmp/other")
+        let main = Workspace(id: Scene.project, folder: Scene.home)
+        let scene = Scene(projects: [main, other])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 120, 120)
+        let shell = try #require(scene.service.shells.first)
+
+        scene.controller.openPanel()
+        let panel = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
+        #expect(panel.model.focus == .filter)
+        #expect(panel.model.isFilterFocused)
+
+        // Tabbing through all panel stops never leaks to the terminal behind it.
+        var visited: [WorkspacePanelModel.Focus] = [panel.model.focus]
+        for _ in 0..<(panel.model.focusOrder.count + 1) {
+            scene.key("\t", code: 48)
+            visited.append(panel.model.focus)
+            #expect(!frameView.isFocused)
+            #expect(!(scene.window.firstResponder is TerminalScreenView))
+        }
+        #expect(visited.contains(.openFolder) && visited.contains(.close))
+        #expect(shell.typed.isEmpty)
+
+        // Return while focused on Close closes the panel instead of opening a project.
+        while panel.model.focus != .close { scene.key("\t", code: 48) }
+        #expect(!panel.model.isFilterFocused)
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.workspacePanel == nil)
+
+        // Return while focused on Clear filter clears the filter and returns focus to the field.
+        scene.controller.openPanel()
+        let panel2 = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel2.filterField != nil })
+        panel2.model.query = "zzz-sem-resultado"
+        while panel2.model.focus != .clearFilter { scene.key("\t", code: 48) }
+        scene.key("\r", code: 36)
+        #expect(panel2.model.query.isEmpty)
+        #expect(panel2.model.focus == .filter)
+        #expect(scene.canvas.workspacePanel != nil)
+
+        // Return while focused on Open folder opens the folder picker instead of confirming a row.
+        while panel2.model.focus != .openFolder { scene.key("\t", code: 48) }
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { !scene.picker.questions.isEmpty })
+        #expect(scene.canvas.workspacePanel == nil)
+    }
+
+    @Test func `worktree panel Return retries on read error`() {
+        var retried = 0
+        let scene = Scene()
+        let model = WorktreePanelModel(
+            theme: .light, report: .unreadable, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: { retried += 1 }, onClose: {}
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: model))
+        #expect(model.content == .unreadable)
+        scene.key("\r", code: 36)
+        #expect(retried == 1)
+    }
+
+    @Test func `welcome card handles arrows and Return and regains focus after dialog`() {
+        let a = Workspace(id: UUID(), folder: "/private/tmp/a")
+        let b = Workspace(id: UUID(), folder: "/private/tmp/b")
+        var openedFolder = 0
+        var selectedProjects: [UUID] = []
+        let scene = Scene(projects: nil)
+        let model = WelcomeModel(
+            mode: .recentOnly([a, b]), theme: .light, home: "/Users/none",
+            onOpenFolder: { openedFolder += 1 }, onSelectProject: { selectedProjects.append($0) }
+        )
+        let welcome = WelcomeHostView(model: model)
+        scene.canvas.show(welcome: welcome)
+        #expect(scene.window.firstResponder === welcome)
+
+        // Return with no recent row selected triggers Open folder.
+        scene.key("\r", code: 36)
+        #expect(openedFolder == 1 && selectedProjects.isEmpty)
+
+        // Down arrow selects rows and Return opens the selected project.
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        scene.key(down)
+        #expect(model.selectedID == a.id)
+        scene.key(down)
+        #expect(model.selectedID == b.id)
+        scene.key("\r", code: 36)
+        #expect(selectedProjects == [b.id])
+
+        // Opening and dismissing a dialog returns keyboard focus to the welcome card.
+        let dialog = DialogView(.damagedLayout, theme: .light) { _ in scene.canvas.show(dialog: nil) }
+        scene.canvas.show(dialog: dialog)
+        #expect(scene.window.firstResponder === dialog.cancelButton)
+        scene.esc()
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.window.firstResponder === welcome)
+    }
+
+    @Test func `dialog handles Shift+Tab arriving as tab with shift modifier`() {
+        let scene = Scene()
+        let dialog = DialogView(.question(.layoutNotSaved, home: scene.home), theme: .light) { _ in }
+        scene.canvas.show(dialog: dialog)
+        #expect(scene.window.firstResponder === dialog.buttons[0])
+
+        scene.key("\t", .shift, code: 48)
+        #expect(scene.window.firstResponder === dialog.buttons[2])
+        scene.key("\t", .shift, code: 48)
+        #expect(scene.window.firstResponder === dialog.buttons[1])
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === dialog.buttons[2])
+    }
+}

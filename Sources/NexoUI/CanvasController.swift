@@ -1116,6 +1116,31 @@ final class CanvasController {
 
     // MARK: Enlarge
 
+    var canToggleEnlarged: Bool {
+        if canvasView.enlarged != nil { return !canvasView.isCovered }
+        return canvasView.takesCommands && terminalToEnlarge != nil
+    }
+
+    private var terminalToEnlarge: TerminalFrameView? {
+        canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
+    }
+
+    func toggleEnlargedFocused() {
+        guard canToggleEnlarged, let target = terminalToEnlarge else { return }
+        toggleEnlarged(target.id)
+    }
+
+    var canReturnFocusToCanvas: Bool {
+        canvasView.takesCommands && canvasView.frameViews.contains(where: \.isFocused)
+    }
+
+    func returnFocusToCanvas() {
+        guard canReturnFocusToCanvas else { return }
+        keyboardChoice += 1
+        inUse = nil
+        canvasView.window?.makeFirstResponder(canvasView)
+    }
+
     private func toggleEnlarged(_ id: TerminalID) {
         if canvasView.enlarged != nil { return leaveEnlarged() }
         focus(id)

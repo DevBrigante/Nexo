@@ -93,9 +93,14 @@ public enum NexoApp {
         menuBar.addItem(submenu("Projeto", [
             NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
             switchProject,
+            NSMenuItem(title: "Worktrees…", action: #selector(CanvasWindow.toggleWorktreePanel), keyEquivalent: ""),
+            .separator(),
+            NSMenuItem(title: "Ação do aviso", action: #selector(CanvasWindow.performNoticeAction), keyEquivalent: ""),
         ]))
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
+            NSMenuItem(title: "Ampliar terminal", action: #selector(CanvasWindow.toggleEnlargedTerminal), keyEquivalent: ""),
+            NSMenuItem(title: "Ir para o canvas", action: #selector(CanvasWindow.returnFocusToCanvas), keyEquivalent: ""),
             .separator(),
         ] + neighbors))
         menuBar.addItem(submenu("Editar", [
