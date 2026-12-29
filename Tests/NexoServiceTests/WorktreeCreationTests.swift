@@ -275,8 +275,10 @@ func isPresent(_ path: String) -> Bool {
     /// The two ways of writing the same letter, each one the name of another branch for Git.
     @Test(arguments: ["feat/n\u{E3}o", "feat/na\u{303}o"])
     func `a name with an accent is the branch it says, or is refused with nothing changed`(name: String) async throws {
-        let disk = try Disk(), project = try await disk.project(), other = name.contains("\u{303}") ? "feat/n\u{E3}o" : "feat/na\u{303}o"
-        let isComposed = !name.unicodeScalars.contains("\u{303}")
+        let disk = try Disk(), project = try await disk.project()
+        // By the scalars: in a text, Swift may not find the accent apart from its letter.
+        let isComposed = !name.unicodeScalars.contains("\u{303}"), other = isComposed ? "feat/na\u{303}o" : "feat/n\u{E3}o"
+        try #require(!name.utf8.elementsEqual(other.utf8))
         /// On a Mac, not every way to write a name may get to Git.
         func expect(_ outcome: WorktreeOutcome, _ place: String, _ commit: String, _ before: [String: Data]) throws {
             guard case .created(let made) = outcome else {
