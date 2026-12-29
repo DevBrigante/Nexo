@@ -106,9 +106,7 @@ final class FormField: NSView, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         switch selector {
-        case #selector(NSResponder.insertNewline(_:)):
-            // Held down, it may be the one that brought the form here.
-            if NSApplication.shared.currentEvent?.isRepeatedKey != true { onConfirm?() }
+        case #selector(NSResponder.insertNewline(_:)): onConfirm?()
         case #selector(NSResponder.cancelOperation(_:)): onCancel?()
         case #selector(NSResponder.insertTab(_:)): onTab?(1)
         case #selector(NSResponder.insertBacktab(_:)): onTab?(-1)
@@ -199,15 +197,11 @@ final class ChoiceField: Clickable {
 
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
-        case " ", Direction.down.key: onClick?()
+        // Held down, it would open the menu again as soon as it closes.
+        case " ", Direction.down.key: if !event.isARepeat { onClick?() }
         default: super.keyDown(with: event)
         }
     }
-}
-
-extension NSEvent {
-    /// `isARepeat` is only for keys, and AppKit does not take the question about anything else.
-    var isRepeatedKey: Bool { type == .keyDown && isARepeat }
 }
 
 extension NSTextView {

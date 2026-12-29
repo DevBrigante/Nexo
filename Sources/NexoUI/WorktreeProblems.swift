@@ -1,12 +1,12 @@
 import CoreGraphics
 import NexoProtocol
 
-enum WorktreeField: Equatable {
+enum WorktreeField: Equatable, Sendable {
     case base, branch, folder
 }
 
 /// What is wrong with a field of the form, below it.
-struct FieldProblem: Equatable {
+struct FieldProblem: Equatable, Sendable {
     var field: WorktreeField
     var text: String
 
@@ -44,7 +44,7 @@ enum WorktreeRemedy {
     /// `nil` where the form cannot change anything.
     init?(_ problem: WorktreeProblem) {
         switch problem {
-        case .folderOccupied: self = .chooseFolder
+        case .folderOccupied, .folderInvalid, .folderDenied: self = .chooseFolder
         case .noSpace: self = .reveal
         case .needsPrograms, .conditionalSettings, .filesMissing: return nil
         default: self = .review
@@ -100,9 +100,11 @@ extension DialogContent {
             return notCreated("A configuração do repositório muda conforme a pasta. Crie a worktree pelo terminal.")
         case .filesMissing:
             return notCreated("Faltam arquivos do repositório neste Mac. Crie a worktree pelo terminal.")
+        // Only of a branch that exists: the list has no field to say it below.
+        case .folderInvalid, .folderDenied: return notCreated(FieldProblem(problem)?.text ?? "")
         case .denied: return notCreated("O macOS recusou a alteração da pasta de destino.")
-        case .blankName, .invalidName, .branchExists, .nameConflict, .branchMissing, .branchInUse, .folderInvalid,
-             .folderDenied, .tooSlow, .interrupted, .other:
+        case .blankName, .invalidName, .branchExists, .nameConflict, .branchMissing, .branchInUse, .tooSlow,
+             .interrupted, .other:
             return notCreated("Confira a pasta de destino antes de tentar novamente.")
         }
     }

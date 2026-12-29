@@ -876,6 +876,9 @@ final class CanvasView: NSView {
                 tookKey = true
                 return true
             }
+            // Held down, it may be the one that brought this card, or that took away the one before.
+            let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
+            if event.isARepeat, modal != nil, answers { return true }
             let isForTerminal = window?.firstResponder is TerminalScreenView
             // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
             // terminal got the keyboard meanwhile.

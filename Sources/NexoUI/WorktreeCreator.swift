@@ -20,7 +20,7 @@ final class WorktreeCreator {
     private(set) var lookup: Task<Void, Never>?
     /// The same, for the branches.
     private(set) var readingOfBranches: Task<Void, Never>?
-    private var isPicking = false
+    private(set) var isPicking = false
     /// The service has one of this window to make. Another waits for the person to ask again.
     private(set) var isMaking = false
     /// Waits for the project to be on the screen, with nothing over it.
@@ -134,7 +134,7 @@ final class WorktreeCreator {
         guard let list, !isStarting || action == .back else { return }
         switch action {
         case .back: showForm()
-        case .retry: readBranches()
+        case .retry: readBranches(reconnecting: true)
         case .select(let branch):
             draft?.existing = branch
             problem = nil
@@ -152,12 +152,12 @@ final class WorktreeCreator {
     }
 
     private func chooseFolder() {
-        guard !isPicking, let form else { return }
+        guard !isPicking, let view = form ?? list else { return }
         isPicking = true
         Task {
             defer { isPicking = false }
             let chosen = await environment().folderPicker.pick(message: "Escolha a pasta de destino.", prompt: "Escolher")
-            guard let chosen, self.form === form else { return }
+            guard let chosen, view === form || view === list else { return }
             draft?.choose(parent: chosen)
             sync()
             check()
@@ -184,9 +184,9 @@ final class WorktreeCreator {
         lookup = Task {
             if pause > .zero { try? await Task.sleep(for: pause) }
             guard !Task.isCancelled else { return }
-            let answer = await ask(about: plan)
-            guard !Task.isCancelled else { return }
-            settle(answer?.problem, plan)
+            // Without an answer, what was wrong may still be.
+            guard let answer = await ask(about: plan), !Task.isCancelled else { return }
+            settle(answer.problem, plan)
         }
     }
 
@@ -215,11 +215,15 @@ final class WorktreeCreator {
         return true
     }
 
-    private func readBranches() {
-        guard let client = connection.client, let project = draft?.project else { return }
+    private func readBranches(reconnecting: Bool = false) {
+        guard let project = draft?.project else { return }
         readingOfBranches?.cancel()
         readingOfBranches = Task {
-            let answer = try? await client.request(.branches(folder: project), as: BranchReport.self, isCancellable: true)
+            if reconnecting { await connection.retry() }
+            guard !Task.isCancelled else { return }
+            let answer = try? await connection.client?.request(
+                .branches(folder: project), as: BranchReport.self, isCancellable: true
+            )
             guard !Task.isCancelled else { return }
             // One that fails does not take the place of a good one.
             if case .branches? = answer { branches = answer } else if case .branches? = branches {} else { branches = .unreadable }
@@ -258,11 +262,11 @@ final class WorktreeCreator {
             let answer = isConnected ? await ask(about: plan) : nil
             guard !Task.isCancelled else { return }
             isStarting = false
-            // Without the service, the canvas already says why.
-            guard let answer else { return sync() }
+            // Without the service the canvas says why, and this is over it. What was filled in stays.
+            guard let answer else { return questions.answer(nil) }
             if avoidFolder(of: plan, after: answer.problem) { return create() }
             guard let problem = answer.problem else { return start(plan, draft) }
-            if FieldProblem(problem) != nil { return settle(problem, plan) }
+            if FieldProblem(problem) != nil, !needsQuestion(problem, plan) { return settle(problem, plan) }
             questions.answer(nil)
             fail(Failure(problem: problem, plan: plan, draft: draft))
         }
@@ -296,6 +300,11 @@ final class WorktreeCreator {
 
     // MARK: What went wrong
 
+    /// The list has no field for the folder.
+    private func needsQuestion(_ problem: WorktreeProblem, _ plan: WorktreePlan) -> Bool {
+        problem == .folderOccupied || (!plan.isNew && FieldProblem(problem)?.field == .folder)
+    }
+
     private func fail(_ failure: Failure) {
         // The person may be filling in another one by now.
         if draft == nil { draft = failure.draft }
@@ -305,20 +314,25 @@ final class WorktreeCreator {
 
     /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
     func tellFailure() {
-        guard let failure, canvas?.isOnScreen == true, canvasView.modal == nil, canvasView.openingView == nil,
+        guard let failure, !questions.isLeaving, canvas?.isOnScreen == true, canvasView.modal == nil, canvasView.openingView == nil,
               canvasView.loading == nil else { return }
         self.failure = nil
         // What a field can put right goes there. An occupied folder has a question of its own.
-        if failure.problem != .folderOccupied, FieldProblem(failure.problem) != nil { return goBack(to: failure) }
+        if FieldProblem(failure.problem) != nil, !needsQuestion(failure.problem, failure.plan) { return goBack(to: failure) }
         let content = DialogContent.notCreated(failure.problem, folder: failure.plan.folder, home: environment().home)
         questions.show(content) { [weak self] answer in
-            guard let self, let answer else { return }
+            guard let self else { return }
+            guard let answer else {
+                // Leaving took it away, and the person may still stay.
+                if questions.isLeaving { self.failure = failure }
+                return
+            }
             guard answer == 1, let remedy = WorktreeRemedy(failure.problem) else { return goBack(to: failure) }
             switch remedy {
             case .reveal: environment().revealFolder(failure.plan.folder)
             case .review: reviewFolder(of: failure)
             case .chooseFolder:
-                reviewFolder(of: failure)
+                if failure.plan.isNew { reviewFolder(of: failure) } else { goBack(to: failure) }
                 chooseFolder()
             }
         }
@@ -381,8 +395,10 @@ final class WorktreeCreator {
         switch rows.first(where: { $0.branch == draft.existing })?.place {
         case .free:
             state.confirm = "Abrir branch"
-            state.isReady = problem == nil && !isStarting
-            state.footer = draft.existing.map { .folder(draft.shown(draft.folder(for: $0))) }
+            // The button also leads to another folder, when the only thing wrong is that one.
+            let isPossible = problem == nil || FieldProblem(problem)?.field == .folder
+            state.isReady = isPossible && !isStarting
+            state.footer = draft.existing.map { .folder(CleanName.withoutControls(draft.shown(draft.folder(for: $0)))) }
         case .area(let worktree, _):
             state.confirm = "Ir para a área"
             state.footer = .folder(CleanName.withoutControls(draft.shown(worktree.path)))

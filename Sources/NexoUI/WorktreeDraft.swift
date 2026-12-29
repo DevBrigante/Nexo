@@ -24,7 +24,9 @@ struct WorktreeDraft: Equatable {
         self.project = project
         self.home = home
         self.base = base
-        parent = Self.joining(Self.joining(home, "worktrees"), ProgramList.name(ofFolder: project, home: ""))
+        let all = Self.joining(home, "worktrees"), name = ProgramList.name(ofFolder: project, home: "")
+        // The one of the disk itself has no name to give.
+        parent = name == "/" ? all : Self.joining(all, name)
     }
 
     /// Nobody typed anything that a name could have.

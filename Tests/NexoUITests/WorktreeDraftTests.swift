@@ -36,6 +36,12 @@ private func draft(_ name: String = "", project: String = "/casa/dev/nexo") -> W
         #expect(draft.shownFolder == "/busca")
     }
 
+    @Test(arguments: ["/", "/dev/\u{202E}"])
+    func `a project without a name to show leaves no empty place in the folder`(project: String) {
+        #expect(draft(project: project).shownFolder == "~/worktrees")
+        #expect(draft("feat/a", project: project).newPlan?.folder == "/casa/worktrees/a")
+    }
+
     @Test(arguments: [
         ("~", "/casa"), ("~/a", "/casa/a"), ("/", "/"), ("/a//", "/a"), ("~eu/a", "~eu/a"), ("a/b", "a/b"), ("", ""),
     ])
