@@ -842,6 +842,7 @@ final class WorkspaceController {
             message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
         )
         guard let folder else {
+            await reopenShells(backIn: workspace)
             active.resumeMissingReopen()
             return
         }
@@ -905,6 +906,21 @@ final class WorkspaceController {
         notices.notifyForAMoment(.folderLocated(path: path, restored: !canvasView.frameViews.isEmpty))
         // Only these, each one in its own folder. The whole list would also look at the old one, where there may be another.
         await active.reopenShells(movedFrom: workspace.folder, to: path)
+    }
+
+    /// The person gave up showing where this project is, and meanwhile its folder may have come back to its place. As with one the
+    /// person shows, the known commit tells whether it is the same project: to the service any repository there would do.
+    private func reopenShells(backIn workspace: Workspace) async {
+        guard isShowing(workspace.id), connection.terminals.contains(where: {
+            $0.project == workspace.id && $0.situation == .folderMissing
+        }) else { return }
+        let choice = choice
+        let check = FolderCheck.git(knownCommit: workspace.firstCommit, waitsForGit: workspace.firstCommit != nil)
+        guard case .ready(_, let git)? = await inspect(workspace.folder, check), choice == self.choice else { return }
+        if let commit = workspace.firstCommit {
+            guard case .repository(_, _, firstCommit: commit) = git else { return }
+        }
+        await canvas(of: workspace).reopenShells(backIn: workspace.folder)
     }
 
     private func pick(message: String, prompt: String, isLocation: Bool = false) async -> String? {

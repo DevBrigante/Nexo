@@ -224,6 +224,59 @@ struct ManyProjectsTests {
         #expect(await waitUntil { again.canvas.notice?.notice == .alreadyOpen("app-pedidos") })
     }
 
+    enum Returned: CaseIterable { case itself, withoutGit, another, nothing }
+
+    @Test(arguments: Returned.allCases)
+    func `giving up on showing the folder brings the shells back only if the project is in its place again`(
+        returned: Returned
+    ) async throws {
+        defer { cleanUp() }
+        var a = try project("app-pedidos")
+        let service = RestartingService(), away = place.appending(path: "away").path
+        let git = try #require(GitCommand(home: place.path))
+        func makeRepository(_ name: String) async throws -> String {
+            for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", name]] {
+                _ = try await runGit(git, home: place.path, in: a.folder, arguments)
+            }
+            return try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
+        }
+        if returned != .withoutGit { a.firstCommit = try await makeRepository("app-pedidos") }
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.isDown = true
+        service.crash()
+        _ = try await scene.notice("Reconectando…")
+        try FileManager.default.moveItem(atPath: a.folder, toPath: away)
+        service.isDown = false
+        let notice = try await scene.notice("A pasta app-pedidos não foi encontrada.")
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+        // What it reads from here on is only because of the folder picker.
+        let canvas = try #require(scene.window.controller)
+        try #require(await waitUntil { !canvas.isReadingWorktrees })
+
+        switch returned {
+        case .itself, .withoutGit:
+            scene.picker.whilePicking = { try FileManager.default.moveItem(atPath: away, toPath: a.folder) }
+            scene.click(try #require(notice.button))
+            #expect(await waitUntil {
+                scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil
+            })
+            #expect(shells(service) == ["app-pedidos"])
+        case .another, .nothing:
+            if returned == .another {
+                try create(a.folder)
+                _ = try await makeRepository("outro")
+            }
+            // Only comes back when there is nothing else to try.
+            await scene.controller.locate(a.id)
+            #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.current.shells.isEmpty)
+            #expect(scene.canvas.notice === notice)
+        }
+        #expect(scene.picker.questions.count == 1 && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspaces.map(\.folder) == [a.folder])
+    }
+
     // MARK: Another folder in the old place
 
     /// `app-pedidos` after its folder went to `pedidos`, with the question about it already dismissed. It has a terminal in its

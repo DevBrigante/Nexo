@@ -296,6 +296,38 @@ struct WorktreeFormTests {
         #expect(repository.readings > readings && scene.canvas.worktreeBar.label == "feat/nova")
     }
 
+    @Test func `VoiceOver hears when a worktree starts being made and how it ends`() async throws {
+        repository.change { $0.holdsMaking = true }
+        let scene = try await start()
+        try await scene.ask(for: "feat/nova")
+        try #require(await waitUntil { scene.preparing != nil })
+        #expect(scene.announcements == ["Preparando feat/nova…"])
+        repository.change { $0.holdsMaking = false }
+        try #require(await waitUntil { !scene.folders.isEmpty })
+        try await scene.settle()
+        #expect(scene.announcements == ["Preparando feat/nova…", "feat/nova, área ativa, vazia"])
+
+        repository.change { $0.failure = .noSpace }
+        try await scene.ask(for: "feat/outra")
+        let dialog = try await scene.dialog("Espaço insuficiente")
+        #expect(scene.announcements.dropFirst(2) == ["Preparando feat/outra…", "Espaço insuficiente. " + dialog.text.text])
+        #expect(scene.announced.last?.priority == .high)
+    }
+
+    @Test func `the end of a worktree is not told over another project`() async throws {
+        repository.change { $0.holdsMaking = true }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), creator = scene.project.creator
+        try await scene.ask(for: "feat/nova")
+        try #require(await waitUntil { repository.made.count == 1 })
+        await scene.controller.enter(other.id)
+        try await scene.settle()
+        repository.change { $0.holdsMaking = false }
+        try #require(await waitUntil { !creator.isMaking })
+        try await scene.settle()
+        #expect(scene.announcements == ["Preparando feat/nova…"])
+    }
+
     @Test func `asked for twice, only one is made`() async throws {
         let scene = try await start(), form = try await scene.openForm()
         try scene.write("feat/nova", in: form.branch)

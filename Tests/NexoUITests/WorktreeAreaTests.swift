@@ -85,6 +85,7 @@ private final class FakeGit: @unchecked Sendable {
     /// macOS does not let Nexo open it, which a quick look does not notice.
     func setDenied(_ folders: Set<String>) { lock.withLock { _denied = folders } }
     func remove(_ folder: String) { lock.withLock { _ = _missing.insert(folder) } }
+    func putBack(_ folder: String) { lock.withLock { _ = _missing.remove(folder) } }
     /// Another worktree is in this folder, on a branch with the same name.
     func replace(_ folder: String, by identity: String) { lock.withLock { _identities[folder] = identity } }
 
@@ -898,6 +899,61 @@ struct WorktreeAreaTests {
 
         picker.finish(with: nil)
         await locating.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @Test func `giving up on the folder picker opens the shell when its worktree is back, and in no other`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.remove(folder)
+        git.report = .repository([main, worktree("exportar", .missing)], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        #expect(scene.canvas.notice?.text.text == "A pasta exportar não foi encontrada.")
+
+        // Nothing tells the window of what happens on the disk while the person looks for the folder.
+        func giveUp(after change: () -> Void) async throws {
+            let button = try #require(scene.canvas.notice?.button), readings = git.readings
+            scene.click(button)
+            try #require(await waitUntil { picker.isOpen })
+            change()
+            try #require(git.readings == readings)
+            picker.finish(with: nil)
+            try #require(await waitUntil { git.readings > readings && !scene.controller.connection.isReopening })
+            try await scene.settleReadings()
+        }
+        try await giveUp {
+            git.putBack(folder)
+            git.replace(folder, by: "exportar@2")
+            git.report = .repository(
+                [main, Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")], .complete
+            )
+        }
+        // The new reading may have asked for another try.
+        #expect(await waitUntil { !scene.controller.connection.isReopening })
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+        #expect(scene.canvas.notice?.text.text == "A pasta exportar não foi encontrada.")
+
+        try await giveUp {
+            git.replace(folder, by: "exportar@1")
+            git.report = repository("exportar")
+        }
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
         #expect(service.shells.map(\.folder) == [folder])
     }
