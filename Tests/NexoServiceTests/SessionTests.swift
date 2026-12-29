@@ -1106,8 +1106,41 @@ import Testing
         #expect(try await list(client) == Session(terminals: [], previous: .unreadable))
         #expect(try await list(client) == Session(terminals: []))
         // The next service finds a good list.
-        #expect(await waitUntil { self.folder.exists(self.folder.list) })
+        #expect(await waitUntil { (try? Data(contentsOf: self.folder.list)) != Data("{".utf8) })
         #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded())
+    }
+
+    /// The previous copy only has the first one, and the service stops before there is room on the disk.
+    @Test func `a damaged record on a full disk does not take the good terminals away`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let a = try await open(client)
+        try #require(await waitUntil { self.folder.listed == [a] })
+        let b = try await open(client)
+        for (index, id) in [a, b].enumerated() { try await emit("text \(index)", first.shells.created[index], inbox, id) }
+        #expect(try await quit(client) == .ended)
+        try #require(!String(contentsOf: folder.previous, encoding: .utf8).contains(b.value.uuidString))
+        let damaged = try folder.addDamagedRecord()
+
+        folder.setWritable(false)
+        let second = Service(folder, timing: .init(firstSave: .seconds(600), retry: .seconds(600), listLimit: .seconds(60)))
+        let (window, told) = try second.window()
+        let session = try await list(window)
+        #expect(session.terminals.map(\.id) == [a, b] && session.lost == 1)
+        #expect(await waitUntil { await told.events.contains(.storage(saved: false)) })
+        #expect(try Data(contentsOf: folder.list) == damaged)
+        folder.setWritable(true)
+
+        let third = Service(folder)
+        let (again, shown) = try third.window()
+        #expect(try await list(again).terminals.map(\.id) == [a, b])
+        try await attach(again, [a, b])
+        for (index, id) in [a, b].enumerated() {
+            #expect(await waitUntil { await shown.text[id]?.contains("text \(index)") == true })
+        }
+        #expect(try await quit(again) == .ended)
+        #expect(folder.listed == [a, b])
+        #expect(try Data(contentsOf: folder.corrupted) == damaged)
     }
 
     /// The disk refuses for longer than the service insists. What the person opens meanwhile cannot be saved, and says so.

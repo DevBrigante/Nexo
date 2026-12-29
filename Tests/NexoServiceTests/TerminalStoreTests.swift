@@ -24,6 +24,15 @@ struct StoreFolder {
         return (try? JSONDecoder().decode(Contents.self, from: data))?.terminals.map(\.id) ?? []
     }
 
+    /// One more record in the list, that nobody can read. Returns what the file has now.
+    func addDamagedRecord() throws -> Data {
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: list)) as? [String: Any])
+        json["terminals"] = try #require(json["terminals"] as? [Any]) + [7]
+        let damaged = try JSONSerialization.data(withJSONObject: json)
+        try damaged.write(to: list)
+        return damaged
+    }
+
     /// The mark Time Machine looks for in the folder of the service, which takes everything inside along.
     var isOutOfBackup: Bool { getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) > 0 }
 
@@ -123,8 +132,13 @@ private func permissions(_ url: URL) throws -> Int {
         } else {
             try data.write(to: folder.list)
         }
-        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b]))
-        #expect(!folder.exists(folder.list))
+        let store = TerminalStore(folder: folder.url)
+        #expect(store.load() == TerminalStore.Loaded(entries: [a, b]))
+        // It leaves only when there is another to take its place.
+        if damage != "missing" { #expect(try Data(contentsOf: folder.list) == data) }
+        #expect(!folder.exists(folder.corrupted))
+        try store.saveAll([a, b], texts: [:])
+        #expect(folder.listed == [a, b].map(\.id))
         if damage != "missing" { #expect(try Data(contentsOf: folder.corrupted) == data) }
     }
 
@@ -161,10 +175,46 @@ private func permissions(_ url: URL) throws -> Int {
         try damaged.write(to: folder.list)
         // The copy has B, with its text still on the disk.
         try #require(String(contentsOf: folder.previous, encoding: .utf8).contains(b.id.value.uuidString))
-        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a], lost: 1))
+        let store = TerminalStore(folder: folder.url)
+        #expect(store.load() == TerminalStore.Loaded(entries: [a], lost: 1))
+        try store.saveAll([a], texts: [:])
+        #expect(folder.listed == [a.id])
         #expect(try Data(contentsOf: folder.corrupted) == damaged)
         // Its text is not deleted in the same opening that lost it.
         #expect(folder.exists(folder.textFile(b.id)))
+    }
+
+    /// B is good, and only this list has it. The service may stop before anything can be saved.
+    @Test(arguments: [false, true])
+    func `a list with a damaged record stays in its place until another is saved`(isLate: Bool) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let a = entry("/private/tmp/a"), b = entry("/private/tmp/b"), text = Data("text".utf8)
+        let first = TerminalStore(folder: folder.url)
+        try first.saveAll([a], texts: [a.id: text])
+        try first.saveAll([a, b], texts: [b.id: text])
+        let damaged = try folder.addDamagedRecord()
+        try #require(!String(contentsOf: folder.previous, encoding: .utf8).contains(b.id.value.uuidString))
+
+        if isLate { try #require(chmod(folder.list.path, 0) == 0) }
+        let store = TerminalStore(folder: folder.url, pause: {})
+        #expect(store.load().isUnread == isLate)
+        chmod(folder.list.path, 0o600)
+        let opened = isLate ? [entry("/private/tmp/new")] : [a, b]
+        folder.setWritable(false)
+        #expect(throws: NexoError.storageFailed) { try store.saveAll(opened, texts: [:]) }
+        folder.setWritable(true)
+        // More than what would be read back.
+        let many = (0..<TerminalStore.maxTerminals).map { entry("/private/tmp/\($0)") }
+        #expect(throws: NexoError.storageFailed) { try store.saveAll(opened + many, texts: [:]) }
+        #expect(try Data(contentsOf: folder.list) == damaged)
+
+        let next = TerminalStore(folder: folder.url)
+        #expect(next.load() == TerminalStore.Loaded(entries: [a, b], lost: 1))
+        try next.saveAll([a, b], texts: [:])
+        #expect(try Data(contentsOf: folder.corrupted) == damaged)
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b]))
+        #expect([a, b].map { folder.text($0.id) } == ["text", "text"])
     }
 
     @Test func `a link in place of the list is neither read nor changed`() throws {

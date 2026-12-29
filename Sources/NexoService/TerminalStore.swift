@@ -57,6 +57,7 @@ final class TerminalStore: Sendable {
     private static let listLimit = 1 << 20
     private static let list = "terminals.json"
     private static let previousList = list + ".previous"
+    private static let corruptedList = list + ".corrupted"
     private static let textSuffix = ".txt"
 
     private let folder: PrivateFolder
@@ -92,14 +93,16 @@ final class TerminalStore: Sendable {
 
     private enum List {
         case missing
-        case damaged
+        /// `nil` when it is a link, not a file, or too large.
+        case damaged(Data?)
         case unreadable
         case newer
         /// A record that is not valid is `nil`.
         case records([Entry?], Data)
     }
 
-    /// Reads what the last service left, before anything is saved. Only the damaged records are lost.
+    /// Reads what the last service left, before anything is saved. Only the damaged records are lost. A damaged list stays in
+    /// its place until `write` has another: what is good in it is nowhere else.
     func load() -> Loaded {
         queue.sync {
             folder.excludeFromBackup()
@@ -121,7 +124,7 @@ final class TerminalStore: Sendable {
         if case .records(let records, _) = current {
             let entries = records.compactMap(\.self), lost = records.count - entries.count
             // The copy is older, and is only for a list that cannot be read at all: it does not fill in a record.
-            if lost == 0 { removeTexts(except: entries + opened) } else { folder.setAside(Self.list) }
+            if lost == 0 { removeTexts(except: entries + opened) }
             return Loaded(entries: entries, lost: lost, hasTextToRemove: !toRemove.isEmpty)
         }
 
@@ -139,7 +142,6 @@ final class TerminalStore: Sendable {
 
         // A terminal that was closed has no text any more, and must not come back.
         guard let names = readTextNames() else { return unread }
-        folder.setAside(Self.list)
         let stored = Set(names)
         let recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
         if recovered.isEmpty { return Loaded(previous: .unreadable) }
@@ -185,7 +187,7 @@ final class TerminalStore: Sendable {
         case .missing: return .missing
         // It does not prove damage.
         case .unreadable: return .unreadable
-        case .invalid: return .damaged
+        case .invalid: return .damaged(nil)
         case .data(let contents): data = contents
         }
 
@@ -196,10 +198,11 @@ final class TerminalStore: Sendable {
         }
         struct Contents: Decodable { var terminals: [Record] }
         let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data), header.version >= Self.version else { return .damaged }
+        guard let header = try? decoder.decode(Header.self, from: data), header.version >= Self.version
+        else { return .damaged(data) }
         if header.version > Self.version { return .newer }
         guard let contents = try? decoder.decode(Contents.self, from: data), contents.terminals.count <= Self.maxTerminals
-        else { return .damaged }
+        else { return .damaged(data) }
 
         var ids: Set<TerminalID> = []
         return .records(contents.terminals.map { record in
@@ -292,9 +295,13 @@ final class TerminalStore: Sendable {
         switch readList(Self.list) {
         case .records(let records, let data):
             if data == encoded { return }
-            if !records.contains(nil) { try folder.write(Self.previousList, data) }
+            // A copy: without space on the disk, nothing leaves its place.
+            try folder.write(records.contains(nil) ? Self.corruptedList : Self.previousList, data)
+        case .damaged(let data?): try folder.write(Self.corruptedList, data)
+        // Nothing in it was read, and the previous copy is still there.
+        case .damaged(nil): folder.setAside(Self.list)
         case .unreadable: throw NexoError.storageFailed
-        case .missing, .damaged, .newer: break
+        case .missing, .newer: break
         }
         try folder.write(Self.list, encoded)
     }
