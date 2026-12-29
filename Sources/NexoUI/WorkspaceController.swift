@@ -528,7 +528,7 @@ final class WorkspaceController {
         if canvasView.searchPanel != nil { closeSearchPanel() } else { openSearchPanel() }
     }
 
-    /// Returns whether the search modal opened. Blocked over dialogs, welcome, loading, opening or enlarged terminal.
+    /// Returns whether the search modal opened. Blocked over modal cards, welcome, loading, opening or enlarged terminal.
     @discardableResult
     func openSearchPanel() -> Bool {
         guard isShowingProject, canvasView.canOpenSearchPanel else { return false }

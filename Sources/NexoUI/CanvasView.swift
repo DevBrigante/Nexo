@@ -398,11 +398,11 @@ final class CanvasView: NSView {
             && window?.attachedSheet == nil
     }
     var canOpenSearchPanel: Bool {
-        dialog == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenMapPanel: Bool {
-        dialog == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
 
@@ -993,6 +993,8 @@ final class CanvasView: NSView {
             let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
             if event.isARepeat, modal != nil, answers { return true }
             let isForTerminal = window?.firstResponder is TerminalScreenView
+            // Holding Esc never dismisses a second layer (panel, tool, selection or modal) after the first press acted.
+            if event.isARepeat, !isForTerminal, event.charactersIgnoringModifiers == "\u{1B}" { return true }
             // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
             // terminal got the keyboard meanwhile.
             if event.isARepeat, tookKey { return isForTerminal }

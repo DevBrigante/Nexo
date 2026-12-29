@@ -909,7 +909,7 @@ final class CanvasController {
         if case .repository(let worktrees, _)? = worktrees.report {
             for worktree in WorktreePresentation.ordered(worktrees) {
                 let mappedID = worktree.isCurrent ? nil : model.area(of: worktree.path, identity: worktree.identity)?.id
-                guard worktree.folder == .ready || worktree.isCurrent || mappedID != nil else { continue }
+                guard WorktreePresentation.isEnabled(worktree, hasArea: mappedID != nil) else { continue }
                 if let mappedID { seenAreaIDs.insert(mappedID) }
                 let exists = worktree.isCurrent || mappedID != nil
                 let count = exists ? terminalCountsByArea[mappedID, default: 0] : 0
@@ -953,6 +953,7 @@ final class CanvasController {
     /// Live snapshot of areas, terminal frames and branches for the project map panel, grouped in a single pass.
     func mapSnapshot() -> MapSnapshot {
         let activeArea = model.activeArea
+        let hasActiveReadyArea = !isMakingInUse
         let framesByID = Dictionary(
             uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, canvasView.documentFrame(of: $0)) }
         )
@@ -971,12 +972,15 @@ final class CanvasController {
 
         var mapAreas: [MapAreaInput] = []
         if let projectBounds = liveBoundsByArea[nil] {
-            mapAreas.append(MapAreaInput(id: nil, frame: projectBounds, isActive: activeArea == nil, isEmpty: false))
+            mapAreas.append(MapAreaInput(
+                id: nil, frame: projectBounds, isActive: hasActiveReadyArea && activeArea == nil, isEmpty: false
+            ))
         }
         for area in model.document.areas {
             let bounds = liveBoundsByArea[area.id] ?? fallbackBounds[area.id] ?? area.frame
             mapAreas.append(MapAreaInput(
-                id: area.id, frame: bounds, isActive: activeArea == area.id, isEmpty: !nonEmptyAreas.contains(area.id)
+                id: area.id, frame: bounds, isActive: hasActiveReadyArea && activeArea == area.id,
+                isEmpty: !nonEmptyAreas.contains(area.id)
             ))
         }
 
@@ -991,9 +995,10 @@ final class CanvasController {
             var seenAreaIDs: Set<UUID> = []
             for worktree in WorktreePresentation.ordered(items) {
                 let mappedID = worktree.isCurrent ? nil : model.area(of: worktree.path, identity: worktree.identity)?.id
-                if let mappedID { seenAreaIDs.insert(mappedID) }
-                let isActive = worktree.isCurrent ? activeArea == nil : (mappedID != nil && activeArea == mappedID)
-                let isEnabled = worktree.folder == .ready || worktree.isCurrent || mappedID != nil
+                let isEnabled = WorktreePresentation.isEnabled(worktree, hasArea: mappedID != nil)
+                if isEnabled, let mappedID { seenAreaIDs.insert(mappedID) }
+                let isActive = hasActiveReadyArea && isEnabled
+                    && (worktree.isCurrent ? activeArea == nil : (mappedID != nil && activeArea == mappedID))
                 rows.append(MapBranchItem(
                     id: Self.worktreeKey(worktree),
                     title: WorktreePresentation.title(of: worktree),
@@ -1009,7 +1014,7 @@ final class CanvasController {
                 rows.append(MapBranchItem(
                     id: "area:\(area.id.uuidString)",
                     title: title,
-                    isActive: activeArea == area.id,
+                    isActive: hasActiveReadyArea && activeArea == area.id,
                     isDetached: false,
                     isEnabled: true,
                     action: .area(area.id)
@@ -1029,7 +1034,7 @@ final class CanvasController {
                     rows.append(MapBranchItem(
                         id: "area:\(area.id.uuidString)",
                         title: title,
-                        isActive: activeArea == area.id,
+                        isActive: hasActiveReadyArea && activeArea == area.id,
                         isDetached: false,
                         isEnabled: true,
                         action: .area(area.id)
@@ -1039,7 +1044,7 @@ final class CanvasController {
                     rows.append(MapBranchItem(
                         id: "project",
                         title: label,
-                        isActive: activeArea == nil,
+                        isActive: hasActiveReadyArea && activeArea == nil,
                         isDetached: false,
                         isEnabled: true,
                         action: .area(nil)

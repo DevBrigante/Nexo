@@ -745,4 +745,232 @@ struct SearchAndMapTests {
         scene.esc()
         #expect(scene.canvas.searchPanel == nil && terminal.isFocused)
     }
+
+    @Test func `worktrees with creation other than done cannot be chosen in search or map`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtDone = Worktree(path: "/wt/pronta", branch: "feat/pronta", commit: sampleCommit, identity: "pronta@1", creation: .done)
+        let wtUnderway = Worktree(
+            path: "/wt/preparando", branch: "feat/preparando", commit: sampleCommit, identity: "prep@1", creation: .underway
+        )
+        let wtUnfinished = Worktree(
+            path: "/wt/interrompida", branch: "feat/interrompida", commit: sampleCommit, identity: "inter@1", creation: .unfinished
+        )
+        git.set(.repository([wtMain, wtDone, wtUnderway, wtUnfinished], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        // Search excludes underway and unfinished worktrees while keeping done ones.
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        let targets = search.model.items.map(\.target)
+        #expect(targets.contains(.worktree(CanvasController.worktreeKey(wtDone))))
+        #expect(!targets.contains(.worktree(CanvasController.worktreeKey(wtUnderway))))
+        #expect(!targets.contains(.worktree(CanvasController.worktreeKey(wtUnfinished))))
+        search.model.query = "preparando"
+        #expect(search.model.results.isEmpty)
+        search.model.query = "interrompida"
+        #expect(search.model.results.isEmpty)
+        scene.esc()
+
+        // Map lists underway and unfinished worktrees as disabled and never navigates to them.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        let underwayRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnderway) })
+        let unfinishedRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtUnfinished) })
+        let doneRow = try #require(map.model.branches.first { $0.id == CanvasController.worktreeKey(wtDone) })
+        #expect(!underwayRow.isEnabled && !unfinishedRow.isEnabled && doneRow.isEnabled)
+        #expect(map.model.enabledBranches.map(\.title) == ["feat/pronta", "main"])
+        map.model.select(underwayRow)
+        map.model.select(unfinishedRow)
+        #expect(scene.canvas.mapPanel === map && scene.project.activeAreaFolder == nil)
+        #expect(scene.controller.document.areas.isEmpty)
+    }
+
+    @Test func `preparing area stays out of map and framing, and finishing creation updates open search and map`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        _ = try await scene.open(at: 80, 100)
+
+        // Baseline map framing before any preparing area exists.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let initialMap = try #require(scene.canvas.mapPanel)
+        let mapSize = CGSize(width: 331, height: Metrics.MapPanel.mapHeight)
+        let baselineFrames = initialMap.model.areas.map(\.frame)
+        let baselineWorld = initialMap.model.layout(in: mapSize).worldBounds
+        scene.esc()
+
+        // Start preparing a worktree: canvas shows the preparing box, but the map ignores it and preserves framing.
+        let plan1 = WorktreePlan(project: projectFolder, start: .new(branch: "feat/nova", from: .branch("main")), folder: "/wt/nova")
+        scene.project.startMaking(plan1)
+        try #require(scene.canvas.areaViews.contains { $0.isPreparing })
+
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        #expect(map.model.areas.map(\.frame) == baselineFrames)
+        #expect(map.model.layout(in: mapSize).worldBounds == baselineWorld)
+        #expect(!map.model.areas.contains { $0.isActive })
+
+        // Finishing creation while the map is open updates both the minimap areas and the branch list.
+        let created1 = Worktree(path: "/wt/nova", branch: "feat/nova", commit: sampleCommit, identity: "nova@1")
+        git.set(.repository([wtMain, created1], .complete), for: projectFolder)
+        scene.project.finishMaking(created1)
+        #expect(scene.canvas.mapPanel === map)
+        #expect(map.model.areas.count == 2)
+        #expect(map.model.branches.contains { $0.title == "feat/nova" && $0.isEnabled && $0.isActive })
+        scene.project.worktrees.readAnew()
+        try await scene.settleWorktrees()
+        #expect(map.model.branches.contains { $0.id == CanvasController.worktreeKey(created1) && $0.isEnabled && $0.isActive })
+        scene.esc()
+
+        // Finishing creation while search is open makes the new worktree immediately searchable.
+        let plan2 = WorktreePlan(project: projectFolder, start: .new(branch: "feat/segunda", from: .branch("main")), folder: "/wt/segunda")
+        scene.project.startMaking(plan2)
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        search.model.query = "segunda"
+        #expect(search.model.results.isEmpty)
+
+        let created2 = Worktree(path: "/wt/segunda", branch: "feat/segunda", commit: sampleCommit, identity: "segunda@1")
+        git.set(.repository([wtMain, created1, created2], .complete), for: projectFolder)
+        scene.project.finishMaking(created2)
+        #expect(scene.canvas.searchPanel === search)
+        #expect(search.model.results.contains { $0.title == "feat/segunda" })
+        scene.project.worktrees.readAnew()
+        try await scene.settleWorktrees()
+        #expect(search.model.results.contains { $0.target == .worktree(CanvasController.worktreeKey(created2)) })
+    }
+
+    @Test func `worktree form and branch list modals close search and map and block reopening them`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        // Opening the worktree form closes search and blocks both search and map.
+        scene.click(scene.canvas.searchButton)
+        try #require(scene.canvas.searchPanel != nil)
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        #expect(scene.canvas.dialog == nil && scene.canvas.searchPanel == nil)
+        #expect(!scene.controller.openSearchPanel() && !scene.controller.openMapPanel())
+
+        // Opening the branch list modal also blocks search and map.
+        scene.click(form.existingButton)
+        try #require(scene.canvas.modal is BranchListView)
+        #expect(scene.canvas.dialog == nil)
+        #expect(!scene.controller.openSearchPanel() && !scene.controller.openMapPanel())
+
+        // Closing the branch list returns to the form; closing the form uncovers the canvas.
+        scene.esc()
+        try #require(scene.canvas.modal is WorktreeFormView)
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+
+        // Opening the worktree form while the map is open closes the map and blocks reopening both.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        try #require(scene.canvas.mapPanel != nil)
+        scene.project.creator.open()
+        try #require(scene.canvas.modal is WorktreeFormView)
+        #expect(scene.canvas.mapPanel == nil)
+        #expect(!scene.controller.openSearchPanel() && !scene.controller.openMapPanel())
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+    }
+
+    @Test func `holding Esc in search or map does not dismiss what comes next`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let terminal = try await scene.open(at: 100, 120)
+        try #require(terminal.isFocused)
+
+        // Holding Esc to close search does not leak Esc into the terminal that regains focus.
+        scene.click(scene.canvas.searchButton)
+        try #require(scene.canvas.searchPanel != nil)
+        scene.esc()
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.canvas.searchPanel == nil && terminal.isFocused)
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.service.shells[0].typed.isEmpty)
+
+        // Holding Esc to deactivate the drawing tool does not also close the open map behind it.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        scene.pickTool()
+        try #require(scene.canvas.isToolActive)
+        scene.esc()
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(!scene.canvas.isToolActive && scene.canvas.mapPanel === map)
+
+        // Holding Esc to close the map does not leak Esc into the terminal that regains focus.
+        scene.esc()
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.canvas.mapPanel == nil && terminal.isFocused)
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.service.shells[0].typed.isEmpty)
+
+        // Holding Esc to leave the branch list returns to the worktree form without closing the form too.
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        scene.click(form.existingButton)
+        try #require(scene.canvas.modal is BranchListView)
+        scene.esc()
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.canvas.modal is WorktreeFormView)
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+    }
+
+    @Test func `creating a new worktree remains accessible from the Worktrees panel after closing search or map`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        // Close search, open Worktrees panel, trigger Nova worktree.
+        scene.click(scene.canvas.searchButton)
+        try #require(scene.canvas.searchPanel != nil)
+        scene.esc()
+        try #require(scene.canvas.searchPanel == nil)
+
+        scene.click(scene.canvas.worktreeBar)
+        let panel1 = try #require(scene.canvas.worktreePanel)
+        #expect(panel1.model.canCreate)
+        panel1.model.onCreate()
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.modal is WorktreeFormView)
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+
+        // Close map, open Worktrees panel, trigger Nova worktree.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        try #require(scene.canvas.mapPanel != nil)
+        scene.esc()
+        try #require(scene.canvas.mapPanel == nil)
+
+        scene.click(scene.canvas.worktreeBar)
+        let panel2 = try #require(scene.canvas.worktreePanel)
+        #expect(panel2.model.canCreate)
+        panel2.model.onCreate()
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.modal is WorktreeFormView)
+        scene.esc()
+        try #require(scene.canvas.modal == nil)
+    }
 }

@@ -296,4 +296,28 @@ struct ProjectMapLayoutTests {
         let areaBounds = try #require(model.labelledBounds(of: area.id))
         #expect(visible.contains(toArea.toView(areaBounds)), "area at \(scale)")
     }
+
+    @Test @MainActor func `reserved preparing area stays out of boundsByArea while cameraShowing(areaIn:) frames it`() {
+        let terminalID = UUID()
+        let terminalFrame = CGRect(x: 80, y: 100, width: 400, height: 300)
+        let model = CanvasModel(document: CanvasDocument(
+            id: UUID(),
+            nodes: [CanvasNode(terminal: terminalID, frame: terminalFrame)]
+        ))
+        let reserved = CGRect(x: 2000, y: 100, width: 560, height: 334)
+        model.reserved = reserved
+
+        let grouped = model.boundsByArea()
+        #expect(grouped.count == 1 && grouped[nil] == terminalFrame)
+
+        let viewport = CGSize(width: 1120, height: 780)
+        let moved = model.cameraShowing(areaIn: reserved, in: viewport)
+        let visible = CGRect(x: 0, y: CanvasMetrics.topInset, width: viewport.width, height: viewport.height - CanvasMetrics.topInset)
+            .insetBy(dx: -1, dy: -1)
+        let labelled = CGRect(
+            x: reserved.minX, y: reserved.minY - CanvasMetrics.areaLabel,
+            width: reserved.width, height: reserved.height + CanvasMetrics.areaLabel
+        )
+        #expect(visible.contains(moved.toView(labelled)))
+    }
 }
