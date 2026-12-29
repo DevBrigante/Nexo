@@ -296,6 +296,40 @@ struct CanvasElementTests {
         #expect(scene.cards.last?.frame == card && scene.cards.last?.isFocused == isCardLast)
     }
 
+    @Test func `a terminal drawn before it does not take the area back, even after a click on the empty canvas`() async throws {
+        let area = CanvasArea(
+            folder: "/wt/exportar", branch: "feat/exportar", identity: "exportar@1",
+            frame: CGRect(x: 300, y: 260, width: 560, height: 334)
+        )
+        let link = RestartingService(), service = TestService(
+            inspectFolder: { folder, _ in .ready(path: folder, git: .none) }, readWorktrees: { _ in .unreadable }
+        )
+        let first = Scene(service: service, elementTypes: [CardView.type])
+        await first.controller.start()
+        first.controller.shutDown()
+        try first.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [], camera: SavedCamera(camera: camera(1), viewport: Metrics.window), areas: [area]
+        ))
+        link.isDown = true
+        let scene = Scene(service: service, base: first.base, elementTypes: [CardView.type]) {
+            while link.isDown { try await Task.sleep(for: .milliseconds(10)) }
+            return try service.connect()
+        }
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.camera == camera(1) })
+        // In the area of the worktree, and then out of it.
+        let inside = scene.shown(320, 280)
+        scene.drawArea(CGRect(x: inside.x, y: inside.y, width: 300, height: 200))
+        scene.draw(CGRect(x: 100, y: 240, width: 120, height: 70))
+        scene.click(at: grid)
+        link.isDown = false
+        await start.value
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let document = scene.controller.document, terminal = scene.canvas.frameViews[0]
+        #expect(document.nodes.first { $0.id == terminal.elementID }?.area == area.id && !terminal.isFocused)
+        #expect(scene.cards.map(\.node.area) == [nil] && document.activeArea == nil)
+    }
+
     @Test func `when the service fails, it goes on waiting for the next try`() async throws {
         let first = Scene(elementTypes: [CardView.type]), service = first.service, link = RestartingService()
         await first.controller.start()

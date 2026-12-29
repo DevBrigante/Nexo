@@ -1503,7 +1503,11 @@ final class CanvasController {
         guard let last = pendingElements.last else { return false }
         for pending in pendingElements {
             model.add(UUID(), as: pending.element, at: pending.frame, in: pending.area)
-            if pending.choice >= areaChoice { model.activate(pending.area) }
+            // A terminal drawn before it, and still opening, no longer changes the area either.
+            if pending.choice >= areaChoice {
+                areaChoice = pending.choice
+                model.activate(pending.area)
+            }
         }
         pendingElements = []
         // A terminal drawn before it, and still opening, no longer gets the keyboard. One drawn after it does.
