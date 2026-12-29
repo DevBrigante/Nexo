@@ -118,6 +118,15 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
             #expect(worktrees.filter(\.isCurrent).map(\.path) == [current])
             #expect(worktrees.count == 2)
         }
+        // From another worktree nobody can tell where it is, and the repository is not a folder to work in.
+        let hidden = try #require(try listed(await disk.read(disk.base + "/other")).first)
+        #expect(hidden.isMain && hidden.path == disk.base + "/kept" && hidden.folder == .missing)
+        // A submodule has it written.
+        try await disk.run(folder, "config", "core.worktree", "../module")
+        for path in [folder, inside, disk.base + "/other"] {
+            let main = try #require(try listed(await disk.read(path)).first)
+            #expect(main.isMain && main.path == folder && main.folder == .ready && main.identity == nil)
+        }
     }
 
     @Test func `the entry of a bare repository is not a worktree`() async throws {

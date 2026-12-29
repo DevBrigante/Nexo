@@ -82,9 +82,9 @@ extension GitCommand {
         let parsed = Self.parseWorktrees(answer.data)
         var worktrees = parsed.worktrees
         // Of a submodule, Git tells where it keeps the repository, and not where the files are.
-        if let main = worktrees.first, main.isMain, main.path != top, records.owner(of: top) == .main,
-           Self.resolved(main.path) == records.common {
-            worktrees[0].path = top
+        if let main = worktrees.first, main.isMain, main.path != top, Self.resolved(main.path) == records.common,
+           let folder = mainFolder(records, askedFrom: top, until: deadline) {
+            worktrees[0].path = folder
         }
         var current = worktrees.firstIndex { $0.path == top }
         let isTruncated = worktrees.count > Self.worktreeLimit
@@ -104,6 +104,22 @@ extension GitCommand {
         }
         if let current { worktrees[current].isCurrent = true }
         return .repository(worktrees, isTruncated ? .truncated : parsed.isWhole && current != nil ? .complete : .partial)
+    }
+
+    /// Where the files of the main worktree are, when its repository is kept somewhere else. Only a submodule has that written
+    /// there. For any other, only the folder itself knows its repository.
+    private func mainFolder(
+        _ records: WorktreeRecords, askedFrom top: String, until deadline: ContinuousClock.Instant
+    ) -> String? {
+        if records.owner(of: top) == .main { return top }
+        guard let answer = run(
+            ["--git-dir", records.common, "rev-parse", "--show-toplevel"], in: top, until: deadline, limit: Self.pathLimit + 1
+        ), answer.code == 0, answer.data.last == UInt8(ascii: "\n"),
+            let folder = String(validating: answer.data.dropLast(), as: UTF8.self), Self.isPath(folder),
+            // Without anything written, Git answers the folder it was asked from.
+            records.owner(of: folder) == .main
+        else { return nil }
+        return folder
     }
 
     /// Whether this folder is the worktree of the claim. Starts no process.
