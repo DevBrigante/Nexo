@@ -79,13 +79,21 @@ final class LocalInspections: Sendable {
             value += 1
             return true
         }) else { return Answer(.git(.gitBusy), number) }
-        return await withCheckedContinuation { continuation in
-            queue.async { [self] in
-                let answer = inspect(plan, number, stop, git, limits)
-                count.withLock { $0 -= 1 }
-                continuation.resume(returning: answer)
-            }
+        let (answers, sender) = AsyncStream.makeStream(of: Answer.self)
+        let timer = Task {
+            try? await Task.sleep(for: limits.check + limits.contents, clock: .suspending)
+            if !Task.isCancelled { sender.finish() }
         }
+        defer { timer.cancel() }
+        queue.async { [self] in
+            let answer = inspect(plan, number, stop, git, limits)
+            count.withLock { $0 -= 1 }
+            sender.yield(answer)
+            sender.finish()
+        }
+        for await answer in answers { return answer }
+        stop.ask()
+        return Answer(.git(.tooSlow), number)
     }
 
     private func inspect(

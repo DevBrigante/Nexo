@@ -138,7 +138,7 @@ final class LocalDirectory {
             guard fgetxattr(file, attribute, nil, 0, 0, 0) < 0, errno == ENOATTR else { return nil }
         }
         if let acl = acl_get_fd_np(file, ACL_TYPE_EXTENDED) {
-            defer { acl_free(acl) }
+            defer { acl_free(UnsafeMutableRawPointer(acl)) }
             var entry: acl_entry_t?
             if acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0 { return nil }
         } else if errno != ENOENT { return nil }

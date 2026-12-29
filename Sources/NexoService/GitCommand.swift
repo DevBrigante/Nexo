@@ -164,6 +164,11 @@ struct GitCommand: Sendable {
         process.arguments = ["-C", folder] + Self.fixedSettings.flatMap { ["-c", $0] } + arguments
         process.environment = environment(options)
         let input = options.input.map { _ in Pipe() }
+        defer {
+            try? output.fileHandleForReading.close()
+            try? errors.fileHandleForReading.close()
+            try? input?.fileHandleForWriting.close()
+        }
         if let input {
             let fd = input.fileHandleForWriting.fileDescriptor
             guard fcntl(fd, F_SETNOSIGPIPE, 1) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw .notStarted }

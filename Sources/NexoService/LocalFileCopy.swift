@@ -60,8 +60,9 @@ final class LocalFileCopy {
             let source = survey.source, folder = survey.destination
             let deadline = GitCommand.Deadline(awakeFor: creation.limits.files)
             var budget = LocalBudget(stop: creation.stop, deadline: deadline)
+            var savedBudget = LocalBudget(stop: creation.stop, deadline: deadline)
             let worker = LocalFileSurvey(git: creation.git, stop: creation.stop, deadline: deadline, repository: repository)
-            func verifyTarget() throws {
+            func verifyRegistration() throws {
                 guard !WorktreeCreation.hasLink(in: folder, to: ".git"),
                       repository.records.owner(of: folder) == .linked(identity: identity),
                       WorktreeRecords.record(of: folder) == record,
@@ -70,6 +71,9 @@ final class LocalFileCopy {
                       LocalGit.content(of: record + "/locked") == WorktreeCreation.lockReason,
                       LocalGit.content(of: record + "/HEAD")?.utf8.elementsEqual("ref: refs/heads/\(survey.preview.targetBranch)".utf8) == true
                 else { throw LocalFilesProblem.reviewRequired }
+            }
+            func verifyTarget() throws {
+                try verifyRegistration()
                 let head = try worker.demand(
                     ["--git-dir", record, "--work-tree", folder, "rev-parse", "--verify", "HEAD^{commit}"],
                     in: folder, until: deadline
@@ -98,6 +102,9 @@ final class LocalFileCopy {
                 guard let parent = try root.parent(of: path, create: true) else { throw WorktreeProblem.folderInvalid }
                 let temporary = ".nexo-copy-" + UUID().uuidString
                 let saved = try writes.save(file.bytes, in: parent, as: temporary, executable: file.reading.stamp.executable, budget)
+                guard let written = try parent.read(temporary, sha256: source.commit.count == 64, budget: &savedBudget),
+                      written.reading.stamp == saved, written.reading.digest == choice.reading.digest
+                else { throw LocalFilesProblem.reviewRequired }
                 try worker.verify(source)
                 try verifyTarget()
                 guard try commands.ignored([path]).isEmpty,
@@ -105,6 +112,7 @@ final class LocalFileCopy {
                       try current.stamp(name) == choice.reading.stamp,
                       try LocalDirectory.root(folder).parent(of: path)?.chain == parent.chain,
                       try parent.stamp(temporary) == saved else { throw LocalFilesProblem.reviewRequired }
+                try verifyRegistration()
                 try budget.check()
                 try parent.publish(temporary, saved, as: name, over: choice.base, budget: &budget)
                 guard let stamp = try parent.stamp(name), stamp.identity == saved.identity else { throw WorktreeProblem.other }

@@ -61,12 +61,12 @@ struct WorktreeCreation: GitWorker {
             let work = try look(repository)
             try lookAtFiles(work, repository)
             guard reserve(work.folder) else { throw .folderOccupied }
+            try copy?.confirm(self, repository, work.commit, work.folder)
             // The files may have taken long, and another program, branch or worktree may have come in the meantime.
             let deadline = GitCommand.Deadline(awakeFor: limits.check)
             try confirmOff(work.programs, in: repository.top, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
             else { throw .other }
-            try copy?.confirm(self, repository, work.commit, work.folder)
             folder = work.folder
             return .created(try write(work, repository))
         } catch {
