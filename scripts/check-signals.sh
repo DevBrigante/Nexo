@@ -80,16 +80,15 @@ starts() {
     return 1
 }
 
-# About 2 seconds from the signals, the same for every service.
-window=40
-wait_a_little() {
-    sleep 0.05
-    passed=$((passed + 1))
+# watch <pid>: until it ends or the window closes, 2 seconds after the signals. One process, `window`, keeps that time for every
+# service: turns counted here would add up to much more on a slow Mac, where each one takes its time to start.
+watch() {
+    while alive "$1" && alive "$window"; do sleep 0.2; done
 }
 
 # ends_on <signal> <pid>
 ends_on() {
-    while alive "$2" && [ $passed -lt $window ]; do wait_a_little; done
+    watch "$2"
     if alive "$2"; then fail "nexo-service: does not end on SIG$1"; fi
     reason="too slow to tell SIG$1 from leaving by itself"
     local early=no
@@ -104,7 +103,6 @@ ends_on() {
 prove() {
     local control control_folder term term_folder usr1 usr1_folder
     started=$SECONDS
-    passed=0
     launch; control=$pid control_folder=$folder
     launch; term=$pid term_folder=$folder
     launch; usr1=$pid usr1_folder=$folder
@@ -113,9 +111,13 @@ prove() {
     # One that already left is told by the control or by the time, not by this.
     kill -s TERM "$term" 2>/dev/null || true
     kill -s USR1 "$usr1" 2>/dev/null || true
+    sleep 2 &
+    window=$!
+    running="$running $window "
     ends_on TERM "$term" && ends_on USR1 "$usr1" || return 1
-    # A few turns more, or one that leaves by itself at the very end would escape.
-    while alive "$control" && [ $passed -lt $((window + 5)) ]; do wait_a_little; done
+    watch "$control"
+    # A little more, or one that leaves by itself at the very end would escape.
+    sleep 0.2
     alive "$control" && return 0
     left "$control" "does not stay open"
     reason="too slow to tell the signals from leaving by itself"
