@@ -6,6 +6,7 @@ import NexoCanvas
 @testable import NexoService
 import NexoTestSupport
 @testable import NexoUI
+import Synchronization
 import Testing
 
 /// GitHub Actions has PTYs, so there the tests are never skipped. Some local sandboxes refuse one.
@@ -98,6 +99,7 @@ final class TestService: @unchecked Sendable {
     private var _shells: [FakeProcess] = []
     private var _channels: [Channel] = []
     private var _refusesToOpen = false
+    private var _refusedFolders: Set<String> = []
     private var _exitsAtOnce = false
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
@@ -118,13 +120,13 @@ final class TestService: @unchecked Sendable {
         timing.listLimit = .seconds(60)
         // Away from the settings of whoever runs the tests, which `git` may not even be allowed to read.
         let git = GitCommand(home: FileManager.default.temporaryDirectory.path)
-        let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60))
+        let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitPatience: .seconds(60))
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map { TerminalStore(folder: $0) },
             timing: timing, git: branches, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
-                if refusesToOpen { throw .shellFailedToOpen }
+                if refusesToOpen || refusedFolders.contains(folder) { throw .shellFailedToOpen }
                 return lock.withLock {
                     let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                     _shells.append(shell)
@@ -150,6 +152,11 @@ final class TestService: @unchecked Sendable {
     var refusesToOpen: Bool {
         get { lock.withLock { _refusesToOpen } }
         set { lock.withLock { _refusesToOpen = newValue } }
+    }
+    /// The same, only in these.
+    var refusedFolders: Set<String> {
+        get { lock.withLock { _refusedFolders } }
+        set { lock.withLock { _refusedFolders = newValue } }
     }
     /// The shell opens and exits before anyone can type.
     var exitsAtOnce: Bool {
@@ -232,6 +239,91 @@ actor SnapshotHolder {
     private func hold() async {
         isHolding = true
         while !released { try? await Task.sleep(for: .milliseconds(10)) }
+    }
+}
+
+/// Stands between a window and the service, and knows which questions about folders still have no answer. The service
+/// answers each one when it can, so an answer to something asked later says nothing about them.
+actor FolderAnswers {
+    private(set) var asked = 0
+    private var waiting: Set<Int> = []
+    var areAllThere: Bool { waiting.isEmpty }
+
+    func connect(to far: Channel) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        waiting = []
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body), case .inspectFolder = call.request {
+                    asked += 1
+                    waiting.insert(call.n)
+                }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                near.send(frame)
+                if frame.kind == .control, let n = try? Message.readNumber(frame.body) { waiting.remove(n) }
+            }
+            near.close()
+        }
+        return windowSide
+    }
+}
+
+/// What happened, in order. A reference, so that a task of any thread may write in it.
+final class Record<Item: Sendable>: Sendable {
+    private let items = Mutex<[Item]>([])
+    var all: [Item] { items.withLock { $0 } }
+    func add(_ item: Item) { items.withLock { $0.append(item) } }
+}
+
+/// Only goes on when the test says so.
+final class ManualClock: Clock {
+    typealias Duration = Swift.Duration
+
+    struct Instant: InstantProtocol {
+        typealias Duration = Swift.Duration
+        var time: Duration
+        func advanced(by duration: Duration) -> Instant { Instant(time: time + duration) }
+        func duration(to other: Instant) -> Duration { other.time - time }
+        static func < (a: Instant, b: Instant) -> Bool { a.time < b.time }
+    }
+
+    private struct State {
+        var now = Instant(time: .zero)
+        var sleepers: [UUID: (deadline: Instant, wake: AsyncStream<Void>.Continuation)] = [:]
+    }
+
+    private let state = Mutex(State())
+    var now: Instant { state.withLock { $0.now } }
+    var minimumResolution: Duration { .zero }
+    /// How long each one that sleeps still has to wait.
+    var waits: [Duration] {
+        state.withLock { state in state.sleepers.values.map { state.now.duration(to: $0.deadline) }.sorted() }
+    }
+
+    func advance(by duration: Duration) {
+        state.withLock { state in
+            state.now = state.now.advanced(by: duration)
+            for (id, sleeper) in state.sleepers where sleeper.deadline <= state.now {
+                state.sleepers[id] = nil
+                sleeper.wake.finish()
+            }
+        }
+    }
+
+    func sleep(until deadline: Instant, tolerance: Duration?) async throws {
+        let id = UUID(), (sleep, wake) = AsyncStream.makeStream(of: Void.self)
+        state.withLock { state in
+            if deadline <= state.now { wake.finish() } else { state.sleepers[id] = (deadline, wake) }
+        }
+        // Also ends when the task is cancelled.
+        for await _ in sleep {}
+        state.withLock { $0.sleepers[id] = nil }
+        try Task.checkCancellation()
     }
 }
 
@@ -353,6 +445,7 @@ final class Scene {
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
         controller.environment.announce = { [weak self] in self?.announcements.append($0) }
+        controller.environment.silenceLimit = .seconds(60)
         window.layoutIfNeeded()
     }
 
@@ -367,6 +460,16 @@ final class Scene {
         let reopened = Scene(service: service, base: base, home: home, screen: screen, connect: connect)
         await reopened.controller.start()
         return reopened
+    }
+
+    /// Comes back when the window has dealt with everything it had asked about folders.
+    func wait(for answers: FolderAnswers) async throws {
+        // What was asked goes out in order, and what arrives is read in order: this comes after what is on its way.
+        _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        try #require(await waitUntil { await answers.areAllThere })
+        _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        // Whoever waited for an answer already has it, and goes on in a turn of its own.
+        try await Task.sleep(for: .milliseconds(100))
     }
 
     /// The same, with this layout in the file.

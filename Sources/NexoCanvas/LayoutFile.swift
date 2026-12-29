@@ -8,6 +8,8 @@ public enum LayoutReadResult: Equatable, Sendable {
     case partial(CanvasDocument, lost: Int)
     /// Nothing in the file can be used. With the previous copy, when that one can.
     case damaged(previous: CanvasDocument?)
+    /// The system refused to read what may be a good layout, also after a few tries.
+    case unreadable
     case newerVersion
 }
 
@@ -18,14 +20,22 @@ public enum LayoutError: Error {
 }
 
 private let readLimit = 8 * 1024 * 1024
+private let maxRetries = 4
 
 public struct LayoutFile: Sendable {
     private let folder: PrivateFolder
     private let id: UUID
+    private let pause: @Sendable () -> Void
 
     public init(base: URL, id: UUID) {
+        self.init(base: base, id: id) { usleep(50_000) }
+    }
+
+    /// `pause` comes before asking again for what the system refused to read.
+    init(base: URL, id: UUID, pause: @escaping @Sendable () -> Void) {
         folder = PrivateFolder(base).subfolder("projects")
         self.id = id
+        self.pause = pause
     }
 
     private var current: String { "\(id.uuidString.lowercased()).json" }
@@ -44,18 +54,29 @@ public struct LayoutFile: Sendable {
     /// Changes nothing on the disk: what to do about a damaged file is up to the person.
     public func read() -> LayoutReadResult {
         let isMissing: Bool
-        switch examine(current) {
+        var retriesLeft = maxRetries
+        func mayRetry() -> Bool {
+            guard retriesLeft > 0 else { return false }
+            retriesLeft -= 1
+            pause()
+            return true
+        }
+        switch examine(current, retry: mayRetry) {
         case .newer: return .newerVersion
+        // It does not prove damage.
+        case .unreadable: return .unreadable
         case .valid(let document, _, let lost):
             return lost == 0 ? .current(document) : .partial(document, lost: lost)
         case .missing: isMissing = true
-        case .unreadable, .damaged: isMissing = false
+        case .damaged: isMissing = false
         }
-        switch examine(previous) {
+        switch examine(previous, retry: mayRetry) {
         case .newer: return .newerVersion
+        // It may be the only good one left.
+        case .unreadable: return .unreadable
         case .valid(let document, _, _): return .damaged(previous: document)
         case .missing where isMissing: return .missing
-        case .missing, .unreadable, .damaged: return .damaged(previous: nil)
+        case .missing, .damaged: return .damaged(previous: nil)
         }
     }
 
@@ -92,9 +113,9 @@ public struct LayoutFile: Sendable {
         folder.removeLeftovers()
     }
 
-    private func examine(_ name: String) -> Contents {
+    private func examine(_ name: String, retry: () -> Bool = { false }) -> Contents {
         let data: Data
-        switch folder.read(name, limit: readLimit) {
+        switch folder.read(name, limit: readLimit, retry: retry) {
         case .missing: return .missing
         case .unreadable: return .unreadable
         case .invalid: return .damaged(nil)

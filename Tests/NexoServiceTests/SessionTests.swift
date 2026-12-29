@@ -52,14 +52,17 @@ import Testing
 
         init(
             _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(listLimit: .seconds(60)),
-            power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local()
+            power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
+            using store: TerminalStore? = nil,
+            shell: @escaping @Sendable () -> UserShell = { UserShell(path: "/bin/zsh", environment: [:]) }
         ) {
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
             let shells = shells
-            store = TerminalStore(folder: folder.url)
+            let store = store ?? TerminalStore(folder: folder.url)
+            self.store = store
             core = ServiceCore(
-                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
+                shell: shell, store: store,
                 idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power,
                 opener: { _, path, _, queue throws(NexoError) in
                     if shells.refuses { throw .shellFailedToOpen }
@@ -182,32 +185,73 @@ import Testing
         await service.hasEnded()
     }
 
-    /// Saving may take a while, and what starts meanwhile was not in the question.
-    @Test func `a program that starts while the disk is busy stops the end, and nothing ends`() async throws {
-        let service = Service(folder)
+    /// The text of a closed terminal, which stays on the disk until the test holds the next attempt to delete it. On the way
+    /// out that attempt is the last wait for the disk, and it tells the test that the service got there.
+    private final class StuckText: Sendable {
+        private let state = Mutex((isHeld: false, isWaiting: false))
+        private let gate = DispatchSemaphore(value: 0)
+        var isWaiting: Bool { state.withLock { $0.isWaiting } }
+
+        func hold() { state.withLock { $0.isHeld = true } }
+        func letGo() { gate.signal() }
+
+        func store(in folder: StoreFolder) -> TerminalStore {
+            TerminalStore(folder: folder.url, delete: { [self] place, file in passes() && place.remove(file) })
+        }
+
+        private func passes() -> Bool {
+            let waits = state.withLock { value in
+                value.isWaiting = value.isHeld
+                return value.isHeld
+            }
+            if waits {
+                gate.wait()
+                gate.signal()
+            }
+            return waits
+        }
+    }
+
+    /// Only the way out tries again to delete what `closeOne` leaves.
+    private func startService(with text: StuckText, quietLimit: Duration = .seconds(600)) -> Service {
+        let timing = ServiceCore.Timing(
+            retry: .seconds(600), quietLimit: quietLimit, quietCheck: .milliseconds(50), listLimit: .seconds(60)
+        )
+        return Service(folder, timing: timing, using: text.store(in: folder))
+    }
+
+    private func closeOne(_ client: NexoClient, _ inbox: Inbox) async throws {
+        let id = try await open(client)
+        #expect(try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        try #require(await waitUntil { await removals(inbox) == [false] })
+    }
+
+    /// The disk may take a while, also when only a text to delete is left for it, and what starts meanwhile was not in the
+    /// question.
+    @Test(arguments: [true, false])
+    func `a program that starts while the disk is busy stops the end, and nothing ends`(saving: Bool) async throws {
+        let text = StuckText(), service = startService(with: text)
         let (client, inbox) = try service.window()
         let a = try await open(client, api), b = try await open(client, docs)
         let shells = service.shells.created
         shells[0].inForeground = .program(name: "npm", agent: nil)
         try await emit("important", shells[1], inbox, b)
+        try await closeOne(client, inbox)
 
-        let disk = DispatchSemaphore(value: 0)
-        service.store.save(text: Data(), of: b) { _ in disk.wait() }
-        let checks = shells[1].checks
-        let quitting = Task { try await client.quit(confirmed: [a], saving: true, before: .now + .seconds(60)) }
-        // One for the answer about what is running, and one right before saving.
-        try #require(await waitUntil { shells[1].checks >= checks + 2 })
+        text.hold()
+        let quitting = Task { try await client.quit(confirmed: [a], saving: saving, before: .now + .seconds(60)) }
+        try #require(await waitUntil { text.isWaiting })
         shells[1].inForeground = .program(name: "vim", agent: nil)
-        disk.signal()
+        text.letGo()
         let running = [
             RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
         ]
         #expect(try await quitting.value == .busy(running))
         #expect(shells.allSatisfy { !$0.terminated })
         #expect(try await list(client).terminals.map(\.id) == [a, b])
-        #expect(folder.text(b) == "important")
+        if saving { #expect(folder.text(b) == "important") }
 
-        #expect(try await quit(client, [a, b]) == .ended)
+        #expect(try await quit(client, [a, b], saving: saving) == .ended)
         #expect(shells.allSatisfy { $0.terminated })
     }
 
@@ -238,29 +282,28 @@ import Testing
     /// The window has already told the person that the service did not answer.
     @Test(arguments: [true, false])
     func `after the time the window gave it, quitting ends nothing`(saving: Bool) async throws {
-        let service = Service(folder)
+        let text = StuckText(), service = startService(with: text)
         let (client, inbox) = try service.window()
         let id = try await open(client)
         let shell = service.shells.created[0]
         try await emit("important", shell, inbox, id)
         shell.inForeground = .program(name: "npm", agent: nil)
+        try await closeOne(client, inbox)
         // It was waiting in the queue.
         let clock = try await client.request(.clock, as: Int.self)
         await #expect(throws: NexoError.tooLate) {
             try await client.request(.quit(confirmed: [id], saving: saving, until: clock), as: QuitResult.self)
         }
-        if saving {
-            // It arrived in time, and the disk took too long.
-            let disk = DispatchSemaphore(value: 0)
-            shell.emit("\r\nand more")
-            service.store.save(text: Data(), of: id) { _ in disk.wait() }
-            let limit = ContinuousClock.now + .seconds(1)
-            let quitting = Task { try await client.quit(confirmed: [id], saving: true, before: limit) }
-            try await Task.sleep(until: limit + .milliseconds(100))
-            disk.signal()
-            await #expect(throws: NexoError.tooLate) { try await quitting.value }
-            #expect(folder.text(id) == "important\nand more")
-        }
+        // The time runs out during the last wait for the disk, so it only helps to look at the clock after it.
+        shell.emit("\r\nand more")
+        text.hold()
+        let limit = ContinuousClock.now + .seconds(1)
+        let quitting = Task { try await client.quit(confirmed: [id], saving: saving, before: limit) }
+        try #require(await waitUntil { text.isWaiting })
+        try await Task.sleep(until: limit)
+        text.letGo()
+        await #expect(throws: NexoError.tooLate) { try await quitting.value }
+        if saving { #expect(folder.text(id) == "important\nand more") }
         #expect(!shell.terminated)
         #expect(try await list(client).terminals.map(\.id) == [id])
 
@@ -742,6 +785,106 @@ import Testing
         #expect(await removals(told).isEmpty)
     }
 
+    /// The list cannot be read at first, so only a later save finds that the terminal of this text was closed.
+    @Test(arguments: [true, false])
+    func `a text still to delete that is found late is told and tried again, also on the way out`(isLeaving: Bool) async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let old = try await open(client), closed = TerminalID()
+        #expect(try await quit(client) == .ended)
+        try Data("closed".utf8).write(to: folder.textFile(closed))
+        try #require(chmod(folder.list.path, 0) == 0)
+
+        let name = folder.textFile(closed).lastPathComponent, attempts = Mutex(0), isStuck = Mutex(true)
+        let timing = ServiceCore.Timing(retry: isLeaving ? .seconds(600) : .milliseconds(50), listLimit: .seconds(60))
+        let store = TerminalStore(folder: folder.url, delete: { place, file in
+            guard file == name else { return place.remove(file) }
+            let count = attempts.withLock { value in
+                value += 1
+                return value
+            }
+            // The first two are of who finds it.
+            let refuses = isLeaving ? count <= 2 : isStuck.withLock { $0 }
+            return !refuses && place.remove(file)
+        })
+        let second = Service(folder, timing: timing, using: store)
+        let (window, inbox) = try second.window()
+        #expect(try await list(window).previous == .unreadable)
+        let new = try await open(window)
+        #expect(await waitUntil { await inbox.events.contains(.storage(saved: false)) })
+        #expect(await removals(inbox).isEmpty)
+
+        chmod(folder.list.path, 0o600)
+        if isLeaving {
+            #expect(try await quit(window) == .ended)
+            await second.hasEnded()
+            #expect(attempts.withLock { $0 } == 3)
+        } else {
+            #expect(await waitUntil { await removals(inbox) == [false] })
+            #expect(folder.exists(folder.textFile(closed)))
+            isStuck.withLock { $0 = false }
+            #expect(await waitUntil { await removals(inbox) == [false, true] })
+        }
+        #expect(!folder.exists(folder.textFile(closed)))
+        #expect(folder.listed == [old, new] && folder.exists(folder.textFile(old)))
+    }
+
+    /// The attempt worked, and its answer waits while the service, saving everything, finds another text that stays.
+    @Test func `an attempt that worked does not hide a text that was found after it`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let old = try await open(client), found = folder.textFile(TerminalID())
+        #expect(try await quit(client) == .ended)
+        try Data("closed".utf8).write(to: found)
+        let list = folder.list.path
+        try #require(chmod(list, 0) == 0)
+
+        let name = found.lastPathComponent, isStuck = Mutex(true), disk = DispatchSemaphore(value: 0)
+        let attempts = Mutex((closed: 0, found: 0))
+        let store = TerminalStore(folder: folder.url, delete: { place, file in
+            if file == name {
+                attempts.withLock { $0.found += 1 }
+                return !isStuck.withLock { $0 } && place.remove(file)
+            }
+            let count = attempts.withLock { value in
+                value.closed += 1
+                return value.closed
+            }
+            // The first two are of who closes it, and the third is the attempt.
+            if count == 3 { disk.wait() }
+            return count > 2 && place.remove(file)
+        }, pause: {})
+        let second = Service(folder, timing: .init(retry: .milliseconds(50), listLimit: .seconds(60)), using: store)
+        let (window, inbox) = try second.window()
+        #expect(try await self.list(window).previous == .unreadable)
+        let closed = try await open(window)
+        #expect(try await window.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        try #require(await waitUntil { attempts.withLock { $0.closed } == 3 })
+        #expect(await waitUntil { await removals(inbox) == [false] })
+
+        // Its list goes to the disk before the last session can be read, so only quitting finds the other text.
+        let new = try await open(window), shell = second.shells.created[1]
+        store.save(text: Data(), of: new) { _ in
+            chmod(list, 0o600)
+            shell.inForeground = .program(name: "vim", agent: nil)
+        }
+        let checks = shell.checks
+        let quitting = Task { try await window.quit(confirmed: [], saving: true, before: .now + .seconds(60)) }
+        // One for the answer about what is running, and one right before saving.
+        try #require(await waitUntil { shell.checks >= checks + 2 })
+        disk.signal()
+        #expect(try await quitting.value == .busy([RunningProgram(id: new, program: "vim", folder: api)]))
+
+        let count = attempts.withLock { $0.found }
+        #expect(await waitUntil { attempts.withLock { $0.found } >= count + 2 })
+        #expect(await removals(inbox).last == false)
+        #expect(folder.exists(found))
+        isStuck.withLock { $0 = false }
+        #expect(await waitUntil { await removals(inbox).last == true })
+        #expect(!folder.exists(found))
+        #expect(folder.listed == [old, new])
+    }
+
     @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {
         let service = Service(folder, timing: .init(retry: .milliseconds(50)))
         let (client, inbox) = try service.window()
@@ -1192,8 +1335,111 @@ import Testing
         #expect(try await list(client) == Session(terminals: [], previous: .unreadable))
         #expect(try await list(client) == Session(terminals: []))
         // The next service finds a good list.
-        #expect(await waitUntil { self.folder.exists(self.folder.list) })
+        #expect(await waitUntil { (try? Data(contentsOf: self.folder.list)) != Data("{".utf8) })
         #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded())
+    }
+
+    /// The previous copy only has the first one, and the service stops before there is room on the disk.
+    @Test func `a damaged record on a full disk does not take the good terminals away`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let a = try await open(client)
+        try #require(await waitUntil { self.folder.listed == [a] })
+        let b = try await open(client)
+        for (index, id) in [a, b].enumerated() { try await emit("text \(index)", first.shells.created[index], inbox, id) }
+        #expect(try await quit(client) == .ended)
+        try #require(!String(contentsOf: folder.previous, encoding: .utf8).contains(b.value.uuidString))
+        let damaged = try folder.addDamagedRecord()
+
+        // The shell is asked for between reading the list and saving it. Before that, the disk would let the list move.
+        let timing = ServiceCore.Timing(firstSave: .seconds(600), retry: .seconds(600), listLimit: .seconds(60))
+        let second = Service(folder, timing: timing, shell: { [folder] in
+            folder.setWritable(false)
+            return UserShell(path: "/bin/zsh", environment: [:])
+        })
+        let (window, told) = try second.window()
+        let session = try await list(window)
+        #expect(session.terminals.map(\.id) == [a, b] && session.lost == 1)
+        #expect(await waitUntil { await told.events.contains(.storage(saved: false)) })
+        #expect(try Data(contentsOf: folder.list) == damaged)
+        folder.setWritable(true)
+
+        let third = Service(folder)
+        let (again, shown) = try third.window()
+        #expect(try await list(again).terminals.map(\.id) == [a, b])
+        try await attach(again, [a, b])
+        for (index, id) in [a, b].enumerated() {
+            #expect(await waitUntil { await shown.text[id]?.contains("text \(index)") == true })
+        }
+        #expect(try await quit(again) == .ended)
+        #expect(folder.listed == [a, b])
+        #expect(try Data(contentsOf: folder.corrupted) == damaged)
+    }
+
+    /// The disk refuses for longer than the service insists. What the person opens meanwhile cannot be saved, and says so.
+    @Test func `a session that cannot be read for a while comes back whole in the next service`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let old = try await open(client)
+        try await emit("before", first.shells.created[0], inbox, old)
+        #expect(try await quit(client) == .ended)
+        let before = try Data(contentsOf: folder.list)
+        try #require(chmod(folder.list.path, 0) == 0)
+
+        // Nothing opens, and nothing is left to ask on the way out.
+        let second = Service(folder)
+        let (idle, _) = try second.window()
+        #expect(try await list(idle) == Session(terminals: [], previous: .unreadable))
+        #expect(try await quit(idle) == .ended)
+
+        // Only a click tries again.
+        let third = Service(folder, timing: .init(retry: .seconds(600), listLimit: .seconds(60)))
+        let (busy, told) = try third.window()
+        #expect(try await list(busy) == Session(terminals: [], previous: .unreadable))
+        let new = try await open(busy)
+        #expect(await waitUntil { await told.events.contains(.storage(saved: false)) })
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(busy) }
+        #expect(!third.shells.created[0].terminated)
+        let (other, _) = try third.window()
+        #expect(try await list(other).previous == .unreadable)
+        #expect(!folder.exists(folder.corrupted))
+
+        chmod(folder.list.path, 0o600)
+        #expect(try Data(contentsOf: folder.list) == before && folder.text(old) == "before")
+        #expect(try await quit(busy) == .ended)
+        #expect(folder.listed == [old, new])
+
+        let last = Service(folder)
+        let (again, shown) = try last.window()
+        let session = try await list(again)
+        #expect(session.previous == .ok && session.lost == 0 && session.terminals.map(\.id) == [old, new])
+        try await attach(again, [old])
+        #expect(await waitUntil { await shown.text[old]?.contains("before") == true })
+        #expect(last.shells.created.allSatisfy { $0.typed.isEmpty })
+    }
+
+    @Test func `a text that cannot be read for a while is not replaced by the one of the new shell`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("before", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+        let file = folder.textFile(id)
+        try #require(chmod(file.path, 0) == 0)
+
+        let second = Service(folder, timing: .init(retry: .seconds(600), listLimit: .seconds(60)))
+        let (again, shown) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        try await attach(again, [id])
+        try await emit("after", second.shells.created[0], shown, id)
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(again) }
+        #expect(!second.shells.created[0].terminated)
+
+        chmod(file.path, 0o600)
+        #expect(folder.text(id) == "before")
+        #expect(try await quit(again) == .ended)
+        let text = try #require(folder.text(id))
+        #expect(text.hasPrefix("before\n") && text.contains("Sessão restaurada") && text.hasSuffix("after"))
     }
 
     @Test func `the terminals whose records are good come back, and the window hears how many did not`() async throws {
@@ -1290,6 +1536,28 @@ import Testing
         #expect(await finished.value >= quiet + .milliseconds(550))
         #expect(shell.terminated)
         #expect(folder.text(id) == "the work" && folder.listed == [id])
+    }
+
+    @Test func `a program that starts while the disk is busy keeps the service from ending by itself`() async throws {
+        let text = StuckText(), service = startService(with: text, quietLimit: .milliseconds(100))
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await closeOne(client, inbox)
+        text.hold()
+        client.close()
+        try #require(await waitUntil { text.isWaiting })
+        shell.inBackground = true
+        text.letGo()
+        // While it ends, it refuses new windows.
+        let (again, _) = try service.window()
+        #expect(try await list(again).terminals.map(\.id) == [id])
+        #expect(!shell.terminated)
+
+        shell.inBackground = false
+        again.close()
+        await service.hasEnded()
+        #expect(shell.terminated)
     }
 
     @Test func `without being able to save, it does not end by itself and tries later`() async throws {

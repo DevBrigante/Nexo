@@ -92,6 +92,33 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.document.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(560, 62))])
     }
 
+    @Test func placesOfTerminalsThatMayStillComeBackWaitInTheFile() {
+        let m = model([terminalRect(0, 62), terminalRect(600, 62)])
+        let saved = m.document, ids = saved.nodes.map(\.terminal), new = UUID()
+        let isChanged = m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        #expect(!isChanged && m.document.nodes.isEmpty && m.contentBounds() == nil)
+        #expect(m.savedDocument == saved)
+        m.add(new, at: terminalRect(20, 500))
+        #expect(m.savedDocument.nodes.map(\.terminal) == ids + [new])
+
+        // The first one is back, and the other did not close either.
+        m.reconcile(alive: [(ids[0], defaultSize), (new, defaultSize)], visibleArea: screen, keepingPlaces: true)
+        #expect(m.document.nodes.map(\.terminal) == [ids[0], new] && m.document.nodes[0].frame == terminalRect(0, 62))
+        #expect(Set(m.savedDocument.nodes.map(\.terminal)) == Set(ids + [new]))
+        // The service now knows all there is.
+        m.reconcile(alive: [(ids[0], defaultSize), (new, defaultSize)], visibleArea: screen)
+        #expect(m.savedDocument == m.document && m.document.nodes.map(\.terminal) == [ids[0], new])
+    }
+
+    @Test func aPlaceThatWaitsGoesAwayWithItsTerminal() {
+        let m = model([terminalRect(0, 62), terminalRect(600, 62)])
+        let ids = m.document.nodes.map(\.terminal)
+        m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        let removed = m.remove(ids[0]), removedAgain = m.remove(ids[0])
+        #expect(removed && !removedAgain)
+        #expect(m.savedDocument.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(600, 62))])
+    }
+
     @Test func reconcileUsesEachTerminalsOwnSizeWhenUnsaved() {
         let m = model()
         let big = UUID(), small = UUID()

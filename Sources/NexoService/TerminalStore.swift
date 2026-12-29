@@ -11,6 +11,8 @@ final class TerminalStore: Sendable {
     /// More than this is not opened, because it would not be read back.
     static let maxTerminals = 256
     static let textLimit = 4 << 20
+    /// How many times, in all, it asks again for what the system refused to read.
+    static let maxRetries = 10
 
     struct Entry: Codable, Equatable, Sendable {
         var id: TerminalID
@@ -47,12 +49,15 @@ final class TerminalStore: Sendable {
         var lost = 0
         /// Some text of a closed terminal could not be deleted.
         var hasTextToRemove = false
+        /// The system refused to read what may be a good list. It stays on the disk for the next service.
+        var isUnread = false
     }
 
     private static let version = 1
     private static let listLimit = 1 << 20
     private static let list = "terminals.json"
     private static let previousList = list + ".previous"
+    private static let corruptedList = list + ".corrupted"
     private static let textSuffix = ".txt"
 
     private let folder: PrivateFolder
@@ -62,10 +67,27 @@ final class TerminalStore: Sendable {
     /// The texts that could not be deleted. Only used on the queue.
     private nonisolated(unsafe) var toRemove: Set<String> = []
 
-    /// `delete` is only for tests.
-    init(folder: URL, delete: @escaping @Sendable (PrivateFolder, _ name: String) -> Bool = { $0.remove($1) }) {
+    // What the system refused to read, and may be good. Until it is read, nothing takes its place. Only used on the queue.
+
+    private let pause: @Sendable () -> Void
+    private nonisolated(unsafe) var retriesLeft = TerminalStore.maxRetries
+    private nonisolated(unsafe) var isListUnread = false
+    /// The terminals of a list that was read too late for this service to open them. They stay in the list.
+    private nonisolated(unsafe) var kept: [Entry] = []
+    private nonisolated(unsafe) var unreadTexts: Set<String> = []
+    /// The texts that were read too late to be shown. They stay above what comes after them.
+    private nonisolated(unsafe) var earlierTexts: [String: Data] = [:]
+    /// That list told of closed terminals, and some text of theirs could not be deleted.
+    private nonisolated(unsafe) var hasLateTextToRemove = false
+
+    /// `delete` and `pause`, which comes before asking again, are only for tests.
+    init(
+        folder: URL, delete: @escaping @Sendable (PrivateFolder, _ name: String) -> Bool = { $0.remove($1) },
+        pause: @escaping @Sendable () -> Void = { usleep(50_000) }
+    ) {
         self.folder = PrivateFolder(folder)
         self.delete = delete
+        self.pause = pause
         texts = self.folder.subfolder("text")
     }
 
@@ -73,51 +95,88 @@ final class TerminalStore: Sendable {
 
     private enum List {
         case missing
-        case damaged
+        /// `nil` when it is a link, not a file, or too large.
+        case damaged(Data?)
+        case unreadable
         case newer
         /// A record that is not valid is `nil`.
         case records([Entry?], Data)
     }
 
-    /// Reads what the last service left, before anything is saved. Only the damaged records are lost.
+    /// Reads what the last service left, before anything is saved. Only the damaged records are lost. A damaged list stays in
+    /// its place until `write` has another: what is good in it is nowhere else.
     func load() -> Loaded {
         queue.sync {
             folder.excludeFromBackup()
             folder.removeLeftovers()
             texts.removeLeftovers()
-
-            let current = readList(Self.list)
-            if case .newer = current { return Loaded(previous: .newerVersion) }
-            if case .records(let records, _) = current {
-                let entries = records.compactMap(\.self), lost = records.count - entries.count
-                // The copy is older, and is only for a list that cannot be read at all: it does not fill in a record.
-                if lost == 0 { removeTexts(except: entries) } else { folder.setAside(Self.list) }
-                return Loaded(entries: entries, lost: lost, hasTextToRemove: !toRemove.isEmpty)
-            }
-
-            let copy: [Entry]
-            switch readList(Self.previousList) {
-            case .newer: return Loaded(previous: .newerVersion)
-            case .records(let records, _): copy = records.compactMap(\.self)
-            case .missing:
-                if case .missing = current { return Loaded() }
-                copy = []
-            case .damaged: copy = []
-            }
-
-            folder.setAside(Self.list)
-            // A terminal that was closed has no text any more, and must not come back.
-            let stored = Set(texts.names())
-            let recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
-            if recovered.isEmpty { return Loaded(previous: .unreadable) }
-            // The copy is older than the list: a text it does not know is of a terminal opened later.
-            return Loaded(entries: recovered, lost: stored.count { $0.hasSuffix(Self.textSuffix) } - recovered.count)
+            let loaded = readSession(besides: [])
+            isListUnread = loaded.isUnread
+            kept = []
+            return loaded
         }
     }
 
-    /// `nil` when it is missing, damaged or too large.
+    /// The texts of `opened`, which are not in the list yet, are not of closed terminals.
+    private func readSession(besides opened: [Entry]) -> Loaded {
+        let unread = Loaded(previous: .unreadable, isUnread: true)
+        let current = readList(Self.list)
+        if case .newer = current { return Loaded(previous: .newerVersion) }
+        if case .unreadable = current { return unread }
+        if case .records(let records, _) = current {
+            let entries = records.compactMap(\.self), lost = records.count - entries.count
+            // The copy is older, and is only for a list that cannot be read at all: it does not fill in a record.
+            if lost == 0 { removeTexts(except: entries + opened) }
+            return Loaded(entries: entries, lost: lost, hasTextToRemove: !toRemove.isEmpty)
+        }
+
+        let copy: [Entry]
+        switch readList(Self.previousList) {
+        case .newer: return Loaded(previous: .newerVersion)
+        // It may be the only good one left.
+        case .unreadable: return unread
+        case .records(let records, _): copy = records.compactMap(\.self)
+        case .missing:
+            if case .missing = current { return Loaded() }
+            copy = []
+        case .damaged: copy = []
+        }
+
+        // A terminal that was closed has no text any more, and must not come back.
+        guard let names = readTextNames() else { return unread }
+        let stored = Set(names)
+        let recovered = copy.filter { stored.contains(Self.textFile($0.id)) }
+        if recovered.isEmpty { return Loaded(previous: .unreadable) }
+        // The copy is older than the list: a text it does not know is of a terminal opened later.
+        return Loaded(entries: recovered, lost: stored.count { $0.hasSuffix(Self.textSuffix) } - recovered.count)
+    }
+
+    /// False when it already asked too many times.
+    private func mayRetry() -> Bool {
+        guard retriesLeft > 0 else { return false }
+        retriesLeft -= 1
+        pause()
+        return true
+    }
+
+    private func readTextNames() -> [String]? {
+        while true {
+            if let names = texts.readNames() { return names }
+            guard mayRetry() else { return nil }
+        }
+    }
+
+    /// Of a terminal of the last session. `nil` when it is missing, damaged or too large, or when the system refuses, and
+    /// then what is saved later goes below it.
     func text(_ id: TerminalID) -> Data? {
-        queue.sync { readText(id) }
+        queue.sync {
+            switch texts.read(Self.textFile(id), limit: Self.textLimit, retry: mayRetry) {
+            case .data(let text): return text
+            case .unreadable: unreadTexts.insert(Self.textFile(id))
+            case .missing, .invalid: break
+            }
+            return nil
+        }
     }
 
     private func readText(_ id: TerminalID) -> Data? {
@@ -126,9 +185,11 @@ final class TerminalStore: Sendable {
 
     private func readList(_ name: String) -> List {
         let data: Data
-        switch folder.read(name, limit: Self.listLimit) {
+        switch folder.read(name, limit: Self.listLimit, retry: mayRetry) {
         case .missing: return .missing
-        case .unreadable, .invalid: return .damaged
+        // It does not prove damage.
+        case .unreadable: return .unreadable
+        case .invalid: return .damaged(nil)
         case .data(let contents): data = contents
         }
 
@@ -139,10 +200,11 @@ final class TerminalStore: Sendable {
         }
         struct Contents: Decodable { var terminals: [Record] }
         let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data), header.version >= Self.version else { return .damaged }
+        guard let header = try? decoder.decode(Header.self, from: data), header.version >= Self.version
+        else { return .damaged(data) }
         if header.version > Self.version { return .newer }
         guard let contents = try? decoder.decode(Contents.self, from: data), contents.terminals.count <= Self.maxTerminals
-        else { return .damaged }
+        else { return .damaged(data) }
 
         var ids: Set<TerminalID> = []
         return .records(contents.terminals.map { record in
@@ -160,8 +222,21 @@ final class TerminalStore: Sendable {
 
     // MARK: Writing
 
-    func save(entries: [Entry], completion: @escaping @Sendable (_ saved: Bool) -> Void) {
-        queue.async { completion((try? self.write(entries)) != nil) }
+    /// `foundText` as in `takeLateTextToRemove`.
+    func save(entries: [Entry], completion: @escaping @Sendable (_ saved: Bool, _ foundText: Bool) -> Void) {
+        queue.async {
+            let saved = (try? self.write(entries)) != nil
+            completion(saved, self.takeLate())
+        }
+    }
+
+    /// Saving may be what reads the last session, and finds text of closed terminals. True, once, when some of it could not be
+    /// deleted, whether or not the rest was saved.
+    func takeLateTextToRemove() -> Bool { queue.sync { takeLate() } }
+
+    private func takeLate() -> Bool {
+        defer { hasLateTextToRemove = false }
+        return hasLateTextToRemove
     }
 
     func save(text: Data, of id: TerminalID, completion: @escaping @Sendable (_ saved: Bool) -> Void) {
@@ -191,6 +266,8 @@ final class TerminalStore: Sendable {
 
     @discardableResult
     private func removeText(_ name: String) -> Bool {
+        unreadTexts.remove(name)
+        earlierTexts[name] = nil
         let done = delete(texts, name) || delete(texts, name)
         if done { toRemove.remove(name) } else { toRemove.insert(name) }
         return done
@@ -210,7 +287,16 @@ final class TerminalStore: Sendable {
         guard saved else { throw .storageFailed }
     }
 
-    private func write(_ entries: [Entry]) throws {
+    private func write(_ opened: [Entry]) throws {
+        if isListUnread {
+            // There is nothing to add to it.
+            if opened.isEmpty { return }
+            try readLate(besides: opened)
+        }
+        let ids = Set(opened.map(\.id)), entries = kept.filter { !ids.contains($0.id) } + opened
+        // It would not be read back.
+        guard entries.count <= Self.maxTerminals else { throw NexoError.storageFailed }
+
         struct Contents: Encodable {
             var version = TerminalStore.version
             var terminals: [Entry]
@@ -221,17 +307,55 @@ final class TerminalStore: Sendable {
         guard encoded.count <= Self.listLimit else { throw NexoError.storageFailed }
         try folder.prepare()
         folder.excludeFromBackup()
-        if case .records(let records, let data) = readList(Self.list) {
+        switch readList(Self.list) {
+        case .records(let records, let data):
             if data == encoded { return }
-            if !records.contains(nil) { try folder.write(Self.previousList, data) }
+            // A copy: without space on the disk, nothing leaves its place.
+            try folder.write(records.contains(nil) ? Self.corruptedList : Self.previousList, data)
+        case .damaged(let data?): try folder.write(Self.corruptedList, data)
+        // Nothing in it was read, and the previous copy is still there.
+        case .damaged(nil): folder.setAside(Self.list)
+        case .unreadable: throw NexoError.storageFailed
+        case .missing, .newer: break
         }
         try folder.write(Self.list, encoded)
     }
 
-    private func write(_ text: Data, of id: TerminalID) throws {
+    /// The last session, once the system lets it be read. Until then nothing is saved.
+    private func readLate(besides opened: [Entry]) throws {
+        let known = toRemove, late = readSession(besides: opened)
+        if !toRemove.isSubset(of: known) { hasLateTextToRemove = true }
+        guard !late.isUnread, late.previous != .newerVersion else { throw NexoError.storageFailed }
+        isListUnread = false
+        kept = late.entries
+    }
+
+    private func write(_ shown: Data, of id: TerminalID) throws {
+        let name = Self.textFile(id)
         // A terminal opened again with this id: the text is not of a closed one anymore.
-        toRemove.remove(Self.textFile(id))
+        toRemove.remove(name)
+        let text = try joinEarlierText(to: shown, name)
         if readText(id) == text { return }
-        try texts.write(Self.textFile(id), text)
+        try texts.write(name, text)
+    }
+
+    /// What the terminal shows does not have the text that could not be read when it came back.
+    private func joinEarlierText(to shown: Data, _ name: String) throws -> Data {
+        if unreadTexts.contains(name) {
+            switch texts.read(name, limit: Self.textLimit) {
+            case .unreadable: throw NexoError.storageFailed
+            case .data(let text): earlierTexts[name] = text
+            case .missing, .invalid: break
+            }
+            unreadTexts.remove(name)
+        }
+        guard let earlier = earlierTexts[name], !earlier.isEmpty else { return shown }
+        // The end stays, as when a terminal has too much text.
+        var end = Data(earlier.suffix(max(0, Self.textLimit - shown.count - 1)))
+        if end.count < earlier.count {
+            end = Data(end.firstIndex(of: 0x0A).map { end[($0 + 1)...] } ?? end.drop { $0 & 0xC0 == 0x80 })
+        }
+        if !end.isEmpty, end.last != 0x0A { end.append(0x0A) }
+        return end + shown
     }
 }

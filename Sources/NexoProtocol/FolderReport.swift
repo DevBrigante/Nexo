@@ -5,7 +5,8 @@ public enum FolderCheck: Hashable, Sendable {
     /// Only whether it is there. Quick, and macOS asks the person nothing.
     case presence
     /// Opens the folder and reads its repository. `knownCommit` is the first commit the project had, if any.
-    case git(knownCommit: String?)
+    /// A slow Git is `notChecked` in the report, unless the window says that it waits for it until the end.
+    case git(knownCommit: String?, waitsForGit: Bool = false)
 }
 
 public enum FolderReport: Equatable, Sendable {
@@ -35,7 +36,10 @@ extension FolderCheck: Codable {
             self = .presence
         case "git":
             let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key("git"))
-            self = .git(knownCommit: try payload.decodeIfPresent(String.self, forKey: Key("knownCommit")))
+            self = .git(
+                knownCommit: try payload.decodeIfPresent(String.self, forKey: Key("knownCommit")),
+                waitsForGit: try payload.decode(Bool.self, forKey: Key("waitsForGit"))
+            )
         default:
             throw NexoError.unknownRequest
         }
@@ -46,9 +50,10 @@ extension FolderCheck: Codable {
         switch self {
         case .presence:
             _ = container.nestedContainer(keyedBy: Key.self, forKey: Key("presence"))
-        case .git(let knownCommit):
+        case .git(let knownCommit, let waitsForGit):
             var payload = container.nestedContainer(keyedBy: Key.self, forKey: Key("git"))
             try payload.encodeIfPresent(knownCommit, forKey: Key("knownCommit"))
+            try payload.encode(waitsForGit, forKey: Key("waitsForGit"))
         }
     }
 }

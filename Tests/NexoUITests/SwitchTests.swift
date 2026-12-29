@@ -793,6 +793,27 @@ struct WorkspaceStorageTests {
 
     // MARK: What does not save
 
+    @Test func `a layout that fails out of view does not take away the notice of the one on the screen`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
+        let scene = await start([a, b])
+        try await scene.open(at: 100, 100)
+        await scene.enter(b)
+        try setWritable(false, scene.folder)
+        let id = try await scene.open(at: 200, 200).id
+        #expect(scene.canvas.notice?.notice == .layoutNotSaved)
+        scene.service.shells[0].exit()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .otherLayoutNotSaved(a) })
+
+        try setWritable(true, scene.folder)
+        try retry(scene)
+        #expect(scene.savedNodes(of: a)?.isEmpty == true)
+        #expect(scene.canvas.notice?.notice == .layoutNotSaved)
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+        #expect(scene.savedNodes(of: b)?.map(\.terminal) == [id.value])
+    }
+
     @Test func `a layout that cannot be written does not hold the switch, and trying again writes the right one`() async throws {
         defer { folders.cleanUp() }
         let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
@@ -1115,7 +1136,9 @@ struct WorkspaceStorageTests {
         }
 
         let scene = await first.reopen()
-        #expect(scene.controller.list.workspaces == [Workspace(id: firstProject, folder: Scene.home)])
+        // What Git says of it is noted when it answers, which is another matter.
+        #expect(scene.controller.list.workspaces.map(\.id) == [firstProject])
+        #expect(scene.controller.list.workspaces.map(\.folder) == [Scene.home])
         #expect(list(scene) == [firstProject])
         #expect(scene.canvas.camera == camera)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)] && scene.canvas.frameViews.map(\.state.pid) == [pid])
@@ -1132,7 +1155,10 @@ struct WorkspaceStorageTests {
 
         let scene = await first.reopen()
         #expect(scene.controller.document.id == a.id && scene.canvas.frameViews.isEmpty)
-        #expect(scene.controller.list.workspaces == [a, Workspace(id: lost.id, folder: "/private/tmp")])
+        // The project on the screen already has what Git said of it. The one that came back was not read yet.
+        #expect(scene.controller.list.workspaces.map(\.id) == [a.id, lost.id])
+        #expect(scene.controller.list.workspaces.first?.folder == a.folder)
+        #expect(scene.controller.list.workspaces.last == Workspace(id: lost.id, folder: "/private/tmp"))
         #expect(list(scene) == [a.id, lost.id])
         await scene.enter(lost)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)])

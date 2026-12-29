@@ -260,7 +260,8 @@ public actor ServiceCore {
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
         send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), n, window)
-        if phase != .readOnly { loaded = TerminalStore.Loaded() }
+        // Of terminals that are still not here, every window hears: it must not take their places away.
+        if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
         if hasTextToRemove { send(.textRemoval(done: false), window) }
     }
@@ -312,6 +313,8 @@ public actor ServiceCore {
         var isUntouched = false
         /// The folder whose branch is being read now.
         var readingBranchOf: String?
+        /// Counts these readings. The person may leave a folder and come back before the first one ends.
+        var branchReading = 0
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -330,6 +333,15 @@ public actor ServiceCore {
             emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
         }
 
+        /// The branch belongs to the folder before, and so does the one still being read, even with no window to ask for
+        /// another. The one of the new folder comes with its reading.
+        func move(to folder: String) {
+            state.folder = folder
+            state.branch = nil
+            readingBranchOf = nil
+            branchReading += 1
+        }
+
         /// Reads the folder and the program again. True if something changed.
         func refresh() -> Bool {
             guard let process else { return false }
@@ -342,11 +354,7 @@ public actor ServiceCore {
                 state.program = name ?? ""
                 state.agent = agent
             }
-            if let folder = process.currentFolder(), folder != state.folder {
-                state.folder = folder
-                // It belongs to the folder before. The one of the new folder comes with its reading.
-                state.branch = nil
-            }
+            if let folder = process.currentFolder(), folder != state.folder { move(to: folder) }
             state.hidesInput = process.hidesInput()
             return state != before
         }
@@ -538,10 +546,7 @@ public actor ServiceCore {
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
-        if folder != terminal.state.folder {
-            terminal.state.folder = folder
-            terminal.state.branch = nil
-        }
+        if folder != terminal.state.folder { terminal.move(to: folder) }
         startShell(terminal)
         readBranch(terminal)
         saveList()
@@ -700,10 +705,14 @@ public actor ServiceCore {
         let id = terminal.state.id, folder = terminal.state.folder
         guard terminal.readingBranchOf != folder else { return }
         terminal.readingBranchOf = folder
+        terminal.branchReading += 1
+        let reading = terminal.branchReading
         Task {
-            let branch = await git.head(of: folder)
-            guard let terminal = terminals[id], terminal.readingBranchOf == folder else { return }
+            let answer = await git.look(at: folder)
+            guard let terminal = terminals[id], terminal.branchReading == reading else { return }
             terminal.readingBranchOf = nil
+            // A disk that took too long says nothing against what is known of this same folder.
+            guard case .branch(let branch) = answer else { return }
             guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
             terminal.state.branch = branch
             notify(.changed(terminal.state))
@@ -749,8 +758,13 @@ public actor ServiceCore {
     private func writeList() {
         guard persists, let store else { return }
         let revision = listRevision
-        store.save(entries: entries) { saved in
-            self.queue.async { self.assumeIsolated { $0.didSaveList(revision, saved) } }
+        store.save(entries: entries) { saved, foundText in
+            self.queue.async {
+                self.assumeIsolated {
+                    if foundText { $0.didFailToRemoveText() }
+                    $0.didSaveList(revision, saved)
+                }
+            }
         }
     }
 
@@ -832,10 +846,13 @@ public actor ServiceCore {
     /// The text of a closed terminal is still on the disk.
     private var hasTextToRemove = false
     private var removalRetry: Task<Void, Never>?
+    /// An attempt asked before the last of these says nothing about it.
+    private var removalFailures = 0
 
     /// Told for each terminal: the person may have dismissed the notice about another one.
     private func didFailToRemoveText() {
         hasTextToRemove = true
+        removalFailures += 1
         for window in windows.values { send(.textRemoval(done: false), window) }
         retryRemovals()
     }
@@ -845,15 +862,16 @@ public actor ServiceCore {
         removalRetry = Task {
             try? await Task.sleep(for: timing.retry)
             guard phase != .ending, let store else { return }
+            let failures = removalFailures
             store.retryRemovals { done in
-                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done) } }
+                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done, failures) } }
             }
         }
     }
 
-    private func didRetryRemovals(_ done: Bool) {
+    private func didRetryRemovals(_ done: Bool, _ failures: Int) {
         removalRetry = nil
-        guard done else { return retryRemovals() }
+        guard done, failures == removalFailures else { return retryRemovals() }
         hasTextToRemove = false
         for window in windows.values { send(.textRemoval(done: true), window) }
     }
@@ -868,6 +886,7 @@ public actor ServiceCore {
         guard persists, let store else { return true }
         let unsaved = (Array(terminals.values) + Array(exited.values)).filter { $0.savedRevision != $0.textRevision }
         let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
+        defer { if store.takeLateTextToRemove() { didFailToRemoveText() } }
         do {
             try store.saveAll(entries, texts: Dictionary(uniqueKeysWithValues: texts))
         } catch {
@@ -1007,8 +1026,9 @@ public actor ServiceCore {
     }
 
     private func retryRemovalsBeforeClosing() {
-        // The last chance here. What is left is up to the next service, and is no reason to stay.
-        if hasTextToRemove { store?.retryRemovalsNow() }
+        // The last chance here. What is left is up to the next service, and is no reason to stay. The store knows of what may
+        // not have been told here yet, and with nothing left does nothing.
+        store?.retryRemovalsNow()
     }
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
@@ -1033,20 +1053,23 @@ public actor ServiceCore {
         }
     }
 
-    /// Nothing ends when saving fails, takes longer than `until`, or gives time for a program to start in a terminal that is
-    /// not `confirmed`. Without `confirmed` there was no question, and programs end too.
+    /// Nothing ends when saving fails, or when the disk takes longer than `until` or gives time for a program to start in a
+    /// terminal that is not `confirmed`. Without `confirmed` there was no question, and programs end too, unless it is
+    /// `onlyIfIdle`.
     private func end(
-        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil
+        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil, onlyIfIdle: Bool = false
     ) -> Result<QuitResult, NexoError> {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
             check(terminals.keys)
             guard saveEverything() else { return .failure(.storageFailed) }
-            if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
         }
-        if let until, clock >= until { return .failure(.tooLate) }
         retryRemovalsBeforeClosing()
+        // Nothing waits for the disk from here on, so what these see is still true when it ends.
+        if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
+        if onlyIfIdle, !isIdle() { return .success(.busy([])) }
+        if let until, clock >= until { return .failure(.tooLate) }
         finishEnding()
         return .success(.ended)
     }
@@ -1073,11 +1096,13 @@ public actor ServiceCore {
                 // With the Mac asleep no time passes here, so that opening the lid does not end everything.
                 try? await Task.sleep(for: delay, clock: .suspending)
                 if Task.isCancelled { return }
-                if !hasShell || isQuiet(), case .success = end(saving: true) { return }
+                if isIdle(), case .success(.ended) = end(saving: true, onlyIfIdle: true) { return }
                 delay = timing.quietCheck
             }
         }
     }
+
+    private func isIdle() -> Bool { !hasShell || isQuiet() }
 
     private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
 

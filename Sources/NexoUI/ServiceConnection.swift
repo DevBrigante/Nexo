@@ -1,3 +1,4 @@
+import Foundation
 import NexoProtocol
 
 /// The only connection to the service, shared by all the projects, and what it says about their terminals.
@@ -29,6 +30,8 @@ final class ServiceConnection {
     private var terminalsBefore: [TerminalState] = []
     /// The last session is of a newer version and stays on the disk as it is, and so do the places of its terminals.
     private(set) var keepsLayoutFiles = false
+    /// The last session could not be read, and its terminals may still come back in the next service.
+    private(set) var keepsPlaces = false
 
     /// The service stopped and has not come back yet.
     private var isRecovering = false
@@ -38,7 +41,7 @@ final class ServiceConnection {
     private var isAskingAboutOtherVersion = false
     /// How many calls of `reopen` have not ended, and who waits for all of them.
     private var reopenings = 0
-    private var waitingForShells: [CheckedContinuation<Void, Never>] = []
+    private var waitingForShells: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// Connected, or not anymore.
     var onStateChange: (() -> Void)?
@@ -50,6 +53,8 @@ final class ServiceConnection {
     var onNotice: ((ServiceNotice) -> Void)?
     /// The service is gone. The terminals come back with the next one.
     var onLost: (() -> Void)?
+    /// After `onLost`, there is another one.
+    var onRecover: (() -> Void)?
     /// True when the terminals are on their way again, and false when they are not coming for now.
     var onWaiting: ((Bool) -> Void)?
 
@@ -111,13 +116,30 @@ final class ServiceConnection {
         guard let client else { return }
         while !Task.isCancelled, shouldRefresh(), self.client === client {
             if reopenings > 0 {
-                await withCheckedContinuation { waitingForShells.append($0) }
+                await waitForShells()
                 continue
             }
-            guard let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
-            terminals = session.terminals
-            onTerminalsChange?()
+            // An event right behind the list is newer than it. Each shell also comes in an event of its own, and nobody has to
+            // wait for the list to know of it.
+            _ = try? await client.request(.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
+                guard let self, self.client === client else { return }
+                self.terminals = session.terminals
+                self.onTerminalsChange?()
+            }
             return
+        }
+    }
+
+    /// Until every `reopen` ends, or the task is cancelled. The shells go on either way.
+    private func waitForShells() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume() } else { waitingForShells[id] = continuation }
+            }
+        } onCancel: {
+            // It gets its turn only after the one above is there. Whoever takes it out is the one that resumes it.
+            Task { @MainActor in self.waitingForShells.removeValue(forKey: id)?.resume() }
         }
     }
 
@@ -130,8 +152,8 @@ final class ServiceConnection {
             reopenings -= 1
             if reopenings == 0 {
                 let waiting = waitingForShells
-                waitingForShells = []
-                waiting.forEach { $0.resume() }
+                waitingForShells = [:]
+                waiting.values.forEach { $0.resume() }
             }
         }
         for shell in shells { _ = try? await client.request(.reopen(shell.id, folder: shell.folder), as: TerminalState.self) }
@@ -143,12 +165,11 @@ final class ServiceConnection {
         client?.post(.appearance(TerminalPalette.of(theme())))
     }
 
-    /// A terminal that was just opened. Returns what is known of it now, which may be newer than the answer.
-    func add(_ state: TerminalState) -> TerminalState {
-        if let known = terminals.first(where: { $0.id == state.id }) { return known }
+    /// A terminal that `client` has just opened. Only as the answer arrives: the next event may be about its end.
+    func add(_ state: TerminalState, from client: NexoClient) {
+        guard self.client === client, !terminals.contains(where: { $0.id == state.id }) else { return }
         terminals.append(state)
         onTerminalsChange?()
-        return state
     }
 
     /// What the service said of one it already has, with nothing newer from it.
@@ -229,6 +250,7 @@ final class ServiceConnection {
         }
         earlyEvents = []
         if session.previous == .newerVersion { keepsLayoutFiles = true }
+        keepsPlaces = session.previous == .unreadable
         notices.dismiss(.noService)
         notices.dismiss(.otherVersion)
         if isRecovering { lastRecovery = .now }
@@ -236,6 +258,11 @@ final class ServiceConnection {
         tellWhatWasLost(session)
         onTerminalsChange?()
         onConnect?()
+        // It may have stopped right behind the list, and nobody was there yet to hear of it.
+        Task { [weak self] in
+            await client.waitUntilClosed()
+            if let self, self.client === client { self.lost() }
+        }
     }
 
     private func tellWhatWasLost(_ session: Session) {
@@ -337,7 +364,9 @@ final class ServiceConnection {
                 agreed = false
                 mayReplace = false
             case .notSaved:
-                guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
+                let answer = await askAboutOtherVersion(.otherVersionNotSaved)
+                // As above: the window may leave right behind the answer.
+                guard let answer, generation == self.generation else { return nil }
                 agreed = answer == 1
                 // Going back takes the agreement away, and then only the person starts it again, even with no shell open.
                 mayReplace = false
@@ -426,7 +455,7 @@ final class ServiceConnection {
             return notices.notify(.noService)
         }
         notices.notify(.reconnecting)
-        Task { await connect() }
+        Task { if await connect() != nil { onRecover?() } }
     }
 
     // MARK: Ending the service
@@ -471,15 +500,15 @@ final class ServiceConnection {
     // MARK: Waiting
 
     /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
-    private static func race<R: Sendable>(
-        _ limit: Duration, _ work: @escaping @MainActor () async -> R
+    static func race<R: Sendable>(
+        _ limit: Duration, _ clock: any Clock<Duration> = ContinuousClock(), _ work: @escaping @MainActor () async -> R
     ) async -> R? {
         let race = Race<R>()
         return await withCheckedContinuation { continuation in
             race.continuation = continuation
             let work = Task { race.finish(await work()) }
             race.timer = Task {
-                try? await Task.sleep(for: limit)
+                try? await clock.sleep(for: limit)
                 work.cancel()
                 race.finish(nil)
             }

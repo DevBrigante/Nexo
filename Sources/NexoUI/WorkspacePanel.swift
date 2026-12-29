@@ -42,6 +42,8 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
+    /// Projects whose folder may be closed to Nexo. What the list says of their Git waits until Git says it again.
+    var unconfirmed: Set<UUID> = []
     var query = "" {
         didSet {
             syncSelection(reset: true)
@@ -127,7 +129,7 @@ final class WorkspacePanelModel {
         if isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
-        return (Self.branchLabel(of: workspace), countText)
+        return (unconfirmed.contains(workspace.id) ? nil : Self.branchLabel(of: workspace), countText)
     }
 
     private func path(of workspace: Workspace) -> String {

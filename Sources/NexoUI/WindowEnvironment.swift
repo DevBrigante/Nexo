@@ -44,4 +44,9 @@ struct WindowEnvironment {
     var loadingDelay: Duration = .milliseconds(250)
     /// Maximum time to wait for snapshots after the list arrives.
     var loadingLimit: Duration = .seconds(2)
+    /// While a folder is being read, how often the service has to show that it still answers, and how long it has for that.
+    var silenceCheck: Duration = .seconds(1)
+    var silenceLimit: Duration = .seconds(5)
+    /// For both. It stops while the Mac sleeps, when the service cannot answer either.
+    var silenceClock: any Clock<Duration> = SuspendingClock()
 }
