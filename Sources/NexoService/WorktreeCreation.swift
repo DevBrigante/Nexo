@@ -21,6 +21,11 @@ struct WorktreeCreation: GitWorker {
         var contents = Duration.seconds(60)
         var adding = Duration.seconds(30)
         var files = Duration.seconds(600)
+        /// For the answer about a worktree to remove, while nothing was moved: the wait for the ones before it, for the
+        /// terminals and for all of the above. A disk may never answer, and then nothing of ours can stop.
+        var removal = Duration.seconds(120)
+        /// Of a worktree to remove, with everything that Git ignores in it.
+        var entries = 1_000_000
     }
 
     struct Repository {
@@ -232,7 +237,7 @@ struct WorktreeCreation: GitWorker {
             guard answer.data.last == UInt8(ascii: "\n"),
                   let told = String(validating: answer.data.dropLast(), as: UTF8.self), !told.isEmpty,
                   // From the folder where Git was asked.
-                  Self.isSame(told.hasPrefix("/") ? told : repository.top + "/" + told, expected) else { throw .other }
+                  Self.isSame(FolderPlace.isAbsolute(told) ? told : repository.top + "/" + told, expected) else { throw .other }
         }
     }
 

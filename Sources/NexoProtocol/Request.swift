@@ -31,6 +31,10 @@ public enum Request: Equatable, Sendable {
     /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
     /// meanwhile, also without the window, and one repository makes one at a time.
     case createWorktree(WorktreePlan)
+    /// Compares committed changes of a worktree against a target branch. Read-only. Answers `WorktreeCompareReport`.
+    case compareWorktree(WorktreeCompareRequest)
+    /// Lightweight diff counts for a worktree against a target branch. Read-only. Answers `WorktreeDiffSummaryReport`.
+    case worktreeDiffSummary(WorktreeCompareRequest)
     /// Whether this worktree can be removed, and what would go with it. Changes nothing. The answer is a `RemovalReport`, and
     /// may take as long as looking at every file does. `projects` are the folders of every project of the window: only it
     /// knows them, and none of them goes with a worktree.
@@ -38,6 +42,9 @@ public enum Request: Equatable, Sendable {
     /// Looks at everything again, and takes the folder to the Trash only if it is still what `inspectRemoval` told. The branch
     /// stays. The answer is a `RemovalOutcome`, and everything else goes on meanwhile, as with `createWorktree`.
     case removeWorktree(ticket: UUID)
+    /// The person was told of the `StrandedFolder` with this `id` and does not want to hear of it again, also from the next
+    /// service. Does nothing to one that still waits where Nexo put it. Answers `Done`.
+    case dismissStranded(UUID)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -159,6 +166,10 @@ extension Request: Codable {
             self = .checkWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
         case "createWorktree":
             self = .createWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
+        case "compareWorktree":
+            self = .compareWorktree(try payload().decode(WorktreeCompareRequest.self, forKey: Key("request")))
+        case "worktreeDiffSummary":
+            self = .worktreeDiffSummary(try payload().decode(WorktreeCompareRequest.self, forKey: Key("request")))
         case "inspectRemoval":
             let payload = try payload()
             self = .inspectRemoval(
@@ -168,6 +179,8 @@ extension Request: Codable {
             )
         case "removeWorktree":
             self = .removeWorktree(ticket: try payload().decode(UUID.self, forKey: Key("ticket")))
+        case "dismissStranded":
+            self = .dismissStranded(try payload().decode(UUID.self, forKey: Key("id")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -248,6 +261,12 @@ extension Request: Codable {
         case .createWorktree(let plan):
             var payload = payload("createWorktree")
             try payload.encode(plan, forKey: Key("plan"))
+        case .compareWorktree(let request):
+            var payload = payload("compareWorktree")
+            try payload.encode(request, forKey: Key("request"))
+        case .worktreeDiffSummary(let request):
+            var payload = payload("worktreeDiffSummary")
+            try payload.encode(request, forKey: Key("request"))
         case .inspectRemoval(let folder, let worktree, let projects):
             var payload = payload("inspectRemoval")
             try payload.encode(folder, forKey: Key("folder"))
@@ -256,6 +275,9 @@ extension Request: Codable {
         case .removeWorktree(let ticket):
             var payload = payload("removeWorktree")
             try payload.encode(ticket, forKey: Key("ticket"))
+        case .dismissStranded(let id):
+            var payload = payload("dismissStranded")
+            try payload.encode(id, forKey: Key("id"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

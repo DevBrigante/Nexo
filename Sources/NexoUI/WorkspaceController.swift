@@ -512,10 +512,24 @@ final class WorkspaceController {
             }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.summaries = active.worktreeSummaries
+        model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
         model.canCreate = active.canCreateWorktree
+        model.canCompareWorktree = { [weak self] worktree in
+            self?.active.canCompare(worktree) ?? false
+        }
+        model.removal = active.remover.state
+        model.canRemoveWorktree = { [weak self] in self?.active.canRemove($0) ?? false }
+        model.onRemove = { [weak self] in self?.active.remover.inspect($0) }
+        model.onLeaveRemoval = { [weak self] in self?.active.remover.cancel() }
         model.onCreate = { [weak self] in
             self?.closeWorktreePanel()
             self?.active.creator.open()
+        }
+        model.onCompare = { [weak self] worktree in
+            guard let self, let target = self.active.compareTarget(for: worktree) else { return }
+            self.closeWorktreePanel()
+            self.active.comparer.open(for: worktree, targetBranch: target)
         }
         canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
         active.worktrees.refresh()
@@ -726,7 +740,10 @@ final class WorkspaceController {
                 panel.model.isReading = active.isReadingWorktrees
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
+                panel.model.summaries = active.worktreeSummaries
+                panel.model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
                 panel.model.canCreate = active.canCreateWorktree
+                panel.model.removal = active.remover.state
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()
             }
@@ -1159,6 +1176,8 @@ final class WorkspaceController {
             syncMapPanel()
             syncSearchPanel()
         }
+        canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
+        canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
         canvases[workspace.id] = canvas
         return canvas
@@ -1205,7 +1224,7 @@ final class WorkspaceController {
         guard await flow.run() else {
             questions.isLeaving = false
             // What went wrong meanwhile was waiting for this.
-            active.creator.tellFailure()
+            active.tellFailure()
             return false
         }
         // Saved, or left as it was because the person said so.
@@ -1353,6 +1372,12 @@ final class WorkspaceController {
         case .folderLocated(let path, _):
             notices.dismiss(notice)
             environment.revealFolder(path)
+        case .areaRemoved(let branch):
+            notices.dismiss(notice)
+            active.creator.openList(selecting: branch)
+        case .removalStopped(let stranded):
+            connection.dismiss(stranded)
+            if stranded.state == .waiting, let place = stranded.place { environment.revealFolder(place) }
         default: notices.dismiss(notice)
         }
     }

@@ -72,6 +72,12 @@ enum CanvasNotice: Equatable, Sendable {
     case newerSession
     case unreadableSession
     case terminalsLost(Int)
+    /// The branch or the folder of a worktree that is on its way out.
+    case removing(String)
+    /// The worktree is gone, and this branch of it stays.
+    case areaRemoved(branch: String)
+    /// Nobody can put it back but the person.
+    case removalStopped(StrandedFolder)
     case layout(LayoutMessage)
 
     var text: String { text(nameLetters: .max) }
@@ -106,6 +112,11 @@ enum CanvasNotice: Equatable, Sendable {
         case .unreadableSession: "Não foi possível recuperar os terminais anteriores."
         case .terminalsLost(1): "Não foi possível recuperar 1 terminal anterior."
         case .terminalsLost(let count): "Não foi possível recuperar \(count) terminais anteriores."
+        case .removing(let name): "Removendo \(truncateMiddle(WorktreePresentation.cleanBranch(name), to: nameLetters))…"
+        case .areaRemoved(let branch):
+            "Área removida. A branch \(truncateMiddle(WorktreePresentation.cleanBranch(branch), to: nameLetters)) foi mantida."
+        case .removalStopped(let stranded):
+            "A remoção de \(short(ProgramList.name(ofFolder: stranded.folder, home: ""))) parou no meio\(stranded.state.text)"
         case .layout(let message): message.text
         }
     }
@@ -114,9 +125,9 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
-        case .folderMissing, .destinationChanged: .warning
-        case .reconnecting, .layout, .alreadyOpen: .neutral
-        case .folderLocated: .success
+        case .folderMissing, .destinationChanged, .removalStopped: .warning
+        case .reconnecting, .layout, .alreadyOpen, .removing: .neutral
+        case .folderLocated, .areaRemoved: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
@@ -126,7 +137,7 @@ enum CanvasNotice: Equatable, Sendable {
     /// The design draws these with larger corners.
     var isRounder: Bool {
         switch self {
-        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true),
+        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved,
              .layout(.undone), .layout(.redone), .layout(.done(.align, _)), .layout(.done(.distribute, _)): true
         case .layout(.done(_, let count)): count > 1
         default: false
@@ -147,13 +158,38 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen:
             "Tentar de novo"
         case .folderMissing: "Localizar"
-        case .reconnecting, .textNotSaved: nil
+        case .reconnecting, .textNotSaved, .removing: nil
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
+        case .areaRemoved: "Ver branches"
+        case .removalStopped(let stranded): stranded.state == .waiting ? "Ver pasta" : "Dispensar"
         case .layout(let message): message.action
         }
+    }
+}
+
+extension StrandedFolder {
+    enum State {
+        /// Beside where it was, whole.
+        case waiting
+        /// Back in its place, and Git has something else by its name.
+        case notOfGit
+        case lost
+
+        fileprivate var text: String {
+            switch self {
+            case .waiting: ". A pasta está inteira."
+            case .notOfGit: ". O Git não reconhece a pasta."
+            case .lost: ", e a pasta não foi localizada."
+            }
+        }
+    }
+
+    var state: State {
+        guard let place else { return .lost }
+        return place == folder ? .notOfGit : .waiting
     }
 }
 

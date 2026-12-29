@@ -83,7 +83,7 @@ struct RemovalSite {
             rename: { from, name, to, newName in
                 let (before, after): (Step, Step) = switch newName {
                 case RecordCopy.name: (.beforeCopy, .afterCopy)
-                case RecordCopy.name + "/" + RecordCopy.pointer: (.beforePointer, .afterPointer)
+                case RecordCopy.pointer: (.beforePointer, .afterPointer)
                 case ".git": (.beforePointerBack, .afterPointerBack)
                 default: hasLeft.withLock { left in
                     defer { left = true }
@@ -111,17 +111,32 @@ struct RemovalSite {
         case beforePointerBack, afterPointerBack, beforeComingBack, afterComingBack
     }
 
-    func maker(_ moves: FolderMoves? = nil, git: GitCommand? = nil, journal: PrivateFolder? = nil) -> WorktreeMaker {
-        WorktreeMaker(git: git ?? disk.git, limits: patient, journal: journal ?? self.journal, moves: moves ?? self.moves())
+    func maker(
+        _ moves: FolderMoves? = nil, git: GitCommand? = nil, journal: PrivateFolder? = nil,
+        limits: WorktreeCreation.Limits = patient
+    ) -> WorktreeMaker {
+        WorktreeMaker(git: git ?? disk.git, limits: limits, journal: journal ?? self.journal, moves: moves ?? self.moves())
     }
 
-    /// As a service leaves it that ends right after the folder left.
-    func leaveHalfway(_ phase: RemovalJournal.Phase = .leaving, _ then: (Departure) throws -> Void = { _ in }) throws {
-        var info = stat()
-        try #require(lstat(place, &info) == 0)
-        let departure = Departure(id: UUID(), folder: place, moves: FolderMoves()), number = UInt64(info.st_ino)
-        try #require(RemovalJournal(files: journal).write(departure, number, phase) && departure.leave(number))
+    /// As a service leaves it that ends right after the folder left, or after its `.git` went to the copy.
+    func leaveHalfway(isPacked: Bool = false, _ then: (Departure) throws -> Void = { _ in }) throws {
+        let record = try #require(WorktreeRecords.record(of: place)), mark = try #require(FileMark(place))
+        let departure = Departure(id: UUID(), folder: place, record: record, moves: FolderMoves())
+        try #require(departure.prepare(mark) && RemovalJournal(files: journal).write(departure) && departure.leave())
+        if isPacked { try #require(departure.pack(.none) && !isPresent(departure.place + "/.git")) }
         try then(departure)
+    }
+
+    /// The only one in the journal.
+    func journaled() throws -> UUID {
+        let names = journal.names()
+        try #require(names.count == 1)
+        return try #require(UUID(uuidString: String(names[0].prefix(36))))
+    }
+
+    /// Where it is, or that nobody knows.
+    func stranded(at place: String?) throws -> [StrandedFolder] {
+        [StrandedFolder(id: try journaled(), folder: self.place, place: place)]
     }
 
     func look(_ claim: WorktreeClaim? = nil, at folder: String? = nil, _ maker: WorktreeMaker? = nil) async -> WorktreeRemoval.Look {
@@ -175,7 +190,42 @@ struct RemovalSite {
     }
 }
 
+extension Patience {
+    static var none: Patience { Patience(until: .init(awakeFor: .seconds(60)), GitCommand.Stop(), entries: .max, orElse: .extraRecord) }
+}
+
 extension Disk {
+    /// Whether the disk takes these for two files.
+    func tells(_ one: String, _ other: String) throws -> Bool {
+        let folder = try folder("names-" + UUID().uuidString)
+        try Data().write(to: URL(filePath: folder + "/" + one))
+        return !isPresent(folder + "/" + other)
+    }
+
+    /// Only a newer Git knows them.
+    static func hasReftable() async throws -> Bool {
+        let disk = try Disk()
+        return try await runToEnd(disk.git.executable, ["init", "--ref-format=reftable", disk.base + "/app"], environment: [
+            "HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin",
+        ]).code == 0 && isPresent(disk.base + "/app/.git/reftable")
+    }
+
+    /// The name of a socket is shorter than the ones of the folders of the tests.
+    func socket(_ path: String) throws {
+        let link = "/tmp/nexo-" + UUID().uuidString.prefix(8), name = (path as NSString).lastPathComponent
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: (path as NSString).deletingLastPathComponent)
+        defer { unlink(link) }
+        var address = sockaddr_un()
+        address.sun_family = sa_family_t(AF_UNIX)
+        withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: Array((link + "/" + name).utf8)) }
+        let descriptor = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
+        defer { close(descriptor) }
+        let answer = withUnsafePointer(to: &address) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(descriptor, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+        }
+        try #require(answer == 0)
+    }
+
     /// Git stops halfway, or does nothing, and says that it failed.
     func stop(_ folder: String, _ arguments: String...) async throws {
         let answer = try await runToEnd(
@@ -317,7 +367,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try await disk.run(place, "update-index", "--split-index")
         // Of the monitor of Git, which works in a Mac. Its socket cannot be copied.
         _ = try disk.folder("app/.git/worktrees/exportar/fsmonitor--daemon/cookies")
-        try #require(mkfifo(record + "/fsmonitor--daemon.ipc", 0o600) == 0)
+        try disk.socket(record + "/fsmonitor--daemon.ipc")
         let names = Set(try FileManager.default.contentsOfDirectory(atPath: record))
         #expect(names.isSuperset(of: ["REBASE_HEAD", "AUTO_MERGE", "NOTES_MERGE_WORKTREE"]))
         #expect(names.contains { $0.hasPrefix("sharedindex.") })
@@ -326,12 +376,38 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(isPresent(site.trashed) && !isPresent(record))
     }
 
-    /// Only a newer Git has these repositories, where few things have a file.
-    @Test func `a repository that keeps its references together is no different`() async throws {
+    enum Alike: CaseIterable { case file, pipe, otherName, otherFile, cookiesFile, folderFile }
+
+    /// What only has the name of what the monitor of Git makes may be of the person.
+    @Test(arguments: Alike.allCases)
+    func `what is almost of the monitor of Git holds the worktree`(alike: Alike) async throws {
+        let site = try await RemovalSite(), record = "app/.git/worktrees/exportar"
+        let name = switch alike {
+        case .file, .pipe: "fsmonitor--daemon.ipc"
+        case .otherName: "fsmonitor--daemon.old"
+        case .otherFile: "fsmonitor--daemon/notes"
+        case .cookiesFile: "fsmonitor--daemon/cookies"
+        case .folderFile: "fsmonitor--daemon"
+        }
+        if [.otherFile, .cookiesFile].contains(alike) { _ = try site.disk.folder(record + "/fsmonitor--daemon") }
+        let path = site.disk.base + "/" + record + "/" + name
+        if alike == .pipe { try #require(mkfifo(path, 0o600) == 0) } else { try Data("mine".utf8).write(to: URL(filePath: path)) }
+        #expect(await site.look().problem == .extraRecord)
+    }
+
+    /// Below the first level nothing is of the monitor, and everything goes along.
+    @Test func `a file with the name of the monitor in another place of the record goes along`() async throws {
+        let site = try await RemovalSite(), logs = site.project + "/.git/worktrees/exportar/logs"
+        try Data("mine".utf8).write(to: URL(filePath: logs + "/fsmonitor--daemon.ipc"))
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        let copy = site.trashed + "/" + RecordCopy.name + "/logs/fsmonitor--daemon.ipc"
+        #expect(FileManager.default.contents(atPath: copy) == Data("mine".utf8))
+    }
+
+    @Test(.enabled("this Git does not know them") { try await Disk.hasReftable() })
+    func `a repository that keeps its references together is no different`() async throws {
         let disk = try Disk(), project = try disk.folder("app"), place = disk.base + "/trees/exportar", trash = try disk.folder("trash")
-        guard (try? await runToEnd(disk.git.executable, ["-C", project, "init", "-b", "main", "--ref-format=reftable"], environment: [
-            "HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin",
-        ]).code) == 0, isPresent(project + "/.git/reftable") else { return }
+        try await disk.run(project, "init", "-b", "main", "--ref-format=reftable")
         try "a".write(toFile: project + "/a.txt", atomically: true, encoding: .utf8)
         try await disk.run(project, "add", "-A")
         try await disk.run(project, "commit", "-m", "a")
@@ -345,7 +421,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             git: disk.git, limits: patient, journal: PrivateFolder(URL(filePath: disk.base + "/service")),
             moves: FolderMoves(trash: {
                 try FileManager.default.moveItem(atPath: $0, toPath: trash + "/exportar")
-                return URL(filePath: trash)
+                return URL(filePath: trash + "/exportar")
             })
         )
         func problem() async -> RemovalProblem? { await maker.inspect(place, claim) { _ in nil }.problem }
@@ -362,23 +438,33 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(isPresent(trash + "/exportar/\(RecordCopy.name)/reftable/tables.list"))
     }
 
-    enum Clone: CaseIterable { case checkout, bare, xcode, notIgnored, otherName, otherFolder, deeper, withWorktree, linked, module }
+    enum Clone: CaseIterable {
+        case checkout, bare, xcode, derived
+        case nestedPackages, nestedBuild, bareCheckout, treeInRepositories, notBare, worktreesIsLink, capitals
+        case notIgnored, otherName, otherFolder, deeper, withWorktree, linked, module
+    }
 
     @Test(arguments: Clone.allCases)
     func `only the clones that SwiftPM and Xcode make again do not hold the worktree`(clone: Clone) async throws {
         let site = try await RemovalSite(), disk = site.disk, build = "trees/exportar/.build"
-        let ignored = clone == .notIgnored ? "" : ".build/\nSourcePackages/\n"
+        let ignored = clone == .notIgnored ? "" : ".build/\nSourcePackages/\nDerivedData/\n"
         try (ignored + "*.log\n.env\nnode_modules/\n").write(toFile: site.place + "/.gitignore", atomically: true, encoding: .utf8)
         try await disk.run(site.place, "commit", "--allow-empty", "-am", "ignore")
         let place = switch clone {
-        case .bare: build + "/repositories/lib-1a2b"
-        case .xcode: "trees/exportar/ios/SourcePackages/checkouts/lib"
+        case .bare, .treeInRepositories, .notBare: build + "/repositories/lib-1a2b"
+        case .xcode: "trees/exportar/SourcePackages/checkouts/lib"
+        case .derived: "trees/exportar/DerivedData/App-a/SourcePackages/checkouts/lib"
+        case .nestedPackages: "trees/exportar/ios/SourcePackages/checkouts/lib"
+        case .nestedBuild: "trees/exportar/node_modules/.build/checkouts/lib"
         case .otherName: build + "/clones/lib"
         case .otherFolder: "trees/exportar/node_modules/checkouts/lib"
         case .deeper: build + "/checkouts/group/lib"
         default: build + "/checkouts/lib"
         }
-        if clone == .bare {
+        if clone == .capitals {
+            // As the disk of a Mac gives them to Git.
+            for name in ["Head", "Objects", "Refs"] { _ = try disk.folder(place + "/" + name) }
+        } else if [.bare, .notBare, .bareCheckout].contains(clone) {
             try await disk.run(try disk.folder(place), "init", "--bare")
         } else {
             _ = try await disk.repository(place)
@@ -389,11 +475,17 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             try FileManager.default.moveItem(atPath: disk.base + "/" + place + "/.git", toPath: disk.base + "/lib.git")
             try "gitdir: \(disk.base)/lib.git".write(toFile: disk.base + "/" + place + "/.git", atomically: true, encoding: .utf8)
         case .module: _ = try await disk.repository(place + "/Modules/inner")
+        // Somebody works with it from another folder.
+        case .notBare: try await disk.run(disk.base + "/" + place, "config", "core.bare", "false")
+        case .worktreesIsLink:
+            let link = disk.base + "/" + place + "/.git/worktrees"
+            try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: try disk.folder("empty"))
         default: break
         }
         let look = await site.look()
-        if [.checkout, .bare, .xcode].contains(clone) {
-            #expect(look.found?.ignored.contains(clone == .xcode ? "ios/SourcePackages/" : ".build/") == true)
+        if [.checkout, .bare, .xcode, .derived].contains(clone) {
+            let top = clone == .xcode ? "SourcePackages/" : clone == .derived ? "DerivedData/" : ".build/"
+            #expect(look.found?.ignored.contains(top) == true)
             #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
         } else {
             #expect(look.problem == (clone == .notIgnored ? .changes(files: 0, untracked: 1) : .hasRepository))
@@ -410,11 +502,30 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
     enum Reason: String, CaseIterable, Sendable {
         case staged, unstaged, deleted, untracked, hiddenUntracked, both, stashConflict
-        case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule
-        case emptyPick, notesMerge, autostash, ownReference, bisectReference, otherProgram, sparseWithAll, moduleOfAnotherBranch
-        case checkStat, fileMode, symlinks, caseOfDisk, twoCases, twoAccents, nameOfCopy, registeredInside
+        case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule, submoduleOut
+        case emptyPick, notesMerge, autostash, ownReference, bisectReference, deadReference, otherProgram, sparseWithAll
+        case hugeRecord, crowdedRecord, linkInRecord, pipeInRecord, gitLink
+        case moduleOfAnotherBranch
+        case checkStat, fileMode, symlinks, caseOfDisk, nameOfCopy, registeredInside
         case cleanFilter, processFilter, includeIf, partial, locked, unfinished, detached, unborn, indexLock
         case repository, bareRepository, worktree, gone, replaced, link, main, projectInside, unknownIdentity
+    }
+
+    /// The disk of a Mac may take them for two files or for a single one, and what is there is not the same.
+    @Test(arguments: [("x.log", "X.log"), ("\u{E9}.log", "e\u{301}.log")])
+    func `names that are almost the same hold the worktree only where they are two files`(one: String, other: String) async throws {
+        let site = try await RemovalSite(), before = try #require(await site.look().found).ignored
+        for name in [one, other] { try name.write(toFile: site.place + "/" + name, atomically: true, encoding: .utf8) }
+        let look = await site.look()
+        if try site.disk.tells(one, other) {
+            #expect(look.problem == .hiddenFiles)
+        } else {
+            // The person sees the one that there is, by the name that the disk kept.
+            let new = try #require(look.found).ignored.filter { !before.contains($0) }
+            #expect(new.count == 1 && new.first?.lowercased() == one)
+            #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+            #expect(try String(contentsOfFile: site.trashed + "/" + one, encoding: .utf8) == other)
+        }
     }
 
     @Test(arguments: Reason.allCases)
@@ -498,6 +609,30 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .ownReference, .bisectReference:
             try await disk.run(place, "update-ref", reason == .ownReference ? "refs/worktree/mine" : "refs/bisect/bad", "HEAD")
             expected = .extraRecord
+        case .deadReference:
+            // Git does not list it.
+            try await disk.run(place, "symbolic-ref", "refs/worktree/mine", "refs/heads/none")
+            expected = .extraRecord
+        case .hugeRecord:
+            // Nothing of it is on the disk.
+            try Data().write(to: URL(filePath: record + "/COMMIT_EDITMSG"))
+            try #require(truncate(record + "/COMMIT_EDITMSG", 2 << 30) == 0)
+            expected = .extraRecord
+        case .crowdedRecord:
+            _ = try disk.folder("app/.git/worktrees/exportar/logs/many")
+            for i in 0..<RecordCopy.entryLimit { try #require(close(creat(record + "/logs/many/\(i)", 0o600)) == 0) }
+            expected = .extraRecord
+        case .linkInRecord:
+            try files.moveItem(atPath: record + "/logs", toPath: disk.base + "/logs")
+            try files.createSymbolicLink(atPath: record + "/logs", withDestinationPath: disk.base + "/logs")
+            expected = .extraRecord
+        case .pipeInRecord:
+            try #require(mkfifo(record + "/logs/pipe", 0o600) == 0)
+            expected = .extraRecord
+        case .gitLink:
+            try files.moveItem(atPath: place + "/.git", toPath: disk.base + "/pointer")
+            try files.createSymbolicLink(atPath: place + "/.git", withDestinationPath: disk.base + "/pointer")
+            expected = .linked
         case .otherProgram:
             try "diff".write(toFile: record + "/lint-staged_unstaged.patch", atomically: true, encoding: .utf8)
             expected = .extraRecord
@@ -535,15 +670,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             expected = .changes(files: 1, untracked: 0)
         case .caseOfDisk:
             try await disk.run(place, "config", "core.ignoreCase", "true")
+            let isAnother = try disk.tells("a.txt", "A.txt")
             try write("A.txt")
-            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
-            expected = .changes(files: 0, untracked: 1)
-        case .twoCases:
-            for name in ["x.log", "X.log"] { try write(name) }
-            expected = .hiddenFiles
-        case .twoAccents:
-            for name in ["\u{E9}.log", "e\u{301}.log"] { try write(name) }
-            expected = .hiddenFiles
+            // Git takes it for the one that it has. Where the disk does too, that one has another text now.
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty == isAnother)
+            expected = isAnother ? .changes(files: 0, untracked: 1) : .changes(files: 1, untracked: 0)
         case .nameOfCopy:
             _ = try disk.folder("trees/exportar/" + RecordCopy.name)
             expected = .extraRecord
@@ -554,6 +685,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .submodule:
             try await disk.run(place, "update-index", "--add", "--cacheinfo", "160000,\(site.commit),module")
             try await disk.run(place, "commit", "-m", "module")
+            expected = .hasSubmodule
+        case .submoduleOut:
+            try await disk.run(place, "update-index", "--add", "--cacheinfo", "160000,\(site.commit),module")
+            try await disk.run(place, "commit", "-m", "module")
+            try await disk.run(place, "rm", "--cached", "module")
             expected = .hasSubmodule
         case .cleanFilter, .processFilter:
             try write(".gitattributes", "a.txt filter=lfs\n")
@@ -674,11 +810,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
         let isGone = [.afterTrash, .beforeGit, .afterGit].contains(step)
         let expected: RemovalSite.Place = switch step {
-        case .beforeLeaving, .afterComingBack: .home
+        case .beforeLeaving, .afterComingBack, .beforePointerBack, .afterPointerBack: .home
         case .afterTrash, .beforeGit, .afterGit: .trash
         default: .waiting
         }
-        if step == .afterComingBack {
+        if isBack, expected == .home {
             // What went along for nothing is still there.
             #expect(try RemovalSite.ownEntries(place) == site.files && !isPresent(site.trashed) && site.waiting() == nil)
         } else {
@@ -687,10 +823,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(site.journal.names().count == (expected == .trash && step != .afterTrash ? 0 : 1))
 
         let next = site.maker()
-        #expect(await next.recover().isEmpty)
+        // macOS took it, and nobody was left to hear where.
+        #expect(try await next.recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
         if isGone {
             #expect(try site.whole() == [.trash])
-            #expect(site.journal.names().isEmpty)
+            #expect(site.journal.names().isEmpty == (step != .afterTrash))
             try await site.expectBranch()
             #expect(await site.disk.worktrees(site.project).first { $0.path == place }?.folder == (step == .afterGit ? nil : .missing))
         } else {
@@ -809,7 +946,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             mkdir(place, 0o700)
             try? Data("theirs".utf8).write(to: URL(filePath: place + "/file"))
         }, refusesTrash: true))).outcome
-        let stranded = StrandedFolder(folder: place, place: try #require(try site.waiting())), waiting = try #require(stranded.place)
+        let waiting = try #require(try site.waiting()), stranded = try site.stranded(at: waiting)[0]
         #expect(outcome == .stranded(stranded))
         for _ in 0..<2 { #expect(await site.maker().recover() == [stranded]) }
         #expect(try RemovalSite.ownEntries(waiting) == site.files && RemovalSite.entries(place).count == 1)
@@ -822,21 +959,29 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
     enum Telling: CaseIterable { case refused, changed, nextService }
 
     @Test(arguments: Telling.allCases)
-    func `a worktree that the person takes from where it waits is no longer told`(who: Telling) async throws {
+    func `a worktree that the person takes from where it waits is told until the person says that it is enough`(who: Telling) async throws {
         let site = try await RemovalSite(), place = site.place
         if who == .nextService {
             try site.leaveHalfway()
             mkdir(place, 0o700)
-            #expect(await site.maker().recover().first?.place == (try site.waiting()))
+            #expect(try await site.maker().recover() == site.stranded(at: try site.waiting()))
         } else {
             let outcome = try await site.remove(site.maker(site.moves({ step in
                 if step == (who == .changed ? .afterLeaving : .beforeTrash) { mkdir(place, 0o700) }
             }, refusesTrash: true)), { who == .changed && $0 != place ? .terminals(1) : nil }).outcome
-            #expect(outcome == .stranded(StrandedFolder(folder: place, place: try site.waiting())))
+            #expect(try outcome == .stranded(site.stranded(at: site.waiting())[0]))
         }
-        let waiting = try #require(try site.waiting()), taken = site.disk.base + "/taken"
+        let maker = site.maker(), waiting = try #require(try site.waiting()), taken = site.disk.base + "/taken"
+        let id = try site.journaled()
+        // Only Nexo knows of this place.
+        await maker.dismiss(id)
+        #expect(try await maker.recover() == site.stranded(at: waiting))
         try FileManager.default.moveItem(atPath: waiting, toPath: taken)
-        #expect(await site.maker().recover().isEmpty)
+        for _ in 0..<2 { #expect(try await maker.recover() == site.stranded(at: nil)) }
+        await maker.dismiss(UUID())
+        #expect(try await maker.recover() == site.stranded(at: nil))
+        await maker.dismiss(id)
+        for maker in [maker, site.maker()] { #expect(await maker.recover().isEmpty) }
         #expect(try RemovalSite.ownEntries(taken) == site.files && site.rooms().isEmpty && site.journal.names().isEmpty)
     }
 
@@ -857,7 +1002,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             #expect(outcome == .refused)
             return try await site.expectUntouched()
         }
-        let stranded = StrandedFolder(folder: site.place, place: nil)
+        let stranded = try site.stranded(at: nil)[0]
         #expect(outcome == .stranded(stranded))
         #expect(try RemovalSite.ownEntries(away) == site.files)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
@@ -865,26 +1010,250 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
         // The person finds it, and puts it where the notice says that it was.
         try FileManager.default.moveItem(atPath: away, toPath: site.place)
+        #expect(await site.maker().recover().isEmpty)
+        try await site.expectUntouched()
+    }
+
+    /// Somebody takes the worktree and leaves another folder there, right before macOS takes what it finds.
+    @Test func `when macOS takes another folder, the worktree stays in Git and is told`() async throws {
+        let site = try await RemovalSite(), away = site.disk.base + "/away", real = site.moves()
+        let maker = site.maker(FolderMoves(rename: real.rename, trash: { path in
+            try FileManager.default.moveItem(atPath: path, toPath: away)
+            mkdir(path, 0o700)
+            return try real.trash(path)
+        }))
+        #expect(try await site.remove(maker).outcome == .stranded(site.stranded(at: nil)[0]))
+        #expect(isPresent(site.trashed))
+        #expect(try RemovalSite.ownEntries(away) == site.files)
+        #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
+        #expect(try await site.maker().recover() == site.stranded(at: nil))
+    }
+
+    /// The disk refuses to forget it.
+    @Test func `a worktree that is in the Trash and still in the journal is told, and only that`() async throws {
+        let site = try await RemovalSite(), folder = site.service + "/removals"
+        let maker = site.maker(site.moves { if $0 == .afterTrash { chmod(folder, 0o500) } })
+        defer { chmod(folder, 0o700) }
+        #expect(try await site.remove(maker).outcome == .removed(branch: "feat/exportar"))
+        try #require(chmod(folder, 0o700) == 0)
+        for _ in 0..<2 { #expect(try await site.maker().recover() == site.stranded(at: nil)) }
+        #expect(try site.whole() == [.trash])
+        await site.maker().dismiss(try site.journaled())
         #expect(await site.maker().recover().isEmpty && site.journal.names().isEmpty)
     }
 
-    @Test(arguments: [RemovalJournal.Phase.leaving, .trashing, .told])
-    func `a folder that is nowhere only counts as gone when macOS or the person may have it`(phase: RemovalJournal.Phase) async throws {
-        let site = try await RemovalSite(), away = site.disk.base + "/away"
-        try site.leaveHalfway(phase) { try FileManager.default.moveItem(atPath: $0.place, toPath: away) }
-        for _ in 0..<2 {
-            #expect(await site.maker().recover() == (phase == .leaving ? [StrandedFolder(folder: site.place, place: nil)] : []))
-        }
-        #expect(site.journal.names().isEmpty == (phase != .leaving))
-        #expect(try RemovalSite.entries(away) == site.files)
+    enum Return: CaseIterable { case waiting, waitingWhole, back, backWhole }
+
+    /// Git gives the name of a record that it lost to the next worktree. What was done in this folder would go to that one.
+    @Test(arguments: Return.allCases)
+    func `a worktree whose record is of another one now is not given to Git`(how: Return) async throws {
+        let site = try await RemovalSite(), disk = site.disk, other = disk.base + "/other/exportar"
+        try site.leaveHalfway(isPacked: [.waiting, .back].contains(how))
+        let waiting = try #require(try site.waiting())
+        try await disk.run(site.project, "worktree", "prune")
+        try await disk.run(site.project, "worktree", "add", "-b", "outra", other)
+        let record = site.project + "/.git/worktrees/exportar", before = try RemovalSite.entries(record)
+        try #require(!before.isEmpty)
+        let isBack = [.back, .backWhole].contains(how), place = isBack ? site.place : waiting
+        if isBack { try FileManager.default.moveItem(atPath: waiting, toPath: place) }
+        let maker = site.maker()
+        for _ in 0..<2 { #expect(try await maker.recover() == site.stranded(at: place)) }
+        #expect(try RemovalSite.ownEntries(place) == site.files)
+        #expect(isPresent(place + "/.git") == [.waitingWhole, .backWhole].contains(how))
+        #expect(try RemovalSite.entries(record) == before)
+        await maker.dismiss(try site.journaled())
+        #expect(await maker.recover().isEmpty == isBack)
+        #expect(try RemovalSite.ownEntries(place) == site.files)
     }
 
-    @Test(arguments: [RemovalJournal.Phase.leaving, .trashing])
-    func `while its disk is away the worktree is told, and it goes back with the disk`(phase: RemovalJournal.Phase) async throws {
+    @Test(arguments: [false, true])
+    func `a worktree that the person puts back is of Git again before it is forgotten`(isPacked: Bool) async throws {
+        let site = try await RemovalSite()
+        try site.leaveHalfway(isPacked: isPacked)
+        try FileManager.default.moveItem(atPath: try #require(try site.waiting()), toPath: site.place)
+        let silent = try site.disk.git(at: "status", "exit 1")
+        for _ in 0..<2 { #expect(try await site.maker(git: silent).recover() == site.stranded(at: site.place)) }
+        #expect(site.journal.names().count == 1)
+        #expect(await site.maker().recover().isEmpty)
+        try await site.expectUntouched()
+    }
+
+    /// The person may have made it, or taken it from another worktree.
+    @Test func `a folder with the name of the copy and what is in it, but not ours, stays`() async throws {
+        let site = try await RemovalSite(), files = FileManager.default, record = site.project + "/.git/worktrees/exportar"
+        var copy = ""
+        try site.leaveHalfway { departure in
+            copy = (departure.place as NSString).deletingLastPathComponent + "/" + RecordCopy.name
+            try files.moveItem(atPath: copy, toPath: site.disk.base + "/ours")
+            try files.copyItem(atPath: record, toPath: copy)
+        }
+        let before = try RemovalSite.entries(copy)
+        #expect(await site.maker().recover().isEmpty && site.journal.names().isEmpty)
+        #expect(try site.whole() == [.home] && RemovalSite.entries(copy) == before && !before.isEmpty)
+        #expect(isPresent(site.disk.base + "/ours"))
+    }
+
+    @Test func `while a service takes one back, its repository makes no other, and the other way around`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, reached = Flag(), released = Flag()
+        try site.leaveHalfway()
+        let maker = site.maker(site.moves { step in
+            // The first move of this service.
+            guard step == .beforeLeaving else { return }
+            reached.set()
+            while !released.isSet { usleep(10_000) }
+        })
+        let plan = WorktreePlan(project: site.project, start: .new(branch: "nova", from: .branch("main")), folder: disk.base + "/nova")
+        let recovering = Task { await maker.recover() }
+        try #require(await waitUntil { reached.isSet })
+        #expect(await maker.create(plan) == .failed(.gitBusy, leavesWorktree: false))
+        released.set()
+        #expect(await recovering.value.isEmpty)
+        #expect(await waitUntil { site.journal.names().isEmpty })
+
+        try site.leaveHalfway()
+        let note = disk.base + "/note", release = disk.base + "/release", waiting = try site.waiting()
+        let busy = site.maker(git: try disk.git(at: "worktree add", """
+            /usr/bin/touch '\(note)'; while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done; git "$@"; exit $?
+            """))
+        let making = Task { await busy.create(plan) }
+        try #require(await waitUntil { isPresent(note) })
+        #expect(await busy.recover().isEmpty)
+        #expect(try site.waiting() == waiting && waiting != nil)
+        try Data().write(to: URL(filePath: release))
+        guard case .created = await making.value else { throw NexoError.invalidResponse }
+        #expect(await busy.recover().isEmpty)
+        try await site.expectUntouched()
+    }
+
+    // MARK: Who changes the folders on the way
+
+    /// Somebody puts a link to a folder of their own where the worktree waits.
+    @Test(arguments: [RemovalSite.Step.afterLeaving, .afterCopy, .afterPointer])
+    func `a link in the place where it waits leads nothing of it away`(step: RemovalSite.Step) async throws {
+        let site = try await RemovalSite(), disk = site.disk, victim = try disk.folder("victim"), taken = disk.base + "/trees/taken"
+        for path in ["victim/exportar/\(RecordCopy.name)", "victim/\(RecordCopy.name)"] {
+            try Data("theirs".utf8).write(to: URL(filePath: try disk.folder(path) + "/HEAD"))
+        }
+        let before = try RemovalSite.entries(victim), trees = disk.base + "/trees"
+        let maker = site.maker(site.moves { now in
+            guard now == step, !isPresent(taken) else { return }
+            let room = (try? FileManager.default.contentsOfDirectory(atPath: trees))?.first { $0.hasPrefix(".nexo-removing-") } ?? ""
+            rename(trees + "/" + room, taken)
+            symlink(victim, trees + "/" + room)
+        })
+        let removal = try await site.remove(maker)
+        #expect(step == .afterLeaving ? removal.look?.found != nil : removal.outcome == .refused)
+        #expect(try site.whole() == [.home] && !isPresent(site.trashed) && site.journal.names().isEmpty)
+        #expect(try RemovalSite.entries(victim) == before)
+        #expect(try await disk.run(site.place, "status", "--porcelain").isEmpty)
+    }
+
+    @Test func `a copy that is told to stop goes back`() async throws {
+        let site = try await RemovalSite(), stop = GitCommand.Stop()
+        try site.leaveHalfway { departure in
+            stop.ask()
+            #expect(!departure.pack(Patience(until: .init(awakeFor: .seconds(60)), stop, entries: .max, orElse: .extraRecord)))
+            #expect(!departure.pack(Patience(until: .init(awakeFor: .zero), GitCommand.Stop(), entries: .max, orElse: .extraRecord)))
+            #expect(departure.comeBack())
+        }
+        #expect(try site.whole() == [.home] && site.rooms().isEmpty)
+        #expect(await site.maker().recover().isEmpty)
+        try await site.expectUntouched()
+    }
+
+    // MARK: Who does not answer
+
+    @Test func `a folder with too much in it is not looked at to the end`() async throws {
+        let site = try await RemovalSite()
+        var limits = patient
+        limits.entries = site.files.count
+        #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == nil)
+        limits.entries -= 1
+        #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == .tooManyFiles)
+    }
+
+    @Test func `names that are too long together are too many`() async throws {
+        let site = try await RemovalSite(), names = site.disk.base + "/names"
+        for (length, problem) in [(1000, RemovalProblem.hiddenFiles), (2000, .tooManyIgnored)] {
+            let name = "!! " + String(repeating: "x", count: length) + "\0"
+            try String(repeating: name, count: 600).write(toFile: names, atomically: true, encoding: .utf8)
+            let git = try site.disk.git(at: "status", "exec /bin/cat '\(names)'")
+            #expect(await site.look(nil, at: nil, site.maker(git: git)).problem == problem)
+        }
+    }
+
+    @Test func `a mark after a bar changes nothing in what is in the folder`() async throws {
+        let site = try await RemovalSite()
+        // For Swift, the bar and the mark are one character.
+        for path in ["node_modules/\u{301}sub", "src/\u{301}sub"] { _ = try site.disk.folder("trees/exportar/" + path) }
+        try Data().write(to: URL(filePath: site.place + "/node_modules/\u{301}sub/\u{301}a.js"))
+        try Data().write(to: URL(filePath: site.place + "/src/\u{301}sub/\u{301}a.log"))
+        #expect(await site.look().found?.ignored.contains("src/\u{301}sub/\u{301}a.log") == true)
+        try await site.disk.run(site.project, "worktree", "add", "-b", "inner", site.place + "/node_modules/\u{301}inner")
+        #expect(await site.look().problem == .hasRepository)
+        var claim = site.claim
+        claim.project = site.place + "/src/\u{301}sub"
+        #expect(await site.look(claim).problem == .projectWorktree)
+    }
+
+    private final class Count: Sendable {
+        let value = Mutex(0)
+    }
+
+    private static let hurried = WorktreeCreation.Limits(
+        check: .seconds(60), contents: .seconds(60), adding: .seconds(60), files: .seconds(60), removal: .milliseconds(1500)
+    )
+
+    @Test func `a question that never ends gets an answer, and does not take a thread for each one after it`() async throws {
+        let site = try await RemovalSite(), maker = site.maker(limits: Self.hurried), started = Count(), released = Flag()
+        let (place, claim) = (site.place, site.claim)
+        @Sendable func ask() async -> WorktreeRemoval.Look {
+            await maker.inspect(place, claim) { _ in
+                started.value.withLock { $0 += 1 }
+                while !released.isSet { try? await Task.sleep(for: .milliseconds(10)) }
+                return nil
+            }
+        }
+        let asking = (0..<5).map { _ in Task { await ask() } }
+        for look in asking { #expect(await look.value.problem == .git(.tooSlow)) }
+        #expect(started.value.withLock { $0 } == 1)
+        released.set()
+        // The ones that nobody waits for anymore never start.
+        #expect(await waitUntil { await ask().found != nil })
+        #expect(started.value.withLock { $0 } <= 4)
+        try await site.expectUntouched()
+    }
+
+    @Test func `a removal that is late before the first move never moves anything, and holds the repository until it ends`() async throws {
+        let site = try await RemovalSite(), maker = site.maker(limits: Self.hurried), released = Flag(), ended = Flag()
+        let found = try #require(await site.look().found)
+        let removal = await maker.remove(found, site.place, site.claim) { _ in
+            while !released.isSet { try? await Task.sleep(for: .milliseconds(10)) }
+            ended.set()
+            return nil
+        }
+        #expect(removal.look?.problem == .git(.tooSlow))
+        #expect(await maker.remove(found, site.place, site.claim) { _ in nil }.look?.problem == .git(.gitBusy))
+        released.set()
+        try #require(await waitUntil { ended.isSet })
+        #expect(await waitUntil {
+            await maker.remove(found, site.place, site.claim) { _ in .terminalsUnknown }.look?.problem == .terminalsUnknown
+        })
+        try await site.expectUntouched()
+    }
+
+    @Test func `a removal that already moved the worktree answers what happened, however late`() async throws {
+        let site = try await RemovalSite()
+        let maker = site.maker(site.moves { if $0 == .beforeTrash { usleep(2_500_000) } }, limits: Self.hurried)
+        #expect(try await site.remove(maker).outcome == .removed(branch: "feat/exportar"))
+    }
+
+    @Test(arguments: [false, true])
+    func `while its disk is away the worktree is told, and it goes back with the disk`(isPacked: Bool) async throws {
         let site = try await RemovalSite(), trees = site.disk.base + "/trees"
-        try site.leaveHalfway(phase)
+        try site.leaveHalfway(isPacked: isPacked)
         try FileManager.default.moveItem(atPath: trees, toPath: trees + "-away")
-        for _ in 0..<2 { #expect(await site.maker().recover() == [StrandedFolder(folder: site.place, place: nil)]) }
+        for _ in 0..<2 { #expect(try await site.maker().recover() == site.stranded(at: nil)) }
         try FileManager.default.moveItem(atPath: trees + "-away", toPath: trees)
         #expect(await site.maker().recover().isEmpty)
         try await site.expectUntouched()
@@ -902,14 +1271,12 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
     enum DiskError: CaseIterable { case full, partial, sync, rename }
 
-    /// In each of the two times that the journal is written before the folder may go.
-    @Test(arguments: DiskError.allCases, [1, 2])
-    func `a disk that refuses a record of the journal keeps the worktree`(error: DiskError, time: Int) async throws {
-        let site = try await RemovalSite(), writes = Mutex(0)
+    @Test(arguments: DiskError.allCases)
+    func `a disk that refuses the journal keeps the worktree`(error: DiskError) async throws {
+        let site = try await RemovalSite()
         var journal = site.journal
-        @Sendable func fails(_ one: DiskError) -> Bool { one == error && writes.withLock { $0 } == time }
+        @Sendable func fails(_ one: DiskError) -> Bool { one == error }
         journal.disk.write = { file, data in
-            writes.withLock { $0 += 1 }
             if fails(.full) { throw CocoaError(.fileWriteOutOfSpace) }
             if fails(.partial) {
                 try file.write(contentsOf: data.prefix(5))
@@ -939,26 +1306,29 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
     func `a copy that a service left halfway goes away only when it has nothing more`(half: Half) async throws {
         let site = try await RemovalSite(), record = try #require(WorktreeRecords.record(of: site.place))
         let copy = site.place + "/" + RecordCopy.name, files = FileManager.default
-        try site.leaveHalfway { departure in
+        try site.leaveHalfway(isPacked: ![.cut, .whole].contains(half)) { departure in
             if half == .cut || half == .whole {
                 let room = (departure.place as NSString).deletingLastPathComponent + "/" + RecordCopy.name
-                try #require(RecordCopy.make(of: record, at: room))
+                let copy = try #require(OpenFolder(room)), original = try #require(OpenFolder(record))
+                try #require(RecordCopy.fill(copy, from: original, .none))
                 if half == .cut { try #require(truncate(room + "/index", 7) == 0 && unlink(room + "/HEAD") == 0) }
                 return
             }
-            try #require(departure.pack(record) && !isPresent(departure.place + "/.git"))
             if half == .strange { try Data("x".utf8).write(to: URL(filePath: departure.place + "/" + RecordCopy.name + "/index")) }
             if half == .pruned { try files.moveItem(atPath: record, toPath: site.disk.base + "/pruned") }
         }
-        #expect(await site.maker().recover().isEmpty)
-        #expect(try RemovalSite.ownEntries(site.place) == site.files && site.rooms().isEmpty)
+        let waiting = try site.waiting()
+        #expect(try await site.maker().recover() == (half == .pruned ? site.stranded(at: waiting) : []))
+        if half != .pruned { #expect(try RemovalSite.ownEntries(site.place) == site.files && site.rooms().isEmpty) }
         switch half {
         case .cut, .whole, .moved: try await site.expectUntouched()
         case .strange: #expect(try files.contentsOfDirectory(atPath: copy) == ["index"])
-        // It is the only one now.
+        // It is the only one now, and Git does not know the folder.
         case .pruned:
             let pruned = try RemovalSite.entries(site.disk.base + "/pruned").mapValues(\.data)
-            #expect(try RemovalSite.entries(copy).mapValues(\.data) == pruned)
+            var kept = try RemovalSite.entries(try #require(waiting) + "/" + RecordCopy.name).mapValues(\.data)
+            #expect(kept.removeValue(forKey: RecordCopy.pointer) == site.files[".git"]?.data && kept == pruned)
+            #expect(try RemovalSite.ownEntries(try #require(waiting)) == site.files)
         }
     }
 
@@ -968,8 +1338,9 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let site = try await RemovalSite()
         try await killRemoval(of: site, at: step)
         #expect(try site.whole() == [step == .afterTrash ? .trash : .waiting] && site.journal.names().count == 1)
-        #expect(await site.maker().recover().isEmpty)
+        #expect(try await site.maker().recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
         if step != .afterTrash { return try await site.expectUntouched() }
+        await site.maker().dismiss(try site.journaled())
         #expect(try site.whole() == [.trash] && site.rooms().isEmpty && site.journal.names().isEmpty)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
     }
@@ -1007,7 +1378,10 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
     // MARK: What the last service left
 
-    enum Forgery: CaseIterable { case otherNumber, otherName, relative, dots, linkAbove, roomIsLink, notJSON, newer, large, noRoom, noDisk }
+    enum Forgery: CaseIterable {
+        case otherNumber, otherBirth, otherRecord, openRoom, otherName, relative, dots, linkAbove, roomIsLink
+        case notJSON, older, newer, large, noRoom, noDisk
+    }
 
     /// Any program of the person can write in the folder of the service.
     @Test(arguments: Forgery.allCases)
@@ -1016,11 +1390,15 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let room = disk.base + "/trees/.nexo-removing-" + id.uuidString.lowercased()
         mkdir(room, 0o700)
         try files.moveItem(atPath: site.place, toPath: room + "/exportar")
-        var info = stat(), name = id.uuidString.lowercased() + ".json", folder = site.place
-        try #require(lstat(room + "/exportar", &info) == 0)
-        var number = UInt64(info.st_ino), version = 1, text: String?
+        var name = id.uuidString.lowercased() + ".json", folder = site.place
+        var mark = try #require(FileMark(room + "/exportar")), record = site.project + "/.git/worktrees/exportar", version = 1
+        let ofRecord = try #require(FileMark(record)), ofRoom = try #require(FileMark(room))
+        var text: String?
         switch forgery {
-        case .otherNumber: number += 1
+        case .otherNumber: mark.number += 1
+        case .otherBirth: mark.nanoseconds ^= 1
+        case .openRoom: try #require(chmod(room, 0o755) == 0)
+        case .otherRecord: record = try disk.folder("app/.git/worktrees/other")
         case .otherName: name = UUID().uuidString.lowercased() + ".json"
         case .relative: folder = "trees/exportar"
         case .dots: folder = try disk.folder("trees/x") + "/../exportar"
@@ -1031,24 +1409,29 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             try files.moveItem(atPath: room, toPath: disk.base + "/elsewhere")
             try files.createSymbolicLink(atPath: room, withDestinationPath: disk.base + "/elsewhere")
         case .notJSON: text = "{"
+        case .older: version = 0
         case .newer: version = 2
         case .large: text = String(repeating: " ", count: 1 << 20)
         case .noRoom: folder = disk.base + "/trees/outra"
         case .noDisk: folder = "/Volumes/nexo-none/exportar"
         }
+        func json(_ mark: FileMark) -> String {
+            #"{"number":\#(mark.number),"seconds":\#(mark.seconds),"nanoseconds":\#(mark.nanoseconds)}"#
+        }
         try site.journal.write(name, Data((text ?? """
-        {"version":\(version),"folder":"\(folder)","number":\(number),"phase":"leaving"}
+        {"version":\(version),"folder":"\(folder)","record":"\(record)",
+        "marks":{"folder":\(json(mark)),"record":\(json(ofRecord)),"copy":\(json(ofRecord)),"room":\(json(ofRoom))}}
         """).utf8))
         let before = try disk.contents(disk.base + "/trees"), stranded = await site.maker().recover()
         #expect(try disk.contents(disk.base + "/trees") == before && !isPresent(site.place))
-        let expected: [StrandedFolder] = switch forgery {
-        case .otherNumber, .roomIsLink: [StrandedFolder(folder: folder, place: room + "/exportar")]
+        let expected: [[String?]] = switch forgery {
+        case .otherNumber, .otherBirth, .otherRecord, .openRoom, .roomIsLink: [[folder, room + "/exportar"]]
         // The disk may be back in another day.
-        case .otherName, .linkAbove, .noRoom, .noDisk: [StrandedFolder(folder: folder, place: nil)]
-        case .relative, .dots, .notJSON, .large, .newer: []
+        case .otherName, .linkAbove, .noRoom, .noDisk: [[folder, nil]]
+        case .relative, .dots, .notJSON, .older, .large, .newer: []
         }
-        #expect(stranded == expected)
-        let isBroken = [.relative, .dots, .notJSON, .large].contains(forgery)
+        #expect(stranded.map { [$0.folder, $0.place] } == expected)
+        let isBroken = [.relative, .dots, .notJSON, .older, .large].contains(forgery)
         #expect(site.journal.names() == [name + (isBroken ? ".corrupted" : "")])
     }
 

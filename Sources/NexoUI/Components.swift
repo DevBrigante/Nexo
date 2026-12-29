@@ -334,7 +334,7 @@ final class ActionButton: Clickable {
 
     override func keyDown(with event: NSEvent) {
         guard event.charactersIgnoringModifiers == " " else { return super.keyDown(with: event) }
-        if isEnabled { onClick?() }
+        if !event.isARepeat, isEnabled { onClick?() }
     }
 
     // MARK: Drawing

@@ -276,19 +276,22 @@ public final class CanvasModel {
 
     /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: `place`, or the one of
     /// any new area. `nil` for the one of the project, and for one whose folder cannot be used now.
-    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect, at place: CGRect? = nil) -> UUID? {
+    public func addArea(
+        for worktree: ListedWorktree, visibleArea: CGRect, at place: CGRect? = nil, origin: String? = nil
+    ) -> UUID? {
         if let known = area(of: worktree.folder, identity: worktree.identity) {
             // A list with something missing did not take it there, and now the person asks for this one.
             if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
                 document.areas[i].folder = worktree.folder
                 document.areas[i].branch = worktree.title
                 document.areas[i].identity = worktree.identity
+                if let origin, document.areas[i].origin == nil { document.areas[i].origin = origin }
             }
             return known.id
         }
         guard worktree.isReady, !worktree.isCurrent else { return nil }
         let new = CanvasArea(
-            folder: worktree.folder, branch: worktree.title, identity: worktree.identity,
+            folder: worktree.folder, branch: worktree.title, identity: worktree.identity, origin: origin,
             frame: place ?? placeForArea(visibleArea: visibleArea)
         )
         // What the file would refuse would stop everything else from being saved.
@@ -349,7 +352,19 @@ public final class CanvasModel {
         return savedDocument != before
     }
 
-    /// The project is now in the worktree of this area. Its terminals stay where they are.
+    /// The worktree of this area is gone, with its folder, and so are the terminals that had ended in it. One that is still
+    /// `alive`, as when its shell went somewhere else, stays where it is, and is of the project. `false` when there is no such
+    /// area.
+    @discardableResult
+    public func removeArea(_ id: UUID, alive: Set<UUID>) -> Bool {
+        guard area(id) != nil else { return false }
+        for node in savedDocument.nodes where node.area == id && node.isTerminal && !alive.contains(node.id) { remove(node.id) }
+        guard let i = document.areas.firstIndex(where: { $0.id == id }) else { return false }
+        mergeIntoProject(at: i)
+        return true
+    }
+
+    /// The project is now in the worktree of this area, or that one is gone. What is in it stays where it is.
     private func mergeIntoProject(at i: Int) {
         let id = document.areas.remove(at: i).id
         for i in document.nodes.indices where document.nodes[i].area == id { document.nodes[i].area = nil }

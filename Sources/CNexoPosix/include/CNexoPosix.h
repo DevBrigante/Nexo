@@ -69,6 +69,10 @@ int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity);
 /// `capacity`.
 int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity);
 
+/// Fills `programs` with everything alive of this user, whoever started it, but for this process and what descends from it.
+/// Fails when the system does not tell or with more than `capacity`.
+int nexo_other_programs(pid_t *programs, int capacity);
+
 /// Sends the signal to every process of the session. Also works after the leader has exited.
 void nexo_signal_session(pid_t session, int number);
 

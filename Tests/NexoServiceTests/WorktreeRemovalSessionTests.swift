@@ -149,6 +149,15 @@ import Testing
         #expect(try await life.remove(try await life.ticket()) == removed)
     }
 
+    /// A name could hide what it is, or show its letters in another order.
+    @Test func `the window gets the names without what is not to be seen`() async throws {
+        let site = try await RemovalSite(), life = try Life(site)
+        for name in ["a\u{202E}gol.log", "two\nlines\u{1B}[31m.log"] { try Data().write(to: URL(filePath: site.place + "/" + name)) }
+        guard case .clean(let preview) = try await life.look() else { throw NexoError.invalidResponse }
+        #expect(Set(preview.ignored).isSuperset(of: ["agol.log", "twolines[31m.log"]) && preview.ignored.count == 5)
+        #expect(try await life.remove(preview.ticket) == removed)
+    }
+
     // MARK: Terminals
 
     @Test func `every terminal that has to do with the worktree is counted once, and no other is`() async throws {
@@ -180,6 +189,13 @@ import Testing
         }
         #expect(try await life.remove(try await life.ticket()) == removed)
         #expect(life.shells.created[0].terminated == false)
+    }
+
+    @Test func `a terminal in a folder whose name starts with a mark counts`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), folder = try site.disk.folder("trees/exportar/\u{301}sub")
+        _ = try await life.open(folder)
+        #expect(try await life.look() == blocked(.terminals(1)))
+        #expect(try await life.look(projects: [folder]) == blocked(.projectWorktree))
     }
 
     @Test func `a doubt about any program is a reason to stay`() async throws {
@@ -250,6 +266,20 @@ import Testing
         _ = try await second.ticket()
     }
 
+    /// As one that a service before this one left on, or of another app.
+    @Test func `a program in no terminal holds the worktree while it is there`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), ticket = try await life.ticket()
+        // The shell ends, and nobody has the program anymore.
+        let script = "cd '\(site.place)/src' && { /bin/sleep 60 >/dev/null 2>&1 & echo $!; }"
+        let program = try #require(pid_t(try await runToEnd("/bin/sh", ["-c", script]).output.filter(\.isNumber)))
+        defer { kill(program, SIGKILL) }
+        #expect(try await life.look() == blocked(.inUse))
+        #expect(try await life.remove(ticket) == .expired)
+        kill(program, SIGKILL)
+        #expect(await waitUntil { (try? await life.look()) != blocked(.inUse) })
+        #expect(try await life.remove(try await life.ticket()) == removed)
+    }
+
     // MARK: The window
 
     @Test func `the folder of any project of the window stays, and what is above it too`() async throws {
@@ -266,15 +296,19 @@ import Testing
 
     @Test func `with two questions at the same time, only the ticket of the last one is good`() async throws {
         let site = try await RemovalSite(), first = site.disk.base + "/first", release = site.disk.base + "/release"
-        // Git takes its time with the first one, and answers the second.
+        // Git takes its time with the first one.
         let life = try Life(site, git: site.disk.git(at: "status", """
             if /bin/mkdir '\(first)' 2>/dev/null; then while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done; fi; git "$@"; exit $?
             """))
         let asking = Task { try await life.ticket() }
         try #require(await waitUntil { isPresent(first) })
-        let new = try await life.ticket()
+        // It waits for the first one.
+        let last = Task { try await life.ticket() }
+        _ = try await life.client.request(.clock, as: Int.self)
+        try await Task.sleep(for: .milliseconds(200))
         try Data().write(to: URL(filePath: release))
-        #expect(try await asking.value != new)
+        let (old, new) = (try await asking.value, try await last.value)
+        #expect(old != new)
         #expect(try await life.remove(new) == removed)
     }
 
@@ -433,11 +467,25 @@ import Testing
         try site.leaveHalfway()
         let place = try #require(try site.waiting())
         _ = try site.disk.folder("trees/exportar")
-        let life = try Life(site), stranded = [StrandedFolder(folder: site.place, place: place)]
+        let life = try Life(site), stranded = try site.stranded(at: place)
         for _ in 0..<2 { #expect(try await life.list().stranded == stranded) }
         try FileManager.default.removeItem(atPath: site.place)
         #expect(try await life.list().stranded.isEmpty)
         try await site.expectUntouched()
+    }
+
+    @Test func `the person dismisses one that nobody can find, and the next service does not tell it either`() async throws {
+        let site = try await RemovalSite(), away = site.disk.base + "/away"
+        try site.leaveHalfway(isPacked: true)
+        let life = try Life(site), (other, _) = try window(life.core)
+        try FileManager.default.moveItem(atPath: try #require(try site.waiting()), toPath: away)
+        for client in [life.client, other] {
+            #expect(try await client.request(.list, as: Session.self).stranded == site.stranded(at: nil))
+        }
+        _ = try await other.request(.dismissStranded(try site.journaled()), as: Done.self)
+        #expect(try await life.list().stranded.isEmpty)
+        #expect(try await Life(site).list().stranded.isEmpty)
+        #expect(try RemovalSite.ownEntries(away) == site.files)
     }
 
     @Test func `a terminal whose worktree is on its way back gets its shell in the first list`() async throws {

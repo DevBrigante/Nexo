@@ -863,8 +863,9 @@ struct KeyboardAccessibilityTests {
         #expect(map.model.focusOrder == [.list, .close] && map.model.focus == .list && !map.model.showsFocusRing)
         scene.key("\t", code: 48)
         #expect(map.model.focus == .close && map.model.showsFocusRing)
-        scene.click(at: CGPoint(x: map.frame.midX, y: map.frame.midY))
-        #expect(!map.model.showsFocusRing)
+        // On the header: a click in the miniature goes to an area and closes the map.
+        scene.click(at: CGPoint(x: map.frame.midX, y: map.frame.minY + Metrics.MapPanel.header / 2))
+        #expect(scene.canvas.mapPanel === map && !map.model.showsFocusRing)
 
         // When terminal takes keyboard while map is open, Tab and Space go to the terminal.
         scene.click(frameView.surface)
@@ -980,7 +981,9 @@ struct ReduceMotionTests {
         let host = NSHostingView(
             rootView: IndeterminateBar(tokens: tokens, reduceMotion: true)
         )
-        host.frame = CGRect(x: 0, y: 0, width: width, height: Metrics.Opening.barHeight)
+        // Away from the title bar, whose safe area pushes what SwiftUI draws.
+        host.safeAreaRegions = []
+        host.frame = CGRect(x: 100, y: 300, width: width, height: Metrics.Opening.barHeight)
         scene.canvas.addSubview(host)
         scene.window.layoutIfNeeded()
 

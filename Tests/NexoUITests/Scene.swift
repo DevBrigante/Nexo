@@ -123,7 +123,8 @@ final class TestService: @unchecked Sendable {
     init(
         folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
         timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil,
-        readWorktrees: WorktreeReading? = nil, checkWorktree: WorktreeChecking? = nil
+        readWorktrees: WorktreeReading? = nil, checkWorktree: WorktreeChecking? = nil,
+        comparer: WorktreeComparer? = nil
     ) {
         var timing = timing
         timing.listLimit = .seconds(60)
@@ -150,7 +151,8 @@ final class TestService: @unchecked Sendable {
             lookInto: lookInto,
             readWorktrees: readWorktrees ?? { await reader.read($0) },
             checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
-            maker: WorktreeMaker(git: git)
+            maker: WorktreeMaker(git: git),
+            comparer: comparer ?? WorktreeComparer(git: git)
         )
     }
 

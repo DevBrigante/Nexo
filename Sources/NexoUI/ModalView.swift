@@ -45,13 +45,16 @@ class CardModalView: ModalView {
     let closeButton: IconButton
     private let onBack: () -> Void
 
-    init(title text: String, back: String, confirm: String, theme: Theme, onBack: @escaping () -> Void) {
+    init(
+        title text: String, back: String, confirm: String, style: ActionButton.Style = .primary, theme: Theme,
+        onBack: @escaping () -> Void
+    ) {
         let tokens = Tokens.of(theme)
         self.onBack = onBack
         card = DialogCard(theme: theme)
         title = TextLabel(text, font: Fonts.formTitle, color: tokens.text.ns)
         backButton = ActionButton(back, style: .normal, theme: theme)
-        confirmButton = ActionButton(confirm, style: .primary, theme: theme)
+        confirmButton = ActionButton(confirm, style: style, theme: theme)
         closeButton = IconButton(.close, size: Metrics.Dialog.close, label: back, theme: theme)
         super.init(theme: theme)
         setAccessibilityLabel(text)

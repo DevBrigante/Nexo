@@ -21,12 +21,24 @@ enum WorktreePresentation {
     static let detached = "Sem branch ativa"
     static let createTitle = "Nova worktree"
 
-    /// The second line of a row: what there is to know of the worktree, and then its folder. The first is short, and the
-    /// folder may have any length and gives way.
+    /// The second line of a row: what there is to know of the worktree, and then its folder (or diff summary when available).
+    /// The first is short, and the folder may have any length and gives way.
     /// `isOnly` is for a project with no other worktree.
-    static func subtitleParts(of worktree: Worktree, isOnly: Bool) -> (state: String?, folder: String) {
+    static func subtitleParts(
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+    ) -> (state: String?, folder: String) {
         let main = isOnly ? "Principal" : "Branch principal"
         if let creation = creationText(worktree.creation) { return (creation, folderName(of: worktree)) }
+        if isOnly, isCleanOnly, worktree.isMain, worktree.folder == .ready, worktree.branch != nil {
+            return (main, "sem alterações")
+        }
+        if !worktree.isMain, worktree.branch != nil, let summary, let text = panelSummary(summary) {
+            return (FolderBadge(worktree.folder)?.text, text)
+        }
+        if !worktree.isMain, worktree.branch == nil, worktree.folder == .ready, hasUniqueTitle {
+            return (nil, detached)
+        }
         let state = [
             FolderBadge(worktree.folder)?.text, worktree.isMain ? main : nil, worktree.branch == nil ? detached : nil,
         ].compactMap { $0 }
@@ -42,14 +54,26 @@ enum WorktreePresentation {
         }
     }
 
-    static func subtitle(of worktree: Worktree, isOnly: Bool) -> String {
-        let parts = subtitleParts(of: worktree, isOnly: isOnly)
+    static func subtitle(
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+    ) -> String {
+        let parts = subtitleParts(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
         return [parts.state, parts.folder].compactMap { $0 }.joined(separator: subtitleSeparator)
     }
 
     /// What VoiceOver says of a row, whether it reads it or the arrows get to it.
-    static func spokenName(of worktree: Worktree, isOnly: Bool) -> String {
-        "\(title(of: worktree)), \(subtitle(of: worktree, isOnly: isOnly))"
+    static func spokenName(
+        of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+    ) -> String {
+        if worktree.creation == .done, !worktree.isMain, worktree.branch != nil, let summary, summary.files > 0 {
+            let parts = [FolderBadge(worktree.folder)?.text, spokenDiffSummary(summary)].compactMap { $0 }
+            return "\(title(of: worktree)), \(parts.joined(separator: ", "))"
+        }
+        return "\(title(of: worktree)), \(subtitle(of: worktree, isOnly: isOnly, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle))"
     }
 
     /// As Git tells them, with the main one, which it tells first, at the end.
@@ -76,6 +100,102 @@ enum WorktreePresentation {
 
     static func truncatedNotice(count: Int) -> String {
         "Mostrando \(count) worktrees."
+    }
+
+    // MARK: Comparison
+
+    /// Unicode minus sign (U+2212), as used in the design.
+    static let minusSign = "\u{2212}"
+
+    static func canCompare(_ worktree: Worktree, targetBranch: String?) -> Bool {
+        guard !worktree.isMain, worktree.creation == .done, worktree.folder == .ready, let source = worktree.branch,
+              let targetBranch, !targetBranch.isEmpty else { return false }
+        return source != targetBranch
+    }
+
+    static func diffCounts(added: Int, removed: Int) -> String {
+        "+\(added)  \(minusSign)\(removed)"
+    }
+
+    static func changedFilesLabel(_ count: Int) -> String {
+        count == 1 ? "1 arquivo alterado" : "\(count) arquivos alterados"
+    }
+
+    static func panelSummary(_ summary: WorktreeDiffSummary) -> String? {
+        guard summary.files > 0 else { return nil }
+        let files = changedFilesLabel(summary.files)
+        guard summary.addedLines > 0 || summary.removedLines > 0 else { return files }
+        return "\(files)   \(diffCounts(added: summary.addedLines, removed: summary.removedLines))"
+    }
+
+    static func areaSummary(_ summary: WorktreeDiffSummary) -> String? {
+        guard summary.addedLines > 0 || summary.removedLines > 0 else { return nil }
+        return diffCounts(added: summary.addedLines, removed: summary.removedLines)
+    }
+
+    static func modalSummary(added: Int, removed: Int, files: Int) -> String {
+        let filesText = files == 1 ? "1 arquivo" : "\(files) arquivos"
+        return "\(diffCounts(added: added, removed: removed))   em \(filesText)"
+    }
+
+    static func spokenDiffSummary(_ summary: WorktreeDiffSummary) -> String {
+        let files = changedFilesLabel(summary.files)
+        guard summary.addedLines > 0 || summary.removedLines > 0 else { return files }
+        return "\(files), \(spokenLineCounts(added: summary.addedLines, removed: summary.removedLines))"
+    }
+
+    static func spokenModalSummary(added: Int, removed: Int, files: Int) -> String {
+        let filesText = files == 1 ? "1 arquivo" : "\(files) arquivos"
+        return "\(spokenLineCounts(added: added, removed: removed)) em \(filesText)"
+    }
+
+    static func spokenLineCounts(added: Int, removed: Int) -> String {
+        let addedText = added == 1 ? "1 linha adicionada" : "\(added) linhas adicionadas"
+        let removedText = removed == 1 ? "1 removida" : "\(removed) removidas"
+        return "\(addedText), \(removedText)"
+    }
+
+    static func formatBytes(_ bytes: Int64) -> String {
+        let value = max(0, bytes)
+        let kib: Int64 = 1024
+        let mib = kib * 1024
+        let gib = mib * 1024
+        if value < kib { return "\(value) B" }
+        if value < mib { return "\(Int((Double(value) / Double(kib)).rounded())) KB" }
+        if value < gib { return "\(Int((Double(value) / Double(mib)).rounded())) MB" }
+        return "\(Int((Double(value) / Double(gib)).rounded())) GB"
+    }
+
+    static func binaryTitle(path: String, oldBytes: Int64?, newBytes: Int64?) -> String {
+        let name = CleanName.withoutControls(URL(filePath: path).lastPathComponent)
+        let label = name.isEmpty ? CleanName.withoutControls(path) : name
+        switch (oldBytes, newBytes) {
+        case (let old?, let new?): return "\(label)   ·   \(formatBytes(old)) → \(formatBytes(new))"
+        case (nil, let new?): return "\(label)   ·   \(formatBytes(new))"
+        case (let old?, nil): return "\(label)   ·   \(formatBytes(old)) → removido"
+        case (nil, nil): return label
+        }
+    }
+
+    static func spokenFile(_ file: DiffFile) -> String {
+        switch file.kind {
+        case .binary:
+            let sizes: String = switch (file.oldBytes, file.newBytes) {
+            case (let old?, let new?): "\(formatBytes(old)) para \(formatBytes(new))"
+            case (nil, let new?): formatBytes(new)
+            case (let old?, nil): "\(formatBytes(old)), removido"
+            case (nil, nil): ""
+            }
+            return sizes.isEmpty ? "\(file.path), arquivo binário" : "\(file.path), arquivo binário, \(sizes)"
+        case .tooLarge:
+            return "\(file.path), arquivo grande demais"
+        case .symlink:
+            return "\(file.path), link simbólico"
+        case .submodule:
+            return "\(file.path), submódulo"
+        case .text:
+            return "\(file.path), \(spokenLineCounts(added: file.addedLines, removed: file.removedLines))"
+        }
     }
 
     // MARK: Branches

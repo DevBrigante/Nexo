@@ -58,7 +58,7 @@ struct WorktreeRecords {
         let place = String(back.dropLast(ending.count))
         // The text has to be the same: behind a link there may be another worktree of this same repository. Git may also
         // write a path from the record, and then it tells the folder without links.
-        if place.hasPrefix("/") {
+        if FolderPlace.isAbsolute(place) {
             guard place == folder else { return .other }
         } else {
             guard let told = GitCommand.resolved(record + "/" + place), let here = GitCommand.resolved(folder)
@@ -84,14 +84,19 @@ struct WorktreeRecords {
             let record = records + "/" + $0
             // Without what is around it, as Git tells it in the list.
             guard let lock = LocalGit.content(of: record + "/locked")?.trimmingCharacters(in: .init(charactersIn: " \t\r\n")),
-                  reasons.contains(lock),
-                  let back = LocalGit.content(of: record + "/gitdir") else { return false }
-            return URL(filePath: Self.path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
+                  reasons.contains(lock) else { return false }
+            return Self.leads(record, to: folder)
         }
     }
 
+    /// Whether Git takes this record for the one of this folder, whatever is there now.
+    static func leads(_ record: String, to folder: String) -> Bool {
+        guard let back = LocalGit.content(of: record + "/gitdir") else { return false }
+        return URL(filePath: path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
+    }
+
     private static func path(_ path: String, in folder: String) -> String {
-        path.hasPrefix("/") ? path : folder + "/" + path
+        FolderPlace.isAbsolute(path) ? path : folder + "/" + path
     }
 
     private static func refusal(_ reason: Int32) -> Owner {

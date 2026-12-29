@@ -1,0 +1,798 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Synchronization
+import Testing
+
+private let commit = String(repeating: "0a", count: 20)
+/// The same as `Scene.home`, away from the main thread.
+private let home = "/private/tmp"
+private let main = Worktree(path: home, branch: "main", commit: commit, isMain: true, isCurrent: true)
+
+private func worktree(_ name: String, _ creation: Worktree.Creation = .done) -> Worktree {
+    Worktree(path: "/wt/" + name, branch: "feat/" + name, commit: commit, identity: name + "@1", creation: creation)
+}
+
+private func preview(_ ignored: [String] = []) -> RemovalPreview {
+    RemovalPreview(ticket: UUID(), branch: "feat/exportar", ignored: ignored)
+}
+
+/// A repository that is not on any disk. It answers what is about taking its worktrees away, and the service answers the rest.
+private final class FakeRemovals: Sendable {
+    struct Look: Equatable {
+        var folder: String
+        var claim: WorktreeClaim
+        var projects: [String]
+    }
+
+    struct State {
+        var worktrees = [main, worktree("exportar"), worktree("timeout")]
+        /// What each look finds, in order. The last one stays.
+        var reports: [RemovalReport] = [.clean(preview())]
+        /// How the removal ends. `nil` when nobody gets to know.
+        var outcome: RemovalOutcome? = .removed(branch: "feat/exportar")
+        var stranded: [StrandedFolder] = []
+        var holdsLooking = false
+        var holdsRemoving = false
+        var refusesToDismiss = false
+        /// No window gets to the service.
+        var isOffline = false
+        fileprivate(set) var looks: [Look] = []
+        fileprivate(set) var answeredLooks = 0
+        fileprivate(set) var tickets: [UUID] = []
+        fileprivate(set) var dismissed: [UUID] = []
+        fileprivate(set) var made = 0
+        fileprivate(set) var readings = 0
+        fileprivate var lists: Set<Int> = []
+    }
+
+    let state = Mutex(State())
+    var looks: [Look] { state.withLock { $0.looks } }
+    var answeredLooks: Int { state.withLock { $0.answeredLooks } }
+    var tickets: [UUID] { state.withLock { $0.tickets } }
+    var dismissed: [UUID] { state.withLock { $0.dismissed } }
+    var readings: Int { state.withLock { $0.readings } }
+    func change(_ change: (inout State) -> Void) { state.withLock { change(&$0) } }
+
+    func service() -> TestService {
+        TestService(
+            git: LocalGit(timeout: .seconds(30)) { [self] folder in
+                state.withLock { $0.worktrees.first { $0.path == folder }?.branch }
+            },
+            inspectFolder: { folder, _ in
+                .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
+            },
+            readWorktrees: { [self] _ in
+                state.withLock {
+                    $0.readings += 1
+                    return .repository($0.worktrees, .complete)
+                }
+            }
+        )
+    }
+
+    /// Stands between a window and the service.
+    func connect(to service: TestService) throws -> Channel {
+        if state.withLock({ $0.isOffline }) { throw NexoError.serviceUnavailable }
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body), answers(call, near) { continue }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(withStranded(frame)) }
+            near.close()
+        }
+        return windowSide
+    }
+
+    private func answers(_ call: Message.Call, _ channel: Channel) -> Bool {
+        switch call.request {
+        case .inspectRemoval(let folder, let claim, let projects):
+            change { $0.looks.append(Look(folder: folder, claim: claim, projects: projects)) }
+            Task {
+                await wait(while: \.holdsLooking)
+                let report = state.withLock { state in
+                    state.answeredLooks += 1
+                    return state.reports.count > 1 ? state.reports.removeFirst() : state.reports[0]
+                }
+                send(.success(report), call.n, channel)
+            }
+        case .removeWorktree(let ticket):
+            change { $0.tickets.append(ticket) }
+            Task {
+                await wait(while: \.holdsRemoving)
+                let outcome = state.withLock { state in
+                    if case .removed(let branch) = state.outcome { state.worktrees.removeAll { $0.branch == branch } }
+                    return state.outcome
+                }
+                if let outcome { send(.success(outcome), call.n, channel) } else { channel.close() }
+            }
+        case .dismissStranded(let id):
+            let isRefused = state.withLock { state in
+                state.dismissed.append(id)
+                if !state.refusesToDismiss { state.stranded.removeAll { $0.id == id } }
+                return state.refusesToDismiss
+            }
+            send(isRefused ? .failure(.serviceUnavailable) : .success(Done()), call.n, channel)
+        case .branches:
+            let branches = state.withLock { state in
+                let used = state.worktrees.compactMap { worktree in
+                    worktree.branch.map { Branch(name: $0, isInUse: true, worktree: worktree.path) }
+                }
+                return used + ["feat/exportar", "feat/livre"].filter { name in !used.contains { $0.name == name } }
+                    .map { Branch(name: $0) }
+            }
+            send(.success(BranchReport.branches(branches, isTruncated: false)), call.n, channel)
+        case .checkWorktree: send(.success(WorktreeCheck(problem: nil)), call.n, channel)
+        case .createWorktree:
+            change { $0.made += 1 }
+            send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, channel)
+        case .list:
+            change { $0.lists.insert(call.n) }
+            return false
+        default: return false
+        }
+        return true
+    }
+
+    private func wait(while isHeld: (State) -> Bool) async {
+        while state.withLock({ isHeld($0) }) { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    private func send<Answer: Encodable>(_ result: Result<Answer, NexoError>, _ n: Int, _ channel: Channel) {
+        if let frame = try? Message.encode(result, n: n) { channel.send(frame) }
+    }
+
+    /// The service of the test has no folder halfway, and this puts them in its answer to `list`.
+    private func withStranded(_ frame: Frame) -> Frame {
+        guard frame.kind == .control, let n = try? Message.readNumber(frame.body) else { return frame }
+        let stranded = state.withLock { $0.lists.remove(n) == nil ? [] : $0.stranded }
+        guard !stranded.isEmpty, var answer = try? JSONSerialization.jsonObject(with: frame.body) as? [String: Any],
+              var body = answer["body"] as? [String: Any], var session = body["ok"] as? [String: Any],
+              let folders = try? JSONSerialization.jsonObject(with: JSONEncoder().encode(stranded)) else { return frame }
+        session["stranded"] = folders
+        body["ok"] = session
+        answer["body"] = body
+        guard let changed = try? JSONSerialization.data(withJSONObject: answer) else { return frame }
+        return Frame(kind: .control, body: changed)
+    }
+}
+
+@MainActor
+private extension Scene {
+    var project: CanvasController { window.controller! }
+    var remover: WorktreeRemover { project.remover }
+    var panel: WorktreePanelModel? { canvas.worktreePanel?.model }
+    var listed: RemovalListView? { canvas.modal as? RemovalListView }
+    var folders: [String] { controller.document.areas.map(\.folder) }
+    var activeFolder: String? {
+        controller.document.areas.first { $0.id == controller.document.activeArea }?.folder
+    }
+
+    func settle() async throws {
+        try #require(await waitUntil { !self.project.worktrees.isReading })
+        // Behind whatever is still on its way, in both directions.
+        _ = try await controller.connection.client?.request(.clock, as: Int.self)
+    }
+
+    func press(_ key: Int) { self.key(String(UnicodeScalar(key)!), [.function, .numericPad]) }
+    func pressReturn(isRepeat: Bool = false) { key("\r", code: 36, isRepeat: isRepeat) }
+
+    /// Opens the panel with this worktree selected.
+    func openPanel(on name: String = "exportar") async throws -> WorktreePanelModel {
+        if panel == nil { click(canvas.worktreeBar) }
+        let panel = try #require(self.panel)
+        try await settle()
+        // The arrows skip what cannot be chosen.
+        let index = try #require(panel.enabledWorktrees.firstIndex { $0.path == "/wt/" + name })
+        let start = try #require(panel.enabledWorktrees.firstIndex { $0.path == panel.selectedPath })
+        panel.moveSelection(delta: index - start)
+        try #require(panel.selectedPath == "/wt/" + name)
+        return panel
+    }
+
+    /// Until the service has looked at the worktree and the window said what it found.
+    func ask() async throws {
+        try await openPanel().removeSelected()
+        try #require(await waitUntil { self.canvas.modal != nil })
+        window.layoutIfNeeded()
+    }
+
+    /// Says yes to what the service found.
+    func confirm() throws {
+        if let listed { return click(listed.confirmButton) }
+        click(try #require(canvas.dialog).confirmButton)
+    }
+
+    /// The service stops, and no other comes.
+    func loseService(_ removals: FakeRemovals) async throws {
+        removals.change { $0.isOffline = true }
+        service.crash()
+        try #require(await waitUntil { self.controller.connection.client == nil && self.canvas.notice?.button != nil })
+    }
+}
+
+/// How a worktree is taken away, from the panel to the area that leaves the canvas.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct WorktreeRemovalScreensTests {
+    private let removals = FakeRemovals()
+
+    private func start(_ projects: [Workspace] = [Workspace(id: Scene.project, folder: home)]) async throws -> Scene {
+        let service = removals.service(), removals = removals
+        let scene = Scene(service: service, noticeDuration: .seconds(60), projects: projects) { try removals.connect(to: service) }
+        scene.controller.environment.typingPause = .zero
+        await scene.controller.start()
+        try await scene.settle()
+        return scene
+    }
+
+    // MARK: From the panel to the canvas
+
+    @Test func `a worktree goes from the panel to the Trash, and its area leaves the canvas`() async throws {
+        removals.change {
+            $0.holdsLooking = true
+            $0.holdsRemoving = true
+        }
+        let scene = try await start([Workspace(id: Scene.project, folder: home), Workspace(id: UUID(), folder: "/wt/outro")])
+        scene.project.choose(worktree("timeout"))
+        scene.project.choose(worktree("exportar"))
+        let before = scene.controller.document, camera = scene.canvas.camera
+        let panel = try await scene.openPanel()
+        #expect(panel.focusOrder == [.list, .create, .remove, .compare, .close] && panel.canRemoveSelected)
+        for _ in 0..<2 { scene.key("\t", code: 48) }
+        #expect(panel.focus == .remove && panel.showsFocusRing && panel.selectedPath == "/wt/exportar")
+        scene.pressReturn()
+
+        #expect(panel.isChecking && scene.canvas.worktreePanel != nil && scene.canvas.modal == nil)
+        #expect(scene.announcements.last == "Conferindo feat/exportar…")
+        // The keyboard stays where it was, and asking again does nothing.
+        #expect(panel.focus == .remove && panel.focusOrder.contains(.remove))
+        scene.pressReturn()
+        try #require(await waitUntil { !removals.looks.isEmpty })
+        let looked = FakeRemovals.Look(
+            folder: "/wt/exportar", claim: WorktreeClaim(project: home, identity: "exportar@1"), projects: [home, "/wt/outro"]
+        )
+        removals.change { $0.holdsLooking = false }
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(removals.looks == [looked] && scene.canvas.worktreePanel == nil && removals.tickets.isEmpty)
+
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.title.text == "Remover feat/exportar?" && dialog.titles == ["Voltar", "Remover área"])
+        #expect(dialog.lines.map(\.text) == [
+            "A pasta está sem alterações pendentes.",
+            "Não há terminais ativos nesta área.\nSó a pasta será removida. A branch fica no Git.",
+        ])
+        scene.window.layoutIfNeeded()
+        #expect(dialog.card.frame.size == CGSize(width: 438, height: 260) && dialog.lines.map(\.frame.minY) == [77, 101])
+        #expect(dialog.lines[1].linePitch == 24 && dialog.buttons.map(\.frame.width) == [94, 171])
+        #expect(dialog.buttons.map(\.isEnabled) == [true, true] && dialog.confirmButton.style == .destructive)
+        scene.click(dialog.confirmButton)
+        try #require(await waitUntil { !removals.tickets.isEmpty })
+        #expect(scene.canvas.modal == nil && scene.canvas.notice?.notice == .removing("feat/exportar"))
+        #expect(scene.canvas.notice?.text.text == "Removendo feat/exportar…" && scene.canvas.notice?.button == nil)
+        // Until the service says so, everything is as it was.
+        #expect(scene.controller.document == before && scene.remover.state == .underway)
+
+        let readings = removals.readings
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { scene.folders == ["/wt/timeout"] })
+        #expect(scene.activeFolder == nil && scene.canvas.camera == camera && scene.remover.state == .none)
+        #expect(scene.canvas.areaViews.map(\.areaID) == before.areas.filter { $0.folder == "/wt/timeout" }.map(\.id))
+        let notice = try #require(scene.canvas.notice)
+        #expect(notice.text.text == "Área removida. A branch feat/exportar foi mantida." && notice.notice.tone == .success)
+        #expect(notice.button?.label.text == "Ver branches")
+        #expect(await waitUntil { removals.readings > readings })
+        try await scene.settle()
+        #expect(scene.layoutFile.read() == .current(scene.controller.document) && scene.folders == ["/wt/timeout"])
+        // There is nothing to undo: the folder is not in the canvas.
+        let after = scene.controller.document
+        scene.project.undoLayout()
+        #expect(scene.controller.document == after)
+    }
+
+    @Test func `the branch that stayed is selected in the list of the branches, and Esc leads to the canvas`() async throws {
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.canvas.notice?.button?.label.text == "Ver branches" })
+        scene.click(try #require(scene.canvas.notice?.button))
+        let list = try #require(scene.canvas.modal as? BranchListView)
+        #expect(await waitUntil { list.state.selected == "feat/exportar" && list.state.content != .loading })
+        try await scene.settle()
+        #expect(list.state.selected == "feat/exportar" && removals.state.withLock { $0.made } == 0)
+        #expect(scene.canvas.notice?.notice != .areaRemoved(branch: "feat/exportar"))
+        scene.esc()
+        #expect(scene.canvas.modal == nil)
+        // Asked for from the form, it goes back there.
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        scene.click(form.existingButton)
+        scene.esc()
+        #expect(scene.canvas.modal is WorktreeFormView)
+    }
+
+    @Test func `a terminal that is still open stays on the canvas, and is of the project`() async throws {
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        let area = try #require(scene.canvas.areaViews.first)
+        scene.drawArea(scene.canvas.shown(area.areaFrame).insetBy(dx: 60, dy: 60))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let node = try #require(scene.controller.document.nodes.first)
+        #expect(node.area != nil)
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.folders.isEmpty })
+        let after = try #require(scene.controller.document.nodes.first)
+        #expect(after.area == nil && after.id == node.id && after.frame == node.frame && scene.canvas.frameViews.count == 1)
+        #expect(scene.service.shells[0].terminated == false)
+    }
+
+    @Test func `what cannot leave has no button to ask for it`() async throws {
+        removals.change { $0.worktrees.append(worktree("parada", .unfinished)) }
+        let scene = try await start(), panel = try await scene.openPanel()
+        #expect(panel.canRemoveSelected && !scene.project.canRemove(main) && !scene.project.canRemove(worktree("parada", .unfinished)))
+        panel.moveSelection(delta: 1)
+        panel.moveSelection(delta: 1)
+        #expect(panel.selectedPath == home && !panel.canRemoveSelected && !panel.focusOrder.contains(.remove))
+        panel.removeSelected()
+        // One at a time.
+        removals.change { $0.holdsRemoving = true }
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.remover.isRemoving })
+        let again = try await scene.openPanel(on: "timeout")
+        #expect(again.removal == .underway && !again.canRemoveSelected && !again.focusOrder.contains(.remove))
+        again.removeSelected()
+        removals.change { $0.holdsRemoving = false }
+        #expect(await waitUntil { again.canRemoveSelected && again.removal == .none })
+        #expect(removals.looks.count == 1 && removals.tickets.count == 1)
+    }
+
+    // MARK: An answer that nobody waits for
+
+    enum Leaving: CaseIterable { case anotherRow, panelClosed, anotherProject, form }
+
+    @Test(arguments: Leaving.allCases)
+    func `whoever goes away while the service looks hears nothing of it`(leaving: Leaving) async throws {
+        removals.change { $0.holdsLooking = true }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), remover = scene.remover
+        let panel = try await scene.openPanel()
+        panel.removeSelected()
+        #expect(panel.isChecking && remover.checked?.path == "/wt/exportar")
+        try #require(await waitUntil { removals.looks.count == 1 })
+        switch leaving {
+        case .anotherRow: scene.press(NSDownArrowFunctionKey)
+        case .panelClosed: scene.esc()
+        case .anotherProject: await scene.controller.enter(other.id)
+        case .form: panel.onCreate()
+        }
+        #expect(remover.checked == nil && remover.state == .none && !panel.isChecking || leaving != .anotherRow)
+        #expect(remover.checked == nil && remover.inspection == nil)
+        removals.change { $0.holdsLooking = false }
+        try #require(await waitUntil { removals.answeredLooks == 1 })
+        try await scene.settle()
+        #expect(scene.canvas.dialog == nil && scene.listed == nil && removals.tickets.isEmpty)
+        if leaving == .anotherRow { #expect(scene.panel === panel && panel.selectedPath == "/wt/timeout") }
+    }
+
+    // MARK: The files that Git ignores
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow], [Theme.light, .dark])
+    func `every ignored file is in the question, which fits in the window`(size: CGSize, theme: Theme) async throws {
+        let files = ["node_modules/", ".env"] + (1...60).map { "build/" + String(repeating: "pasta/", count: $0 % 30) + "\($0).o" }
+        removals.change { $0.reports = [.clean(preview(files))] }
+        let scene = try await start()
+        scene.window.setContentSize(size)
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        try await scene.ask()
+        let view = try #require(scene.listed)
+        #expect(view.title.text == "Remover feat/exportar?" && view.text.text == "A pasta está sem alterações pendentes.")
+        #expect(view.headingLabel.text == "Arquivos ignorados que vão junto para a Lixeira:")
+        #expect(view.names.string == files.joined(separator: "\n") && view.tokens.text == Tokens.of(theme).text)
+        #expect(view.backButton.label.text == "Voltar" && view.confirmButton.label.text == "Remover área")
+        #expect(scene.canvas.bounds.contains(view.card.frame))
+        let rows: [NSView] = [view.title, view.text, view.secondary, view.headingLabel, view.list, view.confirmButton]
+        for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }
+        #expect((rows + [view.backButton]).allSatisfy { view.card.bounds.contains($0.frame) })
+        #expect(view.backButton.frame.maxX < view.confirmButton.frame.minX)
+        #expect(view.names.frame.width == view.list.contentSize.width)
+    }
+
+    @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {
+        let files = (1...400).map { "saida/\($0).o" }
+        removals.change { $0.reports = [.clean(preview(files))] }
+        let scene = try await start()
+        try await scene.ask()
+        let view = try #require(scene.listed), clip = view.list.contentView
+        #expect(scene.window.firstResponder === view.backButton && !view.names.acceptsFirstResponder)
+        // Held since the panel, or pressed again.
+        for isRepeat in [true, false] { scene.pressReturn(isRepeat: isRepeat) }
+        #expect(scene.canvas.modal === view && removals.tickets.isEmpty)
+
+        scene.press(NSDownArrowFunctionKey)
+        #expect(clip.bounds.minY == Metrics.RemovalList.step)
+        scene.press(NSPageDownFunctionKey)
+        let page = clip.bounds.minY
+        #expect(page > Metrics.RemovalList.step * 2)
+        scene.press(NSUpArrowFunctionKey)
+        #expect(clip.bounds.minY == page - Metrics.RemovalList.step)
+        scene.press(NSEndFunctionKey)
+        let end = clip.bounds.minY
+        #expect(abs(end + view.list.contentSize.height - view.names.frame.height) <= 1 && end > page)
+        for key in [NSDownArrowFunctionKey, NSPageDownFunctionKey] {
+            scene.press(key)
+            #expect(clip.bounds.minY == end)
+        }
+        scene.press(NSPageUpFunctionKey)
+        #expect(clip.bounds.minY < end)
+        scene.press(NSHomeFunctionKey)
+        scene.press(NSUpArrowFunctionKey)
+        #expect(clip.bounds.minY == 0)
+
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === view.confirmButton)
+        scene.pressReturn()
+        #expect(scene.canvas.modal === view && removals.tickets.isEmpty)
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === view.backButton)
+        scene.key("\u{19}", .shift, code: 48)
+        scene.key(" ", code: 49)
+        #expect(await waitUntil { removals.tickets.count == 1 })
+        #expect(scene.canvas.modal == nil)
+    }
+
+    @Test func `giving up leaves everything as it was`() async throws {
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        let document = scene.controller.document
+        for files in [[], [".env"]] {
+            removals.change { $0.reports = [.clean(preview(files))] }
+            for gesture in 0..<3 {
+                try await scene.ask()
+                #expect((scene.listed != nil) == !files.isEmpty)
+                switch gesture {
+                case 0: scene.esc()
+                case 1: scene.key(" ", code: 49)
+                default: scene.click(try #require(scene.listed?.closeButton ?? scene.canvas.dialog?.cancelButton))
+                }
+                #expect(scene.canvas.modal == nil && scene.remover.state == .none)
+            }
+        }
+        try await scene.settle()
+        #expect(removals.tickets.isEmpty && scene.controller.document == document && scene.canvas.notice == nil)
+    }
+
+    // MARK: What does not let it leave
+
+    /// `button` is the one that is not "Voltar".
+    struct Refusal: CustomTestStringConvertible, Sendable {
+        var problem: RemovalProblem
+        var title: String
+        var text: String
+        var secondary = ""
+        var button: String?
+        var testDescription: String { "\(problem)" }
+    }
+
+    @Test(arguments: [
+        Refusal(
+            problem: .changes(files: 3, untracked: 0), title: "Preservar alterações",
+            text: "feat/exportar tem mudanças sem commit.",
+            secondary: "Revise os 3 arquivos antes de remover esta worktree. A pasta será mantida.", button: "Revisar arquivos"
+        ),
+        Refusal(
+            problem: .changes(files: 1, untracked: 0), title: "Preservar alterações",
+            text: "feat/exportar tem mudanças sem commit.",
+            secondary: "Revise o arquivo antes de remover esta worktree. A pasta será mantida.", button: "Revisar arquivos"
+        ),
+        Refusal(
+            problem: .changes(files: 0, untracked: 2), title: "Arquivos não rastreados",
+            text: "Existem dois arquivos fora do controle de versão.",
+            secondary: "A remoção fica bloqueada para preservar os arquivos.", button: "Conferir arquivos"
+        ),
+        Refusal(
+            problem: .changes(files: 0, untracked: 1), title: "Arquivos não rastreados",
+            text: "Existe um arquivo fora do controle de versão.",
+            secondary: "A remoção fica bloqueada para preservar o arquivo.", button: "Conferir arquivos"
+        ),
+        Refusal(
+            problem: .terminals(2), title: "Área em uso", text: "Há dois terminais ativos em feat/exportar.",
+            secondary: "A worktree foi mantida e os comandos continuam.", button: "Mostrar área"
+        ),
+        Refusal(
+            problem: .terminals(1), title: "Área em uso", text: "Há um terminal ativo em feat/exportar.",
+            secondary: "A worktree foi mantida e os comandos continuam.", button: "Mostrar área"
+        ),
+        Refusal(
+            problem: .git(.gitBusy), title: "Git ocupado", text: "Outra operação está usando este repositório.",
+            secondary: "Aguarde a conclusão antes de tentar novamente."
+        ),
+        Refusal(
+            problem: .extraRecord, title: "A pasta não foi removida",
+            text: "O Git guarda nesta worktree dados que o Nexo não sabe preservar. Remova pelo terminal."
+        ),
+    ])
+    func `each reason says what to do, and leads there`(refusal: Refusal) async throws {
+        removals.change { $0.reports = [.blocked(refusal.problem, branch: "feat/exportar")] }
+        let scene = try await start()
+        try await scene.ask()
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.title.text == refusal.title && dialog.titles == ["Voltar"] + [refusal.button].compactMap(\.self))
+        #expect(dialog.lines.map(\.text) == [refusal.text, refusal.secondary].filter { !$0.isEmpty })
+        #expect(scene.window.firstResponder === dialog.cancelButton && scene.canvas.worktreePanel == nil)
+        scene.pressReturn()
+        #expect(scene.canvas.dialog === dialog)
+
+        scene.click(dialog.confirmButton)
+        #expect(scene.canvas.modal == nil && removals.tickets.isEmpty)
+        #expect(scene.revealedFolders == (refusal.button?.hasSuffix("arquivos") == true ? ["/wt/exportar"] : []))
+        #expect(scene.activeFolder == (refusal.button == "Mostrar área" ? "/wt/exportar" : nil))
+    }
+
+    /// Every reason there is, with a name longer than any card.
+    @Test(arguments: [
+        .terminals(12), .terminalsUnknown, .inUse, .changes(files: 1200, untracked: 40), .changes(files: 0, untracked: 1200),
+        .operationUnderway, .hiddenFiles, .mainWorktree, .projectWorktree, .locked, .detached, .gone, .linked, .hasSubmodule,
+        .extraRecord, .hasRepository, .hasDisk, .tooManyIgnored, .tooManyFiles, .git(.gitBusy), .git(.needsPrograms),
+        .git(.conditionalSettings), .git(.filesMissing), .git(.tooSlow), .git(.denied), .git(.other),
+    ] as [RemovalProblem])
+    func `all of a reason fits in its card, also in the smallest window`(problem: RemovalProblem) async throws {
+        let name = "feat/" + String(repeating: "um-nome-comprido-", count: 14)
+        let scene = try await start()
+        scene.window.setContentSize(Metrics.minWindow)
+        for failure in [.blocked(problem, name: name), .refused, .inTrash] as [RemovalFailure] {
+            let dialog = DialogView(.notRemoved(failure), theme: .light) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+            scene.canvas.addSubview(dialog)
+            defer { dialog.removeFromSuperview() }
+            dialog.layoutSubtreeIfNeeded()
+            #expect(dialog.bounds.contains(dialog.card.frame))
+            let rows: [NSView] = [dialog.title] + dialog.lines
+            for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY + 1) }
+            for button in dialog.buttons {
+                #expect(dialog.card.bounds.contains(button.frame))
+                #expect(rows.allSatisfy { $0.frame.maxY < button.frame.minY })
+            }
+            for line in dialog.lines {
+                #expect(line.frame.height + 1 >= line.height(forWidth: line.frame.width))
+                #expect(line.frame.maxX <= dialog.card.bounds.maxX)
+            }
+        }
+    }
+
+    // MARK: How it ends
+
+    @Test func `what changed meanwhile is told, and may be confirmed again`() async throws {
+        let second = preview([".env"])
+        removals.change { $0.outcome = .changed(.clean(second)) }
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        #expect(scene.listed == nil)
+        try scene.confirm()
+        try #require(await waitUntil { scene.listed != nil })
+        #expect(scene.canvas.notice == nil && scene.folders == ["/wt/exportar"] && scene.listed?.names.string == ".env")
+        removals.change { $0.outcome = .changed(.blocked(.terminals(1), branch: "feat/exportar")) }
+        try scene.confirm()
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "Área em uso" })
+        #expect(removals.tickets.last == second.ticket && scene.folders == ["/wt/exportar"])
+    }
+
+    @Test func `an answer that came too late asks the service to look again`() async throws {
+        let first = preview(), second = preview()
+        removals.change {
+            $0.reports = [.clean(first), .clean(second)]
+            $0.outcome = .expired
+        }
+        let scene = try await start()
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.answeredLooks == 2 && scene.canvas.dialog != nil })
+        #expect(scene.canvas.dialog?.title.text == "Remover feat/exportar?")
+        removals.change { $0.outcome = .removed(branch: "feat/exportar") }
+        try scene.confirm()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .areaRemoved(branch: "feat/exportar") })
+        #expect(removals.tickets == [first.ticket, second.ticket])
+    }
+
+    @Test(arguments: [
+        (.refused, "A pasta não foi removida", "O macOS recusou a alteração da pasta de destino."),
+        (.trashed(branch: "feat/exportar"), "A remoção não terminou",
+         "A pasta está na Lixeira, mas o Git não concluiu a remoção."),
+    ] as [(RemovalOutcome, String, String)])
+    func `a removal that does not end leaves the canvas as it was, and leads to the worktrees`(
+        outcome: RemovalOutcome, title: String, text: String
+    ) async throws {
+        removals.change { $0.outcome = outcome }
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        let document = scene.controller.document, readings = removals.readings
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == title })
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.lines.first?.text == text && dialog.titles == ["Voltar", "Ver worktrees"])
+        #expect(scene.controller.document == document && scene.canvas.notice == nil && scene.remover.state == .none)
+        #expect(await waitUntil { removals.readings > readings })
+        scene.click(dialog.confirmButton)
+        #expect(scene.canvas.modal == nil && scene.panel != nil)
+    }
+
+    @Test func `a failure waits for its project to be on the screen`() async throws {
+        removals.change {
+            $0.outcome = .refused
+            $0.holdsRemoving = true
+        }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), remover = scene.remover
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        await scene.controller.enter(other.id)
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { !remover.isRemoving })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil)
+        await scene.controller.enter(Scene.project)
+        #expect(await waitUntil { scene.canvas.dialog?.title.text == "A pasta não foi removida" })
+    }
+
+    @Test func `one that ends in another project has no notice there, and its area is gone on the way back`() async throws {
+        removals.change { $0.holdsRemoving = true }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), remover = scene.remover
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        await scene.controller.enter(other.id)
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { !remover.isRemoving })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil && scene.canvas.areaViews.count <= 1)
+        await scene.controller.enter(Scene.project)
+        try await scene.settle()
+        #expect(scene.folders.isEmpty && scene.canvas.modal == nil)
+    }
+
+    @Test func `a failure on the way out waits until the person stays`() async throws {
+        removals.change {
+            $0.outcome = .refused
+            $0.holdsRemoving = true
+        }
+        let scene = try await start(), remover = scene.remover
+        scene.drawArea()
+        try #require(await waitUntil { scene.service.shells.count == 1 && scene.canvas.frameViews.count == 1 })
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        // The second time, the question about the failure is already there.
+        for _ in 0..<2 {
+            let quitting = Task { await scene.controller.quit() }
+            try #require(await waitUntil { scene.canvas.dialog?.title.text == "Encerrar o Nexo?" })
+            removals.change { $0.holdsRemoving = false }
+            try #require(await waitUntil { !remover.isRemoving })
+            try await scene.settle()
+            #expect(scene.canvas.dialog?.title.text == "Encerrar o Nexo?")
+            scene.esc()
+            #expect(await quitting.value == false)
+            #expect(await waitUntil { scene.canvas.dialog?.title.text == "A pasta não foi removida" })
+        }
+    }
+
+    // MARK: Without the service
+
+    @Test func `without the service only its notice shows, and the panel leaves`() async throws {
+        removals.change { $0.holdsLooking = true }
+        let scene = try await start(), panel = try await scene.openPanel()
+        panel.removeSelected()
+        try #require(await waitUntil { removals.looks.count == 1 })
+        try await scene.loseService(removals)
+        try #require(await waitUntil { scene.remover.checked == nil })
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.modal == nil && scene.remover.state == .none)
+        #expect(!scene.project.canRemove(worktree("exportar")))
+    }
+
+    @Test func `a service that ends halfway says nothing of the removal, and the next one tells what there is`() async throws {
+        removals.change { $0.outcome = nil }
+        let scene = try await start(), readings = removals.readings
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        #expect(await waitUntil { scene.remover.state == .none && removals.readings > readings })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && scene.folders == ["/wt/exportar"])
+        #expect(scene.canvas.notice?.notice != .removing("feat/exportar"))
+    }
+
+    // MARK: What stopped halfway
+
+    @Test func `a folder that waits is shown, and one that nobody can put back is dismissed`() async throws {
+        let waiting = StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/.nexo-worktree/exportar")
+        let lost = StrandedFolder(id: UUID(), folder: "/wt/busca", place: nil)
+        let foreign = StrandedFolder(id: UUID(), folder: "/wt/timeout", place: "/wt/timeout")
+        removals.change { $0.stranded = [waiting, foreign, lost] }
+        let scene = try await start()
+        var told: [String] = []
+        for (folder, text, button) in [
+            (lost, "A remoção de busca parou no meio, e a pasta não foi localizada.", "Dispensar"),
+            (foreign, "A remoção de timeout parou no meio. O Git não reconhece a pasta.", "Dispensar"),
+            (waiting, "A remoção de exportar parou no meio. A pasta está inteira.", "Ver pasta"),
+        ] {
+            try #require(await waitUntil { scene.canvas.notice?.notice == .removalStopped(folder) })
+            let notice = try #require(scene.canvas.notice)
+            #expect(notice.notice.text == text && notice.button?.label.text == button && notice.notice.tone == .warning)
+            told.append(folder.folder)
+            scene.click(try #require(notice.button))
+        }
+        #expect(told.count == 3 && scene.canvas.notice == nil)
+        #expect(scene.revealedFolders == ["/wt/.nexo-worktree/exportar"])
+        // The one that waits is not over, and only this window does not hear of it again.
+        #expect(await waitUntil { Set(removals.dismissed) == [lost.id, foreign.id] })
+        await scene.controller.connection.refreshTerminals { true }
+        #expect(scene.canvas.notice == nil)
+        let next = await scene.reopen { [removals, service = scene.service] in try removals.connect(to: service) }
+        #expect(await waitUntil { next.canvas.notice?.notice == .removalStopped(waiting) })
+    }
+
+    @Test(arguments: [Metrics.window, Metrics.minWindow])
+    func `a long name gives way to what a notice of a removal says`(size: CGSize) async throws {
+        let scene = try await start(), name = String(repeating: "comprido-", count: 20)
+        scene.window.setContentSize(size)
+        let folder = "/wt/" + name
+        for notice in [
+            .removing(name), .areaRemoved(branch: name),
+            .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: "/wt/.nexo-worktree/a")),
+            .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: folder)),
+            .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: nil)),
+        ] as [CanvasNotice] {
+            scene.canvas.show(notice: notice)
+            scene.window.layoutIfNeeded()
+            let view = try #require(scene.canvas.notice)
+            #expect(view.notice == notice && scene.canvas.bounds.contains(view.frame))
+            #expect(view.text.naturalWidth <= view.text.frame.width && view.text.text.contains("…"))
+            #expect(view.text.accessibleText == notice.text)
+        }
+    }
+
+    @Test func `the notice stays until the service hears of it, or until the folder is back`() async throws {
+        let lost = StrandedFolder(id: UUID(), folder: "/wt/busca", place: nil)
+        removals.change {
+            $0.stranded = [lost]
+            $0.refusesToDismiss = true
+        }
+        let scene = try await start()
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(scene.canvas.notice == nil)
+        try #require(await waitUntil { removals.dismissed == [lost.id] })
+        try await scene.settle()
+        await scene.controller.connection.refreshTerminals { true }
+        #expect(scene.canvas.notice?.notice == .removalStopped(lost))
+        removals.change { $0.stranded = [] }
+        await scene.controller.connection.refreshTerminals { true }
+        #expect(scene.canvas.notice == nil)
+    }
+
+    @Test func `a removal that stops now says where the folder is, and the area stays`() async throws {
+        let waiting = StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/.nexo-worktree/exportar")
+        removals.change { $0.outcome = .stranded(waiting) }
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .removalStopped(waiting) })
+        #expect(scene.canvas.modal == nil && scene.folders == ["/wt/exportar"] && scene.remover.state == .none)
+    }
+}

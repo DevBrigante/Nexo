@@ -102,7 +102,7 @@ extension PrimitiveButtonStyle where Self == ClickableButtonStyle {
 
 /// A button styled with the app tokens, as `ActionButton` on the canvas.
 struct SwiftUIButton: View {
-    enum Style { case normal, primary }
+    enum Style { case normal, primary, unavailable }
 
     let title: String
     let style: Style
@@ -110,32 +110,61 @@ struct SwiftUIButton: View {
     var width: CGFloat? = nil
     let action: () -> Void
 
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(Fonts.panelButton.swiftUI)
-                .foregroundStyle((style == .primary ? tokens.primaryButtonText : tokens.buttonText).swiftUI)
-                .lineLimit(1)
-                .frame(maxWidth: width == nil ? .infinity : width, minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight)
-                .background(
+    private var label: some View {
+        Text(title)
+            .font((style == .unavailable ? Fonts.unavailableButton : Fonts.panelButton).swiftUI)
+            .foregroundStyle(foregroundColor.swiftUI)
+            .lineLimit(1)
+            .frame(
+                maxWidth: width == nil ? .infinity : width,
+                minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight
+            )
+            .background(
+                RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
+                    .fill(backgroundColor.swiftUI)
+            )
+            .overlay {
+                if style == .normal {
                     RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                        .fill((style == .primary ? tokens.primaryButtonBackground : tokens.buttonBackground).swiftUI)
-                )
-                .overlay {
-                    if style == .normal {
-                        RoundedRectangle(cornerRadius: Metrics.Dialog.buttonRadius)
-                            .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
-                    }
+                        .strokeBorder(tokens.buttonBorder.swiftUI, lineWidth: Metrics.border)
                 }
+            }
+    }
+
+    private var foregroundColor: ColorValue {
+        switch style {
+        case .normal: tokens.buttonText
+        case .primary: tokens.primaryButtonText
+        case .unavailable: tokens.secondary
         }
-        .buttonStyle(.clickable)
-        .frame(width: width)
+    }
+
+    private var backgroundColor: ColorValue {
+        switch style {
+        case .normal: tokens.buttonBackground
+        case .primary: tokens.primaryButtonBackground
+        case .unavailable: tokens.frameHeader
+        }
+    }
+
+    var body: some View {
+        if style == .unavailable {
+            Button(action: {}) { label }
+                .buttonStyle(.plain)
+                .disabled(true)
+                .frame(width: width)
+        } else {
+            Button(action: action) { label }
+                .buttonStyle(.clickable)
+                .frame(width: width)
+        }
     }
 }
 
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens
+    var maxWidth: CGFloat = Metrics.Opening.barWidth
     /// Override for tests; `nil` follows the system Reduce Motion setting.
     var reduceMotion: Bool? = nil
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
@@ -160,7 +189,7 @@ struct IndeterminateBar: View {
                     .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
         }
-        .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
+        .frame(maxWidth: maxWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
         .onAppear {
             updateAnimation()
         }

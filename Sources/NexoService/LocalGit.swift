@@ -60,8 +60,7 @@ final class LocalGit: Sendable {
                 return gitFolder(base, information.st_mode).flatMap { content(of: $0 + "/HEAD") }.flatMap(branch)
             }
             guard errno == ENOENT || errno == ENOTDIR, !base.isEmpty else { return nil }
-            directory = base.lastIndex(of: "/").map { String(base[..<$0]) } ?? ""
-            if directory.isEmpty { directory = "/" }
+            directory = FolderPlace.split(base)?.parent ?? "/"
         }
     }
 
@@ -73,7 +72,7 @@ final class LocalGit: Sendable {
         guard let text = content(of: path), text.hasPrefix(prefix) else { return nil }
         let target = text.dropFirst(prefix.count).drop { $0 == " " }
         guard !target.isEmpty else { return nil }
-        return target.hasPrefix("/") ? String(target) : base + "/" + target
+        return FolderPlace.isAbsolute(String(target)) ? String(target) : base + "/" + target
     }
 
     /// Without the line break at the end. The repository may come from anyone: only an ordinary and small file is read, and

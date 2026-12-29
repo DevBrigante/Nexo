@@ -23,6 +23,7 @@ public actor ServiceCore {
     private let checkWorktree: WorktreeChecking
     private let findPlace: FolderPlacing
     private let maker: WorktreeMaker
+    private let comparer: WorktreeComparer
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -109,7 +110,8 @@ public actor ServiceCore {
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
-        maker: WorktreeMaker = WorktreeMaker(git: GitCommand())
+        maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
+        comparer: WorktreeComparer = WorktreeComparer(git: GitCommand())
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -123,6 +125,7 @@ public actor ServiceCore {
         self.checkWorktree = checkWorktree
         self.findPlace = findPlace
         self.maker = maker
+        self.comparer = comparer
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -202,6 +205,7 @@ public actor ServiceCore {
 
         channel.close()
         windows[key] = nil
+        comparer.cancel(connection: key)
         checkIdle()
     }
 
@@ -304,6 +308,18 @@ public actor ServiceCore {
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
             }
+        case .compareWorktree(let request):
+            let n = call.n, channel = window.channel
+            comparer.startCompare(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = Self.encodeCompareFrame(report, n: n) { channel.send(frame) }
+            }
+        case .worktreeDiffSummary(let request):
+            let n = call.n, channel = window.channel
+            comparer.startSummary(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = try? Message.encode(Result<WorktreeDiffSummaryReport, NexoError>.success(report), n: n) {
+                    channel.send(frame)
+                }
+            }
         case .inspectRemoval(let folder, let claim, let projects):
             let request = RemovalRequest(folder: folder, claim: claim, projects: projects), number = startInspection(window)
             Task {
@@ -320,11 +336,17 @@ public actor ServiceCore {
                 let request = confirmed.request
                 let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
                 let outcome: RemovalOutcome = switch removal {
+                case .ended(.stranded(let folder)): .stranded(Self.shown(folder))
                 case .ended(let outcome): outcome
                 case .changed(let look): .changed(report(look, request, number, window))
                 }
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
+            }
+        case .dismissStranded(let id):
+            Task {
+                await maker.dismiss(id)
+                send(.success(Done()), call.n, window)
             }
         case .reopen(let id, let folder, let isChosen):
             let opening = startOpening()
@@ -358,7 +380,7 @@ public actor ServiceCore {
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
         send(.success(Session(
-            terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost, stranded: stranded
+            terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost, stranded: stranded.map(Self.shown)
         )), n, window)
         // Of terminals that are still not here, every window hears: it must not take their places away.
         if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
@@ -369,6 +391,15 @@ public actor ServiceCore {
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
         guard let frame = try? Message.encode(result, n: n) else { return }
         window.channel.send(frame)
+    }
+
+    /// Encodes a comparison response off the terminal actor, ensuring it never exceeds the wire frame limit.
+    private nonisolated static func encodeCompareFrame(_ report: WorktreeCompareReport, n: Int) -> Frame? {
+        if let frame = try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(report), n: n),
+           frame.body.count <= Frame.serviceToWindowLimit {
+            return frame
+        }
+        return try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(.problem(.failed)), n: n)
     }
 
     private func send(_ event: Event, _ window: Window) {
@@ -783,8 +814,18 @@ public actor ServiceCore {
             if number == window.lastInspection {
                 window.removal = Window.Removal(ticket: ticket, request: request, found: found, end: .now + timing.ticketLimit)
             }
-            return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored))
+            return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored.map(Self.shown)))
         }
+    }
+
+    /// A name with something that hides or turns the letters around could pass for another.
+    private static func shown(_ name: String) -> String {
+        let clean = CleanName.withoutControls(name)
+        return clean.isEmpty ? "\u{FFFD}" : clean
+    }
+
+    private static func shown(_ folder: StrandedFolder) -> StrandedFolder {
+        StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown))
     }
 
     private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {
@@ -834,7 +875,14 @@ public actor ServiceCore {
         for (isOfWorktree, folders) in left where !isUnknown {
             isUnknown = isOfWorktree ? true : await isAnywhere(folders, in: folder) != false
         }
-        return count > 0 ? .terminals(count) : isUnknown ? .terminalsUnknown : nil
+        if count > 0 { return .terminals(count) }
+        if isUnknown { return .terminalsUnknown }
+        // One that lost its terminal, also in an earlier service, or that never had one.
+        return switch await maker.isInUse(folder) {
+        case true?: .inUse
+        case false?: nil
+        case nil: .terminalsUnknown
+        }
     }
 
     /// Whether any of the paths is in the folder. `nil` when nobody can tell.
@@ -1373,6 +1421,7 @@ public actor ServiceCore {
     private func closeShells() {
         phase = .ending
         maker.stop()
+        comparer.stop()
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()
@@ -1387,7 +1436,8 @@ public actor ServiceCore {
     private func waitToExit() async {
         let deadline = ContinuousClock.now + timing.endLimit
         while ContinuousClock.now < deadline,
-              !terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
+              !terminating.allSatisfy(\.isGone) || maker.isWorking || comparer.isWorking
+              || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

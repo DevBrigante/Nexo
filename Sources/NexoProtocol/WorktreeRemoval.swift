@@ -4,13 +4,15 @@ import Foundation
 public struct RemovalPreview: Codable, Equatable, Sendable {
     /// With more than this, nobody would read the list, and the worktree is not removed.
     public static let ignoredLimit = 1000
+    /// In bytes, of all the names together.
+    public static let ignoredSize = 1 << 20
 
     /// Good for one `removeWorktree`, of the window that asked, for a minute.
     public var ticket: UUID
     /// It stays in Git.
     public var branch: String
     /// Every file that Git ignores, from the folder of the worktree on. A folder that is ignored as a whole is a single one,
-    /// with a bar at the end. The names are the ones on the disk, and may have any character.
+    /// with a bar at the end. The names are to be shown, without what is not to be seen in them.
     public var ignored: [String]
 
     public init(ticket: UUID, branch: String, ignored: [String]) {
@@ -28,6 +30,8 @@ public enum RemovalProblem: Error, Equatable, Sendable {
     case terminals(Int)
     /// The system does not tell where some program of a terminal is, or which terminals the last session had.
     case terminalsUnknown
+    /// A program that is in no terminal of Nexo is in the folder.
+    case inUse
     /// How many files Git has with something that is not in a commit, conflicts included, and how many it does not have.
     case changes(files: Int, untracked: Int)
     /// In the middle of a merge, also of notes, a rebase, a cherry-pick, a revert or a bisect.
@@ -56,8 +60,10 @@ public enum RemovalProblem: Error, Equatable, Sendable {
     case hasRepository
     /// It is another disk, or has one inside.
     case hasDisk
-    /// More than `RemovalPreview.ignoredLimit`.
+    /// More than `RemovalPreview.ignoredLimit`, or than `ignoredSize`.
     case tooManyIgnored
+    /// The folder has more than anybody could look at.
+    case tooManyFiles
 
     /// The same reasons for which one would not be made.
     case git(WorktreeProblem)
@@ -70,14 +76,17 @@ public enum RemovalReport: Equatable, Sendable {
     case blocked(RemovalProblem, branch: String?)
 }
 
-/// A worktree whose folder left its place and did not go back, as when something else is there now. Git still has it.
+/// A worktree whose removal stopped halfway and that is not back, whole and with Git. Nothing of it was deleted.
 public struct StrandedFolder: Codable, Equatable, Sendable {
-    /// Where it was.
+    public var id: UUID
+    /// Where it was. This and `place` are to be shown: what a name has that is not to be seen is not here.
     public var folder: String
-    /// Where it is, whole. `nil` when nobody knows: its disk is not there, or macOS took it and did not say where.
+    /// Where it is. The same as `folder` when it is back and Git does not take it, as when another worktree has its name there.
+    /// `nil` when nobody knows: its disk is not there, somebody took it away, or macOS did and did not say where.
     public var place: String?
 
-    public init(folder: String, place: String?) {
+    public init(id: UUID, folder: String, place: String?) {
+        self.id = id
         self.folder = folder
         self.place = place
     }
@@ -104,10 +113,12 @@ public enum RemovalOutcome: Equatable, Sendable {
 extension RemovalProblem: Codable {
     /// The ones that say nothing else.
     private static let plain: [(name: String, problem: RemovalProblem)] = [
-        ("terminalsUnknown", .terminalsUnknown), ("operationUnderway", .operationUnderway), ("hiddenFiles", .hiddenFiles),
+        ("terminalsUnknown", .terminalsUnknown), ("inUse", .inUse), ("operationUnderway", .operationUnderway),
+        ("hiddenFiles", .hiddenFiles),
         ("mainWorktree", .mainWorktree), ("projectWorktree", .projectWorktree), ("locked", .locked), ("detached", .detached),
         ("gone", .gone), ("linked", .linked), ("hasSubmodule", .hasSubmodule), ("extraRecord", .extraRecord),
         ("hasRepository", .hasRepository), ("hasDisk", .hasDisk), ("tooManyIgnored", .tooManyIgnored),
+        ("tooManyFiles", .tooManyFiles),
     ]
 
     public init(from decoder: any Decoder) throws {

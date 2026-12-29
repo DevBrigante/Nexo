@@ -21,33 +21,41 @@ struct FolderMoves: Sendable {
 ///
 /// The folders stay open from the first move to the last, and somebody who renames one of them on the way changes nothing.
 final class Departure {
+    /// What the next service needs to know them again. Names prove nothing.
+    struct Marks: Codable, Equatable, Sendable {
+        /// Of the worktree, of what Git keeps of it, of the copy of that and of where they wait. The last two are ours.
+        var folder, record, copy, room: FileMark
+    }
+
     let id: UUID
     /// Absolute, without links.
     let folder: String
+    /// Where Git keeps what is only of this worktree.
+    let record: String
+    /// `nil` before `prepare`.
+    private(set) var marks: Marks?
     private let moves: FolderMoves
     private let name: String
     private let parent: String
-    private let room: String
-    /// The folder above, the one of ours and the one of the worktree. Negative while closed.
-    private var above: Int32 = -1, around: Int32 = -1, inside: Int32 = -1
+    private let roomName: String
+    /// The folder above, the one of ours, the one of the worktree and the copy, wherever they are.
+    private var above, around, inside, copy: OpenFolder?
 
     /// Where the worktree waits.
-    var place: String { room + "/" + name }
+    var place: String { Self.room(of: folder, id) + "/" + name }
 
-    init(id: UUID, folder: String, moves: FolderMoves) {
-        (self.id, self.folder, self.moves) = (id, folder, moves)
-        let parts = GitCommand.parts(folder)
-        name = parts.last ?? ""
-        parent = "/" + parts.dropLast().joined(separator: "/")
-        room = Self.room(of: folder, id)
+    init(id: UUID, folder: String, record: String, marks: Marks? = nil, moves: FolderMoves) {
+        (self.id, self.folder, self.record, self.marks, self.moves) = (id, folder, record, marks, moves)
+        (parent, name) = FolderPlace.split(folder) ?? ("/", "")
+        roomName = Self.roomName(id)
     }
-
-    deinit { for descriptor in [above, around, inside] where descriptor >= 0 { close(descriptor) } }
 
     /// The folder where one waits.
     static func room(of folder: String, _ id: UUID) -> String {
-        "/" + (GitCommand.parts(folder).dropLast() + [".nexo-removing-" + id.uuidString.lowercased()]).joined(separator: "/")
+        "/" + (GitCommand.parts(folder).dropLast() + [roomName(id)]).joined(separator: "/")
     }
+
+    private static func roomName(_ id: UUID) -> String { ".nexo-removing-" + id.uuidString.lowercased() }
 
     /// Also when nobody can tell.
     static func isThere(_ path: String) -> Bool {
@@ -56,68 +64,119 @@ final class Departure {
     }
 
     /// Also when nobody can tell.
-    var isWaiting: Bool {
-        guard around >= 0 else { return Self.isThere(place) }
-        var info = stat()
-        return fstatat(around, name, &info, AT_SYMLINK_NOFOLLOW) == 0 || errno != ENOENT
+    var isWaiting: Bool { around?.has(name) ?? Self.isThere(place) }
+
+    /// `nil` when nobody knows.
+    var whereabouts: String? {
+        if isWaiting { return place }
+        return marks != nil && FileMark(folder) == marks?.folder ? folder : nil
+    }
+
+    /// Makes the folders of ours, still empty, and moves nothing. False when the worktree is not `mark` anymore.
+    func prepare(_ mark: FileMark) -> Bool {
+        above = OpenFolder(parent)
+        inside = above.flatMap { OpenFolder(name, in: $0) }
+        guard let above, inside?.mark == mark, let ofRecord = OpenFolder(record)?.mark else { return false }
+        around = above.makeFolder(roomName)
+        copy = around?.makeFolder(RecordCopy.name)
+        guard let ofRoom = around?.mark, let ofCopy = copy?.mark else { return false }
+        marks = Marks(folder: mark, record: ofRecord, copy: ofCopy, room: ofRoom)
+        return true
     }
 
     /// False when it did not leave. Whoever asks looks at what is in `place` before anything else.
-    func leave(_ number: UInt64) -> Bool {
-        above = Self.open(parent)
-        inside = Self.open(name, in: above)
-        guard inside >= 0, Self.number(of: name, in: above) == number, mkdirat(above, roomName, 0o700) == 0 else { return false }
-        around = Self.open(roomName, in: above)
-        return around >= 0 && moves.rename(above, name, around, name) == 0
+    func leave() -> Bool {
+        guard let above, let around, isRoomOurs, isOnDisk(inside), above.mark(of: name) == marks?.folder else { return false }
+        return moves.rename(above.descriptor, name, around.descriptor, name) == 0
     }
 
-    /// False when it stays where it waits, because of something in its place.
+    /// The folder of ours is the one that we made, where we made it, and nobody else may open it.
+    private var isRoomOurs: Bool {
+        guard let marks, let above, let info = around?.info, isOnDisk(around) else { return false }
+        return info.st_mode & 0o7777 == 0o700 && around?.mark == marks.room && above.mark(of: roomName) == marks.room
+    }
+
+    /// Of this person, and in the same disk as the folder above.
+    private func isOnDisk(_ folder: OpenFolder?) -> Bool {
+        guard let info = folder?.info, let disk = above?.info?.st_dev else { return false }
+        return info.st_uid == getuid() && info.st_dev == disk
+    }
+
+    /// False when it is not whole in its place: something else is there, or Git has another worktree by its name.
     func comeBack() -> Bool {
-        let number = Self.number(of: name, in: around), pointer = RecordCopy.name + "/" + RecordCopy.pointer
-        // Without this it is no worktree. Whoever put another one there keeps it.
-        if Self.number(of: pointer, in: inside) != nil {
-            guard moves.rename(inside, pointer, inside, ".git") == 0 else { return false }
-        }
-        guard number != nil, moves.rename(around, name, above, name) == 0, Self.number(of: name, in: above) == number, !isWaiting
+        guard let above, let around, let mark = around.mark(of: name) else { return false }
+        let isPacked = isPacked
+        // What is not packed goes back as it left, also when somebody put another folder there at the last moment.
+        guard !isPacked || (mark == marks?.folder && isOfGit),
+              moves.rename(around.descriptor, name, above.descriptor, name) == 0, above.mark(of: name) == mark, !isWaiting,
+              !isPacked || unpack()
         else { return false }
-        tidy()
+        tidyAfterReturn()
         return true
     }
 
     /// What Git keeps of the worktree goes along with it, and the folder is not of Git anymore: out of the Trash it could
     /// write in the record of another worktree, one that took its name. False when any of it did not go well.
-    func pack(_ record: String) -> Bool {
-        let copy = room + "/" + RecordCopy.name
-        return RecordCopy.make(of: record, at: copy) && RecordCopy.isSame(record, copy)
-            && moves.rename(around, RecordCopy.name, inside, RecordCopy.name) == 0
-            && moves.rename(inside, ".git", inside, RecordCopy.name + "/" + RecordCopy.pointer) == 0
-            && fsync(inside) == 0
+    func pack(_ patience: Patience) -> Bool {
+        guard let around, let inside, let copy, let own = OpenFolder(record), own.mark == marks?.record else { return false }
+        return RecordCopy.fill(copy, from: own, patience)
+            && moves.rename(around.descriptor, RecordCopy.name, inside.descriptor, RecordCopy.name) == 0
+            && inside.mark(of: RecordCopy.name) == marks?.copy
+            && moves.rename(inside.descriptor, ".git", copy.descriptor, RecordCopy.pointer) == 0
+            && copy.sync() && inside.sync()
     }
 
-    /// Takes away what is ours: the copy of what Git still has, and the folder where it waited, when it is empty.
-    func tidy() {
-        if let record = WorktreeRecords.record(of: folder) {
-            for place in [folder, room] { RecordCopy.discard(place + "/" + RecordCopy.name, of: record) }
+    private var isPacked: Bool { copy?.mark(of: RecordCopy.pointer) != nil }
+
+    /// Never over a `.git` that somebody made there. Only after `isOfGit`.
+    private func unpack() -> Bool {
+        guard let inside, let copy else { return false }
+        return moves.rename(copy.descriptor, RecordCopy.pointer, inside.descriptor, ".git") == 0
+    }
+
+    /// Whether Git still keeps this worktree in the same record. Another one may have taken the name of it by now, and what is
+    /// done in this folder would go to the index of that one.
+    private var isOfGit: Bool {
+        marks != nil && OpenFolder(record)?.mark == marks?.record && WorktreeRecords.leads(record, to: folder)
+    }
+
+    /// Whether the path that macOS gets leads to the folder that is open, and through no link.
+    var isInRoom: Bool {
+        guard isRoomOurs, isOnDisk(inside), around?.mark(of: name) == marks?.folder, let told = inside?.path else { return false }
+        return !WorktreeCreation.hasLink(in: "", to: place) && RunningPrograms.name(of: place) == told
+    }
+
+    /// Whether this is where macOS put the folder that is open, and not another one that somebody left in its place.
+    func isAt(_ url: URL) -> Bool {
+        guard let place = inside?.path else { return false }
+        if place == url.path { return true }
+        let above = url.deletingLastPathComponent().path
+        // macOS may tell it through a link, and does not let an app list the Trash.
+        return GitCommand.resolved(above).map { $0 + "/" + url.lastPathComponent } == place
+    }
+
+    /// Takes away the folder where it waited, when it is empty.
+    func tidyRoom() {
+        guard let above, let marks, above.mark(of: roomName) == marks.room else { return }
+        above.removeFolder(roomName)
+    }
+
+    /// Takes away what is ours, by the folders that are open: the copy of what Git still has, and where it waited.
+    private func tidyAfterReturn() {
+        if let copy, let marks, copy.mark == marks.copy, let own = OpenFolder(record), own.mark == marks.record {
+            RecordCopy.discard(copy, of: own)
+            for folder in [inside, around] where folder?.mark(of: RecordCopy.name) == marks.copy { folder?.removeFolder(RecordCopy.name) }
         }
-        rmdir(room)
+        tidyRoom()
     }
 
-    private var roomName: String { String(room[room.index(after: room.lastIndex(of: "/")!)...]) }
-
-    private static func open(_ folder: String, in above: Int32 = AT_FDCWD) -> Int32 {
-        openat(above, folder, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
-    }
-
-    /// Of a file or folder in its disk. `nil` when it is not there.
-    private static func number(of name: String, in folder: Int32) -> UInt64? {
-        var info = stat()
-        return fstatat(folder, name, &info, AT_SYMLINK_NOFOLLOW) == 0 ? UInt64(info.st_ino) : nil
-    }
+    /// Of one that never left.
+    func tidy() { tidyAfterReturn() }
 
     // MARK: In the next service
 
     enum Recovery: Equatable {
-        /// There is nothing more to do about it.
+        /// It is whole in its place, and of Git.
         case over
         /// `nil` when nobody knows where it is.
         case stranded(place: String?)
@@ -125,127 +184,59 @@ final class Departure {
         case invalid
     }
 
-    /// Takes back one that a service left halfway. What the disk has is what counts: whoever changed the record may ask for
+    /// Takes back one that a service left halfway. What the disk has is what counts: whoever changed the journal may ask for
     /// nothing but the move of a folder of ours, from a place only Nexo makes to the one beside it.
-    func recover(_ number: UInt64, isGoneExpected: Bool) -> Recovery {
-        guard GitCommand.isPath(folder), !name.isEmpty, folder == (parent == "/" ? "" : parent) + "/" + name,
-              !GitCommand.parts(folder).contains(where: { [".", ".."].contains($0) }) else { return .invalid }
-        var info = stat()
-        // The disk may not be connected.
-        guard !WorktreeCreation.hasLink(in: "", to: parent), lstat(parent, &info) == 0 else { return .stranded(place: nil) }
-        above = Self.open(parent)
-        guard above >= 0 else { return .stranded(place: nil) }
-        guard isWaiting else {
-            guard isGoneExpected || Self.number(of: name, in: above) == number else { return .stranded(place: nil) }
-            tidy()
-            return .over
-        }
-        around = Self.open(roomName, in: above)
-        inside = Self.open(name, in: around)
-        guard [around, inside].allSatisfy({ $0 >= 0 && Self.isOurs($0, info.st_dev) }),
-              Self.number(of: name, in: around) == number, comeBack() else { return .stranded(place: place) }
-        return .over
+    ///
+    /// `answers` asks Git about the folder, once it is back.
+    func recover(_ answers: (_ folder: String) -> Bool) -> Recovery {
+        guard isValid else { return .invalid }
+        guard find() else { return .stranded(place: nil) }
+        let isAway = isWaiting
+        // The person may have put it back.
+        inside = isAway ? around.flatMap { OpenFolder(name, in: $0) } : above.flatMap { OpenFolder(name, in: $0) }
+        copy = [inside, around].compactMap(\.self).lazy.compactMap { OpenFolder(RecordCopy.name, in: $0) }
+            .first { $0.mark == self.marks?.copy }
+        guard !isAway || isRoomOurs, isOnDisk(inside), inside?.mark == marks?.folder, isOfGit,
+              isAway ? comeBack() : !isPacked || unpack() else { return .stranded(place: whereabouts) }
+        guard WorktreeRecords.record(of: folder) == record else { return .stranded(place: folder) }
+        tidyAfterReturn()
+        return answers(folder) ? .over : .stranded(place: folder)
     }
 
-    private static func isOurs(_ descriptor: Int32, _ disk: dev_t) -> Bool {
-        var info = stat()
-        return fstat(descriptor, &info) == 0 && info.st_uid == getuid() && info.st_dev == disk
-    }
-}
-
-/// What Git keeps of one worktree, copied to its folder: what was staged, where the branch was before, its own settings.
-/// It is for the person to find in the Trash, and nothing of Nexo reads it there.
-enum RecordCopy {
-    static let name = ".nexo-worktree"
-    /// The `.git` of the folder, which named the record.
-    static let pointer = "git-pointer"
-
-    /// The monitor of Git keeps nothing of the person there, and leaves by itself when the folder does.
-    static func isOfMonitor(_ name: String) -> Bool { name.hasPrefix("fsmonitor--daemon") }
-
-    /// Only new files, and on the disk before it answers.
-    static func make(of record: String, at copy: String) -> Bool {
-        guard mkdir(copy, 0o700) == 0, let names = names(record) else { return false }
-        for name in names {
-            let (from, to) = (record + "/" + name, copy + "/" + name)
-            switch kind(from) {
-            case S_IFDIR: guard make(of: from, at: to) else { return false }
-            case S_IFREG: guard let data = content(from), write(data, to) else { return false }
-            default: return false
-            }
-        }
-        let descriptor = open(copy, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
-        defer { close(descriptor) }
-        return fsync(descriptor) == 0
+    /// Opens what is there of the places that Nexo made. False when the folder above is not there, as with a disk that is not
+    /// connected.
+    private func find() -> Bool {
+        guard !WorktreeCreation.hasLink(in: "", to: parent), let found = OpenFolder(parent) else { return false }
+        above = found
+        around = OpenFolder(roomName, in: found)
+        if around?.mark != marks?.room { around = nil }
+        return true
     }
 
-    static func isSame(_ record: String, _ copy: String) -> Bool {
-        guard let names = names(record), names == self.names(copy) else { return false }
-        return names.allSatisfy { name in
-            let (one, other) = (record + "/" + name, copy + "/" + name)
-            guard kind(one) == kind(other) else { return false }
-            if kind(one) == S_IFDIR { return isSame(one, other) }
-            guard let data = content(one) else { return false }
-            return data == content(other)
-        }
+    private var isValid: Bool {
+        marks != nil && [folder, record].allSatisfy(GitCommand.isPath) && !name.isEmpty
+            && folder == (parent == "/" ? "" : parent) + "/" + name
+            && !GitCommand.parts(folder).contains { [".", ".."].contains($0) }
     }
 
-    /// Takes away only what is still in the record, also when the copy was not finished. Anything else stays.
-    static func discard(_ copy: String, of record: String) {
-        guard kind(copy) == S_IFDIR else { return }
-        for name in names(copy) ?? [] {
-            let (one, other) = (copy + "/" + name, record + "/" + name)
-            if kind(one) == S_IFDIR {
-                discard(one, of: other)
-            } else if let data = content(one), let whole = content(other), whole.starts(with: data) {
-                unlink(one)
-            }
-        }
-        rmdir(copy)
-    }
-
-    private static func names(_ folder: String) -> [String]? {
-        (try? FileManager.default.contentsOfDirectory(atPath: folder))?.filter { !isOfMonitor($0) }.sorted()
-    }
-
-    private static func kind(_ path: String) -> mode_t? {
-        var info = stat()
-        return lstat(path, &info) == 0 ? info.st_mode & S_IFMT : nil
-    }
-
-    private static func content(_ path: String) -> Data? {
-        guard kind(path) == S_IFREG else { return nil }
-        let descriptor = open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
-        return try? FileHandle(fileDescriptor: descriptor, closeOnDealloc: true).readToEnd() ?? Data()
-    }
-
-    private static func write(_ data: Data, _ path: String) -> Bool {
-        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
-        guard descriptor >= 0 else { return false }
-        let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
-        return (try? file.write(contentsOf: data)) != nil && fsync(descriptor) == 0
+    /// The person does not want to hear of it anymore. False when it waits where only Nexo knows.
+    func dismiss() -> Bool {
+        guard !isValid || !find() || !isWaiting else { return false }
+        copy = around.flatMap { OpenFolder(RecordCopy.name, in: $0) }
+        if isValid { tidyAfterReturn() }
+        return true
     }
 }
 
-/// The worktrees that left their place, on the disk before they do. What a service leaves halfway, the next one finishes.
+/// The worktrees that are leaving their place, on the disk before they do. One stays here until it is in the Trash, or whole in
+/// its place again, or the person says that it is enough. Showing it to the person is not that.
 struct RemovalJournal: Sendable {
-    enum Phase: String, Codable {
-        /// Not in the Trash. If it is in no place that Nexo knows, somebody has to hear of it.
-        case leaving
-        /// macOS was asked to take it. If it does not wait anymore, it went.
-        case trashing
-        /// The person knows where it waits, and may take it from there.
-        case told
-    }
-
-    /// Where the worktree waits is not here: it comes from the folder and from the name of the record.
-    private struct Record: Codable {
+    /// Where the worktree waits is not here: it comes from the folder and from the name of the entry.
+    private struct Entry: Codable {
         var version = 1
         var folder: String
-        /// Of the folder in its disk.
-        var number: UInt64
-        var phase: Phase
+        var record: String
+        var marks: Departure.Marks
     }
 
     private struct Version: Decodable {
@@ -253,52 +244,41 @@ struct RemovalJournal: Sendable {
     }
 
     private static let suffix = ".json"
-    private static let limit = 8 << 10
+    private static let limit = 16 << 10
 
     let files: PrivateFolder
 
-    func write(_ departure: Departure, _ number: UInt64, _ phase: Phase) -> Bool {
-        write(departure.id, Record(folder: departure.folder, number: number, phase: phase))
-    }
-
-    private func write(_ id: UUID, _ record: Record) -> Bool {
-        guard let data = try? JSONEncoder().encode(record) else { return false }
-        return (try? files.write(Self.name(id), data)) != nil
+    func write(_ departure: Departure) -> Bool {
+        guard let marks = departure.marks,
+              let data = try? JSONEncoder().encode(Entry(folder: departure.folder, record: departure.record, marks: marks))
+        else { return false }
+        return (try? files.write(Self.name(departure.id), data)) != nil
     }
 
     func remove(_ id: UUID) { files.remove(Self.name(id)) }
 
-    /// `isUnderway` tells the ones of this service, which are not halfway. The ones that nobody can finish are the answer.
-    func recover(_ moves: FolderMoves, isUnderway: (UUID) -> Bool) -> [StrandedFolder] {
-        files.names().sorted().compactMap { name in
+    func setAside(_ id: UUID) { files.setAside(Self.name(id)) }
+
+    /// `nil` when the disk does not tell.
+    func departures(_ moves: FolderMoves) -> [Departure]? {
+        files.readNames()?.sorted().compactMap { name in
             guard name.hasSuffix(Self.suffix), let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))),
-                  name == Self.name(id), !isUnderway(id) else { return nil }
+                  name == Self.name(id) else { return nil }
             let data: Data
             switch files.read(name, limit: Self.limit) {
             case .data(let found): data = found
             case .invalid:
-                files.setAside(name)
+                setAside(id)
                 return nil
             case .missing, .unreadable: return nil
             }
             // One of a newer Nexo is for it to finish.
             if let version = try? JSONDecoder().decode(Version.self, from: data), version.version > 1 { return nil }
-            guard var record = try? JSONDecoder().decode(Record.self, from: data) else {
-                files.setAside(name)
+            guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == 1 else {
+                setAside(id)
                 return nil
             }
-            let departure = Departure(id: id, folder: record.folder, moves: moves)
-            switch departure.recover(record.number, isGoneExpected: record.phase != .leaving) {
-            case .over: remove(id)
-            case .invalid: files.setAside(name)
-            case .stranded(let place):
-                if place != nil, record.phase != .told {
-                    record.phase = .told
-                    _ = write(id, record)
-                }
-                return StrandedFolder(folder: record.folder, place: place)
-            }
-            return nil
+            return Departure(id: id, folder: entry.folder, record: entry.record, marks: entry.marks, moves: moves)
         }
     }
 

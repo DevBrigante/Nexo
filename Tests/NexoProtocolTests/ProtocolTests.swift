@@ -55,10 +55,16 @@ import Testing
             )),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .new(branch: "a", from: .commit("0a")), folder: "/wt/a")),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .existing(branch: "--detach"), folder: "/wt/a")),
+            .compareWorktree(WorktreeCompareRequest(
+                project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main"
+            )),
+            .worktreeDiffSummary(WorktreeCompareRequest(
+                project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main"
+            )),
             .inspectRemoval(
                 folder: "/wt/naïve folder", worktree: WorktreeClaim(project: "/tmp/a", identity: "a@1.2"), projects: ["/tmp/a", "/b"]
             ),
-            .removeWorktree(ticket: UUID()),
+            .removeWorktree(ticket: UUID()), .dismissStranded(UUID()),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),
@@ -180,20 +186,21 @@ import Testing
             (.removed(branch: "b"), #"{"removed":"b"}"#), (.trashed(branch: "b"), #"{"trashed":"b"}"#), (.expired, #"{"expired":{}}"#),
             (.changed(.blocked(.terminals(2), branch: "b")), #"{"changed":{"blocked":{"branch":"b","problem":{"terminals":2}}}}"#),
             (.refused, #"{"refused":{}}"#),
-            (.stranded(StrandedFolder(folder: "/b", place: "/.b/b")), #"{"stranded":{"folder":"/b","place":"/.b/b"}}"#),
-            (.stranded(StrandedFolder(folder: "/b", place: nil)), #"{"stranded":{"folder":"/b"}}"#),
+            (.stranded(StrandedFolder(id: ticket, folder: "/b", place: "/.b/b")),
+             #"{"stranded":{"folder":"/b","id":"\#(ticket)","place":"/.b/b"}}"#),
+            (.stranded(StrandedFolder(id: ticket, folder: "/b", place: nil)), #"{"stranded":{"folder":"/b","id":"\#(ticket)"}}"#),
         ] as [(RemovalOutcome, String)] { try expect(outcome, json) }
     }
 
     @Test(arguments: [
         (RemovalProblem.terminals(3), #"{"terminals":3}"#), (.changes(files: 2, untracked: 1), #"{"changes":{"files":2,"untracked":1}}"#),
         (.git(.branchInUse(folder: "/b")), #"{"git":{"branchInUse":"/b"}}"#), (.git(.gitBusy), #"{"git":{"gitBusy":{}}}"#),
-        (.terminalsUnknown, #"{"terminalsUnknown":{}}"#), (.operationUnderway, #"{"operationUnderway":{}}"#),
+        (.terminalsUnknown, #"{"terminalsUnknown":{}}"#), (.inUse, #"{"inUse":{}}"#), (.operationUnderway, #"{"operationUnderway":{}}"#),
         (.hiddenFiles, #"{"hiddenFiles":{}}"#), (.mainWorktree, #"{"mainWorktree":{}}"#), (.projectWorktree, #"{"projectWorktree":{}}"#),
         (.locked, #"{"locked":{}}"#), (.detached, #"{"detached":{}}"#), (.gone, #"{"gone":{}}"#), (.linked, #"{"linked":{}}"#),
         (.hasSubmodule, #"{"hasSubmodule":{}}"#), (.extraRecord, #"{"extraRecord":{}}"#),
         (.hasRepository, #"{"hasRepository":{}}"#), (.hasDisk, #"{"hasDisk":{}}"#),
-        (.tooManyIgnored, #"{"tooManyIgnored":{}}"#),
+        (.tooManyIgnored, #"{"tooManyIgnored":{}}"#), (.tooManyFiles, #"{"tooManyFiles":{}}"#),
     ])
     func `every reason not to remove a worktree arrives as it left`(problem: RemovalProblem, json: String) throws {
         try expect(RemovalReport.blocked(problem, branch: "b"), #"{"blocked":{"branch":"b","problem":\#(json)}}"#)
@@ -209,7 +216,8 @@ import Testing
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
         }
         for previous in [Session.Previous.ok, .unreadable, .newerVersion] {
-            let session = Session(terminals: [state], previous: previous, lost: 2, stranded: [StrandedFolder(folder: "/b", place: "/.b/b")])
+            let stranded = StrandedFolder(id: UUID(), folder: "/b", place: "/.b/b")
+        let session = Session(terminals: [state], previous: previous, lost: 2, stranded: [stranded])
             #expect(try roundTrip(session) == session)
         }
         for result in [QuitResult.ended, .busy([
