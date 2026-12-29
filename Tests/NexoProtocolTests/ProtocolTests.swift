@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 21 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 22 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -36,6 +36,10 @@ import Testing
 
     @Test func `every request comes back equal after encoding`() throws {
         let id = TerminalID()
+        let conflictPlan = WorktreeIntegrationPlan(
+            project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main",
+            expectedSourceCommit: String(repeating: "0a", count: 20), expectedTargetCommit: String(repeating: "0b", count: 20)
+        )
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
             .inspect(folder: "/tmp/naïve folder"),
@@ -65,6 +69,11 @@ import Testing
                 project: "/tmp/naïve folder", sourcePath: "/wt/filtros", sourceBranch: "feat/\"a\"", targetBranch: "main",
                 expectedSourceCommit: String(repeating: "0a", count: 20), expectedTargetCommit: String(repeating: "0b", count: 20)
             )),
+            .readConflict(ConflictQuery(plan: conflictPlan, path: Data([0x61, 0x2F, 0xFF, 0x0A]))),
+            .finishIntegration(ResolvedIntegration(plan: conflictPlan, choices: [
+                ConflictChoice(path: Data("src/açaí".utf8), side: .source), ConflictChoice(path: Data([0xFF]), side: .target),
+            ])),
+            .finishIntegration(ResolvedIntegration(plan: conflictPlan, choices: [])),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),

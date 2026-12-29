@@ -26,7 +26,9 @@ import Foundation
 /// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
 /// 18: `compareWorktree` and `worktreeDiffSummary`, read-only commit comparison between a worktree and its target branch.
 /// 21: `startIntegration`, which takes the branch of a worktree into another one when there is no conflict.
-public let protocolVersion = 21
+/// 22: `startIntegration` tells which files are in conflict, `readConflict` what is in each one, and `finishIntegration` ends it
+/// with what the person chose.
+public let protocolVersion = 22
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

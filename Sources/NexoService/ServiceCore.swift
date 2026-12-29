@@ -309,6 +309,9 @@ public actor ServiceCore {
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
             }
+        // The service does not resolve any yet, and no `IntegrationOutcome` has `conflicts`.
+        case .readConflict: send(.success(ConflictReport.problem(.unsupportedConflict)), call.n, window)
+        case .finishIntegration: send(.success(IntegrationOutcome.problem(.unsupportedConflict)), call.n, window)
         case .reopen(let id, let folder, let isChosen):
             pendingOpens += 1
             Task {
