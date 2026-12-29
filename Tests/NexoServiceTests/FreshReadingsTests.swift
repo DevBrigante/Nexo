@@ -4,13 +4,16 @@ import Synchronization
 import Testing
 
 @Suite(.timeLimit(.minutes(2))) struct FreshReadingsTests {
-    /// Each reading answers with its number. The first one stays until the test lets it go.
+    /// Each reading answers with its number. The first one, or as many as `hold` says, stays until the test lets it go.
     private final class Disk: Sendable {
         let readings = FreshReadings<String, Int>(queue: DispatchQueue(label: "nexo.test-readings", attributes: .concurrent))
         private let count = Mutex(0)
+        private let held = Mutex(1)
         private let gate = DispatchSemaphore(value: 0)
 
         var started: Int { count.withLock { $0 } }
+        func hold(first count: Int) { held.withLock { $0 = count } }
+        /// Lets one go.
         func release() { gate.signal() }
 
         func read(within limit: Duration = .seconds(60), afterEarlier earlierLimit: Duration? = nil) async -> Int? {
@@ -19,7 +22,7 @@ import Testing
                     value += 1
                     return value
                 }
-                if number == 1 { gate.wait() }
+                if number <= held.withLock({ $0 }) { gate.wait() }
                 return number
             }
         }
@@ -46,16 +49,24 @@ import Testing
         #expect(disk.started == 2)
     }
 
-    @Test func `the time of a reading does not count the wait for the one before`() async throws {
-        defer { disk.release() }
+    /// With `isStuck`, the second reading does not end either. The time for the one before is longer than the whole test may
+    /// take, so only its own can end the wait.
+    @Test(arguments: [false, true])
+    func `the time of a reading does not count the wait for the one before`(isStuck: Bool) async throws {
+        disk.hold(first: 2)
+        defer { for _ in 0..<2 { disk.release() } }
         let first = try await startFirst()
-        let second = Task { [disk] in await disk.read(within: .seconds(3), afterEarlier: .seconds(60)) }
+        let second = Task { [disk] in await disk.read(within: .seconds(3), afterEarlier: .seconds(600)) }
         try #require(await waitUntil { disk.readings.count(waitingFor: "a") == 1 })
         // Longer than the time of its own reading.
         #expect(await !waitUntil(.seconds(4)) { disk.readings.count(waitingFor: "a") == 0 })
+        let clock = SuspendingClock(), start = clock.now
         disk.release()
         #expect(await first.value == 1)
-        #expect(await second.value == 2)
+        if !isStuck { disk.release() }
+        #expect(await second.value == (isStuck ? nil : 2))
+        if isStuck { #expect(clock.now - start >= .seconds(3)) }
+        #expect(disk.started == 2)
     }
 
     @Test(arguments: [true, false])

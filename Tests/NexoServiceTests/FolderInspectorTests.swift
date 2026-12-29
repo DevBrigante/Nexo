@@ -214,17 +214,18 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         try #require(await waitUntil { FileManager.default.fileExists(atPath: asked) })
 
         try "after".write(toFile: branch, atomically: true, encoding: .utf8)
-        let reports = try await withThrowingTaskGroup(of: FolderReport.self) { group in
+        let answers = try await withThrowingTaskGroup(of: (waits: Bool, report: FolderReport).self) { group in
             for waits in [false, true, false] {
-                group.addTask { await inspector.inspect(folder, .git(knownCommit: commit, waitsForGit: waits)) }
+                group.addTask { (waits, await inspector.inspect(folder, .git(knownCommit: commit, waitsForGit: waits))) }
             }
             // The ones that do not wait never take the place of the one that does.
-            var reports = [try await group.next(), try await group.next()]
+            var answers = [try await group.next(), try await group.next()]
             try "".write(toFile: release, atomically: true, encoding: .utf8)
-            reports.append(try await group.next())
-            return reports
+            answers.append(try await group.next())
+            return answers
         }
-        #expect(reports == [
+        #expect(answers.map { $0?.waits } == [false, false, true])
+        #expect(answers.map { $0?.report } == [
             opened, opened, .ready(path: folder, git: .repository(branch: "after", hasCommits: true, firstCommit: commit)),
         ])
     }
