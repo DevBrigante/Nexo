@@ -574,7 +574,7 @@ struct WorkspaceScreensTests {
         model.selectedID = projects[1].id
         try #require(await waitUntil {
             scene.window.layoutIfNeeded()
-            return model.rowsOutOfView.contains(projects[1].id)
+            return model.rowsOutOfView.contains(.project(projects[1].id))
         })
 
         scene.key("\r", code: 36)
@@ -2053,6 +2053,35 @@ struct WorkspaceScreensTests {
         scene.window.setContentSize(Metrics.minWindow)
         scene.window.layoutIfNeeded()
         #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 403))
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the worktrees panel of a folder without Git is where the design has it`(theme: Theme) throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(theme), scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let panel = WorktreePanelHostView(model: WorktreePanelModel(
+            theme: theme, report: .noRepository, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: {}, onClose: {}
+        ))
+        scene.canvas.show(worktreePanel: panel)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 16, y: 545, width: 344, height: 159))
+        let image = try scene.screenshot(pixelsPerPoint: 2)
+        let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 590, width: 100, height: 20), image)
+        #expect(header.minY == 601 && header.height == 1)
+        // From the image of the design. With a larger or heavier letter each line would end farther to the right.
+        for (line, left, top, right) in [
+            (CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
+            (CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
+        ] as [(CGRect, CGFloat, CGFloat, CGFloat)] {
+            let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
+            #expect(abs(text.minX - left) <= 1.5 && abs(text.minY - top) <= 1.5 && abs(text.maxX - right) <= 2.5)
+        }
+
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 16, y: 245, width: 344, height: 159))
     }
 
     /// The list of the smallest window has no room for the message and for the projects in the background.

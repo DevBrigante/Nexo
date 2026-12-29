@@ -1,0 +1,551 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProtocol
+@testable import NexoService
+@testable import NexoUI
+import Testing
+
+private let detachedCommit = "aef1b28" + String(repeating: "0", count: 33)
+private let homePath = "/private/tmp"
+
+private final class ScreenGit: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _reports: [String: WorktreeReport] = [:]
+    private var _folderReports: [String: FolderReport] = [:]
+    private var _readings = 0
+    private var _isHeld = false
+    private var _branches: [String: String] = [:]
+
+    var readings: Int { lock.withLock { _readings } }
+    var isHeld: Bool {
+        get { lock.withLock { _isHeld } }
+        set { lock.withLock { _isHeld = newValue } }
+    }
+
+    func set(_ report: WorktreeReport, for folder: String) { lock.withLock { _reports[folder] = report } }
+    func setFolder(_ report: FolderReport, for folder: String) { lock.withLock { _folderReports[folder] = report } }
+    func setBranch(_ branch: String, for folder: String) { lock.withLock { _branches[folder] = branch } }
+
+    func service() -> TestService {
+        TestService(
+            git: LocalGit(timeout: .seconds(30)) { [self] folder in lock.withLock { _branches[folder] } },
+            inspectFolder: { [self] folder, _ in
+                if let custom = lock.withLock({ _folderReports[folder] }) { return custom }
+                let report = lock.withLock { _reports[folder] }
+                switch report {
+                case .noRepository:
+                    return .ready(path: folder, git: .none)
+                case .unreadable:
+                    return .ready(path: folder, git: .unreadable)
+                case .repository(let items, _):
+                    let branch = items.first(where: \.isCurrent)?.branch
+                    return .ready(path: folder, git: .repository(branch: branch, hasCommits: true, firstCommit: nil))
+                case nil:
+                    return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
+                }
+            },
+            readWorktrees: { [self] folder in
+                lock.withLock { _readings += 1 }
+                while isHeld { try? await Task.sleep(for: .milliseconds(10)) }
+                return lock.withLock { _reports[folder] ?? .noRepository }
+            }
+        )
+    }
+}
+
+private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> CGRect {
+    CGRect(x: x, y: y, width: width, height: height)
+}
+
+@MainActor
+private extension Scene {
+    var project: CanvasController { window.controller! }
+    func settleReadings() async throws { try #require(await waitUntil { !self.project.worktrees.isReading }) }
+    func areaView(_ id: UUID?) -> AreaView? { canvas.areaViews.first { $0.areaID == id } }
+    func downArrow() { key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125) }
+    func upArrow() { key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126) }
+    func pressReturn() { key("\r", code: 36) }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct WorktreeScreensTests {
+    // MARK: S1 · Order, subtitles, panel switch and "Neste workspace"
+
+    @Test func `list order, subtitles, panel switch, Neste workspace, filter and single worktree`() async throws {
+        let git = ScreenGit()
+        let app = Workspace(id: Scene.project, folder: homePath)
+        let single = Workspace(id: UUID(), folder: "/other/single")
+        let worktrees = [
+            Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true),
+            Worktree(path: "/wt/beta", branch: "Beta", commit: detachedCommit),
+            Worktree(path: "/wt/alfa", branch: "alfa", commit: detachedCommit),
+            Worktree(path: "/wt/rev-b", branch: nil, commit: detachedCommit),
+            Worktree(path: "/wt/rev-a", branch: nil, commit: detachedCommit),
+        ]
+        git.set(.repository(worktrees, truncated: false), for: homePath)
+        git.set(
+            .repository([Worktree(path: single.folder, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)], truncated: false),
+            for: single.folder
+        )
+
+        let scene = Scene(service: git.service(), projects: [app, single])
+        await scene.controller.start()
+        try await scene.settleReadings()
+
+        // Open Worktrees panel by clicking the bar.
+        scene.click(scene.canvas.worktreeBar)
+        let wtPanel = try #require(scene.canvas.worktreePanel)
+        try await scene.settleReadings()
+
+        #expect(wtPanel.model.worktrees.count == 5)
+        // Main first; then case-insensitive by title ("aef1b28" < "alfa" < "Beta"), tie by path (rev-a before rev-b).
+        #expect(wtPanel.model.worktrees.map(\.path) == [homePath, "/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+        #expect(wtPanel.model.selectedPath == homePath)
+        #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[0]) == "main")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[0]) == "Principal  ·  tmp")
+        #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[1]) == "aef1b28")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[1]) == "Sem branch ativa  ·  rev-a")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[2]) == "Sem branch ativa  ·  rev-b")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[3]) == "alfa")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[4]) == "beta")
+
+        // Opening projects panel closes Worktrees panel and shows "Neste workspace" with the same 5 rows.
+        scene.click(scene.canvas.workspaceBar)
+        #expect(scene.canvas.worktreePanel == nil)
+        let wsPanel = try #require(scene.canvas.workspacePanel)
+        #expect(wsPanel.model.showsWorktrees)
+        #expect(wsPanel.model.worktrees.map(\.path) == [homePath, "/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+
+        // Arrow down moves past both projects into "Neste workspace".
+        #expect(wsPanel.model.selectedID == app.id)
+        scene.downArrow()
+        #expect(wsPanel.model.selectedID == single.id)
+        scene.downArrow()
+        #expect(wsPanel.model.selectedID == nil && wsPanel.model.selectedWorktreePath == homePath)
+        scene.downArrow()
+        #expect(wsPanel.model.selectedWorktreePath == "/wt/rev-a")
+        scene.downArrow()
+        scene.downArrow()
+        #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
+
+        // Typing a filter hides "Neste workspace".
+        wsPanel.model.query = "tmp"
+        #expect(!wsPanel.model.showsWorktrees)
+        wsPanel.model.clearFilter()
+        #expect(wsPanel.model.showsWorktrees)
+
+        // Pressing Return on a worktree in "Neste workspace" closes the panel and goes to its area.
+        for _ in 0..<5 { scene.downArrow() }
+        #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
+        scene.pressReturn()
+        #expect(scene.canvas.workspacePanel == nil)
+        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+        #expect(scene.project.activeAreaFolder == "/wt/alfa")
+        #expect(scene.canvas.worktreeBar.label == "alfa")
+
+        // Switching to a project with only one worktree hides "Neste workspace".
+        await scene.controller.enter(single.id)
+        try await scene.settleReadings()
+        scene.click(scene.canvas.workspaceBar)
+        let singlePanel = try #require(scene.canvas.workspacePanel)
+        #expect(!singlePanel.model.showsWorktrees)
+    }
+
+    @Test func `a new reading keeps the row the arrows chose, and Return goes to it`() async throws {
+        let git = ScreenGit()
+        git.set(.repository([
+            Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true),
+            Worktree(path: "/wt/busca", branch: "feat/busca", commit: detachedCommit),
+            Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit),
+        ], truncated: false), for: homePath)
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+        // On free space, and so of the project.
+        let terminal = try await scene.open(at: 20, 100)
+        try #require(terminal.isFocused)
+
+        git.isHeld = true
+        scene.click(scene.canvas.worktreeBar)
+        let model = try #require(scene.canvas.worktreePanel?.model)
+        try #require(scene.project.worktrees.isReading && model.selectedPath == homePath)
+        scene.downArrow()
+        #expect(model.selectedPath == "/wt/busca")
+        git.isHeld = false
+        try await scene.settleReadings()
+        #expect(model.selectedPath == "/wt/busca")
+        scene.pressReturn()
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/busca")
+        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/busca", "/wt/exportar"])
+        #expect(scene.project.activeAreaFolder == "/wt/busca" && !terminal.isFocused)
+        #expect(scene.announcements.contains("feat/busca"))
+    }
+
+    @Test func `Return goes only to a row in view, and skips what cannot be chosen`() {
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        let gone = Worktree(path: "/wt/a", branch: "a", commit: detachedCommit, folder: .missing)
+        let last = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        var chosen: [String] = []
+        let model = WorktreePanelModel(
+            theme: .light, report: .repository([last, gone, main], truncated: false), isReading: false, activeFolder: nil,
+            onCanvasFolders: [], onSelect: { chosen.append($0.path) }, onRetry: {}, onClose: {}
+        )
+        #expect(model.selectedPath == homePath)
+        model.moveSelection(delta: 1)
+        #expect(model.selectedPath == last.path)
+        // The list went away from it. The first Return brings it back, and the second one goes to it.
+        model.rowMoved(last.path, isInView: false)
+        let scroll = model.scroll
+        model.confirmSelection()
+        #expect(chosen.isEmpty && model.scroll != scroll && model.scroll.path == last.path)
+        model.confirmSelection()
+        #expect(chosen == [last.path])
+        // The chosen row is gone, and the selection goes back to the one in use.
+        model.report = .repository([gone, main], truncated: false)
+        #expect(model.selectedPath == homePath)
+    }
+
+    @Test(arguments: [
+        (.missing, "Pasta movida"), (.volumeMissing, "Disco desconectado"), (.denied, "Sem acesso"),
+        (.notResponding, "Pasta indisponível"),
+    ] as [(Worktree.Folder, String)])
+    func `a row says what is wrong with its folder`(folder: Worktree.Folder, text: String) {
+        var worktree = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit, folder: folder)
+        #expect(WorktreePresentation.subtitle(of: worktree) == text + "  ·  exportar")
+        #expect(!WorktreePresentation.isEnabled(worktree, onCanvas: []))
+        #expect(WorktreePresentation.isEnabled(worktree, onCanvas: ["/wt/exportar"]))
+        worktree.branch = nil
+        #expect(WorktreePresentation.subtitle(of: worktree) == text + "  ·  Sem branch ativa  ·  exportar")
+    }
+
+    // MARK: S2 · Truncation, hostile names and missing worktree rows
+
+    @Test func `truncated notice, 255-char clean titles, and missing worktree rows disabled until on canvas`() async throws {
+        let git = ScreenGit()
+        let hostileBranch = "a\u{1B}[31m\u{07}" + String(repeating: "x", count: 300)
+        let missing = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit, folder: .missing)
+        let normal = Worktree(path: "/wt/long", branch: hostileBranch, commit: detachedCommit)
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+
+        var many = [main, normal, missing]
+        for i in 3..<200 {
+            many.append(Worktree(path: "/wt/w\(i)", branch: "b\(i)", commit: detachedCommit))
+        }
+        git.set(.repository(many, truncated: true), for: homePath)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+
+        scene.click(scene.canvas.worktreeBar)
+        let panel = try #require(scene.canvas.worktreePanel)
+        #expect(panel.model.worktrees.count == 200)
+        #expect(panel.model.isTruncated)
+        #expect(WorktreePresentation.truncatedNotice(count: panel.model.worktrees.count) == "Mostrando 200 worktrees.")
+
+        // Control characters stripped and capped at 255 characters.
+        let cleanTitle = WorktreePresentation.title(of: normal)
+        #expect(!cleanTitle.unicodeScalars.contains { $0.properties.generalCategory == .control })
+        #expect(cleanTitle.count == 255)
+
+        // A worktree without its folder gets no area: its row is disabled, and a click does nothing.
+        #expect(!panel.model.isEnabled(missing))
+        panel.model.select(missing)
+        #expect(scene.canvas.worktreePanel != nil)
+        #expect(scene.controller.document.areas.count == 198)
+        #expect(!scene.controller.document.areas.contains { $0.folder == missing.path })
+
+        // Once its area is already on the canvas, the same missing worktree row becomes enabled and navigates to it.
+        scene.esc()
+        let area = CanvasArea(folder: missing.path, branch: "feat/exportar", frame: rect(800, 100, 560, 334))
+        let reopened = try await scene.reopen(with: CanvasDocument(id: Scene.project, areas: [area]))
+        try await reopened.settleReadings()
+        reopened.click(reopened.canvas.worktreeBar)
+        let panelWithArea = try #require(reopened.canvas.worktreePanel)
+        #expect(panelWithArea.model.isEnabled(missing))
+        panelWithArea.model.select(missing)
+        #expect(reopened.canvas.worktreePanel == nil)
+        #expect(reopened.controller.document.activeArea == area.id)
+    }
+
+    // MARK: S4 · No Git, zero commits, loading, unreadable and retry
+
+    @Test func `no git, no commits, loading, unreadable with retry and preserving previous list`() async throws {
+        let git = ScreenGit()
+        let plain = Workspace(id: UUID(), folder: "/plain/projeto")
+        let emptyRepo = Workspace(id: UUID(), folder: "/empty/repo")
+        let broken = Workspace(id: UUID(), folder: "/broken/pasta-projeto")
+        let withHistory: Workspace = {
+            var workspace = Workspace(id: UUID(), folder: "/broken/com-branch")
+            workspace.usesGit = true
+            workspace.branch = "feat/salva"
+            return workspace
+        }()
+
+        git.set(.noRepository, for: plain.folder)
+        git.set(
+            .repository([Worktree(path: emptyRepo.folder, branch: "main", commit: String(repeating: "0", count: 40), isMain: true, isCurrent: true)], truncated: false),
+            for: emptyRepo.folder
+        )
+        git.setFolder(.ready(path: emptyRepo.folder, git: .repository(branch: "main", hasCommits: false, firstCommit: nil)), for: emptyRepo.folder)
+        git.set(.unreadable, for: broken.folder)
+        git.set(.unreadable, for: withHistory.folder)
+
+        let scene = Scene(service: git.service(), projects: [plain, emptyRepo, broken, withHistory])
+        await scene.controller.start()
+        try await scene.settleReadings()
+
+        // (a) No Git
+        #expect(scene.canvas.worktreeBar.label == "Sem Git")
+        scene.click(scene.canvas.worktreeBar)
+        #expect(scene.canvas.worktreePanel?.model.content == .noRepository)
+        #expect(scene.canvas.worktreePanel?.frame == rect(16, 545, 344, 159))
+        scene.esc()
+
+        // (b) Zero commits
+        await scene.controller.enter(emptyRepo.id)
+        try await scene.settleReadings()
+        #expect(scene.canvas.worktreeBar.label == "main")
+        #expect(await waitUntil { scene.canvas.emptyCanvasView.footnote.text == "Faça o primeiro commit para criar uma worktree." })
+        scene.click(scene.canvas.worktreeBar)
+        #expect(scene.canvas.worktreePanel?.model.worktrees.map(\.branch) == ["main"])
+        scene.esc()
+
+        // (c) First reading in progress
+        git.isHeld = true
+        await scene.controller.enter(broken.id)
+        scene.click(scene.canvas.worktreeBar)
+        #expect(scene.canvas.worktreePanel?.model.content == .loading)
+
+        // (d) Unreadable without previous list -> shows folder name (never "Sem Git"), retry works once Git recovers
+        git.isHeld = false
+        try await scene.settleReadings()
+        #expect(scene.canvas.worktreePanel?.model.content == .unreadable)
+        #expect(scene.canvas.worktreeBar.label == "pasta-projeto")
+
+        let recovered = [
+            Worktree(path: broken.folder, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true),
+            Worktree(path: "/wt/a", branch: "feat/a", commit: detachedCommit),
+            Worktree(path: "/wt/b", branch: "feat/b", commit: detachedCommit),
+        ]
+        git.set(.repository(recovered, truncated: false), for: broken.folder)
+        scene.canvas.worktreePanel?.model.onRetry()
+        try await scene.settleReadings()
+        #expect(scene.canvas.worktreePanel?.model.worktrees.count == 3)
+        #expect(scene.canvas.worktreeBar.label == "main")
+        #expect(scene.project.onCanvasAreaFolders == ["/wt/a", "/wt/b"])
+
+        // (e) Unreadable after a good list keeps the 3 rows.
+        git.set(.unreadable, for: broken.folder)
+        scene.esc()
+        scene.click(scene.canvas.worktreeBar)
+        try await scene.settleReadings()
+        #expect(scene.canvas.worktreePanel?.model.worktrees.count == 3)
+        scene.esc()
+
+        // Unreadable with a previously known branch keeps that branch in the bar (never "Sem Git").
+        await scene.controller.enter(withHistory.id)
+        try await scene.settleReadings()
+        #expect(scene.canvas.worktreeBar.label == "feat/salva")
+    }
+
+    // MARK: S6, S7, S9 · Empty area, stroke highlight, bounds tracking and "Mostrar os N itens"
+
+    @Test func `empty area visuals, stroke highlight, bounds follow move resize close, and Show N items counts empty areas`() async throws {
+        let git = ScreenGit()
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        let exportar = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit)
+        git.set(.repository([main, exportar], truncated: false), for: homePath)
+        git.setBranch("main", for: homePath)
+        git.setBranch("feat/exportar", for: exportar.path)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+
+        // The empty dashed area is there from the first reading, instead of the hint of an empty canvas.
+        #expect(scene.canvas.emptyCanvasView.isHidden)
+        #expect(scene.canvas.areaViews.map(\.isHighlighted) == [false] && scene.canvas.worktreeBar.label == "main")
+
+        // Choose feat/exportar -> its label is the blue one.
+        scene.click(scene.canvas.worktreeBar)
+        try await scene.settleReadings()
+        scene.canvas.worktreePanel?.model.select(exportar)
+        let areaID = try #require(scene.controller.document.areas.first?.id)
+        let emptyAreaView = try #require(scene.areaView(areaID))
+        #expect(emptyAreaView.isEmpty && emptyAreaView.showsDashedBox && emptyAreaView.showsFolderAndPath)
+        #expect(emptyAreaView.isHighlighted && emptyAreaView.titleLabel.text == "feat/exportar")
+        #expect(scene.canvas.worktreeBar.label == "feat/exportar")
+
+        // No project label while project area has no terminals.
+        #expect(scene.areaView(nil) == nil)
+
+        // Activating the terminal tool hides the folder icon and path inside the empty area.
+        scene.pickTool()
+        #expect(!emptyAreaView.showsFolderAndPath && emptyAreaView.showsDashedBox)
+        scene.esc()
+        #expect(emptyAreaView.showsFolderAndPath)
+
+        // Draw a terminal inside feat/exportar -> dashed box disappears, bounds match terminal.
+        let areaOrigin = emptyAreaView.areaFrame.origin
+        let firstRect = rect(areaOrigin.x + 20, areaOrigin.y + 20, 300, 200)
+        scene.drawArea(firstRect)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let updatedView = try #require(scene.areaView(areaID))
+        #expect(!updatedView.isEmpty && !updatedView.showsDashedBox)
+        #expect(updatedView.areaFrame == firstRect)
+
+        // Draw a second terminal inside feat/exportar -> bounds become the union.
+        let secondRect = rect(areaOrigin.x + 360, areaOrigin.y + 80, 300, 200)
+        scene.drawArea(secondRect)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.areaView(areaID)?.areaFrame == firstRect.union(secondRect))
+
+        // Close first terminal -> bounds shrink to second.
+        let first = scene.canvas.frameViews[0], second = scene.canvas.frameViews[1]
+        scene.click(first.closeButton)
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        #expect(scene.areaView(areaID)?.areaFrame == secondRect)
+
+        // Close last terminal -> area returns empty (560x334) at the last terminal's origin.
+        scene.click(second.closeButton)
+        try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
+        let backEmpty = try #require(scene.areaView(areaID))
+        #expect(backEmpty.isEmpty && backEmpty.showsDashedBox && backEmpty.areaFrame == rect(secondRect.minX, secondRect.minY, 560, 334))
+
+        // Open a project terminal, then scroll far away: "Mostrar os 2 itens do canvas" counts empty area + terminal.
+        scene.project.choose(main)
+        scene.drawArea(rect(60, 100, 300, 200))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        // The area of the project now has a terminal -> its label appears and is blue (active).
+        let projectLabel = try #require(scene.areaView(nil))
+        #expect(projectLabel.isHighlighted && !backEmpty.isHighlighted)
+
+        // Starting a stroke over the inactive empty area turns its label blue too, without changing the bar.
+        let emptyPoint = scene.canvas.shown(backEmpty.areaFrame).origin
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, emptyPoint.x + 20, emptyPoint.y + 20)
+        #expect(scene.areaView(areaID)?.isHighlighted == true && scene.areaView(nil)?.isHighlighted == true)
+        #expect(scene.canvas.worktreeBar.label == "main")
+        // Click without dragging resets the highlight back to active area.
+        scene.mouse(.leftMouseUp, emptyPoint.x + 20, emptyPoint.y + 20)
+        #expect(scene.areaView(nil)?.isHighlighted == true && scene.areaView(areaID)?.isHighlighted == false)
+        scene.esc()
+
+        // Pan away so both the terminal and the empty area are out of view.
+        scene.scroll(-5000, -5000)
+        try #require(await waitUntil { scene.canvas.showItems != nil })
+        #expect(scene.canvas.showItems?.label.text == "Mostrar os 2 itens do canvas")
+    }
+
+    // MARK: S11 · Themes, minimum window, long label truncation, zoom, enlargement and accessibility
+
+    @Test(arguments: Theme.allCases)
+    func `bar, panel, labels, themes, minimum window, zoom, enlargement and accessibility`(theme: Theme) async throws {
+        let git = ScreenGit()
+        let longBranch = "feature/" + String(repeating: "nome-muito-longo-", count: 7)
+        try #require(longBranch.count > 120)
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        let exportar = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit)
+        let longWT = Worktree(path: "/wt/longo", branch: longBranch, commit: detachedCommit)
+        var list = [main, exportar, longWT]
+        for i in 1...27 { list.append(Worktree(path: "/wt/extra-\(i)", branch: "feat/extra-\(i)", commit: detachedCommit)) }
+        git.set(.repository(list, truncated: false), for: homePath)
+
+        let scene = Scene(service: git.service())
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        await scene.controller.start()
+        try await scene.settleReadings()
+
+        // One terminal in the area of the project, and feat/exportar is the active one.
+        _ = try await scene.open(at: 80, 120)
+        #expect(scene.controller.document.areas.count == 29)
+        scene.project.choose(longWT)
+        scene.project.choose(exportar)
+
+        let tokens = Tokens.of(theme)
+        let exportingID = try #require(scene.controller.document.areas.first { $0.folder == exportar.path }?.id)
+        let longID = try #require(scene.controller.document.areas.first { $0.folder == longWT.path }?.id)
+
+        // Check bar and panel geometry in both 1120×780 and 640×480.
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            scene.window.layoutIfNeeded()
+            let bar = scene.canvas.worktreeBar, zoom = scene.canvas.zoomControls
+            #expect(bar.frame == rect(16, size.height - 16 - 38, 176, 38))
+            #expect(bar.frame.maxX < zoom.frame.minX)
+
+            scene.click(bar)
+            scene.window.layoutIfNeeded()
+            let panel = try #require(scene.canvas.worktreePanel)
+            #expect(scene.canvas.bounds.contains(panel.frame))
+            #expect(panel.frame.maxY < bar.frame.minY)
+            #expect(panel.frame.maxX < zoom.frame.minX)
+            scene.esc()
+        }
+
+        // Dismiss by X, Esc and click outside without changing active area.
+        scene.click(scene.canvas.worktreeBar)
+        scene.canvas.worktreePanel?.model.onClose()
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
+
+        scene.click(scene.canvas.worktreeBar)
+        scene.esc()
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
+
+        scene.click(scene.canvas.worktreeBar)
+        scene.click(at: CGPoint(x: scene.canvas.bounds.maxX - 20, y: scene.canvas.bounds.midY))
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
+
+        // Active label is blue, others are gray (including main).
+        let activeArea = try #require(scene.areaView(exportingID))
+        let projectArea = try #require(scene.areaView(nil))
+        let longArea = try #require(scene.areaView(longID))
+        #expect(activeArea.titleLabel.color == tokens.blue.ns)
+        #expect(projectArea.titleLabel.color == tokens.secondary.ns)
+        #expect(longArea.titleLabel.color == tokens.secondary.ns)
+
+        // Long branch name truncated in the middle within area width; full text kept for accessibility.
+        longArea.layoutSubtreeIfNeeded()
+        #expect(longArea.titleLabel.text.contains("…"))
+        #expect(longArea.titleLabel.naturalWidth <= longArea.titleLabel.frame.width)
+        #expect(longArea.titleLabel.accessibleText == longBranch)
+
+        // Clicking a label does not change the active area.
+        scene.window.setContentSize(Metrics.window)
+        scene.canvas.request(.fitAll)
+        scene.window.layoutIfNeeded()
+        let projectLabelPoint = scene.canvas.convert(CGPoint(x: 40, y: 10), from: projectArea)
+        try #require(scene.canvas.bounds.contains(projectLabelPoint))
+        scene.click(at: projectLabelPoint)
+        #expect(scene.controller.document.activeArea == exportingID)
+
+        // Labels scale with zoom (42%).
+        scene.pinch(to: 0.42, at: CGPoint(x: 500, y: 400))
+        scene.window.layoutIfNeeded()
+        let scaled = scene.canvas.shown(activeArea.areaFrame)
+        #expect(abs(scaled.width - 560 * 0.42) < 1)
+
+        // Accessibility on bar reports the branch.
+        #expect(scene.canvas.worktreeBar.accessibilityLabel() == "feat/exportar")
+
+        // Screenshot in both themes renders without issues.
+        _ = try scene.screenshot()
+
+        // Enlarging hides the worktree bar.
+        scene.canvas.request(.actualSize)
+        scene.project.choose(main)
+        scene.window.layoutIfNeeded()
+        let frameView = try #require(scene.canvas.frameViews.first)
+        scene.click(frameView.enlargeButton)
+        #expect(scene.canvas.enlarged === frameView && scene.canvas.worktreeBar.isHidden)
+        scene.click(scene.canvas.exitButton)
+        #expect(scene.canvas.enlarged == nil && !scene.canvas.worktreeBar.isHidden)
+
+        // Welcome screen hides the worktree bar.
+        let emptyScene = Scene(service: git.service(), projects: nil)
+        await emptyScene.controller.start()
+        #expect(emptyScene.canvas.welcomeView != nil && emptyScene.canvas.worktreeBar.isHidden)
+    }
+}

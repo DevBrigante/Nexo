@@ -1093,7 +1093,7 @@ struct WindowLayoutTests {
             CanvasNode(terminal: UUID(), frame: CGRect(x: 400, y: 300, width: 540, height: 342)),
         ]))
         let reopened = await scene.reopen()
-        #expect(Set(reopened.controller.document.nodes.map(\.terminal)) == [other.id.value, frameView.id.value])
+        #expect(Set(reopened.controller.document.nodes.map(\.id)) == [other.id.value, frameView.id.value])
         #expect(reopened.canvas.frameView(other.id)?.frame == frame)
         #expect(reopened.canvas.frameView(frameView.id)?.frame.intersects(frame) == false)
         #expect(reopened.canvas.notice == nil)

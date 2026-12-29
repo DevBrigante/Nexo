@@ -515,9 +515,9 @@ struct QuitTests {
         scene.mouse(.leftMouseUp, 150, 217)
         #expect(frames.map(\.frame) == places)
         guard case .current(let saved) = scene.layoutFile.read() else { return try #require(Bool(false), "no layout") }
-        #expect(Set(saved.nodes.map { TerminalID($0.terminal) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
+        #expect(Set(saved.nodes.map { TerminalID($0.id) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
         for (frame, place) in zip(frames, places) {
-            #expect(saved.nodes.first { $0.terminal == frame.id.value }?.frame == place)
+            #expect(saved.nodes.first { $0.id == frame.id.value }?.frame == place)
         }
     }
 

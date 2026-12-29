@@ -38,6 +38,13 @@ struct ContrastTests {
     @Test("interface texts", arguments: Theme.allCases)
     func texts(theme: Theme) {
         let t = Tokens.of(theme)
+        func composite(_ top: AlphaColor, over bottom: ColorValue) -> ColorValue {
+            func mix(_ a: UInt8, _ b: UInt8) -> UInt8 {
+                UInt8((Double(a) * Double(top.alpha) + Double(b) * (1 - Double(top.alpha))).rounded())
+            }
+            return ColorValue(r: mix(top.color.r, bottom.r), g: mix(top.color.g, bottom.g), b: mix(top.color.b, bottom.b))
+        }
+        let emptyAreaBackground = composite(t.emptyAreaFill, over: t.canvas)
         let pairs: [(String, ColorValue, ColorValue)] = [
             ("frame title", t.frameTitle, t.frameHeader),
             ("footer", t.frameFooterText, t.frameFooter),
@@ -50,10 +57,15 @@ struct ContrastTests {
             ("secondary dialog text", t.secondary, t.dialogBackground),
             ("selected row title", t.text, t.selectedRowBackground),
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
+            ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
             ("filter field placeholder", t.secondary, t.fieldBackground),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
+            ("active area label", t.blue, t.canvas),
+            ("inactive area label", t.secondary, t.canvas),
+            ("empty area path", t.secondary, emptyAreaBackground),
+            ("worktree bar", t.text, t.toolbarBackground),
             ("button", t.buttonText, t.buttonBackground),
             ("primary button", t.primaryButtonText, t.primaryButtonBackground),
             ("destructive button", t.destructiveButtonText, t.destructiveButtonBackground),
@@ -77,6 +89,9 @@ struct ContrastTests {
             ("claude", t.claude, t.frameHeader),
             ("frame footer", t.frameIcons, t.frameFooter),
             ("toolbar", t.text, t.toolbarBackground),
+            ("worktree bar", t.blue, t.toolbarBackground),
+            ("active area icon", t.blue, t.canvas),
+            ("inactive area icon", t.secondary, t.canvas),
             ("dialog close", t.secondary, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
             ("selected row", t.blue, t.selectedRowBackground),

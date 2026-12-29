@@ -529,7 +529,7 @@ struct SwitchTests {
         try #require(await waitUntil { scene.savedNodes(of: a)?.count == 3 })
         #expect(scene.canvas.frameViews.map(\.id) == [mine.id] && scene.focused == mine.id)
         #expect(scene.savedNodes(of: a)?.last?.frame == frame(700, 80, 400, 260))
-        #expect(scene.savedNodes(of: b)?.map(\.terminal) == [mine.id.value])
+        #expect(scene.savedNodes(of: b)?.map(\.id) == [mine.id.value])
 
         await scene.enter(a)
         let late = try #require(scene.canvas.frameViews.last)
@@ -736,7 +736,7 @@ struct SwitchTests {
         #expect(await waitUntil { scene.controller.connection.terminals.map(\.id) == [ids[0]] })
         await scene.enter(a)
         #expect(scene.canvas.frameViews.map(\.id) == [ids[0]])
-        #expect(scene.savedNodes(of: a)?.map(\.terminal) == [ids[0].value])
+        #expect(scene.savedNodes(of: a)?.map(\.id) == [ids[0].value])
     }
 
     @Test func `when the service stops, the terminals of every project come back where they were`() async throws {
@@ -811,7 +811,7 @@ struct WorkspaceStorageTests {
         #expect(scene.canvas.notice?.notice == .layoutNotSaved)
         try retry(scene)
         #expect(scene.canvas.notice == nil)
-        #expect(scene.savedNodes(of: b)?.map(\.terminal) == [id.value])
+        #expect(scene.savedNodes(of: b)?.map(\.id) == [id.value])
     }
 
     @Test func `a layout that cannot be written does not hold the switch, and trying again writes the right one`() async throws {
