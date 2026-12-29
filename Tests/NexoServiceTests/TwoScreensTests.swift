@@ -370,6 +370,12 @@ private final class Service {
         #expect(service.cursor == "\(esc)[8;3R")
     }
 
+    /// The engine erases nothing with it.
+    @Test func `a number too large for any erasing moves nothing`() {
+        let service = restored(3).service, output = "\(esc)[H\(esc)[99999999999999999999J"
+        #expect(service.feed(output) == output)
+    }
+
     @Test func `the screen is as the shell asked, and only the cursor goes along with its text`() {
         let service = restored(3).service, new = Service()
         // The mark leaves the shell at row 7.

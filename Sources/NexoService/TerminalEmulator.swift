@@ -704,12 +704,13 @@ final class TerminalEmulator {
     func stopKeepingRestored() { restoredEnd = nil }
     var isKeepingRestored: Bool { restoredEnd != nil }
 
-    /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`.
+    /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`, or when
+    /// the number is too large to be any of them.
     private static func erasedPart(_ csi: ArraySlice<UInt8>) -> Int? {
         guard csi.last == UInt8(ascii: "J") else { return nil }
         // The engine erases with any of the prefixes, `<`, `=`, `>` and `?`.
         let number = csi.dropFirst(2).dropLast().drop { (0x3C...0x3F).contains($0) }.prefix { (0x30...0x39).contains($0) }
-        return Int(String(decoding: number, as: UTF8.self)) ?? 0
+        return number.isEmpty ? 0 : Int(String(decoding: number, as: UTF8.self))
     }
 
     /// Scrolls the restored rows that are still on the screen up to the history, before the shell erases them. What the shell
