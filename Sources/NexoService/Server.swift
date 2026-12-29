@@ -27,11 +27,13 @@ public enum Server {
         let core = ServiceCore(store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower())
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
         // Before the socket: whoever finds the service may already ask it to end.
-        let signals = answerSignals(core, reception)
+        answerSignals(core, reception)
         guard let listener = try? address.startListening() else { return EX_UNAVAILABLE }
 
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .global())
         source.setEventHandler {
+            // As in `answer`.
+            withExtendedLifetime(source) {}
             let descriptor = accept(listener, nil, nil)
             guard descriptor >= 0 else { return }
             guard ServiceAddress.isSameUser(descriptor) else {
@@ -42,7 +44,7 @@ public enum Server {
         }
         source.activate()
         Task { await core.start() }
-        withExtendedLifetime((source, signals)) { dispatchMain() }
+        dispatchMain()
     }
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.
@@ -64,24 +66,28 @@ public enum Server {
         return flock(lock, LOCK_EX | LOCK_NB) == 0 ? nil : EX_OK
     }
 
-    static func answerSignals(_ core: ServiceCore, _ reception: Reception) -> [any DispatchSourceSignal] {
-        [
-            // How macOS ends the service when the Mac shuts down.
-            answer(SIGTERM) {
-                await core.prepareToExit()
-                exit(0)
-            },
-            // How a window of another build does, after a hello and with that connection still open. It never changes: save
-            // everything and end. If something cannot be saved, or was not here at the hello, end nothing.
-            answer(SIGUSR1) { _ = await reception.endForReplacement() },
-        ]
+    /// For as long as the process lives.
+    static func answerSignals(_ core: ServiceCore, _ reception: Reception) {
+        // How macOS ends the service when the Mac shuts down.
+        answer(SIGTERM) {
+            await core.prepareToExit()
+            exit(0)
+        }
+        // How a window of another build does, after a hello and with that connection still open. It never changes: save
+        // everything and end. If something cannot be saved, or was not here at the hello, end nothing.
+        answer(SIGUSR1) { _ = await reception.endForReplacement() }
     }
 
-    private static func answer(_ number: Int32, _ action: @escaping @Sendable () async -> Void) -> any DispatchSourceSignal {
+    /// Nobody outside holds the source: a variable next to `dispatchMain()` does not, because that never returns, and the
+    /// optimizer drops what is only used after it. Then the source is cancelled, and the signal stays ignored.
+    private static func answer(_ number: Int32, _ action: @escaping @Sendable () async -> Void) {
         signal(number, SIG_IGN)
         let source = DispatchSource.makeSignalSource(signal: number, queue: .global())
-        source.setEventHandler { Task { await action() } }
+        source.setEventHandler {
+            // The system keeps the handler until the source is cancelled, which nobody does, and the handler keeps the source.
+            withExtendedLifetime(source) {}
+            Task { await action() }
+        }
         source.activate()
-        return source
     }
 }

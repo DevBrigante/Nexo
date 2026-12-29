@@ -34,7 +34,7 @@ extension Server {
         let power = MacPower(assumesPluggedIn: options.contains("--plugged-in"))
         let core = ServiceCore(shell: { shell }, store: store, onFinish: { exit(0) }, power: power)
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
-        let signals = answerSignals(core, reception)
+        answerSignals(core, reception)
         for descriptor in inherited {
             let channel = Channel(descriptor: descriptor, inputLimit: Frame.windowToServiceLimit)
             Task { await core.serve(channel) }
@@ -47,7 +47,7 @@ extension Server {
                 }
             }
         }
-        withExtendedLifetime(signals) { dispatchMain() }
+        dispatchMain()
     }
 
     /// `--shell` takes the rest of the line: the path and the options. The tests do not load the personal shell configuration.
