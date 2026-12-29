@@ -1,0 +1,119 @@
+import Foundation
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoService
+import NexoTestSupport
+import Testing
+
+@Suite(.serialized, .timeLimit(.minutes(3))) struct LocalFileSessionTests {
+    private func preview(_ plan: WorktreePlan, _ client: NexoClient) async throws -> LocalFilesPreview {
+        guard case .ready(let preview) = try await client.inspectLocalFiles(plan) else { throw NexoError.invalidResponse }
+        return preview
+    }
+
+    @Test func aTicketIsSingleUseAndBoundToOneWindowAndOnePlan() async throws {
+        let site = try await LocalSite(), core = ServiceCore(power: FakePower(), maker: site.maker())
+        try site.put("file")
+        let (client, _) = try window(core), (other, _) = try window(core)
+        defer { client.close(); other.close() }
+        let plan = site.plan
+        var changed = plan
+        changed.start = .new(branch: "changed", from: .branch("main"))
+        let first = try await preview(plan, client)
+        let ids = first.files.map(\.id)
+        #expect(try await other.createWorktreeWithFiles(plan, ticket: first.ticket, fileIDs: ids) == .refused(.reviewRequired))
+        #expect(try await client.createWorktreeWithFiles(changed, ticket: first.ticket, fileIDs: ids) == .refused(.reviewRequired))
+        #expect(try await client.createWorktreeWithFiles(plan, ticket: first.ticket, fileIDs: ids) == .refused(.reviewRequired))
+        for kind in ["empty", "duplicates", "unknown", "old"] {
+            let next = try await preview(plan, client)
+            let current = next.files.map(\.id)
+            let invalid: [UUID] = switch kind {
+            case "empty": []
+            case "duplicates": current + current
+            case "unknown": [UUID()]
+            default: ids
+            }
+            #expect(try await client.createWorktreeWithFiles(plan, ticket: next.ticket, fileIDs: invalid) == .refused(.reviewRequired))
+        }
+        let old = try await preview(plan, client)
+        _ = try await preview(plan, client)
+        #expect(try await client.createWorktreeWithFiles(plan, ticket: old.ticket, fileIDs: old.files.map(\.id)) == .refused(.reviewRequired))
+        #expect(!isPresent(plan.folder))
+        let last = try await preview(plan, client)
+        let result = try await client.createWorktreeWithFiles(plan, ticket: last.ticket, fileIDs: last.files.map(\.id))
+        guard case .created = result.outcome else { throw NexoError.invalidResponse }
+        #expect(try await client.createWorktreeWithFiles(plan, ticket: last.ticket, fileIDs: last.files.map(\.id)) == .refused(.reviewRequired))
+    }
+
+    @Test func expiryAndOldClients() async throws {
+        let site = try await LocalSite(), plan = site.plan
+        try site.put("file")
+        let core = ServiceCore(timing: .init(ticketLimit: .zero), power: FakePower(), maker: site.maker())
+        let (client, _) = try window(core)
+        defer { client.close() }
+        #expect(ServiceCore.Timing().ticketLimit == .seconds(60))
+        let early = try await preview(plan, client)
+        #expect(try await client.createWorktreeWithFiles(plan, ticket: early.ticket, fileIDs: early.files.map(\.id)) == .refused(.reviewRequired))
+        #expect(try await client.hello(as: 19).version == protocolVersion)
+        await #expect(throws: NexoError.versionMismatch) { _ = try await client.inspectLocalFiles(plan) }
+        #expect(!isPresent(plan.folder))
+    }
+
+    @Test func cancellingInspectionStopsGitWhileOtherRequestsAndShellTrafficContinue() async throws {
+        let site = try await LocalSite(), flag = site.disk.base + "/started"
+        let git = try site.disk.git(at: "ls-files -v", """
+        if test ! -f '\(flag)'; then
+            echo $$ > '\(flag)'
+            exec /bin/sleep 120
+        fi
+        """)
+        let shells = Factory()
+        let core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: FakePower(),
+            opener: { _, folder, _, queue throws(NexoError) in shells.create(queue, folder: folder) }, maker: site.maker(git)
+        )
+        let (client, inbox) = try window(core), (other, _) = try window(core)
+        defer { client.close(); other.close() }
+        let terminal = try await open(client)
+        let reading = Task { try await client.inspectLocalFiles(site.plan) }
+        try #require(await waitUntil { (try? String(contentsOfFile: flag, encoding: .utf8).isEmpty) == false })
+        let pid = try #require(Int32(try String(contentsOfFile: flag, encoding: .utf8).trimmingCharacters(in: .newlines)))
+        _ = try await other.request(.clock, as: Int.self)
+        client.sendInput(terminal.id, Data("ping".utf8))
+        let shell = try #require(shells.created.first)
+        #expect(await waitUntil { shell.typed == "ping" })
+        shell.emit("pong")
+        #expect(await waitUntil { await inbox.text[terminal.id]?.contains("pong") == true })
+        reading.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await reading.value }
+        #expect(await waitUntil { kill(pid, 0) != 0 && errno == ESRCH })
+        _ = try await preview(site.plan, client)
+        #expect(!isPresent(site.plan.folder))
+    }
+
+    private static let canListen: Bool = {
+        let address = ServiceAddress(base: TestFolder.newForSocket())
+        defer { try? FileManager.default.removeItem(at: address.base) }
+        return !address.refusesSocket
+    }()
+
+    @Test(.enabled(if: canListen, "the system refused the Unix socket"))
+    func aRealUnixSocketCarriesAnInspectionAndCreation() async throws {
+        let site = try await LocalSite(), address = ServiceAddress(base: TestFolder.newForSocket())
+        defer { try? FileManager.default.removeItem(at: address.base) }
+        try site.put("file")
+        try address.prepareFolder()
+        let listener = try address.startListening()
+        defer { close(listener) }
+        let client = NexoClient(channel: Channel(descriptor: try address.connect(), inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        defer { client.close() }
+        let fd = accept(listener, nil, nil)
+        try #require(fd >= 0)
+        let core = ServiceCore(power: FakePower(), maker: site.maker())
+        Task { await core.serve(Channel(descriptor: fd, inputLimit: Frame.windowToServiceLimit)) }
+        let files = try await preview(site.plan, client)
+        let result = try await client.createWorktreeWithFiles(site.plan, ticket: files.ticket, fileIDs: files.files.map(\.id))
+        guard case .created = result.outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(site.plan.folder + "/file"))
+    }
+}
