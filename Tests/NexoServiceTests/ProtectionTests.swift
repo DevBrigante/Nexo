@@ -13,6 +13,8 @@ import Testing
     private var built: URL { folder.appending(path: "built", directoryHint: .isDirectory) }
     private var dist: URL { folder.appending(path: "dist/Nexo.app", directoryHint: .isDirectory) }
     private var stranger: URL { folder.appending(path: "scripts/probes/stranger.c") }
+    /// One line for each time `swift` runs.
+    private var swiftRuns: URL { folder.appending(path: "swift-runs") }
     private var signals: URL { folder.appending(path: "scripts/check-signals.sh") }
 
     /// Loads its resources and confirms the service. With the stranger of `init`, nothing but the libraries is left to prove.
@@ -40,10 +42,12 @@ import Testing
         try files.copyItem(at: Self.repository.appending(path: "scripts"), to: folder.appending(path: "scripts"))
         // The small service listens to nothing. The tests of the signals put the real script back.
         try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
+        // This folder is no clone.
+        try "echo 7\n".write(to: folder.appending(path: "scripts/build-number.sh"), atomically: true, encoding: .utf8)
         try "license".write(to: folder.appending(path: "Vendor/SwiftTerm/LICENSE"), atomically: true, encoding: .utf8)
         try "previous".write(to: dist.appending(path: "content"), atomically: true, encoding: .utf8)
         let swift = folder.appending(path: "bin/swift")
-        try "#!/bin/sh\necho '\(built.path)'\n".write(to: swift, atomically: true, encoding: .utf8)
+        try "#!/bin/sh\necho >> '\(swiftRuns.path)'\necho '\(built.path)'\n".write(to: swift, atomically: true, encoding: .utf8)
         try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swift.path)
         try #"""
         #include <stdio.h>
@@ -110,14 +114,15 @@ import Testing
     /// outside, as one with SIP off does, changes nothing. With nil, the library is the real one, and this Mac decides.
     private func build(
         window: String = ProtectionTests.window, service: String = ProtectionTests.service, accepting option: String = "",
-        loading: Set<String>? = [], environment: [String: String] = [:]
+        loading: Set<String>? = [], environment: [String: String] = [:], channels: [String] = ["production"]
     ) async throws -> (code: Int32, output: String) {
         if let loading { try replaceLibrary(loading: loading) }
         try await compile(window, "Nexo", accepting: "", carrying: loading != nil)
         try await compile(service, "nexo-service", accepting: option, carrying: loading != nil)
         let path = "\(folder.path)/bin:/usr/bin:/bin:/usr/sbin:/sbin"
         return try await run(
-            "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path], environment: environment.merging(["PATH": path]) { $1 }
+            "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path] + channels,
+            environment: environment.merging(["PATH": path]) { $1 }
         )
     }
 
@@ -171,6 +176,51 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: dist.path) == ["content"])
         #expect(try String(contentsOf: dist.appending(path: "content"), encoding: .utf8) == "previous")
         #expect(try FileManager.default.contentsOfDirectory(atPath: dist.deletingLastPathComponent().path) == ["Nexo.app"])
+    }
+
+    // MARK: The channels
+
+    private func installed(_ name: String) throws -> (info: [String: Any], service: Data) {
+        let contents = dist.deletingLastPathComponent().appending(path: "\(name).app/Contents")
+        let info = try PropertyListSerialization.propertyList(from: Data(contentsOf: contents.appending(path: "Info.plist")), format: nil)
+        return (try #require(info as? [String: Any]), try Data(contentsOf: contents.appending(path: "MacOS/nexo-service")))
+    }
+
+    @Test func `the apps of two channels come from the same build`() async throws {
+        let result = try await build(channels: ["production", "staging"])
+        #expect(result.code == 0, "\(result.output)")
+        #expect(result.output.components(separatedBy: "protection: ok").count == 3, "\(result.output)")
+        // One builds, and the other only asks where.
+        #expect(try Data(contentsOf: swiftRuns).count == 2)
+
+        let production = try installed("Nexo"), staging = try installed("Nexo Homologação")
+        #expect(production.info["CFBundleIdentifier"] as? String == "local.nexo.app")
+        #expect(staging.info["CFBundleIdentifier"] as? String == "local.nexo.staging")
+        #expect([production, staging].allSatisfy { $0.info["CFBundleVersion"] as? String == "7" })
+        #expect(production.service == staging.service)
+    }
+
+    @Test func `without a channel it is the one of debug, and the app of production stays`() async throws {
+        let result = try await build(channels: [])
+        #expect(result.code == 0, "\(result.output)")
+        #expect(try installed("Nexo Debug").info["CFBundleIdentifier"] as? String == "local.nexo.debug")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dist.path) == ["content"])
+    }
+
+    @Test func `an unknown channel builds nothing`() async throws {
+        let result = try await build(channels: ["production", "beta"])
+        #expect(result.code != 0 && result.output.contains("unknown channel: beta"), "\(result.output)")
+        #expect(!FileManager.default.fileExists(atPath: swiftRuns.path))
+        try expectPreviousApp()
+    }
+
+    @Test func `an app that takes itself for another channel is not installed`() async throws {
+        let result = try await build(window: """
+        #include <string.h>
+        int main(int c, char *v[]) { return c == 3 && !strcmp(v[1], "--check-channel") && !strcmp(v[2], "production"); }
+        """)
+        #expect(result.code != 0 && result.output.contains("is not the one of production"), "\(result.output)")
+        try expectPreviousApp()
     }
 
     // MARK: The socket

@@ -51,4 +51,30 @@ private final class ClosableWindow: NSWindow {
         scene.window.closeTerminal(nil)
         #expect(asked == 1)
     }
+
+    // MARK: The program
+
+    private func answers(_ program: URL, to channel: AppChannel) async throws -> Bool {
+        let nexo = try ChildProcess(program, ["--check-channel", channel.rawValue])
+        try #require(await waitUntil { nexo.exitCode() != nil })
+        return nexo.exitCode() == 0
+    }
+
+    @Test(arguments: AppChannel.allCases) func `the app is of the channel in its bundle`(channel: AppChannel) async throws {
+        let contents = TestFolder.new().appending(path: "\(channel.name).app/Contents")
+        let program = contents.appending(path: "MacOS/Nexo")
+        try FileManager.default.createDirectory(at: program.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: #require(builtProgram("Nexo")), to: program)
+        let script = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "scripts/info-plist.sh")
+        let plist = try await run("/bin/bash", [script.path, channel.rawValue, "1"])
+        try #require(plist.code == 0)
+        try plist.output.write(to: contents.appending(path: "Info.plist"), atomically: true, encoding: .utf8)
+        for other in AppChannel.allCases { #expect(try await answers(program, to: other) == (other == channel)) }
+    }
+
+    @Test func `the program outside an app is the one of debug`() async throws {
+        let program = try #require(builtProgram("Nexo"))
+        for channel in AppChannel.allCases { #expect(try await answers(program, to: channel) == (channel == .debug)) }
+    }
 }
