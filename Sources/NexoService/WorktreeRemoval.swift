@@ -77,9 +77,7 @@ struct WorktreeRemoval: GitWorker {
         branch = Self.branch(ofRecord: record)
         guard FolderPlace.rest(of: project, in: folder) == nil else { throw .projectWorktree }
         if let problem = terminals(folder) { throw problem }
-        guard !Departure.isThere(record + "/locked") else { throw .locked }
-        guard !Self.operations.contains(where: { Departure.isThere(record + "/" + $0) }) else { throw .operationUnderway }
-        guard !["index.lock", "HEAD.lock"].contains(where: { Departure.isThere(record + "/" + $0) }) else { throw .git(.gitBusy) }
+        try Self.judge(record: record)
 
         // What changes after this is found in the folder, on its way to the Trash.
         let deadline = GitCommand.Deadline(awakeFor: limits.contents), contents = try contents(folder, record, until: deadline)
@@ -102,32 +100,76 @@ struct WorktreeRemoval: GitWorker {
               told.worktrees.count(where: { $0.lowercased() == folder.lowercased() }) == 1, told.worktrees.contains(folder)
         else { throw .git(.other) }
         branch = kept.name
-        try Self.judge(index: told.index)
+        let others = Set(told.worktrees).subtracting([folder])
+        // Also without its `.git`, which the person may have taken away.
+        guard !others.contains(where: { FolderPlace.rest(of: $0, in: folder) != nil }) else { throw .hasRepository }
+        // Any with `refs/` is only of this worktree, and would leave with it.
+        try Self.judge(told.references)
+        guard !told.isSparse else { throw .hiddenFiles }
+        let index = try Self.judge(index: told.index)
         guard !told.isFiltered else { throw .git(.needsPrograms) }
+        let ignored = try Self.judge(status: told.status)
+        try judge(contents, index: index, ignored: ignored)
         return Found(
-            branch: kept.name, commit: kept.commit, ignored: try Self.judge(status: told.status), number: UInt64(info.st_ino),
-            contents: contents, others: Set(told.worktrees).subtracting([folder]), off: told.off
+            branch: kept.name, commit: kept.commit, ignored: ignored, number: UInt64(info.st_ino), contents: contents.hash,
+            others: others, off: told.off
         )
     }
 
     /// Of a worktree that is in the middle of something.
-    private static let operations = [
-        "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer",
+    private static let operations: Set = [
+        "MERGE_HEAD", "MERGE_AUTOSTASH", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer",
+        "NOTES_MERGE_REF", "NOTES_MERGE_PARTIAL",
     ]
+    /// What Git leaves there with nothing underway. The last ones stay after a rebase or a conflict that is over.
+    private static let usual: Set = [
+        "HEAD", "index", "gitdir", "commondir", "logs", "refs", "reftable", "config.worktree", "info", "modules", "ORIG_HEAD",
+        "FETCH_HEAD", "COMMIT_EDITMSG", "MERGE_MSG", "SQUASH_MSG", "TAG_EDITMSG", "NOTES_EDITMSG", "EDIT_DESCRIPTION", "MERGE_RR",
+        "REBASE_HEAD", "AUTO_MERGE", "NOTES_MERGE_WORKTREE",
+    ]
+
+    /// Whatever is not known to be of no use may be the work of somebody, as what another program keeps there.
+    private static func judge(record: String) throws(RemovalProblem) {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: record) else { throw .git(.denied) }
+        guard !names.contains("locked") else { throw .locked }
+        try judge(names)
+        // These two stay behind, empty.
+        for (name, problem) in [("modules", RemovalProblem.hasSubmodule), ("NOTES_MERGE_WORKTREE", .operationUnderway)] {
+            guard !names.contains(name) || (try? FileManager.default.contentsOfDirectory(atPath: record + "/" + name)) == []
+            else { throw problem }
+        }
+    }
+
+    /// Of files, or of references that newer repositories keep without a file for each.
+    private static func judge(_ names: [String]) throws(RemovalProblem) {
+        guard operations.isDisjoint(with: names) else { throw .operationUnderway }
+        guard !names.contains(where: { $0.hasSuffix(".lock") }) else { throw .git(.gitBusy) }
+        guard names.allSatisfy({ usual.contains($0) || $0.hasPrefix("sharedindex.") || RecordCopy.isOfMonitor($0) })
+        else { throw .extraRecord }
+    }
 
     /// Only for the window to name it before Git is asked.
     private static func branch(ofRecord record: String) -> String? {
         let prefix = "ref: "
-        guard let head = LocalGit.content(of: record + "/HEAD"), head.hasPrefix(prefix) else { return nil }
+        // Then the file says nothing.
+        guard !Departure.isThere(record + "/reftable"), let head = LocalGit.content(of: record + "/HEAD"), head.hasPrefix(prefix)
+        else { return nil }
         return LocalGit.branchName(ofReference: String(head.dropFirst(prefix.count)))
+    }
+
+    private struct Contents {
+        var hash = 0
+        /// Everything in the folder that is not a folder.
+        var files: [String] = []
+        var repositories: Set<String> = []
     }
 
     /// Everything on the disk below the folder and its record, by name, kind, size, date and number. What is in the files is
     /// not read, and no link is followed. The folder may be somewhere else by now.
     private func contents(
         _ folder: String, _ record: String, until deadline: GitCommand.Deadline
-    ) throws(RemovalProblem) -> Int {
-        var hasher = Hasher()
+    ) throws(RemovalProblem) -> Contents {
+        var hasher = Hasher(), found = Contents()
         for root in [folder, record] {
             var info = stat(), left = [""]
             guard lstat(root, &info) == 0 else { throw .gone }
@@ -137,10 +179,12 @@ struct WorktreeRemoval: GitWorker {
                 guard deadline.remaining() > 0 else { throw .git(.tooSlow) }
                 guard let names = try? FileManager.default.contentsOfDirectory(atPath: root + inside) else { throw .git(.denied) }
                 // One without a folder of files has these.
-                guard inside.isEmpty || !Set(["HEAD", "objects", "refs"]).isSubset(of: names) else { throw .hasRepository }
-                for name in names.sorted() {
+                if root == folder, !inside.isEmpty,
+                   Set(["HEAD", "objects", "refs"]).isSubset(of: names) || names.contains(where: Self.isGit) {
+                    found.repositories.insert(inside.hasSuffix("/.git") ? String(inside.dropLast(5)) : inside)
+                }
+                for name in names.sorted() where root == folder || !inside.isEmpty || !RecordCopy.isOfMonitor(name) {
                     let path = inside + "/" + name
-                    guard inside.isEmpty || name.lowercased() != ".git" else { throw .hasRepository }
                     // Taken away right now, by somebody who still works there.
                     guard lstat(root + path, &info) == 0 else { throw .git(.other) }
                     guard info.st_dev == disk else { throw .hasDisk }
@@ -148,14 +192,58 @@ struct WorktreeRemoval: GitWorker {
                     hasher.combine(info.st_mode)
                     hasher.combine(info.st_size)
                     hasher.combine(info.st_ino)
-                    hasher.combine(info.st_mtimespec.tv_sec)
-                    hasher.combine(info.st_mtimespec.tv_nsec)
-                    if info.st_mode & S_IFMT == S_IFDIR { left.append(path) }
+                    // Git gives this one a new date whenever it reads it, and its name already comes from what is in it.
+                    if root == folder || !path.hasPrefix("/sharedindex.") {
+                        hasher.combine(info.st_mtimespec.tv_sec)
+                        hasher.combine(info.st_mtimespec.tv_nsec)
+                    }
+                    if info.st_mode & S_IFMT == S_IFDIR {
+                        left.append(path)
+                    } else if root == folder, path != "/.git" {
+                        found.files.append(String(path.dropFirst()))
+                    }
                 }
             }
         }
-        return hasher.finalize()
+        found.hash = hasher.finalize()
+        return found
     }
+
+    private static func isGit(_ name: String) -> Bool { name.lowercased() == ".git" }
+
+    /// Git may not see a file that is there, or take two for the same one. The person sees every file of the folder in the
+    /// list, or it is in the commit. Swift compares the names as the disk of a Mac does, whatever way an accent is written.
+    private func judge(_ contents: Contents, index: [String], ignored: [String]) throws(RemovalProblem) {
+        func written(_ name: String) -> String { tellsCase ? name : name.lowercased() }
+        let known = Set((index + ignored).map(written))
+        func isInIgnoredFolder(_ path: String) -> Bool {
+            path.indices.contains { path[$0] == "/" && known.contains(written(String(path[...$0]))) }
+        }
+        var seen: Set<String> = []
+        for file in contents.files where !isInIgnoredFolder(file) {
+            guard known.contains(written(file)), seen.insert(file.lowercased()).inserted else { throw .hiddenFiles }
+        }
+        // What is in one that got here is all in an ignored folder.
+        guard contents.repositories.allSatisfy(isCache) else { throw .hasRepository }
+    }
+
+    /// The clones that SwiftPM and Xcode make again by themselves. One that somebody made a worktree of is not only that.
+    private func isCache(_ repository: String) -> Bool {
+        let parts = GitCommand.parts(repository).suffix(3)
+        guard parts.count == 3, [".build", "SourcePackages"].contains(parts.first!),
+              ["checkouts", "repositories"].contains(parts.dropFirst().first!)
+        else { return false }
+        var place = folder + repository, info = stat()
+        if lstat(place + "/.git", &info) == 0 {
+            guard info.st_mode & S_IFMT == S_IFDIR else { return false }
+            place += "/.git"
+        }
+        guard Departure.isThere(place + "/worktrees") else { return true }
+        return (try? FileManager.default.contentsOfDirectory(atPath: place + "/worktrees")) == []
+    }
+
+    /// Whether the disk takes `a` and `A` for two files.
+    private var tellsCase: Bool { pathconf(folder, _PC_CASE_SENSITIVE) != 0 }
 
     // MARK: What Git tells
 
@@ -166,6 +254,9 @@ struct WorktreeRemoval: GitWorker {
         var worktrees: [String]
         var index: Data
         var isFiltered: Bool
+        var isSparse: Bool
+        /// The ones that no other worktree has.
+        var references: [String]
         var status: Data
         var off: [(name: String, value: String)]
     }
@@ -180,13 +271,19 @@ struct WorktreeRemoval: GitWorker {
         let programs = try programs(in: folder, of: place, until: deadline)
         let off = try self.programs(in: repository.top, until: deadline).off
         guard !programs.isPartial else { throw .filesMissing }
+        // Nothing of what the repository says about the disk, and nothing that Git keeps of the last time. With any of these,
+        // a file that was changed may pass for one that was not.
+        let strict = [
+            ("core.untrackedCache", "false"), ("core.trustctime", "true"), ("core.checkStat", "default"), ("core.fileMode", "true"),
+            ("core.symlinks", "true"), ("core.ignoreStat", "false"), ("core.ignoreCase", tellsCase ? "false" : "true"),
+        ]
         func list(_ arguments: [String]) throws(WorktreeProblem) -> Data {
             try demand(
-                place + arguments, in: folder, until: deadline, limit: Self.listLimit,
-                // What Git keeps of the last time does not count.
-                settings: programs.off + [("core.untrackedCache", "false")]
+                place + arguments, in: folder, until: deadline, limit: Self.listLimit, settings: programs.off + strict
             ).data
         }
+        // Only a repository that keeps the references together has no file for these, and only a newer Git reads one.
+        let together = Departure.isThere(record + "/reftable") ? ["--include-root-refs", "[A-Z]*"] : []
         let head = try ask(place + ["symbolic-ref", "--quiet", "HEAD"], in: folder, until: deadline)
         guard head.isYesOrNo else { throw .other }
         let filtered = programs.filteredFiles
@@ -195,6 +292,10 @@ struct WorktreeRemoval: GitWorker {
             branches: try branches(repository, until: deadline), worktrees: try worktrees(repository, until: deadline),
             index: try list(["ls-files", "-v", "--stage", "-z"]),
             isFiltered: filtered.isEmpty ? false : try !list(["ls-files", "-z", "--"] + filtered).isEmpty,
+            isSparse: programs.isSparse,
+            references: String(decoding: try list(
+                ["for-each-ref", "--format=%(refname)", "refs/bisect", "refs/worktree", "refs/rewritten"] + together
+            ), as: UTF8.self).split(separator: "\n").map(String.init),
             status: try list([
                 "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
                 "--no-renames",
@@ -226,14 +327,19 @@ struct WorktreeRemoval: GitWorker {
             .map { String(decoding: $0.dropFirst(prefix.count), as: UTF8.self) }
     }
 
-    /// For each file, a letter, its kind and its name. In lower case, Git was told to take it as unchanged. An `S` was left out
-    /// of the folder.
-    private static func judge(index: Data) throws(RemovalProblem) {
+    /// For each file, a letter, its kind, a tab and its name, which is the answer. In lower case, Git was told to take it as
+    /// unchanged. An `S` was left out of the folder.
+    private static func judge(index: Data) throws(RemovalProblem) -> [String] {
+        var names: [String] = []
         for file in index.split(separator: 0) {
             guard let letter = file.first, letter != UInt8(ascii: "S"), !(UInt8(ascii: "a")...UInt8(ascii: "z")).contains(letter)
             else { throw .hiddenFiles }
             if file.dropFirst(2).starts(with: Data("160000 ".utf8)) { throw .hasSubmodule }
+            guard let tab = file.firstIndex(of: UInt8(ascii: "\t")), let name = String(validating: file[(tab + 1)...], as: UTF8.self)
+            else { throw .git(.other) }
+            names.append(name)
         }
+        return names
     }
 
     /// Two letters, a space and the name. Answers the ignored ones, when there is nothing else.
@@ -297,7 +403,7 @@ struct WorktreeRemoval: GitWorker {
     private func isStill(_ found: Found, in place: String, _ record: String) -> Bool {
         var info = stat()
         guard lstat(place, &info) == 0, UInt64(info.st_ino) == found.number, terminals(place) == nil else { return false }
-        return (try? contents(place, record, until: .init(awakeFor: limits.contents))) == found.contents
+        return (try? contents(place, record, until: .init(awakeFor: limits.contents)).hash) == found.contents
     }
 
     /// Git takes only the record of this worktree away, because the folder is gone. It would delete a folder that came back

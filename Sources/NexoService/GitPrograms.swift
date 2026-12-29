@@ -21,6 +21,8 @@ struct GitPrograms {
     private(set) var isConditional = false
     /// The repository only has part of its files here, and Git fetches the others when it needs them.
     private(set) var isPartial = false
+    /// Git was told to leave files out of the folder. It may have left none.
+    private(set) var isSparse = false
 
     /// Of the answer to `question`: for each one its scope and the setting, and the last one of a name is the one that
     /// counts. `nil` when there is no way to tell, and then nothing can be turned off.
@@ -43,6 +45,11 @@ struct GitPrograms {
             let variable = String(decoding: key[(last + 1)...], as: UTF8.self).lowercased()
             if section == "extensions" && variable == "partialclone" || section == "remote" && variable == "promisor" {
                 isPartial = true
+            }
+            if section == "core" && variable == "sparsecheckout" {
+                let text = String(decoding: value, as: UTF8.self).lowercased()
+                // Without anything after the name it is a yes.
+                isSparse = key.count == line.count || !["", "0", "no", "off", "false"].contains(text)
             }
             guard ["filter", "hook"].contains(section), first < last else { continue }
             let bytes = Array(key[(first + 1)..<last])

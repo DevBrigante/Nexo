@@ -291,11 +291,128 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(try RemovalSite.ownEntries(back) == site.files)
     }
 
+    /// Git leaves these behind after what is over, and none of them is work.
+    @Test func `what stays in the record after a rebase, a conflict and a merge of notes is no reason to refuse`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, place = site.place
+        let record = try #require(WorktreeRecords.record(of: place))
+        func commit(_ folder: String, _ text: String) async throws {
+            try text.write(toFile: folder + "/a.txt", atomically: true, encoding: .utf8)
+            try await disk.run(folder, "commit", "-am", text)
+        }
+        try await commit(site.project, "theirs")
+        try await commit(place, "own")
+        try await disk.stop(place, "rebase", "main")
+        try "both".write(toFile: place + "/a.txt", atomically: true, encoding: .utf8)
+        try await disk.run(place, "add", "a.txt")
+        try await disk.run(place, "-c", "core.editor=true", "rebase", "--continue")
+        try "kept".write(toFile: place + "/a.txt", atomically: true, encoding: .utf8)
+        try await disk.run(place, "stash")
+        try await commit(place, "after")
+        try await disk.stop(place, "stash", "apply")
+        try await disk.run(place, "restore", "--staged", "--worktree", "a.txt")
+        try await disk.run(place, "notes", "add", "-m", "a")
+        try await disk.run(place, "notes", "--ref", "x", "add", "-m", "b")
+        try await disk.stop(place, "notes", "merge", "x")
+        try await disk.run(place, "notes", "merge", "--abort")
+        try await disk.run(place, "update-index", "--split-index")
+        // Of the monitor of Git, which works in a Mac. Its socket cannot be copied.
+        _ = try disk.folder("app/.git/worktrees/exportar/fsmonitor--daemon/cookies")
+        try #require(mkfifo(record + "/fsmonitor--daemon.ipc", 0o600) == 0)
+        let names = Set(try FileManager.default.contentsOfDirectory(atPath: record))
+        #expect(names.isSuperset(of: ["REBASE_HEAD", "AUTO_MERGE", "NOTES_MERGE_WORKTREE"]))
+        #expect(names.contains { $0.hasPrefix("sharedindex.") })
+        #expect(await site.look().problem == nil)
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        #expect(isPresent(site.trashed) && !isPresent(record))
+    }
+
+    /// Only a newer Git has these repositories, where few things have a file.
+    @Test func `a repository that keeps its references together is no different`() async throws {
+        let disk = try Disk(), project = try disk.folder("app"), place = disk.base + "/trees/exportar", trash = try disk.folder("trash")
+        guard (try? await runToEnd(disk.git.executable, ["-C", project, "init", "-b", "main", "--ref-format=reftable"], environment: [
+            "HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin",
+        ]).code) == 0, isPresent(project + "/.git/reftable") else { return }
+        try "a".write(toFile: project + "/a.txt", atomically: true, encoding: .utf8)
+        try await disk.run(project, "add", "-A")
+        try await disk.run(project, "commit", "-m", "a")
+        try await disk.run(project, "worktree", "add", "-b", "feat/exportar", place)
+        try "b".write(toFile: project + "/a.txt", atomically: true, encoding: .utf8)
+        try await disk.run(project, "commit", "-am", "b")
+        try "c".write(toFile: place + "/a.txt", atomically: true, encoding: .utf8)
+        try await disk.run(place, "commit", "-am", "c")
+        let claim = WorktreeClaim(project: project, identity: try await RemovalSite.identity(of: place, disk, project))
+        let maker = WorktreeMaker(
+            git: disk.git, limits: patient, journal: PrivateFolder(URL(filePath: disk.base + "/service")),
+            moves: FolderMoves(trash: {
+                try FileManager.default.moveItem(atPath: $0, toPath: trash + "/exportar")
+                return URL(filePath: trash)
+            })
+        )
+        func problem() async -> RemovalProblem? { await maker.inspect(place, claim) { _ in nil }.problem }
+        try await disk.stop(place, "cherry-pick", "main")
+        try await disk.run(place, "checkout", "HEAD", "--", "a.txt")
+        #expect(await problem() == .operationUnderway)
+        try await disk.run(place, "cherry-pick", "--abort")
+        #expect(await problem() == nil)
+        try await disk.run(place, "update-ref", "refs/worktree/mine", "HEAD")
+        #expect(await problem() == .extraRecord)
+        try await disk.run(place, "update-ref", "-d", "refs/worktree/mine")
+        let found = try #require(await maker.inspect(place, claim) { _ in nil }.found)
+        #expect(await maker.remove(found, place, claim) { _ in nil }.outcome == .removed(branch: "feat/exportar"))
+        #expect(isPresent(trash + "/exportar/\(RecordCopy.name)/reftable/tables.list"))
+    }
+
+    enum Clone: CaseIterable { case checkout, bare, xcode, notIgnored, otherName, otherFolder, deeper, withWorktree, linked, module }
+
+    @Test(arguments: Clone.allCases)
+    func `only the clones that SwiftPM and Xcode make again do not hold the worktree`(clone: Clone) async throws {
+        let site = try await RemovalSite(), disk = site.disk, build = "trees/exportar/.build"
+        let ignored = clone == .notIgnored ? "" : ".build/\nSourcePackages/\n"
+        try (ignored + "*.log\n.env\nnode_modules/\n").write(toFile: site.place + "/.gitignore", atomically: true, encoding: .utf8)
+        try await disk.run(site.place, "commit", "--allow-empty", "-am", "ignore")
+        let place = switch clone {
+        case .bare: build + "/repositories/lib-1a2b"
+        case .xcode: "trees/exportar/ios/SourcePackages/checkouts/lib"
+        case .otherName: build + "/clones/lib"
+        case .otherFolder: "trees/exportar/node_modules/checkouts/lib"
+        case .deeper: build + "/checkouts/group/lib"
+        default: build + "/checkouts/lib"
+        }
+        if clone == .bare {
+            try await disk.run(try disk.folder(place), "init", "--bare")
+        } else {
+            _ = try await disk.repository(place)
+        }
+        switch clone {
+        case .withWorktree: try await disk.run(disk.base + "/" + place, "worktree", "add", "-b", "own", disk.base + "/own")
+        case .linked:
+            try FileManager.default.moveItem(atPath: disk.base + "/" + place + "/.git", toPath: disk.base + "/lib.git")
+            try "gitdir: \(disk.base)/lib.git".write(toFile: disk.base + "/" + place + "/.git", atomically: true, encoding: .utf8)
+        case .module: _ = try await disk.repository(place + "/Modules/inner")
+        default: break
+        }
+        let look = await site.look()
+        if [.checkout, .bare, .xcode].contains(clone) {
+            #expect(look.found?.ignored.contains(clone == .xcode ? "ios/SourcePackages/" : ".build/") == true)
+            #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        } else {
+            #expect(look.problem == (clone == .notIgnored ? .changes(files: 0, untracked: 1) : .hasRepository))
+        }
+    }
+
     // MARK: What is not
+
+    /// As with a name that Git and the disk write in two ways.
+    @Test func `a file that Git says nothing about holds the worktree`() async throws {
+        let site = try await RemovalSite(), silent = try site.disk.git(at: "status", "exit 0")
+        #expect(await site.look(nil, at: nil, site.maker(git: silent)).problem == .hiddenFiles)
+    }
 
     enum Reason: String, CaseIterable, Sendable {
         case staged, unstaged, deleted, untracked, hiddenUntracked, both, stashConflict
         case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule
+        case emptyPick, notesMerge, autostash, ownReference, bisectReference, otherProgram, sparseWithAll, moduleOfAnotherBranch
+        case checkStat, fileMode, symlinks, caseOfDisk, twoCases, twoAccents, nameOfCopy, registeredInside
         case cleanFilter, processFilter, includeIf, partial, locked, unfinished, detached, unborn, indexLock
         case repository, bareRepository, worktree, gone, replaced, link, main, projectInside, unknownIdentity
     }
@@ -364,6 +481,76 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .sparse:
             try await disk.run(place, "sparse-checkout", "set", "none")
             expected = .hiddenFiles
+        case .emptyPick:
+            try await commit(site.project, "theirs")
+            try await commit(place, "own")
+            try await disk.stop(place, "cherry-pick", "main")
+            try await disk.run(place, "checkout", "HEAD", "--", "a.txt")
+            expected = .operationUnderway
+        case .notesMerge:
+            try await disk.run(place, "notes", "add", "-m", "a")
+            try await disk.run(place, "notes", "--ref", "x", "add", "-m", "b")
+            try await disk.stop(place, "notes", "merge", "x")
+            expected = .operationUnderway
+        case .autostash:
+            try site.commit.write(toFile: record + "/MERGE_AUTOSTASH", atomically: true, encoding: .utf8)
+            expected = .operationUnderway
+        case .ownReference, .bisectReference:
+            try await disk.run(place, "update-ref", reason == .ownReference ? "refs/worktree/mine" : "refs/bisect/bad", "HEAD")
+            expected = .extraRecord
+        case .otherProgram:
+            try "diff".write(toFile: record + "/lint-staged_unstaged.patch", atomically: true, encoding: .utf8)
+            expected = .extraRecord
+        case .sparseWithAll:
+            try await disk.run(place, "config", "core.sparseCheckout", "true")
+            expected = .hiddenFiles
+        case .moduleOfAnotherBranch:
+            _ = try disk.folder("app/.git/worktrees/exportar/modules/lib")
+            expected = .hasSubmodule
+        case .checkStat:
+            // The same size and date. Only the disk knows.
+            try await disk.run(place, "config", "core.trustctime", "false")
+            try await disk.run(place, "config", "core.checkStat", "minimal")
+            let old = Date(timeIntervalSince1970: 1_000_000)
+            try files.setAttributes([.modificationDate: old], ofItemAtPath: place + "/a.txt")
+            try await disk.run(place, "update-index", "--refresh")
+            // Git counts in seconds.
+            try await Task.sleep(for: .milliseconds(1100))
+            let handle = try FileHandle(forUpdating: URL(filePath: place + "/a.txt"))
+            try handle.write(contentsOf: Data("b\n".utf8))
+            try handle.close()
+            try files.setAttributes([.modificationDate: old], ofItemAtPath: place + "/a.txt")
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
+            expected = .changes(files: 1, untracked: 0)
+        case .fileMode:
+            try await disk.run(place, "config", "core.fileMode", "false")
+            try #require(chmod(place + "/a.txt", 0o755) == 0)
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
+            expected = .changes(files: 1, untracked: 0)
+        case .symlinks:
+            try await disk.run(place, "config", "core.symlinks", "false")
+            try files.removeItem(atPath: place + "/link")
+            try "src/b c.txt".write(toFile: place + "/link", atomically: true, encoding: .utf8)
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
+            expected = .changes(files: 1, untracked: 0)
+        case .caseOfDisk:
+            try await disk.run(place, "config", "core.ignoreCase", "true")
+            try write("A.txt")
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
+            expected = .changes(files: 0, untracked: 1)
+        case .twoCases:
+            for name in ["x.log", "X.log"] { try write(name) }
+            expected = .hiddenFiles
+        case .twoAccents:
+            for name in ["\u{E9}.log", "e\u{301}.log"] { try write(name) }
+            expected = .hiddenFiles
+        case .nameOfCopy:
+            _ = try disk.folder("trees/exportar/" + RecordCopy.name)
+            expected = .extraRecord
+        case .registeredInside:
+            try await disk.run(site.project, "worktree", "add", "-b", "inner", place + "/node_modules/inner")
+            try files.removeItem(atPath: place + "/node_modules/inner/.git")
+            expected = .hasRepository
         case .submodule:
             try await disk.run(place, "update-index", "--add", "--cacheinfo", "160000,\(site.commit),module")
             try await disk.run(place, "commit", "-m", "module")
