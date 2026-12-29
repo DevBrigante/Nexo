@@ -184,6 +184,45 @@ private final class WindowEngine: TerminalDelegate {
         }
     }
 
+    /// Turning them off takes away only those of the screen in use, and a restored cursor turns them on again.
+    @Test(arguments: [
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}[?1049h\u{1B}[!p", "\u{1B}[?1049l"),
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}[?1049h\u{1B}[?69l", "\u{1B}[?1049l"),
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}7\u{1B}[?47h\u{1B}[?69l\u{1B}[?47l", "\u{1B}8"),
+        ("\u{1B}[?69h\u{1B}[?47h\u{1B}[3;12s\u{1B}[?47l", "\u{1B}[?47h"),
+    ])
+    func `each screen keeps its margins when they are turned off on the other one`(output: String, next: String) {
+        let service = service(Self.small), live = WindowEngine(Self.small), reopened = WindowEngine(Self.small), later = WindowEngine(Self.small)
+        live.feed(service.feed(Data(output.utf8)))
+        reopened.show(snapshot: service.snapshot())
+        let rest = service.feed(Data(next.utf8))
+        live.feed(rest)
+        reopened.feed(rest)
+        later.show(snapshot: service.snapshot())
+        #expect(live.state["margins"] == "2 11")
+        let found = differences(live, reopened, "reopened") + differences(live, later, "service")
+        #expect(found.isEmpty, "\(found.first ?? "")")
+    }
+
+    /// While a new shell opens below the text of the last one, the service changes some of what it asks.
+    @Test(arguments: 0..<4)
+    func `any mix of sequences below restored text looks the same in the window, now and reopened`(seed: Int) {
+        var random = Seeded(state: UInt64(4200 + seed))
+        for _ in 0..<100 {
+            let pieces = (0..<Int.random(in: 1...25, using: &random)).map { _ in
+                (Self.vocabulary + ["\u{1B}c", "\u{1B}[1J", "\u{1B}[H\u{1B}[J"]).randomElement(using: &random)!
+            }
+            let live = WindowEngine(Self.small, history: historyLines), reopened = WindowEngine(Self.small, history: historyLines)
+            let service = service(Self.small)
+            live.feed(service.showPrevious(Data("one\ntwo\nthree".utf8)))
+            live.feed(service.markRestored(at: "09:18"))
+            live.feed(service.feed(Data(pieces.joined().utf8)))
+            reopened.show(snapshot: service.snapshot())
+            let found = allDifferences(live, [("reopened", reopened)])
+            #expect(found.isEmpty, "\(pieces): \(found.first ?? "")")
+        }
+    }
+
     private static let vocabulary = [
         "abc", "x", "ção", "日本", "👩‍💻", "🇧🇷", "🐈", "e\u{301}", "qqq", String(repeating: "=", count: 24), "\r\n", "\n", "\r", "\u{08}", "\t",
         "\u{1B}[?1049h", "\u{1B}[?1049l", "\u{1B}[?47h", "\u{1B}[?47l", "\u{1B}[?1047h", "\u{1B}[?1047l", "\u{1B}[?1;1049;25l",

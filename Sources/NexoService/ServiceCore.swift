@@ -143,7 +143,15 @@ public actor ServiceCore {
                 respond(call, window)
             } else if frame.kind == .input, let (id, bytes) = frame.terminal {
                 if !window.versionMismatch, let terminal = terminals[id], let process = terminal.process {
-                    if !Self.isFocusReport(bytes) { terminal.isUntouched = false }
+                    if !Self.isFocusReport(bytes) {
+                        terminal.isUntouched = false
+                        // What is typed before the prompt waits for it, and the shell is still opening.
+                        if terminal.emulator.isKeepingRestored, process.readsKeys() {
+                            // The shell may have cleared the screen right before the prompt, with nobody reading it yet.
+                            process.drain()
+                            terminal.emulator.stopKeepingRestored()
+                        }
+                    }
                     process.send(bytes)
                 }
             } else {

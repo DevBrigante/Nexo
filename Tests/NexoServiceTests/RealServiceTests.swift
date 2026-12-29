@@ -628,6 +628,59 @@ struct RealServiceTests {
         withExtendedLifetime(second) {}
     }
 
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `the clear of the system, while the new shell opens, keeps the previous text`() async throws {
+        let (first, window) = try start()
+        let id = try await open(window).id
+        _ = try await window.run(id, "echo befo''re-the-end")
+        let isSaved = await waitUntil { self.savedText(id).contains("before-the-end\n") }
+        try #require(isSaved, "first-save")
+        kill(first.pid, SIGTERM)
+        #expect(await waitUntil(.seconds(3)) { first.hasExited() })
+
+        let (second, again) = try start(shell: ["/bin/zsh", "-f", "-c", "/usr/bin/clear; exec /bin/zsh -f"])
+        _ = try await again.client.request(.list, as: Session.self)
+        try await again.attach(id)
+        try await again.setPrompt(id, after: "Sessão restaurada")
+        /// The history and the screen of the window.
+        func shown() async -> String {
+            let screen = TerminalEmulator(grid: defaultGrid, palette: nil) { _ in }
+            _ = screen.feed(Data((await again.inbox.text[id] ?? "").utf8))
+            return String(decoding: screen.savedText(), as: UTF8.self)
+        }
+        let text = await shown()
+        let end = text.range(of: "before-the-end\n")?.upperBound, mark = text.range(of: "── Sessão restaurada")?.lowerBound
+        let isInOrder = end.flatMap { end in mark.map { end < $0 } } == true
+        check(isInOrder, "previous-text-before-mark")
+
+        // The person is at the prompt, and what is erased now is gone.
+        let isErased = try await waitUntil {
+            _ = try await again.run(id, "printf '\\e[H\\e[2J\\e[3J'")
+            return await !shown().contains("before-the-end")
+        }
+        check(isErased, "erased-at-the-prompt")
+        withExtendedLifetime(second) {}
+    }
+
+    /// The queue is held all along, so nothing else may read the terminal.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `what a shell printed before it reads keys is there after a drain`() throws {
+        var shell = UserShell(path: "/bin/zsh", environment: [:])
+        shell.options = ["-f", "-c", "printf before; /bin/stty -icanon; exec /bin/sleep 60"]
+        let queue = DispatchQueue(label: "drain")
+        let process = try PTYProcess(shell: shell, folder: "/", grid: defaultGrid, queue: queue)
+        var output = Data()
+        queue.sync {
+            process.monitor(onOutput: { output += $0 }, onFinish: {})
+            let limit = ContinuousClock.now + .seconds(60)
+            while !process.readsKeys(), ContinuousClock.now < limit { usleep(1000) }
+            #expect(process.readsKeys() && output.isEmpty)
+            process.drain()
+            #expect(output == Data("before".utf8))
+            process.terminate()
+        }
+    }
+
     /// As `sudo` and `ssh` do: the terminal goes on giving whole lines, without showing them.
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
     func `a password typed in a real terminal is hidden for the window, and is kept nowhere`() async throws {

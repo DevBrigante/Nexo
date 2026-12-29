@@ -24,6 +24,9 @@ final class TerminalEmulator {
     /// `nil` until the first window reports the theme. Without it, there is nothing to answer.
     private var colors: TerminalColors?
     private var grid: Grid
+    /// Where the new shell starts, below the text of the one that ended, counted as in `screenTop`. Only while it opens, and
+    /// `nil` in any other terminal.
+    private var restoredEnd: Int?
 
     /// The one of the screen in use, and the only one that answers.
     private var engine: SwiftTerm.Terminal {
@@ -63,7 +66,12 @@ final class TerminalEmulator {
             forWindows.append(contentsOf: pending)
             pending.removeAll(keepingCapacity: true)
         }
-        splitter.split(bytes) { piece in
+        /// In the place of what the program sent, so the engine and the windows get the same.
+        func rewrite(_ output: String) {
+            var parts = SequenceSplitter()
+            parts.split(output.utf8, take)
+        }
+        func take(_ piece: SequenceSplitter.Piece) {
             switch piece {
             case .text(let text):
                 textLimit.pass(text, cellSize: {
@@ -80,11 +88,25 @@ final class TerminalEmulator {
             case .other(let sequence):
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
                     deliverPending()
-                    settleMain()
+                    if restoredEnd == nil {
+                        settleMain()
+                        main.feed(text: Self.fullReset)
+                        forWindows.append(contentsOf: sequence)
+                    } else {
+                        // The reset itself would take the history away. Each screen goes back to how it starts, and `CSI ? 1047 l`
+                        // erases the alternate one.
+                        if let alternate {
+                            rewrite("\u{1B}[?47h")
+                            rewrite(resetSequences(of: alternate) + "\u{1B}[?1047l")
+                        }
+                        rewrite(resetSequences(of: main) + "\u{1B}[H\u{1B}[2J")
+                        deliverPending()
+                        // `CSI ! p` takes the colors of the program away, and a full reset does not. After any OSC the windows show
+                        // them again, and this one changes nothing.
+                        forWindows.append(contentsOf: "\u{1B}]0;\u{07}".utf8)
+                    }
                     alternate = nil
                     stoppedModes = ModeTracker()
-                    main.feed(text: Self.fullReset)
-                    forWindows.append(contentsOf: sequence)
                 } else {
                     pending += sequence
                 }
@@ -96,6 +118,11 @@ final class TerminalEmulator {
                     // Colors change no mode and leave the cursor where it is, so what is known of its cell stays true.
                     pending += sequence
                     return
+                }
+                if restoredEnd != nil, let part = Self.erasedPart(sequence) {
+                    if part == 3 { return }
+                    deliverPending()
+                    rewrite(movingRestoredUp(erasing: part))
                 }
                 for step in modes.steps(of: sequence) {
                     if let change = modes.screenChange(step) {
@@ -115,6 +142,7 @@ final class TerminalEmulator {
                 interpret(content, terminator, &forWindows)
             }
         }
+        splitter.split(bytes, take)
         deliverPending()
         return forWindows
     }
@@ -163,20 +191,24 @@ final class TerminalEmulator {
         }
         // Turning on some modes makes the engine report something, and the program was already told.
         responses.isMuted = true
+        // In the window, turning the margins off takes away only those of the screen in use.
+        let buffer = next.buffer, margins = (left: buffer.marginLeft, right: buffer.marginRight)
         next.feed(text: state)
+        (buffer.marginLeft, buffer.marginRight) = (margins.left, margins.right)
         responses.isMuted = false
         stoppedModes = modes
     }
 
     /// As in the window, the main screen only takes a new size when it is shown again.
     private func settleMain() {
-        if main.cols != grid.columns || main.rows != grid.rows { main.resize(cols: grid.columns, rows: grid.rows) }
+        guard main.cols != grid.columns || main.rows != grid.rows else { return }
+        followingRestoredEnd { main.resize(cols: grid.columns, rows: grid.rows) }
     }
 
     func resize(_ grid: Grid) {
         self.grid = grid
         if modes.screen == .main {
-            main.changeWidth(columns: grid.columns, rows: grid.rows)
+            followingRestoredEnd { main.changeWidth(columns: grid.columns, rows: grid.rows) }
             settleMain()
         }
         alternate?.resize(cols: grid.columns, rows: grid.rows)
@@ -240,7 +272,7 @@ final class TerminalEmulator {
         let opening = colors?.overrideSequences ?? Data()
         let mainState = state(of: main, .main)
         let closing = modes.restoring(
-            margins: margins(of: engine), position: place(cursor(of: engine), over: engine, inUse: true),
+            margins: modes.hasMargins ? margins(of: engine) : "", position: place(cursor(of: engine), over: engine, inUse: true),
             pen: Self.pen(engine.currentAttribute)
         ) + mouseModes(of: engine) + main.savedPosition
         var available = limit - opening.count - mainState.utf8.count - closing.utf8.count
@@ -248,13 +280,19 @@ final class TerminalEmulator {
         // The screens matter more than the history, so they come first when there is not enough room for everything.
         guard modes.screen == .alternate, let alternate else {
             let hidden = hiddenAlternate(&available)
-            return opening + draw(allLines(), &available) + hidden + Data((mainState + closing).utf8)
+            // Margins turned off on the other screen are still those of this one, and a restored cursor may turn them on.
+            let areOff = hasMargins(main) && !modes.hasMargins
+            let turnedOff = areOff ? "\u{1B}[H" + margins(of: main) + "\u{1B}[?47h\u{1B}[?69l\u{1B}[?47l" : ""
+            available -= turnedOff.utf8.count
+            return opening + draw(allLines(), &available) + hidden + Data((mainState + turnedOff + closing).utf8)
         }
         // The cursor left on the main screen still counts if the size changes.
         let (column, row) = main.getCursorLocation()
-        let entering = mainState + margins(of: main) + "\u{1B}[\(row + 1);\(column + 1)H\u{1B}[?47h"
+        // Also those that are off by now: a restored cursor may turn them on.
+        let mainMargins = modes.hasMargins || hasMargins(main) ? margins(of: main) : ""
+        let entering = mainState + mainMargins + "\u{1B}[\(row + 1);\(column + 1)H\u{1B}[?47h"
             // The alternate screen starts without modes too.
-            + (modes.hasMargins ? "\u{1B}[?69l" : "") + "\u{1B}[H"
+            + (mainMargins.isEmpty ? "" : "\u{1B}[?69l") + "\u{1B}[H"
         let alternateState = state(of: alternate, .alternate)
         available -= entering.utf8.count - mainState.utf8.count + alternateState.utf8.count
         let alternateLines = draw(Self.visibleLines(of: alternate), &available)
@@ -264,11 +302,12 @@ final class TerminalEmulator {
     /// The mode 47 leaves the alternate screen without clearing it, and going back finds what was there.
     private func hiddenAlternate(_ available: inout Int) -> Data {
         guard let alternate else { return Data() }
-        let lines = Self.visibleLines(of: alternate), state = state(of: alternate, .alternate)
+        let lines = Self.visibleLines(of: alternate)
+        let state = state(of: alternate, .alternate) + (hasMargins(alternate) ? margins(of: alternate) : "")
         var sequences: [Attribute: [UInt8]] = [:]
         guard !state.isEmpty || lines.contains(where: { !draw($0, &sequences).isEmpty }) else { return Data() }
         // The cursor goes along, and must not take there the pending wrap of a full line.
-        let entering = "\u{1B}[H\u{1B}[?47h", leaving = state + "\u{1B}[?47l"
+        let entering = "\u{1B}[H\u{1B}[?47h", leaving = state + "\u{1B}[?47l" + (hasMargins(alternate) ? "\u{1B}[?69l" : "")
         available -= entering.utf8.count + leaving.utf8.count
         return Data(entering.utf8) + draw(lines, &available) + Data(leaving.utf8)
     }
@@ -280,11 +319,7 @@ final class TerminalEmulator {
         if buffer.scrollTop != 0 || buffer.scrollBottom != grid.rows - 1 {
             state += "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r"
         }
-        // SwiftTerm keeps them in an internal field.
-        let tabStops = (Mirror(reflecting: buffer).descendant("tabStops") as? [Bool] ?? []).prefix(grid.columns)
-        if tabStops.enumerated().contains(where: { $1 != ($0 % 8 == 0) }) {
-            state += "\u{1B}[3g" + tabStops.indices.filter { tabStops[$0] }.map { "\u{1B}[1;\($0 + 1)H\u{1B}H" }.joined()
-        }
+        if let tabStops = changedTabStops(of: engine) { state += Self.setting(tabStops: tabStops) }
         let saved = modes.savedCursor(on: screen)
         // On the main screen, a new size also depends on whether a program saved one.
         let isSaved = screen == .main && buffer.hasSavedPosition
@@ -299,8 +334,25 @@ final class TerminalEmulator {
         return state
     }
 
+    /// The columns with a tab stop, or `nil` when they are as in a new terminal: every 8 columns.
+    private func changedTabStops(of engine: SwiftTerm.Terminal) -> [Int]? {
+        // SwiftTerm keeps them in an internal field.
+        let tabStops = (Mirror(reflecting: engine.buffer).descendant("tabStops") as? [Bool] ?? []).prefix(grid.columns)
+        guard tabStops.enumerated().contains(where: { $1 != ($0 % 8 == 0) }) else { return nil }
+        return tabStops.indices.filter { tabStops[$0] }
+    }
+
+    private static func setting(tabStops: [Int]) -> String {
+        "\u{1B}[3g" + tabStops.map { "\u{1B}[1;\($0 + 1)H\u{1B}H" }.joined()
+    }
+
     private func margins(of engine: SwiftTerm.Terminal) -> String {
-        modes.hasMargins ? "\u{1B}[?69h\u{1B}[\(engine.buffer.marginLeft + 1);\(engine.buffer.marginRight + 1)s" : ""
+        "\u{1B}[?69h\u{1B}[\(engine.buffer.marginLeft + 1);\(engine.buffer.marginRight + 1)s"
+    }
+
+    /// Whether this screen has margins of its own, in use or not.
+    private func hasMargins(_ engine: SwiftTerm.Terminal) -> Bool {
+        engine.buffer.marginLeft != 0 || engine.buffer.marginRight != engine.cols - 1
     }
 
     // MARK: Lines
@@ -637,12 +689,88 @@ final class TerminalEmulator {
         let width = min(grid.columns, Self.markWidth)
         let mark = "── Sessão restaurada  ·  \(time) ".padding(toLength: width, withPad: "─", startingAt: 0)
         let isLineEmpty = main.getCursorLocation().x == 0
-        return feed(Data(((isLineEmpty ? "" : "\r\n") + "\r\n" + Self.previousPen + mark + "\u{1B}[m\r\n\r\n").utf8))
+        let shown = feed(Data(((isLineEmpty ? "" : "\r\n") + "\r\n" + Self.previousPen + mark + "\u{1B}[m\r\n\r\n").utf8))
+        restoredEnd = main.screenTop + main.getCursorLocation().y
+        return shown
     }
 
     /// ANSI 8 by index, so it follows the theme.
     private static let previousPen = "\u{1B}[90m"
     private static let markWidth = 43
+
+    // MARK: A new shell that clears the screen
+
+    /// The new shell is in use. From here on it erases what it asks to, as in any other terminal.
+    func stopKeepingRestored() { restoredEnd = nil }
+    var isKeepingRestored: Bool { restoredEnd != nil }
+
+    /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`, or when
+    /// the number is too large to be any of them.
+    private static func erasedPart(_ csi: ArraySlice<UInt8>) -> Int? {
+        guard csi.last == UInt8(ascii: "J") else { return nil }
+        // The engine erases with any of the prefixes, `<`, `=`, `>` and `?`.
+        let number = csi.dropFirst(2).dropLast().drop { (0x3C...0x3F).contains($0) }.prefix { (0x30...0x39).contains($0) }
+        return number.isEmpty ? 0 : Int(String(decoding: number, as: UTF8.self))
+    }
+
+    /// Scrolls the restored rows that are still on the screen up to the history, before the shell erases them. What the shell
+    /// wrote goes up along with its cursor, as if the screen had started with it. Nothing when they are not in the way.
+    private func movingRestoredUp(erasing part: Int) -> String {
+        guard let restoredEnd, modes.screen == .main else { return "" }
+        let (column, row) = main.getCursorLocation(), count = restoredEnd - main.screenTop
+        // A prompt erases what is below it all the time.
+        guard count > 0, part == 1 || part == 2 || (part == 0 && row < count) else { return "" }
+        let buffer = main.buffer, isAbove = row < count, newRow = isAbove ? row : row - count
+        // Only the last row of the whole screen scrolls into the history, and the new row takes the background in use. A window
+        // that is changing its size may have more rows.
+        var output = modes.hasOrigin ? "\u{1B}[?6l" : ""
+        if modes.hasMargins { output += "\u{1B}[?69l" }
+        output += "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
+        // With the cursor above all of its rows, erasing below takes them too, and erasing above does not reach them: they go
+        // back to where they were.
+        if part == 0 { output += "\u{1B}[H\u{1B}[9999M" }
+        if part == 1, isAbove { output += "\u{1B}[H\u{1B}[\(count)L" }
+        if modes.hasMargins { output += margins(of: main) }
+        if buffer.scrollTop != 0 || buffer.scrollBottom != main.rows - 1 {
+            output += "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r"
+        }
+        output += Self.pen(main.currentAttribute) + "\u{1B}[\(newRow + 1);\(column + 1)H"
+        // Last, because it changes what a position means. Turning it on does not move the cursor.
+        if modes.hasOrigin { output += "\u{1B}[?6h" }
+        return output
+    }
+
+    /// What a full reset does to the screen in use, which is of this engine, besides erasing it. `CSI ! p` takes away the saved
+    /// cursor, the scroll region, the margins, the colors and the protection of characters.
+    private func resetSequences(of engine: SwiftTerm.Terminal) -> String {
+        var output = ModeTracker().handover(to: .main, from: modes, position: "", pen: "")
+        output += "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[!p"
+        // What it leaves on and `ModeTracker` does not know: modes, and answers in 8 bits.
+        output += "\u{1B}[?12;18;19;35;42;95;2026;2033;2048;5522l\u{1B} F"
+        if changedTabStops(of: engine) != nil { output += Self.setting(tabStops: Array(stride(from: 0, to: grid.columns, by: 8))) }
+        return output
+    }
+
+    /// A new size changes how many rows the text takes, but the lines are still the same objects. With the cursor above them,
+    /// fewer rows drop the last ones, and the new end is after the last one left.
+    private func followingRestoredEnd(_ resize: () -> Void) {
+        guard let end = restoredEnd else { return resize() }
+        func line(_ row: Int) -> BufferLine? { main.getScrollInvariantLine(row: row) }
+        // Those above the screen always stay, so one is enough. A wider window joins the rows of a wrapped line, and only the
+        // first one stays.
+        var start = min(main.screenTop, end) - 1
+        while start > main.buffer.totalLinesTrimmed, line(start)?.isWrapped == true { start -= 1 }
+        let before = (start..<end).compactMap(line)
+        resize()
+        guard !before.isEmpty else { return }
+        let rows = main.buffer.totalLinesTrimmed..<(main.screenTop + main.rows)
+        restoredEnd = rows.last { row in before.contains { $0 === line(row) } }.map { last in
+            // The rest of a line that takes more rows than before.
+            var end = last + 1
+            while line(end)?.isWrapped == true { end += 1 }
+            return end
+        }
+    }
 }
 
 private extension Palette {

@@ -310,3 +310,214 @@ private final class Service {
         #expect(second.savedText == first.savedText + "\n\n── Sessão restaurada  ·  10:00 ────────────")
     }
 }
+
+/// A new shell whose configuration clears the screen while it opens, below the text of the one that ended.
+@Suite struct ClearingShellTests {
+    static let clears = [
+        "\(esc)[2J", "\(esc)[2J\(esc)[H", "\(esc)[H\(esc)[J", "\(esc)[H\(esc)[0J", "\(esc)[?2J", "\(esc)[1J", "\(esc)[3J",
+        "\(esc)[>2J", "\(esc)[=2J", "\(esc)[<2J", "\(esc)[>3J", "\(esc)[>3J\(esc)[>2J",
+        // As `clear` does on macOS, and with a terminfo that also erases the history.
+        "\(esc)[H\(esc)[2J", "\(esc)[H\(esc)[2J\(esc)[3J", "\(esc)[3J\(esc)[H\(esc)[2J",
+        "\(esc)c", "\(esc)c\(esc)[H\(esc)[2J\(esc)[3J",
+        // Neither the margins nor the origin hold back what is erased.
+        "\(esc)[?6h\(esc)[2J\(esc)[?6l", "\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)[2J\(esc)[?6l\(esc)[?69l",
+        "welcome\r\nto the shell\(esc)[H\(esc)[2J", "welcome\(esc)[H\(esc)[J", "welcome\(esc)c",
+        // The alternate screen, left as it should be or by a reset.
+        "\(esc)[?1049h\(esc)[2J\(esc)[Hinside\(esc)[?1049l", "\(esc)[?47h\(esc)[Hinside\(esc)c",
+    ]
+
+    /// The service and a window that saw it all, after a restart over this many lines.
+    private func restored(_ lines: Int) -> (service: Service, window: Service) {
+        let service = Service(), window = Service()
+        let previous = (1...lines).map { "line-\($0)" }.joined(separator: "\n")
+        _ = window.emulator.feed(service.emulator.showPrevious(Data(previous.utf8)))
+        _ = window.emulator.feed(service.emulator.markRestored(at: "09:18"))
+        return (service, window)
+    }
+
+    /// 3 lines fit the screen, and 40 also fill the history.
+    @Test(arguments: clears, [3, 40])
+    func `the previous text and the mark stay, once and without more blank lines`(clear: String, lines: Int) {
+        let plain = restored(lines).service
+        plain.feed("% ")
+        let (service, window) = restored(lines)
+        window.feed(service.feed(clear + "% "))
+        #expect(service.savedText == plain.savedText)
+        #expect(window.savedText == plain.savedText)
+        #expect(window.snapshot == service.snapshot)
+        #expect(service.reopened().snapshot == service.snapshot)
+
+        let (slow, slowWindow) = restored(lines)
+        for byte in (clear + "% ").utf8 { _ = slowWindow.emulator.feed(slow.emulator.feed(Data([byte]))) }
+        #expect(slow.snapshot == service.snapshot && slowWindow.snapshot == service.snapshot)
+    }
+
+    @Test func `once the shell is in use, and in any other terminal, erasing is as always`() {
+        let other = Service(), inUse = restored(40).service
+        other.feed("line-1\r\n% ")
+        inUse.feed("% ")
+        inUse.emulator.stopKeepingRestored()
+        for service in [other, inUse] {
+            for clear in Self.clears { #expect(service.feed(clear) == clear) }
+            service.feed("\(esc)[H\(esc)[2J\(esc)[3J% ")
+            #expect(service.savedText == "% ")
+        }
+    }
+
+    @Test func `a prompt that erases only what is below it leaves the screen where it is`() {
+        let service = restored(3).service, prompt = "\r\(esc)[J% \(esc)[K\r\n\r\(esc)[0J% "
+        #expect(service.feed(prompt) == prompt)
+        #expect(service.cursor == "\(esc)[8;3R")
+    }
+
+    /// The engine erases nothing with it.
+    @Test func `a number too large for any erasing moves nothing`() {
+        let service = restored(3).service, output = "\(esc)[H\(esc)[99999999999999999999J"
+        #expect(service.feed(output) == output)
+    }
+
+    @Test func `the screen is as the shell asked, and only the cursor goes along with its text`() {
+        let service = restored(3).service, new = Service()
+        // The mark leaves the shell at row 7.
+        #expect(service.cursor == "\(esc)[7;1R")
+        let output = "\(esc)[3;9r\(esc)[41;33m\(esc)[2J"
+        for (service, start) in [(service, "\(esc)[9;5H"), (new, "\(esc)[3;5H")] {
+            service.feed(output.replacingOccurrences(of: "\(esc)[2J", with: start + "\(esc)[2J") + "x")
+            #expect(service.cursor == "\(esc)[3;6R")
+        }
+        #expect(service.snapshot.hasSuffix(new.snapshot))
+        // Above the text of the shell, a position is one of the screen.
+        let above = restored(3).service
+        above.feed("shell\(esc)[4;2H\(esc)[Jx")
+        #expect(above.cursor == "\(esc)[4;3R")
+        #expect(!above.savedText.contains("shell") && above.savedText.contains("line-3\n\n── Sessão restaurada"))
+    }
+
+    @Test func `the margins, the region and the origin are still there after the text goes up`() {
+        let service = restored(3).service, new = Service()
+        for terminal in [service, new] {
+            terminal.feed("\(esc)[2;9r\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)[31m\(esc)[H\(esc)[2Jx")
+        }
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+        #expect(service.snapshot.hasSuffix(new.snapshot))
+        #expect(service.cursor == new.cursor)
+    }
+
+    @Test(arguments: ["\(esc)[H", "\(esc)[3;4H"])
+    func `erasing above the cursor does not take the text of the shell below it`(move: String) {
+        let service = restored(3).service, new = Service()
+        // The mark leaves the shell at row 7.
+        service.feed("KEEP\(move)\(esc)[1Jx")
+        new.feed("\(esc)[7;1HKEEP\(move)\(esc)[1Jx")
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+        #expect(service.snapshot.hasSuffix(new.snapshot))
+    }
+
+    @Test func `a reset turns off what was on, also on the alternate screen`() {
+        let service = restored(3).service, plain = restored(3).service
+        service.feed("\(esc)[?47;2004;1000;1006h\(esc)(0\(esc)[4;20h\(esc)[?25l\(esc)[6 q\(esc)[3;9r\(esc)[?6;7l\(esc)[31mx\(esc)c% ")
+        plain.feed("\(esc)[H\(esc)[2J% ")
+        #expect(service.snapshot == plain.snapshot)
+    }
+
+    /// The same output in a terminal that was not restored, where the reset is the one of the engine.
+    @Test(arguments: [
+        // A saved cursor, tab stops, stored modes and the protection of characters, on the main screen.
+        "\(esc)[31m\(esc)[5;10H\(esc)7", "\(esc)[3g\(esc)[1;6H\(esc)H", "\(esc)[?2004h\(esc)[?2004s", "\(esc)VX", "\(esc)[1\"qX",
+        "\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)7",
+        // On the alternate one, left on it or not.
+        "\(esc)[?47h\(esc)[3g\(esc)[31m\(esc)[5;10H\(esc)7\(esc)VX", "\(esc)[?47h\(esc)[3g\(esc)[3;9r\(esc)[5;10H\(esc)7X\(esc)[?47l",
+        "\(esc)7\(esc)[?1049h\(esc)[?69h\(esc)[5;20s\(esc)7\(esc)[?1002;1006h", "\(esc)[?69h\(esc)[5;20s\(esc)7\(esc)[?47h",
+    ])
+    func `a reset leaves the same state as in any other terminal`(before: String) {
+        let (service, window) = restored(3), plain = Service()
+        window.feed(service.feed(before + "\(esc)c"))
+        plain.feed(before + "\(esc)c")
+        func compare(_ step: String) {
+            #expect(service.snapshot.hasSuffix(plain.snapshot), "\(step)")
+            #expect(window.snapshot == service.snapshot, "\(step)")
+        }
+        compare("reset")
+        // What comes back from before only shows when something asks for it.
+        for next in [
+            "Y\(esc)[2J", "\(esc)8a\tb", "\(esc)[?2004r", "\(esc)[?47h", "\(esc)8c\td", "\(esc)[?47l", "\(esc)[?1049l", "\(esc)[?69he",
+        ] {
+            window.feed(service.feed(next))
+            plain.feed(next)
+            compare(next)
+        }
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+    }
+
+    /// The snapshot does not have these, but the engine answers whether they are on.
+    @Test(arguments: ["", "\(esc)[?47h"])
+    func `a reset turns off the modes that only the engine knows`(screen: String) {
+        let service = restored(3).service, plain = Service(), modes = [12, 18, 19, 35, 42, 95, 2026, 2033, 2048, 5522]
+        let on = modes.map { "\(esc)[?\($0)h" }.joined() + "\(esc) G"
+        for terminal in [service, plain] {
+            terminal.feed(on + screen + on + "\(esc)c")
+            terminal.answers = ""
+            terminal.feed(modes.map { "\(esc)[?\($0)$p" }.joined())
+        }
+        #expect(!plain.answers.isEmpty && service.answers == plain.answers)
+    }
+
+    @Test func `a new size while the shell opens does not lose the place of its text`() {
+        let previous = (1...6).map { "\($0)" + String(repeating: "-", count: 50) }.joined(separator: "\n")
+        for sizes in [[Grid(columns: 30, rows: 13)], [Grid(columns: 62, rows: 9), Grid(columns: 90, rows: 20)], [Grid(columns: 20, rows: 30)]] {
+            let texts = [true, false].map { clears in
+                let service = Service()
+                _ = service.emulator.showPrevious(Data(previous.utf8))
+                _ = service.emulator.markRestored(at: "09:18")
+                for size in sizes { service.emulator.resize(size) }
+                service.feed((clears ? "\(esc)[H\(esc)[2J\(esc)[3J" : "") + "% ")
+                return service.savedText
+            }
+            #expect(texts[0] == texts[1], "\(sizes)")
+        }
+    }
+
+    /// With the cursor at the top, fewer rows drop those at the end, and in the narrow one the mark also wraps.
+    @Test(arguments: [Grid(columns: 62, rows: 5), Grid(columns: 30, rows: 5)])
+    func `a lower window between going to the top and erasing does not lose the text`(grid: Grid) {
+        let service = restored(3).service
+        service.feed("\(esc)[H")
+        service.emulator.resize(grid)
+        service.feed("\(esc)[2J% ")
+        #expect(service.savedText == "line-1\nline-2\nline-3\n\n── Sessão restaurada  ·  09:18 ────────────\n% ")
+    }
+
+    /// In the narrow window the mark takes 2 or 3 rows, and the first one goes up to the history before the others. From the
+    /// last row, line breaks only scroll, and the wider window joins the mark again. From the top they go over it, and the
+    /// engine then keeps its rows apart, in any terminal.
+    @Test(arguments: [Grid(columns: 30, rows: 5), Grid(columns: 20, rows: 4)], [("\(esc)[99;1H", 5), ("\(esc)[99;1H", 8), ("", 9)])
+    func `a mark that was wrapped still ends the restored text in a wider window`(narrow: Grid, down: (String, Int)) {
+        let (move, breaks) = down
+        /// The second one is an ordinary terminal from the mark on.
+        let service = Service(rows: 10), ordinary = Service(rows: 10)
+        for terminal in [service, ordinary] {
+            _ = terminal.emulator.showPrevious(Data("line-1\nline-2\nline-3".utf8))
+            _ = terminal.emulator.markRestored(at: "09:18")
+            if terminal === ordinary { terminal.emulator.stopKeepingRestored() }
+            terminal.feed("\(esc)[H")
+            terminal.emulator.resize(Grid(columns: 62, rows: 5))
+            terminal.emulator.resize(narrow)
+            terminal.feed(move + String(repeating: "\r\n", count: breaks))
+            terminal.emulator.resize(Grid(columns: 62, rows: 10))
+        }
+        let isWhole = ordinary.savedText.hasSuffix("\n── Sessão restaurada  ·  09:18 ────────────")
+        #expect(isWhole == !move.isEmpty)
+        service.feed("\(esc)[H\(esc)[2J% ")
+        #expect(service.savedText == ordinary.savedText + "\n% ")
+    }
+
+    @Test func `a full history and the limit of the saved text still count`() {
+        let service = restored(6000).service
+        service.feed("\(esc)[H\(esc)[2J\(esc)[3J% ")
+        let lines = service.savedText.components(separatedBy: "\n")
+        #expect(lines.suffix(5).first == "line-6000" && lines.last == "% ")
+        #expect(lines.count <= historyLines + 13 && lines.count > historyLines - 13)
+        let saved = String(decoding: service.emulator.savedText(limit: 1000), as: UTF8.self)
+        #expect(saved.utf8.count <= 1000 && saved.hasPrefix("line-") && saved.hasSuffix("% "))
+    }
+}

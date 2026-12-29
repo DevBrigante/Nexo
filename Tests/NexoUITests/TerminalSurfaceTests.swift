@@ -392,6 +392,16 @@ struct TerminalSurfaceTests {
         #expect(screen.terminalInputStateSnapshot()?.mouseMode == .off)
     }
 
+    /// There the service does the reset in steps, and one of them takes the colors away from the library.
+    @Test func `a reset below restored text keeps the colors the program redefined, as any other`() throws {
+        let service = TerminalEmulator(grid: Self.grid, palette: TerminalPalette.of(.light)) { _ in }
+        surface.show(output: service.showPrevious(Data("before".utf8)))
+        surface.show(output: service.markRestored(at: "09:18"))
+        surface.show(output: service.feed(Data("\u{1B}]4;196;#123456\u{07}".utf8)))
+        surface.show(output: service.feed(Data("\u{1B}c\u{1B}[38;5;196m\u{2588}".utf8)))
+        #expect(try image().has(ColorValue(0x123456), in: area(row: 0, columns: 0..<1)))
+    }
+
     // MARK: Paste and keyboard after reopening
 
     @Test func `pasting after reopening still does not run the lines`() {
