@@ -1001,6 +1001,7 @@ final class CanvasController {
     /// to the screen, calls this. `expected` is what the person has just asked for, and with nothing before it, it does not wait
     /// for a notice that leaves by itself.
     func tellFailure(expecting expected: Int? = nil) {
+        defer { if isActive { questions.onAvailable?() } }
         guard canTell else { return }
         // The person was going to leave, and stayed.
         if comparer.returnToConflicts() { return }
@@ -1463,6 +1464,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.updates?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
@@ -2111,6 +2113,7 @@ final class CanvasController {
 
     /// The views are in place.
     private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+        questions.updates?.edited()
         fitGrids(change)
         save()
         showSelection()

@@ -124,6 +124,7 @@ final class ConflictResolver {
 
     private func choose(_ side: ConflictChoice.Side?) {
         guard let path = view.state.selectedConflict?.pathBytes else { return }
+        questions.updates?.edited()
         update { $0.choices[path] = side }
         environment().announce(view.state.counter.text)
     }
