@@ -242,6 +242,110 @@ struct CanvasElementTests {
         #expect(!scene.canvas.isToolActive && scene.cards.count == 2 && scene.canvas.frameViews.count == 1)
     }
 
+    // MARK: Draw before the canvas is ready
+
+    /// The window of a saved layout, which already shows its camera while the service takes its time.
+    private func openWaiting(_ service: RestartingService) async throws -> (scene: Scene, start: Task<Void, Never>, saved: Data) {
+        let first = Scene(elementTypes: [CardView.type], connect: service.connect)
+        await first.controller.start()
+        first.controller.shutDown()
+        try first.layoutFile.write(CanvasDocument(
+            id: Scene.project,
+            nodes: [CanvasNode(id: UUID(), kind: CardView.element.kind, frame: CGRect(x: 100, y: 240, width: 120, height: 70))],
+            camera: SavedCamera(camera: camera(1), viewport: Metrics.window)
+        ))
+        let saved = try Data(contentsOf: first.json)
+        service.isDown = true
+        let scene = Scene(base: first.base, elementTypes: [CardView.type], connect: service.connect)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.camera == camera(1) })
+        return (scene, start, saved)
+    }
+
+    @Test func `what is drawn before the service answers waits, and enters in order with one write`() async throws {
+        let service = RestartingService(), (scene, start, saved) = try await openWaiting(service)
+        let places = [CGRect(x: 340, y: 240, width: 120, height: 70), CGRect(x: 400, y: 280, width: 130, height: 80)]
+        places.forEach(scene.draw)
+        #expect(scene.cards.isEmpty && !scene.canvas.isToolActive)
+        #expect(try Data(contentsOf: scene.json) == saved)
+        service.isDown = false
+        await start.value
+        #expect(scene.cards.dropFirst().map(\.frame) == places && scene.cards.count == 3)
+        #expect(scene.cards.last?.isFocused == true && scene.canvas.camera == camera(1))
+        #expect(scene.savedNodes.dropFirst().map(\.frame) == places)
+        #expect(try Data(contentsOf: URL(filePath: scene.json.path + ".previous")) == saved)
+        // Only once.
+        let reopened = await scene.reopen()
+        #expect(reopened.cards.count == 3)
+    }
+
+    @Test(arguments: [true, false])
+    func `the keyboard goes to the last one drawn before the service answers`(isCardLast: Bool) async throws {
+        let service = RestartingService(), (scene, start, _) = try await openWaiting(service)
+        let card = CGRect(x: 340, y: 240, width: 120, height: 70)
+        if !isCardLast { scene.draw(card) }
+        scene.drawArea(CGRect(x: 500, y: 300, width: 400, height: 300))
+        if isCardLast { scene.draw(card) }
+        service.isDown = false
+        await start.value
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        // The keyboard of the terminal comes in the same turn as its frame.
+        #expect(scene.cards.count == 2 && scene.canvas.frameViews[0].isFocused == !isCardLast)
+        #expect(scene.cards.last?.frame == card && scene.cards.last?.isFocused == isCardLast)
+    }
+
+    @Test func `when the service fails, it goes on waiting for the next try`() async throws {
+        let first = Scene(elementTypes: [CardView.type]), service = first.service, link = RestartingService()
+        await first.controller.start()
+        first.controller.shutDown()
+        link.isDown = true
+        let scene = Scene(service: service, base: first.base, elementTypes: [CardView.type]) {
+            if link.isDown { throw NexoError.serviceUnavailable }
+            return try service.connect()
+        }
+        await scene.controller.start()
+        try #require(scene.canvas.notice?.notice == .noService)
+        let place = CGRect(x: 340, y: 240, width: 120, height: 70)
+        scene.draw(place)
+        #expect(scene.cards.isEmpty && scene.canvas.notice?.notice == .noService)
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { scene.canvas.notice?.notice == .noService })
+        #expect(scene.cards.isEmpty)
+        link.isDown = false
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { !scene.cards.isEmpty })
+        #expect(scene.cards.map(\.frame) == [place] && scene.cards[0].isFocused && scene.savedNodes.map(\.frame) == [place])
+    }
+
+    @Test func `drawn before the person goes to another project, it only shows in its own`() async throws {
+        let place = CGRect(x: 340, y: 240, width: 120, height: 70)
+        let other = Workspace(id: UUID(), folder: "/private/tmp/other"), slow = RestartingService(), home = Scene.home
+        slow.isDown = true
+        // The disk of the first project takes its time, and the service is already there.
+        let service = TestService(inspectFolder: { folder, _ in
+            while folder == home, slow.isDown { try? await Task.sleep(for: .milliseconds(10)) }
+            return .ready(path: folder, git: .none)
+        })
+        let scene = Scene(
+            service: service, projects: [Workspace(id: Scene.project, folder: home), other], elementTypes: [CardView.type]
+        )
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.controller.connection.client != nil })
+        scene.draw(place)
+        #expect(scene.cards.isEmpty)
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        #expect(scene.cards.isEmpty && scene.controller.document.nodes.isEmpty)
+        slow.isDown = false
+        await start.value
+        #expect(scene.cards.isEmpty)
+        await scene.controller.enter(Scene.project)
+        #expect(scene.controller.document.id == Scene.project && scene.cards.map(\.frame) == [place])
+        #expect(scene.savedNodes.map(\.frame) == [place])
+        await scene.controller.enter(other.id)
+        #expect(scene.cards.isEmpty && scene.controller.document.nodes.isEmpty)
+    }
+
     // MARK: Select
 
     @Test(arguments: scales)

@@ -90,6 +90,8 @@ final class CanvasController {
     var isOnScreen: Bool { isActive && isSettled }
     /// Chosen before that, it waits.
     private var pendingChoice: Worktree?
+    /// Drawn before that, in this order. They wait here even while the person is in another project.
+    private var pendingElements: [PendingElement] = []
     private var isLayoutRead = false
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
@@ -147,6 +149,15 @@ final class CanvasController {
         case known(String?)
         /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
         case lost
+    }
+
+    /// One that is not a terminal, and is not on the canvas yet.
+    private struct PendingElement {
+        let element: CanvasElement
+        let frame: CGRect
+        let area: UUID?
+        /// `keyboardChoice` at the end of the stroke. While it is the same, the person did nothing else.
+        let choice: Int
     }
 
     /// Of the drawing going on, from its start to its end.
@@ -515,6 +526,7 @@ final class CanvasController {
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces
         )
+        let hasNewElements = addPendingElements()
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
         loadingAfterList(alive.map(\.id))
@@ -535,7 +547,7 @@ final class CanvasController {
             inUse = model.frontElement(in: model.activeArea)
         }
         onWorktreesChange?()
-        if changed || layoutPending { save() }
+        if changed || hasNewElements || layoutPending { save() }
         if canvasView.modal == nil {
             giveKeyboardBack()
         } else {
@@ -1464,9 +1476,11 @@ final class CanvasController {
     }
 
     /// The person drew one that is not a terminal. Nobody else has to answer: it is there at once, with the keyboard. Before
-    /// the layout is put together, the file stays as it is, and nothing can be added to it.
+    /// the layout is put together nothing can be added to it, and what was drawn waits for `showTerminals`.
     private func addElement(_ element: CanvasElement, at frame: CGRect, in area: UUID?) {
-        guard isSettled else { return }
+        guard isSettled else {
+            return pendingElements.append(PendingElement(element: element, frame: frame, area: area, choice: keyboardChoice))
+        }
         keyboardChoice += 1
         areaChoice = keyboardChoice
         model.add(UUID(), as: element, at: frame, in: area)
@@ -1481,6 +1495,23 @@ final class CanvasController {
         // Only once: a second time would put this layout in the place of the previous copy.
         save()
         if let view = canvasView.elementView(node.id) { giveKeyboard(view) }
+    }
+
+    /// Only in the layout: `showTerminals` shows them with all the others, and gives the keyboard to the one in front. True if
+    /// there was any.
+    private func addPendingElements() -> Bool {
+        guard let last = pendingElements.last else { return false }
+        for pending in pendingElements {
+            model.add(UUID(), as: pending.element, at: pending.frame, in: pending.area)
+            if pending.choice >= areaChoice { model.activate(pending.area) }
+        }
+        pendingElements = []
+        // A terminal drawn before it, and still opening, no longer gets the keyboard. One drawn after it does.
+        if last.choice == keyboardChoice {
+            keyboardChoice += 1
+            areaChoice = keyboardChoice
+        }
+        return true
     }
 
     /// Only once, and only of the types that the service knows nothing about.
