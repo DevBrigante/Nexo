@@ -5,14 +5,14 @@ import Testing
 @Suite struct LocalFilePolicyTests {
     @Test func names() {
         let denied = [
-            ".ENV.example", ".envrc", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", "_netrc",
+            ".ENV.example", "app.env.local", "APP.ÉNV.TEST", ".envrc", ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".netrc", "_netrc",
             ".npmrc", ".pypirc", ".yarnrc.yml", ".git-credentials", ".vault-token", "kubeconfig", "id_rsa.pub", "id_dsa",
             "id_ecdsa", "id_ed25519", "google-services.json", "GoogleService-Info.plist", ".git", ".gitmodules",
             ".gitattributes", ".ÉnV", ".g\u{200c}it", ".ｇit", ".git. ", "a\n", "a\t", "a\u{202e}", "..", ".", "",
             "node_modules", "__pycache__", ".build", "DerivedData", ".cache", ".gradle", ".next", ".turbo", ".DS_Store",
         ]
         for name in denied { #expect(!LocalFilePolicy.allows("a/\(name)/b.swift", tracked: true)) }
-        for name in ["service_account-prod.swift", "prod.ENV", ".npmrc", "GoogleService-Info.plist", "tokens.json"] {
+        for name in ["service_account-prod.swift", "prod.ENV", "app.env.local", ".npmrc", "GoogleService-Info.plist", "tokens.json"] {
             for suffix in ["", ".swp", ".swo", ".orig", ".old", ".tmp", ".0123", ".bak.1~"] {
                 #expect(!LocalFilePolicy.allows(name + suffix, tracked: true))
             }

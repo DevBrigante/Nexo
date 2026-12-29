@@ -41,7 +41,8 @@ enum LocalFilePolicy {
         let data = ext.isEmpty || dataTypes.contains(ext)
         for part in parts {
             let name = originalName(part)
-            guard !name.isEmpty, !name.utf8.contains(47), !privateNames.contains(name), !name.hasSuffix(".env"),
+            guard !name.isEmpty, !name.utf8.contains(47), !privateNames.contains(name),
+                  !name.hasSuffix(".env"), !name.contains(".env."),
                   !prefixes.contains(where: { name.hasPrefix($0) }), !caches.contains(name),
                   tracked || !outputs.contains(name) else { return false }
             let range = NSRange(location: 0, length: name.utf16.count)

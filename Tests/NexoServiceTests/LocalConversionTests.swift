@@ -45,6 +45,52 @@ import Testing
         #expect(await disk.worktrees(project).last?.creation == .done)
     }
 
+    @Test(arguments: ["eol=crlf", "eol=lf", "ident", "core.autocrlf"], [false, true])
+    func anUnnormalizedBlobDoesNotBlockSelectedChanges(conversion: String, selectSolution: Bool) async throws {
+        let site = try await LocalSite(), disk = site.disk, project = site.project
+        let solution = "first\r\nsecond\r\n"
+        try site.put("z.sln", solution)
+        try await disk.run(project, "add", "z.sln")
+        try await disk.run(project, "commit", "-m", "before normalization")
+
+        var attributes = "*.sln text eol=crlf\n"
+        if conversion == "core.autocrlf" {
+            try await disk.run(project, "config", conversion, "true")
+        } else {
+            attributes += "*.sample \(conversion)\n"
+        }
+        try site.put(".gitattributes", attributes)
+        let names = [" leading.sample", "src/b c.sample"]
+        for name in names { try site.put(name, "$Id$\nbase\n") }
+        try await disk.run(project, "add", ".gitattributes", names[0], names[1])
+        try await disk.run(project, "commit", "-m", "enable conversions")
+        for name in names { try FileManager.default.removeItem(atPath: project + "/" + name) }
+        try await disk.run(project, "checkout", "--", names[0], names[1])
+        for name in names {
+            let base = try String(contentsOfFile: project + "/" + name, encoding: .utf8)
+            try site.put(name, base.replacingOccurrences(of: "base", with: "edited"))
+        }
+        try site.put("z.sln", "local\r\n")
+        let survey = try await site.survey()
+        #expect(survey.preview.files.map(\.path) == names + ["z.sln"])
+        let ids = survey.preview.files.filter { selectSolution || $0.path != "z.sln" }.map(\.id)
+        let count = disk.base + "/batches"
+        let git = try disk.git(at: "cat-file --batch", "echo batch >> '\(count)'")
+        let result = await site.maker(git).createWithFiles(site.plan, survey, ids)
+        guard case .created(let tree) = result.outcome else { throw NexoError.invalidResponse }
+        #expect(try String(contentsOfFile: count, encoding: .utf8) == "batch\n")
+        for name in names {
+            let source = try Data(contentsOf: URL(filePath: project + "/" + name))
+            #expect(try Data(contentsOf: URL(filePath: tree.path + "/" + name)) == source)
+        }
+        let expected = selectSolution ? "local\r\n" : solution
+        #expect(try Data(contentsOf: URL(filePath: tree.path + "/z.sln")) == Data(expected.utf8))
+        let status = try await disk.run(tree.path, "status", "--porcelain=v1", "--ignore-submodules=all", "--", "z.sln")
+        #expect(status == " M z.sln")
+        #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
+        #expect(await disk.worktrees(project).last?.creation == .done)
+    }
+
     @Test func aLargeCheckoutDoesNotCountAgainstLocalChanges() async throws {
         let site = try await LocalSite()
         try site.put("large", "")

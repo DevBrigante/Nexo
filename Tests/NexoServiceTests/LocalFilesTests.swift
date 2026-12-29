@@ -30,7 +30,10 @@ struct LocalSite {
 
     func survey(_ maker: WorktreeMaker? = nil) async throws -> LocalSurvey {
         let result = await (maker ?? self.maker()).inspectLocalFiles(plan, 1, GitCommand.Stop())
-        return try #require(result.survey)
+        if let survey = result.survey { return survey }
+        let frame = try #require(result.frame)
+        let report = try Message.readResponse(frame.body, as: LocalFilesReport.self)
+        return try #require(result.survey, "Inspection returned \(report)")
     }
 
     func copy(_ survey: LocalSurvey, with maker: WorktreeMaker? = nil) async -> LocalFilesOutcome {
@@ -96,6 +99,45 @@ struct LocalSite {
         guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
         #expect(tree.path.utf8.elementsEqual(site.plan.folder.utf8))
         #expect(try String(contentsOfFile: tree.path + "/" + path, encoding: .utf8) == "change")
+    }
+
+    @Test(arguments: [false, true])
+    func decomposedAccentUsesGitsSpellingOrStopsBeforeCreation(tracked: Bool) async throws {
+        let site = try await LocalSite(), project = site.project
+        let name = "cafe\u{0301}.txt"
+        if tracked {
+            try site.put(name, "base")
+            try await site.disk.run(project, "add", "-A")
+            try await site.disk.run(project, "commit", "-m", "decomposed name")
+        }
+        try site.put(name, "edited")
+        let status = try await site.disk.run(
+            project, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"
+        )
+        let prefix = tracked ? " M " : "?? "
+        try #require(status == prefix + name + "\0")
+        // String equality accepts NFC and NFD. The preview must use the bytes Git actually reported.
+        let reported = Data(status.utf8.dropFirst(3).dropLast())
+        let maker = site.maker()
+        let answer = await maker.inspectLocalFiles(site.plan, 1, GitCommand.Stop())
+        if let survey = answer.survey {
+            try #require(survey.preview.files.count == 1)
+            #expect(Data(survey.preview.files[0].path.utf8) == reported)
+            let result = await site.copy(survey, with: maker)
+            if case .created(let tree) = result.outcome {
+                #expect(try String(contentsOfFile: tree.path + "/" + name, encoding: .utf8) == "edited")
+                #expect(await site.disk.worktrees(project).last?.creation == .done)
+                return
+            }
+            #expect(result.phase == .checking)
+        } else {
+            let frame = try #require(answer.frame)
+            let report = try Message.readResponse(frame.body, as: LocalFilesReport.self)
+            #expect(report == .git(.other) || report == .blocked(.reviewRequired) || report == .blocked(.unsafeIndex))
+        }
+        #expect(!isPresent(site.plan.folder))
+        #expect(try await site.disk.branches(project) == ["main"])
+        #expect(await site.disk.worktrees(project).count == 1)
     }
 
     @Test func aChunkOverlapIsNotAWordBoundary() async throws {

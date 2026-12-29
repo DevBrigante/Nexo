@@ -51,7 +51,7 @@ import Testing
         var copies: [LocalChoice] = []
         for i in 0...10 {
             let item = LocalFile(id: UUID(), path: "item-\(i)", size: i == 10 ? 1 : choice.file.size)
-            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, replacesFile: false, tracked: false))
+            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, base: nil, tracked: false))
         }
         let full = LocalSurvey(
             plan: survey.plan, source: survey.source, destination: survey.destination, ancestor: survey.ancestor,
@@ -105,7 +105,8 @@ import Testing
         #expect(isPresent(tree.path + "/selected"))
     }
 
-    @Test func inspectionNeverRunsRepositoryPrograms() async throws {
+    @Test(arguments: [false, true])
+    func inspectionNeverRunsRepositoryPrograms(accentedFilter: Bool) async throws {
         let site = try await LocalSite(), disk = site.disk, project = site.project
         let folder = try disk.folder("hooks"), marker = disk.base + "/ran"
         let script = "touch '\(marker)'\ncat >/dev/null"
@@ -118,10 +119,28 @@ import Testing
         try FileManager.default.removeItem(atPath: marker)
         let program = try disk.script("program", script)
         for key in ["core.fsmonitor", "diff.external", "diff.unsafe.textconv", "merge.unsafe.driver", "core.pager",
-                    "credential.helper", "filter.we=ird.clean", "filter.ú.smudge", "filter.lfs.process"] {
+                    "credential.helper", "filter.we=ird.clean", "filter.lfs.process"] {
             try await disk.run(project, "config", key, program)
         }
+        if accentedFilter { try await disk.run(project, "config", "filter.ú.smudge", program) }
         try site.put("a.txt")
+        if accentedFilter {
+            // The environment and the config file may spell the same accent with different bytes on macOS.
+            // Only accept a refusal when Git itself shows that the override left a program enabled.
+            func programs(_ options: GitCommand.Options) throws -> GitPrograms {
+                let answer = try disk.git.run(
+                    GitPrograms.question, in: project, until: .init(awakeFor: patient.check), limit: GitPrograms.limit, options
+                )
+                try #require(answer.code == 0)
+                return try #require(GitPrograms(answer.data))
+            }
+            let configured = try programs(.init())
+            if try !programs(.init(settings: configured.off)).isOff {
+                #expect(try await site.inspect() == .git(.needsPrograms))
+                #expect(!isPresent(marker) && !isPresent(site.plan.folder))
+                return
+            }
+        }
         let survey = try await site.survey()
         guard case .created = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
         #expect(!isPresent(marker))

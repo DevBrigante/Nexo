@@ -141,9 +141,11 @@ struct GitCommand: Sendable {
         var stop: Stop?
         /// Git gets a moment to take its locks away before it is killed.
         var isWriting = false
-        /// NUL-delimited literal names. Never put them in the command line.
+        /// Literal names or batch requests, never put into the command line.
         var input: Data?
         var rejectWarnings = false
+        /// When set, deliver stdout in bounded chunks instead of retaining it in the answer.
+        var consumeOutput: ((Data) -> Void)?
     }
 
     /// `nil` when it did not start, was too slow, said more than `limit` bytes or was killed.
@@ -193,7 +195,7 @@ struct GitCommand: Sendable {
         do throws(Failure) {
             said = try Self.read(
                 output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor,
-                until: deadline, limit: limit, options.stop, input?.fileHandleForWriting, options.input ?? Data()
+                until: deadline, limit: limit, options.stop, input?.fileHandleForWriting, options.input ?? Data(), options.consumeOutput
             )
             // One that has nothing else to say may still take long to end.
             while true {
@@ -277,11 +279,11 @@ struct GitCommand: Sendable {
     /// Everything up to the end of both. Of the errors, only the start is kept.
     private static func read(
         _ output: Int32, _ errors: Int32, until deadline: Deadline, limit: Int, _ stop: Stop?,
-        _ writer: FileHandle?, _ input: Data
+        _ writer: FileHandle?, _ input: Data, _ consume: ((Data) -> Void)?
     ) throws(Failure) -> (output: Data, errors: Data) {
         var all = Data(), complaints = Data(), chunk = [UInt8](repeating: 0, count: 4096)
         var sources = [output, errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
-        var offset = 0
+        var offset = 0, remaining = limit
         if let writer {
             if input.isEmpty { try? writer.close() }
             else { sources.append(pollfd(fd: writer.fileDescriptor, events: Int16(POLLOUT), revents: 0)) }
@@ -313,8 +315,10 @@ struct GitCommand: Sendable {
                     // `poll` leaves out one that is negative.
                     sources[i].fd = -1
                 } else if i == 0 {
-                    all += chunk.prefix(count)
-                    guard all.count <= limit else { throw .tooMuch }
+                    guard count <= remaining else { throw .tooMuch }
+                    remaining -= count
+                    if let consume { consume(Data(chunk.prefix(count))) }
+                    else { all += chunk.prefix(count) }
                 } else if complaints.count < complaintLimit {
                     complaints += chunk.prefix(count)
                 }
