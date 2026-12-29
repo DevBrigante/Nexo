@@ -41,7 +41,7 @@ final class CanvasController {
     private let environment: () -> WindowEnvironment
     private let model: CanvasModel
     private(set) lazy var worktrees = WorktreeController(connection: connection) { [weak self] in
-        self.flatMap { $0.isActive ? $0.workspace.folder : nil }
+        self.flatMap { $0.isActive && $0.isSettled ? $0.workspace.folder : nil }
     }
 
     /// Whether this project is the one on the screen.
@@ -49,6 +49,8 @@ final class CanvasController {
     /// The layout was put together with the terminals of the service. Until then the file stays as it is: the folder may
     /// have a problem, and the places in it are all there is to come back to.
     private(set) var isSettled = false
+    /// Chosen before that, it waits.
+    private var pendingChoice: Worktree?
     private var isLayoutRead = false
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
@@ -163,6 +165,8 @@ final class CanvasController {
     }
 
     var document: CanvasDocument { model.document }
+    /// Also while the folder of the project is still opening, which comes first.
+    var isReadingWorktrees: Bool { worktrees.isReading || (!isSettled && connection.client != nil) }
     // For the panels, which have the folders of now. Another worktree may be in the one of an area.
     /// Empty for a worktree that is not in the list, and `nil` for the one of the project.
     var activeAreaFolder: String? {
@@ -357,6 +361,7 @@ final class CanvasController {
         canvasView.clear()
         updateSecureInput()
         isActive = false
+        pendingChoice = nil
         worktrees.leave()
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
@@ -381,6 +386,7 @@ final class CanvasController {
     /// Shows again what was left open, where it was. Also after another service brought the terminals back.
     func showTerminals() {
         guard let client = connection.client else { return }
+        let isEntering = !isSettled
         isSettled = true
         canvasView.layoutSubtreeIfNeeded()
         // The frames are about to be replaced, and the canvas shows them all again.
@@ -425,6 +431,12 @@ final class CanvasController {
         }
         showSituations(checkingAgain: true)
         updateSecureInput()
+        guard isEntering else { return }
+        worktrees.refresh()
+        if let choice = pendingChoice {
+            pendingChoice = nil
+            choose(choice)
+        }
     }
 
     /// Only for the project on the screen. What is about the others finds nothing here. Of those only the end of a terminal
@@ -557,7 +569,11 @@ final class CanvasController {
     /// The person chose this one: its area is the active one from here on, and comes into view. This is the only way for a
     /// worktree to get an area: a repository may have many, and they would fill the canvas. Nothing is asked of Git.
     func choose(_ worktree: Worktree) {
-        guard isActive, isSettled else { return }
+        guard isActive else { return }
+        guard isSettled else {
+            pendingChoice = worktree
+            return
+        }
         let before = model.document, area: UUID?
         if worktree.isCurrent {
             area = nil

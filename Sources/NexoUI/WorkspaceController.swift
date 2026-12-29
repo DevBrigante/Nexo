@@ -224,7 +224,6 @@ final class WorkspaceController {
             canvas.showTerminals()
         }
         syncWorkspaceUI()
-        canvas.worktrees.refresh()
         refreshGit(of: workspace.id, readAfter: earlier)
     }
 
@@ -476,7 +475,7 @@ final class WorkspaceController {
         let model = WorktreePanelModel(
             theme: canvasView.theme,
             report: active.worktrees.report,
-            isReading: active.worktrees.isReading,
+            isReading: active.isReadingWorktrees,
             activeFolder: active.activeAreaFolder,
             onCanvasFolders: active.onCanvasAreaFolders,
             onSelect: { [weak self] worktree in
@@ -533,7 +532,7 @@ final class WorkspaceController {
             canvasView.worktreeBar.label = active.worktreeBarLabel
             if let panel = canvasView.worktreePanel {
                 panel.model.report = active.worktrees.report
-                panel.model.isReading = active.worktrees.isReading
+                panel.model.isReading = active.isReadingWorktrees
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
                 // It is as tall as its list.
@@ -1030,7 +1029,7 @@ final class WorkspaceController {
         if isShowingProject, active.isSettled || hasLiveTerminals(active.workspace.id) {
             let isBack = active.isSettled
             active.showTerminals()
-            // On the way in it is `settle` that asks.
+            // On the way in `showTerminals` asks.
             if isBack { active.worktrees.refresh() }
         }
         syncWorkspaceUI()

@@ -441,6 +441,58 @@ struct WorktreeAreaTests {
 
     // MARK: When Git is read
 
+    /// The first project of the app is on the screen before its folder answers.
+    @Test(arguments: [true, false])
+    func `nothing is asked of Git before the folder of the first project opens, and a choice waits for it`(
+        opens: Bool
+    ) async throws {
+        let looks = Record<String>(), released = Record<Bool>(), asked = Record<String>()
+        let first = Workspace(id: Scene.project, folder: Scene.home), other = Workspace(id: UUID(), folder: "/other")
+        let service = TestService(
+            inspectFolder: { folder, _ in
+                looks.add(folder)
+                while folder == home, released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
+            },
+            readWorktrees: { folder in
+                asked.add(folder)
+                return folder == home ? repository("exportar") : .noRepository
+            }
+        )
+        let scene = Scene(service: service, projects: [first, other])
+        let starting = Task { await scene.controller.start() }
+        try #require(await waitUntil { looks.all.contains(home) })
+        scene.pickTool()
+        try #require(scene.canvas.isToolActive)
+        scene.esc()
+        scene.controller.openPanel()
+        scene.controller.openWorktreePanel()
+        #expect(try #require(scene.canvas.worktreePanel).model.content == .loading)
+        scene.project.choose(worktree("exportar"))
+        // The service has everything that was sent before this.
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(asked.all.isEmpty && scene.controller.document.areas.isEmpty)
+
+        guard opens else {
+            await scene.controller.enter(other.id)
+            released.add(true)
+            await starting.value
+            try await scene.settleReadings()
+            #expect(scene.controller.document.id == other.id && asked.all == ["/other"])
+            return
+        }
+        released.add(true)
+        await starting.value
+        try await scene.settleReadings()
+        #expect(asked.all == [home] && scene.activeFolder == "/wt/exportar")
+        // Someone who leaves before the request goes out asks nothing.
+        scene.project.worktrees.refresh()
+        scene.project.worktrees.leave()
+        scene.project.worktrees.refresh()
+        try await scene.settleReadings()
+        #expect(asked.all == [home, home])
+    }
+
     @Test func `it is read only when something asks, and only a complete reading takes an area away`() async throws {
         let scene = try await scene(
             [(rect(100, 100, 300, 200), "timeout")],
