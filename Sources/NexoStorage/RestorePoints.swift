@@ -1,0 +1,238 @@
+import CryptoKit
+import Foundation
+
+/// Each published directory contains the original tree and a receipt for that exact directory.
+struct RestorePoints {
+    typealias Problem = DataStore.Problem
+    let base: URL
+    let disk: PrivateFolder.Disk
+
+    var root: URL {
+        base.deletingLastPathComponent().appending(path: base.lastPathComponent + " Backups", directoryHint: .isDirectory)
+    }
+
+    private struct Receipt: Codable {
+        let name: String
+        let source: String
+        let inode: UInt64
+        let created: Date
+        let contents: [String: String]
+    }
+
+    private static let receipt = "receipt.json"
+    private static let data = "data"
+    private static let limit = 8 << 20
+
+    func capture(_ previous: DataStore.Version) throws {
+        var info = stat()
+        if lstat(base.path, &info) != 0 {
+            if errno == ENOENT { return }
+            throw Problem.system()
+        }
+        let source = try Directory(base)
+        guard try source.hasData() else { return }
+        try prepareRoot()
+        let id = UUID().uuidString
+        let name = "\(previous.writtenBy)-v\(previous.version)-\(id)"
+        let stage = root.appending(path: "." + id, directoryHint: .isDirectory)
+        let target = root.appending(path: name, directoryHint: .isDirectory)
+        let staging = try Directory(stage, create: true)
+        var published = false
+        defer { if !published { try? FileManager.default.removeItem(at: stage) } }
+        let copy = try Directory(Self.data, in: staging, create: true)
+        let contents = try source.inventory(copyingTo: copy, disk: disk)
+        let receipt = Receipt(name: name, source: base.lastPathComponent, inode: try staging.inode(),
+                              created: Date(), contents: contents)
+        let encoded = try JSONEncoder().encode(receipt)
+        guard encoded.count <= Self.limit else { throw Problem.other }
+        var folder = PrivateFolder(stage)
+        folder.disk = disk
+        do { try folder.write(Self.receipt, encoded) }
+        catch { throw Problem.system(error.reason) }
+        _ = try verified(stage, named: name)
+        try staging.sync()
+        guard renamex_np(stage.path, target.path, UInt32(RENAME_EXCL)) == 0 else { throw Problem.system() }
+        published = true
+        try Directory(root).sync()
+    }
+
+    /// The old data stays in place until the complete replacement has been checked on disk.
+    func restore(_ name: String) throws {
+        guard !name.isEmpty, name != ".", !name.hasPrefix("."), !name.contains("/"), !name.utf8.contains(0)
+        else { throw Problem.other }
+        try checkRoot()
+        let point = root.appending(path: name, directoryHint: .isDirectory)
+        let receipt = try verified(point, named: name)
+        let stage = root.appending(path: ".\(UUID())", directoryHint: .isDirectory)
+        let copy = try Directory(stage, create: true)
+        defer { try? FileManager.default.removeItem(at: stage) }
+        let original = try Directory(Self.data, in: Directory(point))
+        guard try original.inventory(copyingTo: copy, disk: disk) == receipt.contents,
+              try copy.inventory() == receipt.contents else { throw Problem.other }
+        if receipt.contents["service/"] != nil {
+            try exclude(stage.appending(path: "service", directoryHint: .isDirectory))
+        }
+        guard renamex_np(stage.path, base.path, UInt32(RENAME_SWAP)) == 0 else { throw Problem.system() }
+    }
+
+    func trim() {
+        guard (try? checkRoot()) != nil else { return }
+        let points = PrivateFolder(root).names().compactMap { name -> Receipt? in
+            guard !name.hasPrefix(".") else { return nil }
+            return try? verified(root.appending(path: name, directoryHint: .isDirectory), named: name)
+        }.sorted { $0.created > $1.created }
+        for point in points.dropFirst(2) {
+            let url = root.appending(path: point.name, directoryHint: .isDirectory)
+            guard (try? Directory(url).inode()) == point.inode else { continue }
+            try? FileManager.default.removeItem(at: url)
+        }
+    }
+
+    private func verified(_ url: URL, named name: String) throws -> Receipt {
+        let directory = try Directory(url)
+        guard Set(try directory.names()) == [Self.receipt, Self.data],
+              case .data(let data) = PrivateFolder(url).read(Self.receipt, limit: Self.limit),
+              let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
+              receipt.name == name, receipt.source == base.lastPathComponent, receipt.inode == (try directory.inode()),
+              try Directory(Self.data, in: directory).inventory() == receipt.contents
+        else { throw Problem.other }
+        return receipt
+    }
+
+    private func prepareRoot() throws {
+        if mkdir(root.path, 0o700) != 0, errno != EEXIST { throw Problem.system() }
+        try checkRoot()
+        try exclude(root)
+    }
+
+    private func checkRoot() throws {
+        var info = stat()
+        guard lstat(root.path, &info) == 0, info.st_uid == getuid(), info.st_mode & S_IFMT == S_IFDIR,
+              info.st_mode & 0o7777 == 0o700 else { throw Problem.noAccess }
+    }
+
+    private func exclude(_ url: URL) throws {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        do { try url.setResourceValues(values) } catch { throw Problem.disk(error) }
+        guard getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, XATTR_NOFOLLOW) > 0
+        else { throw Problem.other }
+    }
+}
+
+/// All descent is relative to open directories. A link, special file or unreadable entry stops the whole operation.
+private final class Directory {
+    typealias Problem = DataStore.Problem
+    let fd: Int32
+
+    convenience init(_ url: URL, create: Bool = false) throws {
+        try self.init(url.path, in: nil, create: create)
+    }
+
+    init(_ name: String, in parent: Directory?, create: Bool = false) throws {
+        let above = parent?.fd ?? AT_FDCWD
+        if create, mkdirat(above, name, 0o700) != 0 { throw Problem.system() }
+        fd = openat(above, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw Problem.system() }
+        if create, fchmod(fd, 0o700) != 0 { throw Problem.system() }
+    }
+
+    deinit { close(fd) }
+
+    func inode() throws -> UInt64 {
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_mode & 0o7777 == 0o700 else { throw Problem.noAccess }
+        return UInt64(info.st_ino)
+    }
+
+    func sync() throws {
+        guard fsync(fd) == 0 else { throw Problem.system() }
+    }
+
+    func names() throws -> [String] {
+        let list = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard list >= 0 else { throw Problem.system() }
+        guard let stream = fdopendir(list) else {
+            close(list)
+            throw Problem.other
+        }
+        defer { closedir(stream) }
+        var names: [String] = []
+        while true {
+            errno = 0
+            guard let entry = readdir(stream) else {
+                guard errno == 0 else { throw Problem.system() }
+                return names
+            }
+            let start = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
+            guard let name = String(validatingCString: start.assumingMemoryBound(to: CChar.self)) else { throw Problem.other }
+            if name != ".", name != ".." { names.append(name) }
+        }
+    }
+
+    func hasData() throws -> Bool {
+        for name in try names() {
+            if name == DataStore.marker { continue }
+            if name != "service" { return true }
+            if try Directory(name, in: self).names().contains(where: { !["lock", "nexo.sock"].contains($0) }) { return true }
+        }
+        return false
+    }
+
+    func inventory(copyingTo copy: Directory? = nil, disk: PrivateFolder.Disk = .init(), prefix: String = "") throws -> [String: String] {
+        var contents: [String: String] = [:]
+        guard prefix.utf8.count < 4096 else { throw Problem.other }
+        if copy == nil { _ = try inode() }
+        for name in try names() {
+            let path = prefix + name
+            var info = stat()
+            guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Problem.system() }
+            if path == "service/nexo.sock", info.st_mode & S_IFMT == S_IFSOCK { continue }
+            switch info.st_mode & S_IFMT {
+            case S_IFDIR:
+                let from = try Directory(name, in: self)
+                let to = try copy.map { try Directory(name, in: $0, create: true) }
+                contents[path + "/"] = ""
+                let nested = try from.inventory(copyingTo: to, disk: disk, prefix: path + "/")
+                contents.merge(nested) { _, _ in "" }
+            case S_IFREG:
+                if copy == nil, info.st_mode & 0o7777 != 0o600 { throw Problem.noAccess }
+                contents[path] = try digest(name, size: info.st_size, copyingTo: copy, disk: disk)
+            default: throw Problem.other
+            }
+        }
+        try copy?.sync()
+        return contents
+    }
+
+    private func digest(_ name: String, size: off_t, copyingTo copy: Directory?, disk: PrivateFolder.Disk) throws -> String {
+        let input = openat(fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard input >= 0 else { throw Problem.system() }
+        let source = FileHandle(fileDescriptor: input, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(input, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1, info.st_uid == getuid()
+        else { throw Problem.other }
+        let destination = try copy.map { folder in
+            let file = openat(folder.fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard file >= 0 else { throw Problem.system() }
+            return FileHandle(fileDescriptor: file, closeOnDealloc: true)
+        }
+        var digest = SHA256()
+        var count: off_t = 0
+        do {
+            while let data = try source.read(upToCount: 256 << 10), !data.isEmpty {
+                count += off_t(data.count)
+                guard count <= size else { throw Problem.other }
+                digest.update(data: data)
+                if let destination { try disk.write(destination, data) }
+            }
+        } catch { throw Problem.disk(error) }
+        guard count == size else { throw Problem.other }
+        if let destination {
+            guard fchmod(destination.fileDescriptor, 0o600) == 0, disk.sync(destination.fileDescriptor) == 0
+            else { throw Problem.system() }
+        }
+        return Data(digest.finalize()).base64EncodedString()
+    }
+}

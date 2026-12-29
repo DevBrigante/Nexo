@@ -12,7 +12,10 @@ public struct PrivateFolder: Sendable {
     }
 
     /// No path inside: the error may end up in a log or on the screen.
-    public struct WriteError: Error {}
+    public struct WriteError: Error {
+        let reason: Int32
+        init(_ reason: Int32 = errno) { self.reason = reason }
+    }
 
     /// What the disk may refuse in the middle of a write. The tests have their own.
     struct Disk: Sendable {
@@ -106,7 +109,8 @@ public struct PrivateFolder: Sendable {
         do {
             try disk.write(file, data)
         } catch {
-            throw WriteError()
+            let cause = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError ?? error as NSError
+            throw WriteError(cause.domain == NSPOSIXErrorDomain ? Int32(cause.code) : errno)
         }
         // The umask may have removed owner bits.
         guard fchmod(descriptor, 0o600) == 0, disk.sync(descriptor) == 0, disk.rename(temporary, path(name)) == 0
