@@ -58,6 +58,9 @@ final class CanvasView: NSView {
     private(set) var enlarged: TerminalFrameView?
     /// Of the enlarged terminal, in the document.
     private var savedFrame = CGRect.zero
+    /// The name of the area of the enlarged terminal, above it. `nil` when there is none to tell, as without Git.
+    private(set) var enlargedLabel: AreaView?
+    private var enlargedArea: AreaDisplay?
     private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var workspacePanel: WorkspacePanelHostView?
@@ -261,6 +264,7 @@ final class CanvasView: NSView {
             replacement.surface.screen.wasUsed = false
         }
         ignoresSecondClick = true
+        enlargedArea = nil
         updateChromeVisibility()
         hideOtherFrames()
         applyCamera()
@@ -268,6 +272,12 @@ final class CanvasView: NSView {
         contentChanged()
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
+    }
+
+    /// What the canvas shows above the terminals of this area, while one of them is enlarged.
+    func show(enlargedArea replacement: AreaDisplay?) {
+        enlargedArea = enlarged == nil ? nil : replacement
+        placeEnlargedLabel()
     }
 
     private func updateChromeVisibility() {
@@ -278,6 +288,7 @@ final class CanvasView: NSView {
         areasLayer.isHidden = !showCanvasChrome
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
+        enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !frameViews.isEmpty || !areaViews.isEmpty || isToolActive
     }
 
@@ -290,6 +301,30 @@ final class CanvasView: NSView {
         enlarged?.frame = CGRect(
             x: E.side, y: E.top, width: bounds.width - E.side * 2, height: bounds.height - E.top - E.bottom
         )
+        placeEnlargedLabel()
+    }
+
+    /// The same label as on the canvas, at its real size and never over the button.
+    private func placeEnlargedLabel() {
+        typealias E = Metrics.Enlarged
+        guard let enlargedArea else {
+            enlargedLabel?.removeFromSuperview()
+            enlargedLabel = nil
+            return
+        }
+        let start = max((bounds.midX - E.labelBeforeMiddle).rounded(), E.exit.maxX + E.labelGap)
+        let display = AreaDisplay(
+            id: enlargedArea.id, title: enlargedArea.title, isDetached: enlargedArea.isDetached, folder: "",
+            areaFrame: CGRect(
+                x: start, y: E.labelY + CanvasMetrics.areaLabel, width: max(0, bounds.width - E.side - start), height: 0
+            ),
+            isEmpty: false, isHighlighted: true
+        )
+        if let enlargedLabel { return enlargedLabel.update(display) }
+        let label = AreaView(display, theme: theme, showsEmptyContent: false)
+        label.isHidden = exitButton.isHidden
+        overlayLayer.addSubview(label)
+        enlargedLabel = label
     }
 
     // MARK: Camera
@@ -797,12 +832,13 @@ final class CanvasView: NSView {
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
+            pointer = bounds.contains(point) ? point : nil
             drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
             if toolbar.frame.contains(point) {
                 hidePreview()
             } else if let area = drawing.area {
-                showPreview(area)
+                showPreview(area, from: drawing.start)
             }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
@@ -986,9 +1022,12 @@ final class CanvasView: NSView {
         return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
     }
 
-    private func showPreview(_ area: CGRect) {
+    private func showPreview(_ area: CGRect, from start: CGPoint) {
         let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
+        preview.start = start
+        // The other way, with the same size, the point goes to another corner.
+        preview.needsLayout = true
         if preview.superview == nil { previewLayer.addSubview(preview) }
         preview.layoutSubtreeIfNeeded()
         self.preview = preview
@@ -1025,8 +1064,17 @@ final class CanvasView: NSView {
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
     private func updateCursor() {
         arrange.pointerMoved(to: pointer)
-        guard let cursor = arrange.cursorInUse ?? pointer.flatMap(cursor), NSCursor.current != cursor else { return }
-        cursor.set()
+        var shown = cursorInUse ?? pointer.flatMap(cursor)
+        // Out of the canvas nobody else may take away the one of the drawing.
+        if shown == nil, pointer == nil, NSCursor.current == Cursors.drawing { shown = .arrow }
+        guard let shown, NSCursor.current != shown else { return }
+        shown.set()
+    }
+
+    /// Of the gesture, wherever the pointer goes. `nil` while there is none.
+    private var cursorInUse: NSCursor? {
+        if case .drawing = press { return Cursors.drawing }
+        return arrange.cursorInUse
     }
 
     /// `nil` at the edges, where macOS shows how the window resizes.
@@ -1037,7 +1085,7 @@ final class CanvasView: NSView {
         case .canvas, nil: break
         }
         if isToolActive, !isControl(point), isPreparing(at: point) { return .arrow }
-        if isToolActive, !isControl(point) { return .crosshair }
+        if isToolActive, !isControl(point) { return Cursors.drawing }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         switch found {
@@ -1075,7 +1123,7 @@ final class CanvasView: NSView {
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
-        if let cursor = arrange.cursorInUse { return cursor }
+        if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.
         if pointerReaches(screen) { return arrange.cursor(at: pointer) }
@@ -1111,6 +1159,7 @@ final class CanvasView: NSView {
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
         exitButton.apply(newTheme)
+        enlargedLabel?.apply(newTheme)
         areaViews.forEach { $0.apply(newTheme) }
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
@@ -1178,10 +1227,12 @@ final class CanvasView: NSView {
         drawCanvasGrid(in: dirtyRect, camera: shownCamera, tokens: tokens)
 
         tokens.previousPlace.ns.setStroke()
+        tokens.previousPlaceFill.ns.setFill()
         for place in arrange.previousPlaces {
             typealias A = Metrics.Arrange
             let radius = Metrics.TerminalFrame.radius * shownCamera.scale
             let outline = NSBezierPath(roundedRect: shown(place), xRadius: radius, yRadius: radius)
+            outline.fill()
             outline.lineWidth = A.previousPlaceThickness
             outline.setLineDash(A.previousPlaceDash, count: A.previousPlaceDash.count, phase: 0)
             outline.stroke()

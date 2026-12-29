@@ -48,7 +48,7 @@ final class WorktreeFormView: CardModalView {
         self.clipboard = clipboard
         self.onAction = onAction
         labels = ["Partir de", "Nova branch", "Pasta de destino"].map {
-            TextLabel($0, font: Fonts.formLabel, color: secondary)
+            TextLabel($0, font: Fonts.fieldLabel, color: secondary)
         }
         base = ChoiceField(label: "Partir de", theme: theme)
         branch = FormField(label: "Nova branch", placeholder: "Ex. feat/exportar", theme: theme)
@@ -59,8 +59,8 @@ final class WorktreeFormView: CardModalView {
         existingButton = ActionButton("Usar existente", style: .link, theme: theme)
         existingButton.label.font = Fonts.panelButton
         existingButton.takesKeyboard = true
-        problem = TextLabel(font: Fonts.formLabel, color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
-        help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.formLabel, color: secondary)
+        problem = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
+        help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.fieldLabel, color: secondary)
         super.init(title: "Nova worktree", back: "Cancelar", confirm: "Criar worktree", theme: theme) { onAction(.back) }
         for label in labels {
             card.addSubview(label)

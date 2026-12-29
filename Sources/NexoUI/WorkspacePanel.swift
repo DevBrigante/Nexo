@@ -57,6 +57,8 @@ final class WorkspacePanelModel {
     let home: String
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
+    /// What the project on the screen says in place of its branch, when the area in use is of another worktree.
+    var activeAreaLabel: String?
     var folderBadges: [UUID: FolderBadge] = [:]
     /// Without the main one, which the bar of the worktrees leads to.
     var worktrees: [Worktree] = [] { didSet { syncSelection() } }
@@ -154,7 +156,8 @@ final class WorkspacePanelModel {
 
     func terminalCount(of id: UUID) -> Int { terminalCounts[id] ?? 0 }
 
-    func hasRunning(_ id: UUID) -> Bool { runningProjects.contains(id) }
+    /// Whether the row has the dot. The programs of the project on the screen are already in view.
+    func hasRunning(_ id: UUID) -> Bool { id != activeID && runningProjects.contains(id) }
 
     func displayName(of workspace: Workspace) -> String { CleanName.clean(workspace.name) }
 
@@ -169,14 +172,16 @@ final class WorkspacePanelModel {
 
     /// The second line of a row: what is wrong with the folder, the path or the branch, and how many terminals there are.
     /// The first may have any length, and gives way to the second.
-    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String?) {
+    func subtitleParts(of workspace: Workspace) -> (descriptor: String?, count: String) {
         let count = terminalCount(of: workspace.id)
         let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
-        if let badge = folderBadges[workspace.id] { return (badge.text, count > 0 ? countText : nil) }
+        if let badge = folderBadges[workspace.id] { return (badge.text, countText) }
         if isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
-        return (unconfirmed.contains(workspace.id) ? nil : Self.branchLabel(of: workspace), countText)
+        guard !unconfirmed.contains(workspace.id) else { return (nil, countText) }
+        let areaLabel = workspace.id == activeID ? activeAreaLabel : nil
+        return (areaLabel ?? Self.branchLabel(of: workspace), countText)
     }
 
     private func path(of workspace: Workspace) -> String {
@@ -358,7 +363,7 @@ private struct WorkspacePanelView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Text("Workspaces")
-                .font(Fonts.dialogTitle.swiftUI)
+                .font(Fonts.workspacePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
             Spacer()
@@ -510,31 +515,24 @@ private struct WorkspacePanelView: View {
         let title = model.displayName(of: workspace)
         let subtitle = model.subtitle(of: workspace), parts = model.subtitleParts(of: workspace)
         return Button(action: { model.onSelect(workspace.id) }) {
-            HStack(spacing: P.dotGap) {
+            HStack(spacing: 0) {
                 SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
-                    .padding(.trailing, P.rowIconGap - P.dotGap)
+                    .padding(.trailing, P.rowIconGap)
                     .padding(.bottom, P.rowLift * 2)
                 VStack(alignment: .leading, spacing: P.rowTextGap) {
-                    HStack(spacing: P.dotGap) {
-                        Text(title)
-                            .font(Fonts.rowTitle.swiftUI)
-                            .foregroundStyle(tokens.text.swiftUI)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        if isRunning {
-                            RunningDot(tokens: tokens)
-                        }
-                    }
+                    Text(title)
+                        .font(Fonts.rowTitle.swiftUI)
+                        .foregroundStyle(tokens.text.swiftUI)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                     HStack(spacing: 0) {
                         if let descriptor = parts.descriptor {
                             // The end of a path is the name of the folder.
                             Text(descriptor)
                                 .truncationMode(.middle)
                         }
-                        if let count = parts.count {
-                            Text(parts.descriptor == nil ? count : WorkspacePanelModel.subtitleSeparator + count)
-                                .fixedSize()
-                        }
+                        Text(parts.descriptor == nil ? parts.count : WorkspacePanelModel.subtitleSeparator + parts.count)
+                            .fixedSize()
                     }
                     .font(Fonts.rowSubtitle.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
@@ -542,7 +540,12 @@ private struct WorkspacePanelView: View {
                 }
                 .padding(.bottom, P.rowLift * 2)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                if isRunning {
+                    RunningDot(tokens: tokens)
+                        .padding(.leading, P.dotGap)
+                }
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
+                    .padding(.leading, isRunning ? P.dotToArrow : P.dotGap)
             }
             .padding(.leading, P.rowLeading)
             .padding(.trailing, P.rowTrailing)
@@ -626,7 +629,7 @@ private struct FilterField: NSViewRepresentable {
         field.textColor = tokens.text.ns
         field.placeholderAttributedString = NSAttributedString(
             string: "Buscar…",
-            attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.secondary.ns]
+            attributes: [.font: Fonts.fieldText, .foregroundColor: tokens.text.ns]
         )
     }
 

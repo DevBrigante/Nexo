@@ -82,7 +82,7 @@ struct TerminalSurfaceTests {
         _ kind: NSEvent.EventType, row: Int, column: Int, _ modifiers: NSEvent.ModifierFlags = []
     ) -> NSEvent {
         let x = Metrics.Terminal.margin + (CGFloat(column) + 0.5) * screen.frame.width / CGFloat(Self.grid.columns)
-        let y = Metrics.Terminal.margin + (CGFloat(row) + 0.5) * Metrics.Terminal.lineHeight
+        let y = Metrics.Terminal.topMargin + (CGFloat(row) + 0.5) * Metrics.Terminal.lineHeight
         let event = NSEvent.mouseEvent(
             with: kind, location: surface.convert(CGPoint(x: x, y: y), to: nil), modifierFlags: modifiers, timestamp: 0,
             windowNumber: 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
@@ -115,7 +115,7 @@ struct TerminalSurfaceTests {
     private func area(row: Int, columns: Range<Int>) -> CGRect {
         let width = screen.frame.width / CGFloat(Self.grid.columns), height = Metrics.Terminal.lineHeight
         return CGRect(
-            x: Metrics.Terminal.margin + CGFloat(columns.lowerBound) * width, y: Metrics.Terminal.margin + CGFloat(row) * height,
+            x: Metrics.Terminal.margin + CGFloat(columns.lowerBound) * width, y: Metrics.Terminal.topMargin + CGFloat(row) * height,
             width: CGFloat(columns.count) * width, height: height
         ).insetBy(dx: 1, dy: 1)
     }
@@ -125,7 +125,9 @@ struct TerminalSurfaceTests {
     private static let dimensions = TerminalDimensions(cols: 63, rows: 13)
 
     @Test func `the grid is 63 by 13, with cells of 8 by 19 points, and fills the frame up to the margins`() {
-        let margin = Metrics.Terminal.margin, inside = surface.bounds.insetBy(dx: margin, dy: margin)
+        let margin = Metrics.Terminal.margin
+        // As in the design, the first line starts 13 points below the header.
+        let inside = surface.bounds.insetBy(dx: margin, dy: margin).offsetBy(dx: 0, dy: 13 - margin)
         #expect(TerminalSurface.grid(for: surface.bounds.size) == Self.grid)
         #expect(screen.terminalDimensions == Self.dimensions)
         #expect(screen.frame.origin == inside.origin && inside.contains(screen.frame))

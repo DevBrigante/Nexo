@@ -6,6 +6,8 @@ struct DialogContent {
     @MainActor
     enum Layout {
         case closing, alert
+        /// To close the app, and when what is open could not be saved. Both have three buttons.
+        case quit, save
         /// About a folder, and about where the one of a project went.
         case folder, locate
 
@@ -13,6 +15,8 @@ struct DialogContent {
             switch self {
             case .closing: .closing
             case .alert: .alert
+            case .quit: .quit
+            case .save: .save
             case .folder: .folder
             case .locate: .locate
             }
@@ -22,7 +26,8 @@ struct DialogContent {
         var textFont: NSFont {
             switch self {
             case .closing: Fonts.dialogText
-            case .alert, .folder: Fonts.alertText
+            case .alert, .quit, .save: Fonts.alertText
+            case .folder: Fonts.folderText
             case .locate: Fonts.locateText
             }
         }
@@ -74,6 +79,7 @@ extension DialogContent {
         switch question {
         case .running(let programs):
             return DialogContent(
+                layout: .quit,
                 title: "Encerrar o Nexo?",
                 text: "Em execução: \(ProgramList.text(programs.map { ($0.program, $0.folder) }, home: home)).",
                 textLines: D.listLines,
@@ -87,6 +93,7 @@ extension DialogContent {
             )
         case .layoutNotSaved:
             return DialogContent(
+                layout: .save,
                 title: "Não foi possível salvar o layout",
                 text: "Os terminais continuam ativos no Mac.",
                 secondary: "Libere espaço e tente salvar as posições de novo.",
@@ -95,6 +102,7 @@ extension DialogContent {
             )
         case .textNotSaved:
             return DialogContent(
+                layout: .save,
                 title: "Não foi possível salvar o texto dos terminais",
                 text: "Os terminais continuam ativos no Mac.",
                 secondary: "Libere espaço e tente de novo.",
@@ -160,7 +168,7 @@ extension DialogContent {
 }
 
 extension HelloResponse {
-    /// The terminals with a program in the foreground.
+    /// The terminals with a program, also in the background or suspended.
     var runningPrograms: [Summary] { terminals.filter { $0.program != nil } }
 }
 

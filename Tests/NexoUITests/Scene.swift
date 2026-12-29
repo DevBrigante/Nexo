@@ -27,6 +27,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var _job = Foreground.shell
     private var _folder: String
     private var _answerToTyping: String?
     private var _resizes = 0
@@ -43,6 +44,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var inForeground: Foreground {
         get { lock.withLock { _inForeground } }
         set { lock.withLock { _inForeground = newValue } }
+    }
+    /// What the shell has in the background or suspended.
+    var job: Foreground {
+        get { lock.withLock { _job } }
+        set { lock.withLock { _job = newValue } }
     }
     var folder: String {
         get { lock.withLock { _folder } }
@@ -79,7 +85,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         set { lock.withLock { _hidesInput = newValue } }
     }
     func hidesInput() -> Bool { hidingInput }
-    func hasPrograms() -> Bool { inForeground != .shell }
+    func background() -> Foreground { job }
+    func hasPrograms() -> Bool { inForeground != .shell || job != .shell }
     var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
 }
@@ -124,6 +131,8 @@ final class TestService: @unchecked Sendable {
         let git = GitCommand(home: FileManager.default.temporaryDirectory.path)
         let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitPatience: .seconds(60))
         let reader = WorktreeReader(git: git, timeout: .seconds(30)), isOnDisk = readWorktrees == nil
+        var lookInto: FolderLooking = { await inspector.look(into: $0) }
+        if let inspectFolder { lookInto = { await inspectFolder($0, .git(knownCommit: nil)) } }
         core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map { TerminalStore(folder: $0) },
             timing: timing, git: branches, power: BatteryPower(),
@@ -138,6 +147,7 @@ final class TestService: @unchecked Sendable {
                 }
             },
             inspectFolder: inspectFolder ?? { await inspector.inspect($0, $1) },
+            lookInto: lookInto,
             readWorktrees: readWorktrees ?? { await reader.read($0) },
             checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
             maker: WorktreeMaker(git: git)

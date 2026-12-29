@@ -32,7 +32,7 @@ final class TerminalFrameView: NSView {
         name = TextLabel(Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
         footer = FrameFooter(folder: state.folder, branch: state.branch, home: home, theme: theme)
         enlargeButton = IconButton(.expand, size: Metrics.TerminalFrame.close, label: "Ampliar terminal", theme: theme)
-        closeButton = IconButton(.close, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
+        closeButton = IconButton(.frameClose, size: Metrics.TerminalFrame.close, label: "Fechar terminal", theme: theme)
         outline = FocusOutline(color: tokens.blue.ns, radius: Metrics.TerminalFrame.radius)
         super.init(frame: .zero)
         outline.isHidden = true

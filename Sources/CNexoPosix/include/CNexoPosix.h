@@ -57,6 +57,12 @@ ssize_t nexo_process_arguments(pid_t pid, char *block, size_t size);
 /// 1 if anything the shell started is alive, also in the background or suspended, or if the system does not tell.
 int nexo_shell_has_programs(pid_t shell);
 
+/// Fills `groups` with the process group of each job of the shell, in the foreground, in the background or suspended, and
+/// returns how many, which may repeat. A job is what job control makes: a child of the shell, in its session and in a group of
+/// its own. A helper is not one: it lost its parent, opened another session, or works for the prompt in the group of the shell.
+/// Fails when the system does not tell or when the shell has more than `capacity` children.
+int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity);
+
 /// Sends the signal to every process of the session. Also works after the leader has exited.
 void nexo_signal_session(pid_t session, int number);
 

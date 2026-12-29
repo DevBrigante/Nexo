@@ -74,6 +74,34 @@ public enum Foreground: Equatable, Sendable {
         return ProgramName.hasExited(shell) ? .shell : .unknown
     }
 
+    /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell.
+    public static func jobs(of shell: pid_t) -> Set<pid_t>? {
+        var groups = [pid_t](repeating: 0, count: 1024)
+        let count = nexo_shell_jobs(shell, &groups, Int32(groups.count))
+        return count < 0 ? nil : Set(groups.prefix(Int(count)))
+    }
+
+    /// With the shell in front, what it still has in the background or suspended: the job of the lowest number that has a
+    /// name, or `.shell` without any. `waiting` sleeps between the attempts, which the service cannot do: it would hold
+    /// every terminal.
+    public static func background(of shell: pid_t, waiting: Bool = false) -> Foreground {
+        // One without a name may have just exited, and then is not in the next list. If it still is, it is a program the
+        // system does not name, such as `sudo`.
+        for attempt in 0..<(waiting ? 3 : 2) {
+            if waiting, attempt > 0 { usleep(1000) }
+            guard let groups = jobs(of: shell) else { continue }
+            if groups.isEmpty { return .shell }
+            for group in groups.sorted() {
+                let found = decide(
+                    group: group, shell: shell, members: SeenProcess.members(of: group),
+                    programName: { ProgramName.read($0, waiting: waiting) }
+                )
+                if found != .unknown { return found }
+            }
+        }
+        return ProgramName.hasExited(shell) ? .shell : .unknown
+    }
+
     /// `group` is what the terminal reports, zero or less when it reports nothing.
     static func decide(
         group: pid_t, shell: pid_t, members: [SeenProcess],

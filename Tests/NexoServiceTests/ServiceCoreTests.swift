@@ -18,6 +18,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _foregroundGroup: pid_t?
     private var _nextGroups: [pid_t] = []
     private var _inBackground = false
+    private var _job = Foreground.shell
+    private var _jobs: Set<pid_t>? = []
     private var _ignoresHangUp = false
     private var _hidesInput = false
     private var _readsKeys = true
@@ -27,6 +29,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
     private var _checks = 0
+    private var _jobChecks = 0
     private var _failsNextCheck = false
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
@@ -55,7 +58,17 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     }
     /// The next answers about the group, one each, before `group` again.
     func answerGroups(_ groups: [pid_t]) { lock.withLock { _nextGroups = groups } }
-    /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
+    /// What the shell has in the background or suspended, as with `&` or Ctrl+Z.
+    var job: Foreground {
+        get { lock.withLock { _job } }
+        set { lock.withLock { _job = newValue } }
+    }
+    /// The groups of the jobs, which do not follow `job` by themselves.
+    var jobGroups: Set<pid_t>? {
+        get { lock.withLock { _jobs } }
+        set { lock.withLock { _jobs = newValue } }
+    }
+    /// Something alive that is no job, as a helper of the prompt.
     var inBackground: Bool {
         get { lock.withLock { _inBackground } }
         set { lock.withLock { _inBackground = newValue } }
@@ -89,6 +102,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
 
     /// How many times the service looked at the foreground.
     var checks: Int { lock.withLock { _checks } }
+    /// How many times the service looked behind the shell, which it only does to answer a request.
+    var jobChecks: Int { lock.withLock { _jobChecks } }
     /// The next reading finds the shell, as between two programs of the same line.
     func failNextCheck() { lock.withLock { _failsNextCheck = true } }
 
@@ -134,7 +149,14 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         unread = ""
         if !text.isEmpty { onOutput?(Data(text.utf8)) }
     }
-    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
+    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell || _job != .shell } }
+    func background() -> Foreground {
+        lock.withLock {
+            _jobChecks += 1
+            return _job
+        }
+    }
+    func jobs() -> Set<pid_t>? { jobGroups }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
 }

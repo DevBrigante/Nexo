@@ -107,6 +107,53 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(store.text(id) == Data("text".utf8))
     }
 
+    @Test(arguments: [
+        // The good one.
+        (#"{"claim":{"identity":"a@1.2","project":"/private/tmp"},"folder":"/private/tmp/a"}"#, true),
+        (#"{"claim":{"identity":"a@1.2","project":"/private/tmp"},"folder":""}"#, false),
+        (#"{"claim":{"identity":"a@1.2","project":"/private/tmp"},"folder":"private/tmp/a"}"#, false),
+        (#"{"claim":{"identity":"a@1.2","project":"/private/tmp"},"folder":"/private/tmp/a/"}"#, false),
+        (#"{"claim":{"identity":"a@1.2","project":""},"folder":"/private/tmp/a"}"#, false),
+        (#"{"claim":{"identity":"","project":"/private/tmp"},"folder":"/private/tmp/a"}"#, false),
+        (#"{"claim":{"project":"/private/tmp"},"folder":"/private/tmp/a"}"#, false),
+        (#"{"folder":"/private/tmp/a"}"#, false), ("7", false), ("null", false),
+    ])
+    func `the worktree of a terminal comes back with it, and one that is not valid takes nothing else away`(
+        origin: String, isValid: Bool
+    ) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        var kept = entry("/private/tmp/a/api")
+        kept.origin = TerminalStore.Origin(
+            folder: "/private/tmp/a", claim: WorktreeClaim(project: "/private/tmp", identity: "a@1.2")
+        )
+        try TerminalStore(folder: folder.url).saveAll([kept], texts: [:])
+
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.list)) as? [String: Any])
+        var records = try #require(json["terminals"] as? [[String: Any]])
+        let good = try #require(records[0]["origin"] as? NSDictionary)
+        let saved = try JSONSerialization.jsonObject(with: Data(origin.utf8), options: .fragmentsAllowed)
+        #expect(good.isEqual(saved) == isValid)
+        records[0]["origin"] = saved
+        json["terminals"] = records
+        try JSONSerialization.data(withJSONObject: json).write(to: folder.list)
+        if !isValid { kept.origin = nil }
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [kept]))
+    }
+
+    @Test(arguments: [
+        // The worktree itself, and a folder in it.
+        ("", "/b/w", "/b/w"), ("/api", "/b/w/api", "/b/w"), ("/api", "/b/w/api/api", "/b/w/api"),
+        // Not the same part of it, and then the folder is all there is.
+        ("/api", "/b/w", "/b/w"), ("/api", "/b/minha-api", "/b/minha-api"),
+        // Up to the root.
+        ("", "/", "/"), ("/api", "/api", "/"), ("/api", "/", "/"),
+    ])
+    func `the worktree goes with the folder the person shows`(rest: String, new: String, expected: String) {
+        let origin = TerminalStore.Origin(folder: "/a/w", claim: WorktreeClaim(project: "/a", identity: "w@1.2"))
+        #expect(origin.moved(rest, to: new) == TerminalStore.Origin(folder: expected, claim: origin.claim))
+    }
+
     @Test func `an empty folder is an empty session`() {
         let folder = StoreFolder()
         defer { folder.cleanUp() }

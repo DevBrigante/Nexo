@@ -1,7 +1,10 @@
 import AppKit
+import CoreText
 import NexoCanvas
 
 /// Text at an exact position. The AppKit text field adds margins of its own.
+///
+/// A text of one line is drawn from the line its letters sit on, and AppKit has no say in where that is.
 final class TextLabel: NSView {
     var text: String { didSet { textChanged() } }
     /// Full text for VoiceOver when `text` is shortened for display.
@@ -11,6 +14,8 @@ final class TextLabel: NSView {
     private let lines: Int
     private let centered: Bool
     private let truncation: NSLineBreakMode
+    /// Set by `place`, from the top of the view. Without it the text starts at the top.
+    private var letterLine: CGFloat?
 
     init(
         _ text: String = "", font: NSFont, color: NSColor, lines: Int = 1, centered: Bool = false,
@@ -61,15 +66,57 @@ final class TextLabel: NSView {
     // Clicks go through to whoever is behind.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
+    /// Where the letters sit, in the view this one is in. For a text of one line.
+    var baseline: CGFloat { frame.minY + (letterLine ?? font.ascender) }
+
     override func draw(_ dirtyRect: NSRect) {
-        let options: NSString.DrawingOptions = lines == 1 && truncation == .byTruncatingMiddle
-            ? [.usesLineFragmentOrigin] : [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-        (text as NSString).draw(with: bounds, options: options, attributes: attributes)
+        guard lines == 1 else {
+            let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+            return (text as NSString).draw(with: bounds, options: options, attributes: attributes)
+        }
+        guard let context = NSGraphicsContext.current?.cgContext, let line = fittedLine else { return }
+        let x = centered ? (bounds.width - Self.width(of: line)) / 2 : 0
+        // Between two pixels the feet of the letters would be blurred.
+        var start = context.convertToDeviceSpace(CGPoint(x: x, y: letterLine ?? font.ascender))
+        start.y.round()
+        // Not part of the graphics state, so it is put back by hand.
+        let matrix = context.textMatrix
+        defer { context.textMatrix = matrix }
+        // The y of this view points down.
+        context.textMatrix = CGAffineTransform(scaleX: 1, y: -1)
+        context.textPosition = CGPoint(x: x, y: context.convertToUserSpace(start).y)
+        CTLineDraw(line, context)
     }
 
-    /// Puts the text on one line with its middle at `midY`.
-    func place(x: CGFloat, midY: CGFloat, width: CGFloat) {
-        frame = CGRect(x: x, y: (midY - lineHeight / 2).rounded(), width: width, height: lineHeight)
+    private static func width(of line: CTLine) -> CGFloat { CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil)) }
+
+    /// The text, cut where it does not fit. `nil` when not even the "…" does.
+    private var fittedLine: CTLine? {
+        func line(_ text: String) -> CTLine {
+            let attributes: [NSAttributedString.Key: Any] = [
+                .font: font, NSAttributedString.Key(kCTForegroundColorAttributeName as String): color.cgColor,
+            ]
+            return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
+        }
+        let whole = line(text)
+        guard Self.width(of: whole) > bounds.width + Metrics.Text.slack else { return whole }
+        let cut: CTLineTruncationType = truncation == .byTruncatingMiddle ? .middle : .end
+        return CTLineCreateTruncatedLine(whole, Double(bounds.width), cut, line("…"))
+    }
+
+    /// Puts the text on one line around `midY`, as the design does: in a box taller than the letters, which starts at a whole
+    /// point. `isExact` is for the texts the design centers in a button or a label, whose box starts wherever it has to.
+    func place(x: CGFloat, midY: CGFloat, width: CGFloat, isExact: Bool? = nil) {
+        let height = font.pointSize * Metrics.Text.lineHeight
+        var top = midY - height / 2
+        if !(isExact ?? centered) { top.round(.down) }
+        let letters = font.ascender - font.descender, line = top + (height - letters) / 2 + font.ascender
+        // The view starts at a whole point, and what is left over goes inside.
+        let y = (line - font.ascender).rounded(.down)
+        frame = CGRect(x: x, y: y, width: width, height: (line - y - font.descender).rounded(.up))
+        guard letterLine != line - y else { return }
+        letterLine = line - y
+        needsDisplay = true
     }
 }
 
@@ -194,6 +241,9 @@ final class ActionButton: Clickable {
         case link
         /// Only the text, in the selection bar. The one that undoes is blue.
         case selection, selectionUndo
+
+        /// It is part of a line of text, and not in a button of its own.
+        var isInLine: Bool { [.link, .selection, .selectionUndo].contains(self) }
     }
 
     let label: TextLabel
@@ -221,7 +271,8 @@ final class ActionButton: Clickable {
 
     private static func font(_ style: Style) -> NSFont {
         switch style {
-        case .normal, .destructive, .canvas, .primary, .canvasPrimary: Fonts.button
+        case .normal, .destructive, .primary: Fonts.button
+        case .canvas, .canvasPrimary: Fonts.panelButton
         case .link: Fonts.noticeAction
         case .selection, .selectionUndo: Fonts.selectionAction
         }
@@ -251,7 +302,7 @@ final class ActionButton: Clickable {
         super.layout()
         focusOutline.surround(bounds)
         face.frame = bounds
-        label.place(x: 0, midY: bounds.midY, width: bounds.width)
+        label.place(x: 0, midY: bounds.midY, width: bounds.width, isExact: !style.isInLine)
     }
 
     // MARK: Keyboard

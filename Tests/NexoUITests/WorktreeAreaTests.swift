@@ -102,7 +102,9 @@ private final class FakeGit: @unchecked Sendable {
                 }
             },
             checkWorktree: { [self] folder, claim in
-                claim.project == home && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
+                // To open one again, the service asks the worktree itself.
+                [home, folder].contains(claim.project)
+                    && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
             }
         )
     }
@@ -444,6 +446,66 @@ struct WorktreeAreaTests {
         #expect(scene.canvas.areaViews.first === area && area.frame == rect(900, 268, 540, 32))
     }
 
+    @Test(arguments: Theme.allCases, [nil, "exportar"] as [String?])
+    func `the enlarged terminal has the name of its area above it, where the design has it`(
+        theme: Theme, name: String?
+    ) async throws {
+        let scene = try await scene([(rect(100, 100, 540, 342), name)], active: name)
+        let canvas = scene.canvas, point = CGPoint(x: 530, y: 33)
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        #expect(canvas.enlargedLabel == nil)
+        let terminal = canvas.frameViews[0]
+        scene.click(terminal.enlargeButton)
+        try #require(canvas.enlarged === terminal)
+        let label = try #require(canvas.enlargedLabel), title = label.titleLabel, blue = Tokens.of(theme).blue
+        #expect(label.frame.origin == CGPoint(x: 493, y: 24) && title.frame.minX == 25)
+        #expect(title.text == (name.map { "feat/" + $0 } ?? "main") && title.font == Fonts.inter(14, weight: 600))
+        // A box of 17.5 points that starts at 24.
+        #expect(abs(label.frame.minY + title.baseline - 37.84) <= 0.5, "\(title.baseline)")
+        #expect(title.color == blue.ns)
+        let image = try scene.screenshot()
+        #expect(image.has(blue, in: CGRect(x: 493, y: 24, width: 18, height: 18)))
+
+        // It takes no clicks, and the keyboard stays in the terminal.
+        #expect(terminal.isFocused && canvas.hitTest(canvas.convert(point, to: canvas.superview)) === canvas)
+        scene.click(at: point)
+        #expect(terminal.isFocused && canvas.enlarged === terminal)
+        scene.click(canvas.exitButton)
+        #expect(canvas.enlarged == nil && canvas.enlargedLabel == nil && label.superview == nil)
+    }
+
+    @Test func `the name above the enlarged terminal follows Git, and is cut in the middle in a narrow window`() async throws {
+        let scene = try await scene([(rect(100, 100, 540, 342), "exportar")], active: "exportar")
+        let canvas = scene.canvas
+        scene.click(canvas.frameViews[0].enlargeButton)
+        let label = try #require(canvas.enlargedLabel), title = label.titleLabel
+        func exporting(_ branch: String?) -> WorktreeReport {
+            .repository([main, Worktree(path: "/wt/exportar", branch: branch, commit: commit, identity: "exportar@1")], .complete)
+        }
+        let long = "feat/" + String(repeating: "exportar-", count: 20) + "fim"
+        try await scene.read(exporting(long), git)
+        for (size, x, end) in [(Metrics.window, 493, 1078), (Metrics.minWindow, 276, 598)] as [(CGSize, CGFloat, CGFloat)] {
+            scene.window.setContentSize(size)
+            scene.window.layoutIfNeeded()
+            #expect(label.frame.minX == x && label.frame.maxX == end && !label.frame.intersects(canvas.exitButton.frame))
+            #expect(title.text.hasPrefix("feat/") && title.text.contains("…") && title.text.hasSuffix("fim"))
+            #expect(title.naturalWidth <= title.frame.width && title.accessibleText == long)
+        }
+        // Without a branch it warns, as on the canvas.
+        try await scene.read(exporting(nil), git)
+        #expect(canvas.enlargedLabel === label && title.text == "0a0a0a0   ·   HEAD destacado")
+        #expect(title.color == Tokens.of(canvas.theme).warning.ns)
+    }
+
+    @Test func `without Git nothing is written above the enlarged terminal`() async throws {
+        git.report = .noRepository
+        let scene = try await start()
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        scene.click(scene.canvas.frameViews[0].enlargeButton)
+        #expect(scene.canvas.enlarged != nil && scene.canvas.enlargedLabel == nil)
+    }
+
     // MARK: When Git is read
 
     /// The first project of the app is on the screen before its folder answers.
@@ -665,6 +727,44 @@ struct WorktreeAreaTests {
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
         #expect(service.shells.map(\.folder) == [folder] && scene.controller.document.nodes.map(\.area) == [area.id])
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `a terminal whose folder has another worktree waits for its own, or for the person to choose`(isChosen: Bool) async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        let other = Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")
+        git.report = .repository([main, other], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+        #expect(scene.controller.document.nodes.map(\.area) == [area.id] && scene.canvas.dialog == nil)
+        let notice = try await scene.notice("A pasta exportar não foi encontrada.")
+        #expect(notice.button?.label.text == "Localizar")
+
+        if isChosen {
+            scene.picker.answers = [folder]
+            scene.click(try #require(notice.button))
+        } else {
+            git.replace(folder, by: "exportar@1")
+            scene.controller.openPanel()
+        }
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
     }
 
     @Test func `the label of a worktree without a branch warns of it, also in the active area`() async throws {

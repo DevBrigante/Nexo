@@ -755,6 +755,43 @@ struct WorktreeFormTests {
         #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
     }
 
+    /// The terminal of the one that left stays with it, and the new one has the same folder and the same name.
+    @Test func `a worktree that left and one that comes to its folder have nothing of each other`() async throws {
+        let left = Worktree(path: home + "/worktrees/tmp/volta", branch: "feat/volta", commit: commit, identity: "antiga@1")
+        let empty = worktree("vazia")
+        repository.change {
+            $0.holdsMaking = true
+            $0.worktrees += [left, empty]
+        }
+        let scene = try await start()
+        scene.project.choose(left)
+        scene.drawArea(scene.canvas.shown(try #require(scene.canvas.areaViews.first).areaFrame).insetBy(dx: 60, dy: 60))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        scene.project.choose(empty)
+        repository.change { $0.worktrees.removeAll { $0 == left } }
+        try await scene.ask(for: "feat/volta")
+        try #require(await waitUntil { scene.preparing != nil })
+        let place = try #require(scene.preparing).areaFrame, old = try #require(scene.controller.document.nodes.first?.area)
+        #expect(scene.folders == [left.path, empty.path])
+
+        // The area that was in use leaves meanwhile, and the new one stays where it was shown.
+        repository.change { $0.worktrees.removeAll { $0 == empty } }
+        scene.project.worktrees.readAnew()
+        try #require(await waitUntil { scene.folders == [left.path] })
+        #expect(scene.preparing?.areaFrame == place && scene.preparing?.isHighlighted == true)
+        #expect(scene.canvas.worktreeBar.label == "feat/volta" && scene.project.activeWorktreeLabel == "feat/volta")
+
+        repository.change { $0.holdsMaking = false }
+        try #require(await waitUntil { scene.folders == [left.path, left.path] })
+        try await scene.settle()
+        let areas = scene.controller.document.areas, new = try #require(areas.last)
+        #expect(areas.map(\.identity) == ["antiga@1", "feat/volta@1"] && new.frame == place)
+        #expect(scene.controller.document.activeArea == new.id && scene.controller.document.nodes.map(\.area) == [old])
+        scene.drawArea(scene.canvas.shown(place).insetBy(dx: 60, dy: 60))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.controller.document.nodes.map(\.area) == [old, new.id])
+    }
+
     @Test func `the list looks again by itself until nothing is being made`() async throws {
         repository.change { $0.worktrees += [worktree("a", .underway), worktree("b", .unfinished)] }
         let scene = try await start()

@@ -33,8 +33,8 @@ final class ArrangeInteraction {
     init(canvas: CanvasView) {
         self.canvas = canvas
         overlay = ArrangeOverlayView(theme: canvas.theme)
-        sizeTag = TagView(font: Fonts.sizeTag, metrics: .size, theme: canvas.theme)
-        countTag = TagView(font: Fonts.button, metrics: .count, theme: canvas.theme)
+        sizeTag = TagView(font: Fonts.sizeTag, theme: canvas.theme)
+        countTag = TagView(font: Fonts.lassoCount, theme: canvas.theme)
         bar = SelectionBar(theme: canvas.theme)
     }
 
@@ -258,7 +258,8 @@ final class ArrangeInteraction {
         countTag.isHidden = true
         guard case .lasso(let lasso, _, _) = gesture, let area = lasso.area.map(canvas.shown) else { return }
         overlay.lasso = area
-        if count > 0 { countTag.show(count == 1 ? "1 terminal" : "\(count) terminais", below: area, in: canvas.bounds) }
+        guard count > 0 else { return }
+        countTag.show(count == 1 ? "1 terminal" : "\(count) terminais", as: .count, below: area, in: canvas.bounds)
     }
 
     private func showArranging() {
@@ -279,7 +280,11 @@ final class ArrangeInteraction {
             // The points of the group are always there.
             if arranging.original.count == 1 { overlay.handle = ArrangeOverlayView.center(of: handle, in: area) }
             let measure = "\(Int(box.width.rounded())) × \(Int(box.height.rounded()))"
-            sizeTag.show(result.isAtMinimum ? "Mínimo · \(measure)" : measure, below: area, in: canvas.bounds)
+            if result.isAtMinimum {
+                sizeTag.show("Mínimo · \(measure)", as: .minimumSize, below: area, in: canvas.bounds)
+            } else {
+                sizeTag.show(measure, as: .size, below: area, in: canvas.bounds)
+            }
         }
     }
 

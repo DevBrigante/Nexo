@@ -47,7 +47,8 @@ import Testing
             ),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
-            .reopen(id, folder: "/tmp/naïve folder"), .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
+            .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),
+            .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .branches(folder: "/tmp/naïve folder"),
             .checkWorktree(WorktreePlan(
                 project: "/tmp/a", start: .new(branch: "feat/\"a\"", from: .branch("main")), folder: "/wt/naïve folder"

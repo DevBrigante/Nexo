@@ -18,8 +18,10 @@ public actor ServiceCore {
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
     private let inspectFolder: FolderInspecting
+    private let lookInto: FolderLooking
     private let readWorktrees: WorktreeReading
     private let checkWorktree: WorktreeChecking
+    private let findPlace: FolderPlacing
     private let maker: WorktreeMaker
     private let store: TerminalStore?
     private let git: LocalGit
@@ -91,8 +93,10 @@ public actor ServiceCore {
         power: any PowerSystem,
         opener: sending @escaping ProcessOpener = PTYProcess.init,
         inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
+        lookInto: @escaping FolderLooking = FolderInspector.localLook(),
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
+        findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
         maker: WorktreeMaker = WorktreeMaker(git: GitCommand())
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
@@ -102,8 +106,10 @@ public actor ServiceCore {
         self.now = now
         self.opener = opener
         self.inspectFolder = inspectFolder
+        self.lookInto = lookInto
         self.readWorktrees = readWorktrees
         self.checkWorktree = checkWorktree
+        self.findPlace = findPlace
         self.maker = maker
         self.git = git
         self.idleTimeout = idleTimeout
@@ -188,9 +194,13 @@ public actor ServiceCore {
 
         switch request {
         case .hello(let version):
-            window.versionMismatch = version != protocolVersion
+            let isOther = version != protocolVersion
+            window.versionMismatch = isOther
+            // Only a window of another version asks the person about these. One of this version drops them, and nothing is
+            // looked at for it.
+            if isOther { check(terminals.keys) }
             send(.success(HelloResponse(version: protocolVersion, terminals: inOrder.map {
-                HelloResponse.Summary(program: $0.state.program, folder: $0.state.folder)
+                HelloResponse.Summary(program: isOther ? programToEnd(in: $0) : $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
             send(end(saving: true).map { _ in Done() }, call.n, window)
@@ -266,10 +276,10 @@ public actor ServiceCore {
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
             }
-        case .reopen(let id, let folder):
+        case .reopen(let id, let folder, let isChosen):
             pendingOpens += 1
             Task {
-                let answer = await reopen(id, folder)
+                let answer = await reopen(id, folder, isChosen)
                 send(answer, call.n, window)
                 didFinishOpening()
             }
@@ -335,6 +345,7 @@ public actor ServiceCore {
         var process: (any TerminalProcess)?
         private(set) var emulator: TerminalEmulator!
         var state: TerminalState
+        var origin: TerminalStore.Origin?
         var checkScheduled = false
         /// There was more output while the check waited.
         var needsAnotherCheck = false
@@ -352,9 +363,10 @@ public actor ServiceCore {
         var textSave: Task<Void, Never>?
         var saveFailed = false
 
-        init(order: Int, state: TerminalState, palette: Palette?) {
+        init(order: Int, state: TerminalState, origin: TerminalStore.Origin?, palette: Palette?) {
             self.order = order
             self.state = state
+            self.origin = origin
             resetEmulator(palette)
         }
 
@@ -398,12 +410,52 @@ public actor ServiceCore {
             id: entry.id, project: entry.project, pid: 0, folder: entry.folder, branch: nil,
             shell: CleanName.clean(shell().name), agent: nil, program: nil, grid: entry.grid, situation: .shellFailed
         )
-        return LiveTerminal(order: nextOrder, state: state, palette: palette)
+        return LiveTerminal(order: nextOrder, state: state, origin: entry.origin, palette: palette)
     }
 
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
     private func isPresent(_ folder: String) async -> Bool {
         if case .ready = await inspectFolder(folder, .presence) { true } else { false }
+    }
+
+    /// What is in the folder of a terminal that was opened in a worktree.
+    private enum Occupant {
+        /// That worktree, or the terminal does not depend on one.
+        case same
+        /// Something else, or nobody can tell.
+        case other
+        /// macOS does not let Nexo in, which the window explains in its own way.
+        case denied
+    }
+
+    /// Only after `isPresent`.
+    private func occupant(of folder: String, _ origin: TerminalStore.Origin?) async -> Occupant {
+        // A shell that went somewhere else has nothing to do with the worktree anymore.
+        guard let origin, await findPlace(folder, origin.folder) != nil else { return .same }
+        if await isStill(origin) { return .same }
+        // macOS may be asking the person, who needs more time than a disk.
+        switch await lookInto(origin.folder) {
+        case .denied: return .denied
+        case .ready: return await isStill(origin) ? .same : .other
+        case .missing, .volumeMissing, .notResponding: return .other
+        }
+    }
+
+    /// What the terminal waits for after its folder `old` went to `new`.
+    private func moved(_ origin: TerminalStore.Origin?, from old: String, to new: String) async -> TerminalStore.Origin? {
+        guard let origin, old != new, let rest = await findPlace(old, origin.folder),
+              await findPlace(new, origin.folder) == nil else { return origin }
+        return origin.moved(rest, to: new)
+    }
+
+    private func isStill(_ origin: TerminalStore.Origin) async -> Bool {
+        let claim = origin.claim
+        // Every repository has a main one, and only the project tells which repository, while it is there.
+        if claim.identity == Worktree.mainIdentity, await isPresent(claim.project) {
+            return await checkWorktree(origin.folder, claim)
+        }
+        // No other worktree has the identity of a linked one, so it does not take the project, which may have moved.
+        return await checkWorktree(origin.folder, WorktreeClaim(project: origin.folder, identity: claim.identity))
     }
 
     private func inspect(_ folder: String) async -> Result<FolderInfo, NexoError> {
@@ -429,7 +481,9 @@ public actor ServiceCore {
         // The same id may have opened meanwhile, and then there is nothing left to check.
         if let existing = terminals[id] { return .success(existing.state) }
         guard isSame, current == branch else { return .failure(.destinationChanged) }
-        return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid))
+        // Without its identity, nothing would tell it from the next one in the same folder.
+        let origin = worktree.flatMap { $0.identity == nil ? nil : TerminalStore.Origin(folder: folder, claim: $0) }
+        return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid, origin: origin))
     }
 
     private func open(_ entry: TerminalStore.Entry) -> Result<TerminalState, NexoError> {
@@ -494,18 +548,39 @@ public actor ServiceCore {
         saveList()
     }
 
+    /// What a terminal waits for: its folder and, there, the worktree it is of.
+    private struct Place: Hashable {
+        var folder: String
+        var origin: TerminalStore.Origin?
+    }
+
+    /// `nil` without the folder.
+    private func occupant(of place: Place) async -> Occupant? {
+        guard await isPresent(place.folder) else { return nil }
+        return await occupant(of: place.folder, place.origin)
+    }
+
+    /// The text stays alone, and the window hears why.
+    private func leaveWithoutShell(_ terminal: LiveTerminal, _ situation: Situation) {
+        guard terminal.state.situation != situation else { return }
+        terminal.state.situation = situation
+        notify(.changed(terminal.state))
+    }
+
     /// Those that wait for their folder, which may be back. A stuck disk holds only the terminals that are in it, and one
     /// that answers late still gets its shells.
     private func startWaitingShells() async {
         let waiting = inOrder.filter { $0.state.situation == .folderMissing }
-        await withTaskGroup(of: (String, Bool).self) { group in
-            for folder in Set(waiting.map(\.state.folder)) {
-                group.addTask { (folder, await self.isPresent(folder)) }
+        await withTaskGroup(of: (Place, Occupant?).self) { group in
+            for place in Set(waiting.map { Place(folder: $0.state.folder, origin: $0.origin) }) {
+                group.addTask { (place, await self.occupant(of: place)) }
             }
-            for await (folder, isPresent) in group where isPresent && phase != .ending {
+            for await (place, occupant) in group where phase != .ending {
+                guard let occupant, occupant != .other else { continue }
                 // Meanwhile one may have been closed, or got its shell in another way.
-                for terminal in inOrder where terminal.state.situation == .folderMissing && terminal.state.folder == folder {
-                    startShell(terminal)
+                for terminal in inOrder where terminal.state.situation == .folderMissing
+                    && terminal.state.folder == place.folder && terminal.origin == place.origin {
+                    if occupant == .same { startShell(terminal) } else { leaveWithoutShell(terminal, .shellFailed) }
                 }
             }
         }
@@ -518,9 +593,16 @@ public actor ServiceCore {
     }
 
     /// Below the text of the shell that ended. Without a shell, the text stays alone: no other folder takes the place of its
-    /// own. Only after `isPresent`.
-    private func startShell(_ terminal: LiveTerminal) {
-        let id = terminal.state.id, before = terminal.state
+    /// own. Only after `isPresent`, and with the `same` occupant unless the person chose the folder.
+    ///
+    /// `place` is where the terminal goes to. Its worktree changes only with a shell, and then the folder does not go alone:
+    /// out of the worktree, nothing would be checked anymore.
+    private func startShell(_ terminal: LiveTerminal, at place: Place? = nil) {
+        let id = terminal.state.id, before = terminal.state, origin = terminal.origin
+        if let place {
+            if place.folder != before.folder { terminal.move(to: place.folder) }
+            terminal.origin = place.origin
+        }
         do {
             try run(shell(), in: terminal) {
                 let mark = terminal.emulator.feed(Self.showCursor) + terminal.emulator.markRestored(at: time())
@@ -529,7 +611,12 @@ public actor ServiceCore {
             }
             terminal.isUntouched = true
         } catch {
-            terminal.state.situation = .shellFailed
+            if terminal.origin != origin, terminal.state.folder != before.folder {
+                terminal.state = before
+            } else {
+                terminal.state.situation = .shellFailed
+            }
+            terminal.origin = origin
         }
         if terminal.state != before { notify(.changed(terminal.state)) }
     }
@@ -574,14 +661,33 @@ public actor ServiceCore {
         return formatter.string(from: now())
     }
 
-    private func reopen(_ id: TerminalID, _ folder: String) async -> Result<TerminalState, NexoError> {
-        guard terminals[id] != nil else { return .failure(.unknownTerminal) }
+    /// Without `isChosen`, the shell only opens where the worktree is, also in another folder: the person may have shown only
+    /// where the one of the project is.
+    private func reopen(_ id: TerminalID, _ folder: String, _ isChosen: Bool) async -> Result<TerminalState, NexoError> {
+        guard let known = terminals[id] else { return .failure(.unknownTerminal) }
+        // The panel of macOS may leave a slash at the end.
+        let folder = FolderPlace.normal(folder), before = known.state.folder, previous = known.origin
         guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        let origin = await moved(previous, from: before, to: folder)
+        let occupant = await self.occupant(of: folder, origin)
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
-        if folder != terminal.state.folder { terminal.move(to: folder) }
-        startShell(terminal)
+        // Another request took it somewhere else meanwhile, and what was found is not of that place.
+        guard terminal.state.folder == before, terminal.origin == previous else { return .failure(.shellFailedToOpen) }
+        switch occupant {
+        case .same: startShell(terminal, at: Place(folder: folder, origin: origin))
+        // From here on the terminal is of the folder the person chose, whatever that is.
+        case .other where isChosen: startShell(terminal, at: Place(folder: folder, origin: nil))
+        // As without the folder: it waits for the worktree to be back. In another one, it stays as it was.
+        case .other:
+            if folder == before { leaveWithoutShell(terminal, .folderMissing) }
+            return .failure(.invalidFolder)
+        // Not even the person can open a shell there.
+        case .denied:
+            if folder == before { leaveWithoutShell(terminal, .shellFailed) }
+            return .failure(.shellFailedToOpen)
+        }
         readBranch(terminal)
         saveList()
         return terminal.process == nil ? .failure(.shellFailedToOpen) : .success(terminal.state)
@@ -637,12 +743,20 @@ public actor ServiceCore {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
             check([id])
-            if let program = terminal.state.program {
+            if let program = programToEnd(in: terminal) {
                 return .success(.busy(program: program.isEmpty ? nil : program, folder: terminal.state.folder))
             }
         }
         remove(id, terminating: true)
         return .success(.closed)
+    }
+
+    /// What a question names: the program in front or, with the shell in front, a job it left behind. `nil` with nothing to
+    /// ask about, and empty without a name. The jobs are looked at only for an answer, never from time to time.
+    private func programToEnd(in terminal: LiveTerminal) -> String? {
+        if let program = terminal.state.program { return program }
+        guard case .program(let name, _)? = terminal.process?.background() else { return nil }
+        return name ?? ""
     }
 
     private func remove(_ id: TerminalID, terminating: Bool) {
@@ -780,7 +894,9 @@ public actor ServiceCore {
 
     private var entries: [TerminalStore.Entry] {
         (Array(terminals.values) + Array(exited.values)).sorted { $0.order < $1.order }.map {
-            TerminalStore.Entry(id: $0.state.id, project: $0.state.project, folder: $0.state.folder, grid: $0.state.grid)
+            TerminalStore.Entry(
+                id: $0.state.id, project: $0.state.project, folder: $0.state.folder, grid: $0.state.grid, origin: $0.origin
+            )
         }
     }
 
@@ -980,10 +1096,13 @@ public actor ServiceCore {
             /// Tells apart two terminals that had the same id, one after the other.
             let order: Int
             let occupant: Occupant
+            /// The groups of the jobs of the shell, also behind it. `nil` when the system did not tell.
+            let jobs: Set<pid_t>?
 
             /// A program that ended is no reason to refuse. One that started, or took the place of another, is.
             func permits(_ current: Terminal) -> Bool {
                 guard order == current.order, occupant != .unknown else { return false }
+                guard let jobs, let currentJobs = current.jobs, currentJobs.isSubset(of: jobs) else { return false }
                 switch current.occupant {
                 case .idle: return true
                 case .program: return occupant == current.occupant
@@ -1002,8 +1121,23 @@ public actor ServiceCore {
     /// Only looks: nobody hears of it, and the idle time goes on.
     func replacementSnapshot() -> ReplacementSnapshot {
         ReplacementSnapshot(terminals: terminals.mapValues { terminal in
-            ReplacementSnapshot.Terminal(order: terminal.order, occupant: occupant(of: terminal.process))
+            let occupant = occupant(of: terminal.process)
+            return ReplacementSnapshot.Terminal(
+                order: terminal.order, occupant: occupant, jobs: jobs(of: terminal.process, with: occupant)
+            )
         })
+    }
+
+    private func jobs(
+        of process: (any TerminalProcess)?, with occupant: ReplacementSnapshot.Terminal.Occupant
+    ) -> Set<pid_t>? {
+        guard let process else { return [] }
+        return switch occupant {
+        // In the place of the shell. What it starts is part of it.
+        case .program(_, group: let group) where group == process.pid: []
+        case .idle, .program: process.jobs()
+        case .unknown: nil
+        }
     }
 
     private func occupant(of process: (any TerminalProcess)?) -> ReplacementSnapshot.Terminal.Occupant {
@@ -1049,11 +1183,11 @@ public actor ServiceCore {
         return end(saving: saving, confirmed: confirmed, until: until)
     }
 
-    /// All the programs in use now, if any is in a terminal the person did not see in the question.
+    /// All the programs alive now, one for each terminal, if any is in a terminal the person did not see in the question.
     private func running(besides confirmed: Set<TerminalID>) -> [RunningProgram]? {
         check(terminals.keys)
         let running = inOrder.compactMap { terminal in
-            terminal.state.program.map {
+            programToEnd(in: terminal).map {
                 RunningProgram(id: terminal.state.id, program: $0.isEmpty ? nil : $0, folder: terminal.state.folder)
             }
         }
@@ -1099,7 +1233,8 @@ public actor ServiceCore {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
-            check(terminals.keys)
+            // With `confirmed`, `quit` has just looked at them.
+            if confirmed == nil { check(terminals.keys) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }
         retryRemovalsBeforeClosing()

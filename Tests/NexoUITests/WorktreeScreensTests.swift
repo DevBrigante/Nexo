@@ -141,6 +141,22 @@ struct WorktreeScreensTests {
         #expect(scene.project.activeAreaFolder == "/wt/alfa")
         #expect(scene.canvas.worktreeBar.label == "alfa")
 
+        // The panel of the projects says the branch of the area in use, and of the project when it is the one in use.
+        try #require(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "main" })
+        func subtitle() throws -> String {
+            scene.click(scene.canvas.workspaceBar)
+            defer { scene.esc() }
+            let model = try #require(scene.canvas.workspacePanel).model
+            return model.subtitle(of: try #require(model.list.workspace(app.id)))
+        }
+        #expect(try subtitle().hasPrefix("alfa  ·  "))
+        for (folder, label) in [("/wt/rev-a", WorkspacePanelModel.detachedHead), (homePath, "main")] {
+            let worktree = try #require(worktrees.first { $0.path == folder })
+            scene.click(scene.canvas.workspaceBar)
+            try #require(scene.canvas.workspacePanel).model.onSelectWorktree(worktree)
+            #expect(try subtitle().hasPrefix("\(label)  ·  "))
+        }
+
         // Switching to a project with nothing but its main worktree hides "Neste workspace".
         await scene.controller.enter(single.id)
         try await scene.settleReadings()

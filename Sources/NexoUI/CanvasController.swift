@@ -227,6 +227,18 @@ final class CanvasController {
         if changed, isActive { showAreas() }
     }
 
+    /// What the panel of the projects shows for the active area. `nil` for the one of the project.
+    var activeWorktreeLabel: String? {
+        if isMakingInUse { return worktreeBarLabel }
+        guard let area = model.area(model.activeArea) else { return nil }
+        return isDetached(area) ? WorkspacePanelModel.detachedHead : worktreeBarLabel
+    }
+
+    /// By the title too: another worktree may be in this folder now.
+    private func isDetached(_ area: CanvasArea) -> Bool {
+        reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
+    }
+
     /// What the bottom-left bar shows for the active area.
     var worktreeBarLabel: String {
         if isMakingInUse, let making { return WorktreePresentation.cleanBranch(making.plan.branch) }
@@ -774,10 +786,8 @@ final class CanvasController {
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
-            // By the title too: another worktree may be in this folder now.
-            let isDetached = reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
             displays.append(AreaDisplay(
-                id: area.id, title: title, isDetached: isDetached,
+                id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
                 isHighlighted: isHighlighted(area.id), origin: origins[area.id]
@@ -792,6 +802,10 @@ final class CanvasController {
             ))
         }
         canvasView.show(areas: displays)
+        let enlarged = canvasView.enlarged.flatMap { frameView in
+            model.document.nodes.first { $0.id == frameView.id.value }
+        }
+        canvasView.show(enlargedArea: enlarged.flatMap { node in displays.first { $0.id == node.area } })
     }
 
     /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come
@@ -1064,13 +1078,13 @@ final class CanvasController {
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
-        await reopenShells { $0.situation != .live && $0.folder == folder ? chosen : nil }
+        await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
     /// tries its own folder, which may be back.
     func reopenShells(movedFrom old: String, to new: String) async {
-        await reopenShells { state in
+        await reopenShells(chosen: new) { state in
             guard state.situation != .live else { return nil }
             let wasInside = state.folder == old || state.folder.hasPrefix(old + "/")
             return wasInside ? new + state.folder.dropFirst(old.count) : state.folder
@@ -1083,11 +1097,11 @@ final class CanvasController {
     }
 
     /// In the folder each one gets. The notice stays while one of them fails.
-    private func reopenShells(in folder: (TerminalState) -> String?) async {
+    private func reopenShells(chosen: String? = nil, in folder: (TerminalState) -> String?) async {
         await connection.reopen(connection.terminals.compactMap { state in
             guard state.project == workspace.id, let folder = folder(state) else { return nil }
             return (state.id, folder)
-        })
+        }, chosen: chosen)
     }
 
     // MARK: Focus and order
@@ -1213,6 +1227,7 @@ final class CanvasController {
         focus(id)
         notices.dropMessage()
         canvasView.show(enlarged: id)
+        showAreas()
         if let frameView = canvasView.enlarged { fitGrid(of: frameView) }
     }
 

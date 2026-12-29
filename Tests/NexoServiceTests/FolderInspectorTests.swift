@@ -272,7 +272,16 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
             try #require(chmod(folder, mode) == 0)
             #expect(await inspector.inspect(folder, .presence) == .ready(path: folder, git: .notChecked))
             #expect(await inspector.inspect(folder, .git(knownCommit: nil)) == .denied)
+            #expect(await inspector.look(into: folder) == .denied)
         }
+    }
+
+    @Test func `looking into a folder asks Git nothing`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("a"), note = disk.base + "/note"
+        let git = GitCommand(executable: try disk.script("git", "echo asked > '\(note)'"), home: disk.base)
+        #expect(await inspector(git).look(into: folder) == .ready(path: folder, git: .notChecked))
+        #expect(await inspector(git).look(into: disk.base + "/gone") == .missing)
+        #expect(!FileManager.default.fileExists(atPath: note))
     }
 
     @Test func `many requests for a stuck folder hold one process at a time, and all of them get an answer`() async throws {

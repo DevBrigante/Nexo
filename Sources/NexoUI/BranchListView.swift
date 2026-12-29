@@ -73,7 +73,7 @@ final class BranchListView: CardModalView {
         self.onAction = onAction
         model = Model(theme: theme, onAction: onAction)
         hosting = NSHostingView(rootView: BranchRowsView(model: model))
-        footer = TextLabel(font: Fonts.formLabel, color: Tokens.of(theme).secondary.ns, truncation: .byTruncatingMiddle)
+        footer = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).secondary.ns, truncation: .byTruncatingMiddle)
         super.init(title: "Usar branch existente", back: "Voltar", confirm: "Abrir branch", theme: theme) { onAction(.back) }
         for view in [hosting, footer] { card.addSubview(view) }
         confirmButton.onClick = { onAction(.confirm) }
@@ -83,7 +83,7 @@ final class BranchListView: CardModalView {
         model.state = state
         footer.text = state.footer?.text ?? ""
         footer.isHidden = state.footer == nil
-        if case .folder? = state.footer { footer.font = Fonts.branchPath } else { footer.font = Fonts.formLabel }
+        if case .folder? = state.footer { footer.font = Fonts.branchPath } else { footer.font = Fonts.fieldLabel }
         showColors()
         confirmButton.label.text = state.confirm
         confirmButton.setAccessibilityLabel(state.confirm)
