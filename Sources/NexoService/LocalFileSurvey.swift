@@ -114,12 +114,19 @@ struct LocalFileSurvey: GitWorker {
         else { throw LocalFilesProblem.reviewRequired }
     }
 
+    static func existingAncestor(of destination: String) throws -> String {
+        var above = destination
+        while !Departure.isThere(above) {
+            guard above != "/", !above.isEmpty else { throw WorktreeProblem.folderInvalid }
+            above = (above as NSString).deletingLastPathComponent
+        }
+        return above
+    }
+
     func inspect(_ plan: WorktreePlan, destination: String) throws -> LocalSurvey {
         guard case .new(let target, .branch(let branch)) = plan.start else { throw LocalFilesProblem.unavailable }
         let source = try source(for: branch, outside: destination)
-        var above = destination
-        while !Departure.isThere(above) { above = (above as NSString).deletingLastPathComponent }
-        let ancestor = try LocalDirectory.root(above).identity
+        let ancestor = try LocalDirectory.root(Self.existingAncestor(of: destination)).identity
         let commands = try commands(for: source)
         var budget = LocalBudget(stop: stop, deadline: deadline)
         let inventory = try LocalInventory(commands, source.commit, budget)

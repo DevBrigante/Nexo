@@ -67,7 +67,7 @@ struct WorktreeCreation: GitWorker {
             try confirmOff(work.programs, in: repository.top, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
             else { throw .other }
-            copy?.willWrite()
+            try copy?.willWrite()
             folder = work.folder
             return .created(try write(work, repository))
         } catch {

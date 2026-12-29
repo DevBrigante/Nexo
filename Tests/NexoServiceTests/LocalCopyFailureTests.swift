@@ -5,6 +5,24 @@ import Synchronization
 import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(3))) struct LocalCopyFailureTests {
+    @Test func unsupportedVolumeIsRefusedBeforeAddingTheWorktree() async throws {
+        var site = try await LocalSite()
+        let base = site.disk.base, checked = Flag()
+        site.plan.folder = base + "/missing/new"
+        try site.put("a.txt")
+        let writes = LocalWrites(supportsRenames: { folder in
+            if folder == base { checked.set() }
+            return false
+        })
+        let maker = site.maker(writes: writes)
+        let result = await site.copy(try await site.survey(), with: maker)
+        #expect(checked.isSet && result.phase == .checking)
+        #expect(result.outcome == .failed(.folderInvalid, leavesWorktree: false))
+        #expect(!isPresent(base + "/missing"))
+        #expect(try await site.disk.branches(site.project) == ["main"])
+        guard case .created = await maker.create(site.plan) else { throw NexoError.invalidResponse }
+    }
+
     @Test(arguments: [ENOSPC, EDQUOT, EACCES])
     func writeFailureKeepsTheFirstPublicationAndTheLock(reason: Int32) async throws {
         let site = try await LocalSite()

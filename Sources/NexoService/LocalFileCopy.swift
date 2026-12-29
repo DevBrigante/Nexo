@@ -1,3 +1,4 @@
+import CNexoPosix
 import Foundation
 import NexoProtocol
 
@@ -44,7 +45,14 @@ final class LocalFileCopy {
         }
     }
 
-    func willWrite() { phase = .creating }
+    func willWrite() throws(WorktreeProblem) {
+        try attempt {
+            let above = try LocalFileSurvey.existingAncestor(of: survey.destination)
+            guard try LocalDirectory.root(above).identity == survey.ancestor else { throw LocalFilesProblem.reviewRequired }
+            guard writes.supportsRenames(above) else { throw WorktreeProblem.folderInvalid }
+        }
+        phase = .creating
+    }
 
     func remember(_ folder: String, _ record: String) throws(WorktreeProblem) {
         try attempt {
@@ -157,6 +165,7 @@ final class LocalFileCopy {
 
 /// All writes are to a new file, never to a file found by name.
 struct LocalWrites: Sendable {
+    var supportsRenames: @Sendable (String) -> Bool = { nexo_supports_copy_renames($0) == 1 }
     var write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
     var finish: @Sendable (Int32) -> Int32 = { close($0) }
     var retryIndex: @Sendable () -> Void = { usleep(20_000) }
