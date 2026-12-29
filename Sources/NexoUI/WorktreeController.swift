@@ -6,7 +6,10 @@ import NexoProtocol
 final class WorktreeController {
     /// `nil` until the first answer. A reading that fails does not take the place of a good list.
     private(set) var report: WorktreeReport?
-    private(set) var isReading = false
+    var isReading: Bool { reading != nil }
+    /// The one going on. An answer to any other is of a visit that ended or of a folder the project left, and is ignored.
+    private var reading: (id: Int, client: NexoClient)?
+    private var lastReading = 0
     /// Something may have changed after Git started to answer.
     private var isLate = false
     /// Each answer as it came, also one that failed.
@@ -17,8 +20,7 @@ final class WorktreeController {
     private let connection: ServiceConnection
     private let folder: () -> String?
 
-    /// `folder` is the one of the project, and `nil` while the project is not on the screen: then nothing is read, and an
-    /// answer on its way is ignored.
+    /// `folder` is the one of the project, and `nil` while the project is not on the screen: then nothing is read.
     init(connection: ServiceConnection, folder: @escaping () -> String?) {
         self.connection = connection
         self.folder = folder
@@ -27,29 +29,35 @@ final class WorktreeController {
     /// One reading at a time. What asks during one gets another after it.
     func refresh() {
         guard let folder = folder(), let client = connection.client else { return }
-        guard !isReading else {
+        if let reading, reading.client === client {
             isLate = true
             return
         }
-        isReading = true
+        lastReading += 1
+        let id = lastReading
+        reading = (id, client)
         isLate = false
         onChange?()
         Task {
             let answer = try? await client.request(.worktrees(folder: folder), as: WorktreeReport.self)
-            isReading = false
-            if folder == self.folder() {
-                take(answer ?? .unreadable)
-            } else {
-                onChange?()
-            }
+            guard reading?.id == id else { return }
+            reading = nil
+            take(connection.client === client ? answer ?? .unreadable : .unreadable)
             if isLate { refresh() }
         }
+    }
+
+    /// The project left the screen. When it comes back, the answer to what was asked now would be older than the visit.
+    func leave() {
+        reading = nil
+        isLate = false
+        onChange?()
     }
 
     /// The folder of the project is another one.
     func forget() {
         report = nil
-        onChange?()
+        leave()
     }
 
     private func take(_ answer: WorktreeReport) {

@@ -326,6 +326,7 @@ final class CanvasController {
         canvasView.clear()
         updateSecureInput()
         isActive = false
+        worktrees.leave()
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
             switch $0 {
