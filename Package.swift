@@ -48,9 +48,10 @@ let package = Package(
         .testTarget(
             name: "NexoServiceTests",
             dependencies: [
-                "NexoService", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
+                "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
                 "fake-agent", "fake-peer",
-            ]
+            ],
+            resources: [.copy("V1")]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas", "NexoTestSupport"]),
         .testTarget(

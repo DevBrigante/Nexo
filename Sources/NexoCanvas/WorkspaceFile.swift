@@ -77,8 +77,8 @@ public struct WorkspaceFile: Sendable {
         switch existing {
         case .newer: throw .newerVersion
         // As in `read`.
-        case .missing, .damaged: if examine(Self.previous).isNewer { throw .newerVersion }
-        case .unreadable, .valid: break
+        case .missing, .damaged, .valid: if examine(Self.previous).isNewer { throw .newerVersion }
+        case .unreadable: break
         }
         do {
             switch existing {
@@ -110,7 +110,13 @@ public struct WorkspaceFile: Sendable {
         let decoder = JSONDecoder()
         guard let header = try? decoder.decode(Header.self, from: data) else { return .damaged }
         if header.version > WorkspaceList.currentVersion { return .newer }
-        guard let list = try? decoder.decode(WorkspaceList.self, from: data), list.isValid else { return .damaged }
-        return .valid(list, data)
+        switch header.version {
+        case 1:
+            struct Version1: Decodable { var workspaces: [Workspace] }
+            guard let body = try? decoder.decode(Version1.self, from: data) else { return .damaged }
+            let list = WorkspaceList(body.workspaces)
+            return list.isValid ? .valid(list, data) : .damaged
+        default: return .damaged
+        }
     }
 }

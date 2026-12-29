@@ -303,7 +303,11 @@ private func permissions(_ url: URL) throws -> Int {
         let newer = Data(#"{"version":99,"format":"other"}"#.utf8)
         try newer.write(to: inTheCopy ? folder.previous : folder.list)
         let before = try Data(contentsOf: folder.list)
-        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(previous: .newerVersion))
+        let store = TerminalStore(folder: folder.url)
+        #expect(store.load() == TerminalStore.Loaded(previous: .newerVersion))
+        #expect(throws: NexoError.storageFailed) { try store.saveAll([], texts: [a.id: Data()]) }
+        #expect(throws: NexoError.storageFailed) { try store.saveAll([], texts: [:]) }
+        #expect(try Data(contentsOf: inTheCopy ? folder.previous : folder.list) == newer)
         #expect(try Data(contentsOf: folder.list) == before)
         #expect(folder.text(a.id) == "text")
         #expect(!folder.exists(folder.corrupted))

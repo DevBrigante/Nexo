@@ -133,10 +133,11 @@ final class TerminalStore: Sendable {
     /// its place until `write` has another: what is good in it is nowhere else.
     func load() -> Loaded {
         queue.sync {
+            let loaded = readSession(besides: [])
+            guard loaded.previous != .newerVersion else { return loaded }
             folder.excludeFromBackup()
             folder.removeLeftovers()
             texts.removeLeftovers()
-            let loaded = readSession(besides: [])
             isListUnread = loaded.isUnread
             kept = []
             return loaded
@@ -220,15 +221,21 @@ final class TerminalStore: Sendable {
         }
 
         struct Header: Decodable { var version: Int }
+        let decoder = JSONDecoder()
+        guard let header = try? decoder.decode(Header.self, from: data) else { return .damaged(data) }
+        if header.version > Self.version { return .newer }
+        switch header.version {
+        case 1: return readVersion1(data, with: decoder)
+        default: return .damaged(data)
+        }
+    }
+
+    private func readVersion1(_ data: Data, with decoder: JSONDecoder) -> List {
         struct Record: Decodable {
             var entry: Entry?
             init(from decoder: any Decoder) { entry = try? Entry(from: decoder) }
         }
         struct Contents: Decodable { var terminals: [Record] }
-        let decoder = JSONDecoder()
-        guard let header = try? decoder.decode(Header.self, from: data), header.version >= Self.version
-        else { return .damaged(data) }
-        if header.version > Self.version { return .newer }
         guard let contents = try? decoder.decode(Contents.self, from: data), contents.terminals.count <= Self.maxTerminals
         else { return .damaged(data) }
 
@@ -266,7 +273,13 @@ final class TerminalStore: Sendable {
     }
 
     func save(text: Data, of id: TerminalID, completion: @escaping @Sendable (_ saved: Bool) -> Void) {
-        queue.async { completion((try? self.write(text, of: id)) != nil) }
+        queue.async {
+            do {
+                try self.checkVersion()
+                try self.write(text, of: id)
+                completion(true)
+            } catch { completion(false) }
+        }
     }
 
     /// Only the text. The list without it is saved by whoever closed the terminal. When it is not `done`, `retryRemovals` goes
@@ -303,6 +316,7 @@ final class TerminalStore: Sendable {
     func saveAll(_ entries: [Entry], texts: [TerminalID: Data]) throws(NexoError) {
         let saved = queue.sync {
             do {
+                if !texts.isEmpty { try checkVersion() }
                 for (id, text) in texts { try write(text, of: id) }
                 try write(entries)
                 return true
@@ -311,6 +325,11 @@ final class TerminalStore: Sendable {
             }
         }
         guard saved else { throw .storageFailed }
+    }
+
+    private func checkVersion() throws {
+        if case .newer = readList(Self.list) { throw NexoError.storageFailed }
+        if case .newer = readList(Self.previousList) { throw NexoError.storageFailed }
     }
 
     private func write(_ opened: [Entry]) throws {
@@ -331,9 +350,12 @@ final class TerminalStore: Sendable {
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         let encoded = try encoder.encode(Contents(terminals: entries))
         guard encoded.count <= Self.listLimit else { throw NexoError.storageFailed }
+        let current = readList(Self.list)
+        if case .newer = readList(Self.previousList) { throw NexoError.storageFailed }
+        if case .newer = current { throw NexoError.storageFailed }
         try folder.prepare()
         folder.excludeFromBackup()
-        switch readList(Self.list) {
+        switch current {
         case .records(let records, let data):
             if data == encoded { return }
             // A copy: without space on the disk, nothing leaves its place.
@@ -341,8 +363,8 @@ final class TerminalStore: Sendable {
         case .damaged(let data?): try folder.write(Self.corruptedList, data)
         // Nothing in it was read, and the previous copy is still there.
         case .damaged(nil): folder.setAside(Self.list)
-        case .unreadable: throw NexoError.storageFailed
-        case .missing, .newer: break
+        case .unreadable, .newer: throw NexoError.storageFailed
+        case .missing: break
         }
         try folder.write(Self.list, encoded)
     }

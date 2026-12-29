@@ -1,0 +1,30 @@
+{
+  "terminals" : [
+    {
+      "folder" : "/demo/project",
+      "grid" : {
+        "columns" : 80,
+        "rows" : 24
+      },
+      "id" : "33333333-3333-4333-8333-333333333333",
+      "project" : "11111111-1111-4111-8111-111111111111"
+    },
+    {
+      "folder" : "/demo/topic",
+      "grid" : {
+        "columns" : 64,
+        "rows" : 18
+      },
+      "id" : "44444444-4444-4444-8444-444444444444",
+      "origin" : {
+        "claim" : {
+          "identity" : "topic",
+          "project" : "/demo/project"
+        },
+        "folder" : "/demo/topic"
+      },
+      "project" : "11111111-1111-4111-8111-111111111111"
+    }
+  ],
+  "version" : 1
+}
