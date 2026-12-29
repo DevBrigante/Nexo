@@ -113,7 +113,7 @@ final class WorkspaceController {
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
-        canvasView.isOpeningData = true
+        active.takeCanvas()
     }
 
     @MainActor
@@ -201,9 +201,9 @@ final class WorkspaceController {
 
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
+        canvasView.isOpeningData = true
         guard await openData(clock: environment.silenceClock) else { return }
         canvasView.isOpeningData = false
-        active.takeCanvas()
         file.removeLeftovers()
         layoutFile(of: firstProject).removeLeftovers()
         let readResult = file.read()
