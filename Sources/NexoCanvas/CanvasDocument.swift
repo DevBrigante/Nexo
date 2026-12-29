@@ -72,19 +72,25 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
     /// Which worktree it is of, wherever Git moves it, also the main one. `nil` while nobody could tell, as in a file from
     /// before.
     public var identity: String?
+    /// The branch this worktree started from, used as the default comparison target. `nil` in older layout files or when
+    /// created from an existing branch or detached commit.
+    public var origin: String?
     /// While it is empty. With terminals, it takes the place of all of them: see `CanvasModel.bounds`.
     public var frame: CGRect
 
-    public init(id: UUID = UUID(), folder: String, branch: String?, identity: String? = nil, frame: CGRect) {
+    public init(
+        id: UUID = UUID(), folder: String, branch: String?, identity: String? = nil, origin: String? = nil, frame: CGRect
+    ) {
         self.id = id
         self.folder = folder
         self.branch = branch
         self.identity = identity
+        self.origin = origin
         self.frame = frame
     }
 
     private enum Name: String, CodingKey {
-        case id, folder, branch, identity
+        case id, folder, branch, identity, origin
     }
 
     public init(from decoder: any Decoder) throws {
@@ -93,6 +99,7 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
         folder = try container.decode(String.self, forKey: .folder)
         branch = try? container.decodeIfPresent(String.self, forKey: .branch)
         identity = try? container.decodeIfPresent(String.self, forKey: .identity)
+        origin = try? container.decodeIfPresent(String.self, forKey: .origin)
         frame = try CGRect(flat: decoder)
     }
 
@@ -102,6 +109,7 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
         try container.encode(folder, forKey: .folder)
         try container.encodeIfPresent(branch, forKey: .branch)
         try container.encodeIfPresent(identity, forKey: .identity)
+        try container.encodeIfPresent(origin, forKey: .origin)
         try frame.encodeFlat(to: encoder)
     }
 

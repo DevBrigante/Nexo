@@ -24,7 +24,8 @@ import Foundation
 /// 16: a terminal opened in a worktree gets no new shell while another one is in its folder, unless `reopen` says that the
 /// person chose it.
 /// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
-public let protocolVersion = 17
+/// 18: `compareWorktree` and `worktreeDiffSummary`, read-only commit comparison between a worktree and its target branch.
+public let protocolVersion = 18
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

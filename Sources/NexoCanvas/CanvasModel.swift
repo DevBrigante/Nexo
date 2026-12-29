@@ -259,19 +259,22 @@ public final class CanvasModel {
 
     /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: `place`, or the one of
     /// any new area. `nil` for the one of the project, and for one whose folder cannot be used now.
-    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect, at place: CGRect? = nil) -> UUID? {
+    public func addArea(
+        for worktree: ListedWorktree, visibleArea: CGRect, at place: CGRect? = nil, origin: String? = nil
+    ) -> UUID? {
         if let known = area(of: worktree.folder, identity: worktree.identity) {
             // A list with something missing did not take it there, and now the person asks for this one.
             if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
                 document.areas[i].folder = worktree.folder
                 document.areas[i].branch = worktree.title
                 document.areas[i].identity = worktree.identity
+                if let origin, document.areas[i].origin == nil { document.areas[i].origin = origin }
             }
             return known.id
         }
         guard worktree.isReady, !worktree.isCurrent else { return nil }
         let new = CanvasArea(
-            folder: worktree.folder, branch: worktree.title, identity: worktree.identity,
+            folder: worktree.folder, branch: worktree.title, identity: worktree.identity, origin: origin,
             frame: place ?? placeForArea(visibleArea: visibleArea)
         )
         // What the file would refuse would stop everything else from being saved.
