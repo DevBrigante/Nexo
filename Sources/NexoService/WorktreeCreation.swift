@@ -320,7 +320,9 @@ struct WorktreeCreation {
         try confirm(work, made)
         // That took a moment.
         guard let now = Self.made(in: folder, repository), now == made else { throw .other }
-        // With both folders written here, no setting takes the files anywhere else. And over a file that is already there
+        // A file that somebody already put there is theirs, and more so with an index: Git would take it for one of its own.
+        guard Self.isBlank(folder, made) else { throw .other }
+        // With both folders written here, no setting takes the files anywhere else. And over a file that comes from here on
         // Git writes nothing: `reset` and `checkout -f` would.
         try demand(
             ["--git-dir", made.record, "--work-tree", folder, "read-tree", "-m", "-u", "--no-recurse-submodules", work.commit],
@@ -328,6 +330,8 @@ struct WorktreeCreation {
         )
 
         guard let whole = Self.made(in: folder, repository), whole.identity == made.identity else { throw .other }
+        // That may have taken long, and somebody may already work in it.
+        try confirmHead(work, made, until: .init(awakeFor: limits.adding))
         // Another lock is of somebody else, and stays.
         if whole.lock == Self.lockReason {
             try demand(
@@ -350,6 +354,13 @@ struct WorktreeCreation {
         guard GitCommand.resolved(folder) == folder, case .linked(let identity) = repository.records.owner(of: folder),
               let record = WorktreeRecords.record(of: folder) else { return nil }
         return Made(record: record, identity: identity, lock: LocalGit.content(of: record + "/locked"))
+    }
+
+    /// Nothing but what Git writes without the files.
+    private static func isBlank(_ folder: String, _ made: Made) -> Bool {
+        var info = stat()
+        return (try? FileManager.default.contentsOfDirectory(atPath: folder)) == [".git"]
+            && lstat(made.record + "/index", &info) != 0 && errno == ENOENT
     }
 
     /// That it is in the branch and in the commit that were asked.

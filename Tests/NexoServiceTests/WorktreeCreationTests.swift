@@ -453,6 +453,36 @@ func isPresent(_ path: String) -> Bool {
         }
     }
 
+    /// With the files in the index, Git would take them for its own, and write over them.
+    @Test(arguments: ["echo mine > a.txt; git add a.txt", "git read-tree HEAD", "echo mine > new.txt"])
+    func `a worktree where somebody already works is not filled`(text: String) async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let git = try disk.git(at: "worktree add", """
+        git "$@" || exit 1
+        cd '\(place)' && \(text)
+        cp '\(project)/.git/worktrees/new/index' '\(disk.base)/index' 2>/dev/null
+        exit 0
+        """)
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: true))
+        #expect(try disk.files(place).values.allSatisfy { $0 == "100000 mine\n" })
+        #expect(try disk.files(place).isEmpty == !text.contains("mine"))
+        let files = FileManager.default
+        #expect(files.contents(atPath: project + "/.git/worktrees/new/index") == files.contents(atPath: disk.base + "/index"))
+        await expectUnfinished(disk, project, place)
+    }
+
+    @Test(arguments: ["symbolic-ref HEAD refs/heads/outra", "update-ref refs/heads/nova main~1"])
+    func `a worktree that changed while its files came is not given as the one that was asked`(change: String) async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        try await disk.run(project, "branch", "outra")
+        let git = try disk.git(at: Disk.filling, "git \"$@\" || exit 1\ngit -C '\(place)' \(change)\nexit 0")
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: true))
+        #expect(try disk.files(place) == disk.files(project))
+        #expect(LocalGit.content(of: project + "/.git/worktrees/new/locked") == WorktreeCreation.lockReason)
+    }
+
     @Test func `the lock of somebody else stays, and the worktree is whole`() async throws {
         let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
         let lock = project + "/.git/worktrees/new/locked"
