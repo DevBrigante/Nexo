@@ -125,7 +125,8 @@ public struct ServiceLauncher: Sendable {
     /// the channel says so in `otherProcess`.
     public func connect() async throws -> Channel {
         try address.prepareFolder()
-        var attempt = 0
+        let start = ContinuousClock.now
+        var nextLaunch = start
         while true {
             if let descriptor = try? address.connect() {
                 guard ServiceAddress.isSameUser(descriptor) else {
@@ -134,14 +135,18 @@ public struct ServiceLauncher: Sendable {
                 }
                 if let channel = await confirm(descriptor) { return channel }
                 // It was exiting, or had too many connections.
-                attempt = 0
+                nextLaunch = .now
                 try await Task.sleep(for: .milliseconds(50))
                 continue
             }
             // A service that was exiting may still hold the lock, and the new one gives up. Try another one every second.
-            if attempt % 20 == 0 { try launch() }
-            attempt += 1
-            try await Task.sleep(for: .milliseconds(50))
+            let now = ContinuousClock.now
+            if now >= nextLaunch {
+                try launch()
+                nextLaunch = now + .seconds(1)
+            }
+            // It usually listens within 20 ms, and the person is looking at an empty window.
+            try await Task.sleep(for: .milliseconds(now - start < .milliseconds(200) ? 4 : 50))
         }
     }
 

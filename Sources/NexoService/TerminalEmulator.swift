@@ -55,37 +55,67 @@ final class TerminalEmulator {
     /// notifications or what Nexo does not do, and always with whole sequences.
     func feed(_ bytes: Data) -> Data {
         var forWindows = Data()
+        // Each delivery to the engine has a fixed cost, and colored output is made of tiny pieces.
+        var pending: [UInt8] = []
+        func deliverPending() {
+            if pending.isEmpty { return }
+            engine.feed(buffer: pending[...])
+            forWindows.append(contentsOf: pending)
+            pending.removeAll(keepingCapacity: true)
+        }
         splitter.split(bytes) { piece in
             switch piece {
             case .text(let text):
-                textLimit.pass(text, cellSize: { cellSize }) { fitting in
-                    for piece in fitting.piecesForEngine { engine.feed(buffer: piece) }
-                    forWindows.append(contentsOf: fitting)
+                textLimit.pass(text, cellSize: {
+                    deliverPending()
+                    return cellSize
+                }) { fitting in
+                    for (index, piece) in fitting.piecesForEngine.enumerated() {
+                        // The last byte of a character still goes in another delivery.
+                        if index > 0 { deliverPending() }
+                        pending += piece
+                    }
                 }
                 modes.observe(text: text)
             case .other(let sequence):
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
+                    deliverPending()
                     settleMain()
                     alternate = nil
                     stoppedModes = ModeTracker()
                     main.feed(text: Self.fullReset)
+                    forWindows.append(contentsOf: sequence)
                 } else {
-                    engine.feed(buffer: sequence)
+                    pending += sequence
                 }
                 modes.observe(sequence)
-                forWindows.append(contentsOf: sequence)
                 textLimit.cursorMayHaveMoved()
             case .csi(let sequence):
                 if Self.isExtendedKeyboard(sequence) || (colors == nil && Self.asksThemePreference(sequence)) { return }
+                if sequence.last == UInt8(ascii: "m") {
+                    // Colors change no mode and leave the cursor where it is, so what is known of its cell stays true.
+                    pending += sequence
+                    return
+                }
                 for step in modes.steps(of: sequence) {
-                    follow(step)
-                    forWindows.append(contentsOf: step)
+                    if let change = modes.screenChange(step) {
+                        // What came before belongs to the engine of the screen that is left.
+                        deliverPending()
+                        follow(change, step)
+                        forWindows.append(contentsOf: step)
+                    } else {
+                        pending += step
+                        modes.observe(step)
+                    }
                 }
                 textLimit.cursorMayHaveMoved()
             case .osc(let content, let terminator):
+                // The engine has queries to answer too, and the order of the answers is the order of the queries.
+                deliverPending()
                 interpret(content, terminator, &forWindows)
             }
         }
+        deliverPending()
         return forWindows
     }
 
@@ -94,8 +124,8 @@ final class TerminalEmulator {
 
     // MARK: The two screens
 
-    private func follow(_ sequence: ArraySlice<UInt8>) {
-        switch modes.screenChange(sequence) {
+    private func follow(_ change: ModeTracker.ScreenChange, _ sequence: ArraySlice<UInt8>) {
+        switch change {
         case .enter(let savesCursor):
             if savesCursor { main.feed(text: "\u{1B}7") }
             handOver(from: main, to: alternate ?? newAlternate(), .alternate, placingCursor: true)
@@ -107,9 +137,6 @@ final class TerminalEmulator {
             handOver(from: left, to: main, .main, placingCursor: !restoresCursor)
             if restoresCursor { main.feed(text: "\u{1B}8") }
             if clears { left.feed(text: "\u{1B}[?1047l\u{1B}[?47h") }
-            modes.observe(sequence)
-        case nil:
-            engine.feed(buffer: sequence)
             modes.observe(sequence)
         }
     }
@@ -238,7 +265,8 @@ final class TerminalEmulator {
     private func hiddenAlternate(_ available: inout Int) -> Data {
         guard let alternate else { return Data() }
         let lines = Self.visibleLines(of: alternate), state = state(of: alternate, .alternate)
-        guard !state.isEmpty || lines.contains(where: { !draw($0).isEmpty }) else { return Data() }
+        var sequences: [Attribute: [UInt8]] = [:]
+        guard !state.isEmpty || lines.contains(where: { !draw($0, &sequences).isEmpty }) else { return Data() }
         // The cursor goes along, and must not take there the pending wrap of a full line.
         let entering = "\u{1B}[H\u{1B}[?47h", leaving = state + "\u{1B}[?47l"
         available -= entering.utf8.count + leaving.utf8.count
@@ -319,8 +347,9 @@ final class TerminalEmulator {
         available -= 16
         var parts: [[UInt8]] = []
         var next: BufferLine?
+        var sequences: [Attribute: [UInt8]] = [:]
         for line in lines.reversed() {
-            var bytes = draw(line)
+            var bytes = draw(line, &sequences)
             if let next { bytes += lineBreak(from: line, to: next) }
             if available < bytes.count { break }
             available -= bytes.count
@@ -328,7 +357,9 @@ final class TerminalEmulator {
             next = line
         }
         let start = parts.count < min(lines.count, grid.rows) ? "\u{1B}[\(grid.rows - parts.count + 1);1H" : ""
-        return Data(start.utf8) + Data(parts.reversed().joined())
+        var drawn = Data(start.utf8)
+        for part in parts.reversed() { drawn.append(contentsOf: part) }
+        return drawn
     }
 
     /// Between two lines the terminal wrapped by itself there is no forced break, so the text stays whole.
@@ -359,36 +390,68 @@ final class TerminalEmulator {
         cell.width == 0 || cell.getCharacter() != "\0"
     }
 
+    /// What to write for the cell, or `nil` when it has nothing written.
+    private static func written(in cell: CharData) -> String? {
+        let text = cell.getText()
+        return text.utf8.first == 0 ? nil : text
+    }
+
+    /// Nothing written, and an attribute that passes the test.
+    private static func isEmpty(_ line: BufferLine, _ column: Int, where matches: (Attribute) -> Bool) -> Bool {
+        if line.getWidth(index: column) == 0 { return false }
+        // Most of a history is like this, and it does not take building the cell.
+        if !line.hasContent(index: column) { return matches(CharData.Null.attribute) }
+        let cell = line[column]
+        return matches(cell.attribute) && written(in: cell) == nil
+    }
+
+    private static func sequence(of attribute: Attribute, _ known: inout [Attribute: [UInt8]]) -> [UInt8] {
+        if let sequence = known[attribute] { return sequence }
+        // A program can give each cell another color.
+        if known.count == 4096 { known = [:] }
+        let sequence = Array(attribute.sgrSequence.utf8)
+        known[attribute] = sequence
+        return sequence
+    }
+
     /// Each line starts and ends with the default colors, so it stands on its own when those above are cut.
     ///
     /// A cell with nothing written stays that way. A space would become part of the text in another grid, where the engine
     /// skips the column that a wide character leaves empty.
-    private func draw(_ line: BufferLine) -> [UInt8] {
+    ///
+    /// It goes through every cell of the history while the other terminals wait. So it builds each cell once at most, and the
+    /// sequence of each color once for all lines.
+    private func draw(_ line: BufferLine, _ sequences: inout [Attribute: [UInt8]]) -> [UInt8] {
         var end = line.count
-        while end > 0, !Self.hasText(line[end - 1]), line[end - 1].attribute.isDefault { end -= 1 }
+        while end > 0, Self.isEmpty(line, end - 1, where: \.isDefault) { end -= 1 }
 
         var bytes: [UInt8] = []
+        bytes.reserveCapacity(end)
         var current: Attribute?
         func select(_ attribute: Attribute) {
             guard attribute != current, current != nil || !attribute.isDefault else { return }
             current = attribute
-            bytes += Array(attribute.sgrSequence.utf8)
+            bytes += Self.sequence(of: attribute, &sequences)
         }
         func move(to column: Int) { bytes += Array("\u{1B}[\(column + 1)G".utf8) }
         func write(_ cell: CharData) {
             select(cell.attribute)
-            bytes += Array((Self.hasText(cell) ? cell.getText() : "\u{1B}[X").utf8)
+            bytes += (Self.written(in: cell) ?? "\u{1B}[X").utf8
         }
 
         var column = 0
         while column < end {
             let cell = line[column]
-            if Self.hasText(cell) {
-                // The second half of a wide character has nothing to write.
-                if cell.width != 0 { write(cell) }
+            // The second half of a wide character has nothing to write.
+            if cell.width == 0 {
+                column += 1
+            } else if let text = Self.written(in: cell) {
+                select(cell.attribute)
+                bytes += text.utf8
                 column += 1
             } else if cell.attribute.isOnlyBackground {
-                let count = (column..<end).prefix { !Self.hasText(line[$0]) && line[$0].attribute == cell.attribute }.count
+                var count = 1
+                while column + count < end, Self.isEmpty(line, column + count, where: { $0 == cell.attribute }) { count += 1 }
                 select(cell.attribute)
                 column += count
                 bytes += Array("\u{1B}[\(count)X\(column < end ? "\u{1B}[\(count)C" : "")".utf8)
