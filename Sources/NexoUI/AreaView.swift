@@ -180,7 +180,7 @@ final class AreaView: NSView {
         titleLabel.place(x: titleX, midY: A.labelTop + A.labelIcon / 2, width: titleWidth)
         if !originLabel.isHidden {
             let originX = titleX + titleLabel.naturalWidth + A.originGap
-            originLabel.place(x: originX, midY: A.labelTop + A.labelIcon / 2, width: max(0, bounds.width - originX))
+            originLabel.place(x: originX, midY: A.originMiddle, width: max(0, bounds.width - originX))
         }
 
         if !pathLabel.isHidden {

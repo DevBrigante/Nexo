@@ -91,7 +91,7 @@ final class FormField: NSView, NSTextFieldDelegate {
         face.frame = bounds
         let x = F.fieldInset - F.fieldPadding, height = field.intrinsicContentSize.height
         let end = button == nil ? bounds.width - x : F.iconX - F.fieldInset
-        field.frame = CGRect(x: x, y: ((bounds.height - height) / 2).rounded(), width: max(0, end - x), height: height)
+        field.frame = CGRect(x: x, y: ((bounds.height - height) / 2).rounded(.down), width: max(0, end - x), height: height)
         button?.frame = CGRect(
             x: F.iconX + F.icon / 2 - bounds.height / 2, y: 0, width: bounds.height, height: bounds.height
         )

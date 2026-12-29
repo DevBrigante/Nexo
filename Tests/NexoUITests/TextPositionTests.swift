@@ -106,6 +106,60 @@ struct TextPositionTests {
         }
     }
 
+    /// The form of the design is taller, with a part that is still to come. Here everything counts from the top of the card.
+    @Test func `the texts of the form of a worktree and of the list of the branches sit where the design has them`() {
+        let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
+        form.frame = CGRect(origin: .zero, size: Metrics.window)
+        func expect(_ texts: [(String, CGFloat, CGFloat, CGFloat)], in card: NSView) {
+            card.superview?.layoutSubtreeIfNeeded()
+            func labels(_ view: NSView) -> [TextLabel] {
+                view.subviews.filter { !$0.isHidden }.flatMap { view in (view as? TextLabel).map { [$0] } ?? labels(view) }
+            }
+            for (text, x, top, size) in texts {
+                guard let label = labels(card).first(where: { $0.text == text }) else {
+                    Issue.record("no \(text)")
+                    continue
+                }
+                let place = card.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
+                #expect(place.x == x && isClose(place.y, line(top, size)), "\(text): \(place) of \(line(top, size))")
+            }
+        }
+        var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
+        form.show(state)
+        expect([
+            ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
+            ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
+            ("O terminal pode ser criado na área depois.", 26, 305, 13),
+        ], in: form.card)
+        state.problem = FieldProblem(.blankName)
+        form.show(state)
+        expect([
+            ("Usar existente", 313, 148, 13), ("Dê um nome à nova branch.", 26, 235, 13), ("Pasta de destino", 26, 264, 13),
+        ], in: form.card)
+        state.problem = FieldProblem(.branchMissing)
+        form.show(state)
+        // The name of the field and what is beside it go down together.
+        expect([("Nova branch", 26, 191, 13), ("Usar existente", 313, 189, 13)], in: form.card)
+
+        let list = BranchListView(theme: .light) { _ in }
+        list.frame = CGRect(origin: .zero, size: Metrics.window)
+        list.show(BranchListState(footer: .warning("Todas as branches estão em uso."), confirm: "Nova branch"))
+        expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
+    }
+
+    @Test func `the texts of an area whose worktree is being made sit where the design has them`() {
+        let area = AreaView(
+            AreaDisplay(
+                id: nil, title: "feat/exportar", isDetached: false, folder: "~/a",
+                areaFrame: CGRect(x: 0, y: 32, width: 560, height: 334), isEmpty: true, isHighlighted: true, origin: "main",
+                isPreparing: true
+            ), theme: .light, showsEmptyContent: true
+        )
+        #expect(isClose(area.titleLabel.baseline, line(0, 14)) && isClose(area.originLabel.baseline, line(1, 13)))
+        #expect(isClose(area.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
+        #expect(isClose(area.statusLabel.baseline, line(middle: CanvasMetrics.areaLabel + 232.5, 14)))
+    }
+
     @Test(arguments: [1, 2])
     func `the letters are drawn on their line, and on whole pixels`(scale: Int) throws {
         let scene = Scene(), label = TextLabel("HHH", font: Fonts.frameTitle, color: .black)

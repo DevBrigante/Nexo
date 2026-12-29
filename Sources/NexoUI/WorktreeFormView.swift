@@ -135,7 +135,7 @@ final class WorktreeFormView: CardModalView {
         labels[1].frame.size.width = F.existingX - F.x
         let existingWidth = existingButton.label.naturalWidth
         existingButton.frame = CGRect(
-            x: F.existingX, y: labels[1].frame.minY, width: existingWidth, height: labels[1].frame.height
+            x: F.existingX, y: branch.frame.minY - F.existingAboveField, width: existingWidth, height: F.existingHeight
         )
         help.place(x: F.x, midY: folder.frame.maxY + F.helpMiddle, width: F.fieldSize.width)
 

@@ -595,6 +595,7 @@ enum Metrics {
         static let pathPadding: CGFloat = 24
         /// Between the name and where it came from.
         static let originGap: CGFloat = 54
+        static let originMiddle: CGFloat = 9.5
         /// From the top of the dashed box, while the worktree is being made.
         static let statusMiddle: CGFloat = 232.5
         static let barTop: CGFloat = 271
@@ -616,15 +617,18 @@ enum Metrics {
         static let icon: CGFloat = 16
         static let iconX: CGFloat = 424
         /// The middle of the name of the first field, its top, and from one field to the next.
-        static let labelMiddle: CGFloat = 85
+        static let labelMiddle: CGFloat = 85.5
         static let fieldTop: CGFloat = 100
         static let step: CGFloat = 73
         /// From the bottom of a field to the middle of what is wrong with it, and how much that pushes the next one.
-        static let problemMiddle: CGFloat = 36
+        static let problemMiddle: CGFloat = 36.5
         static let problemHeight: CGFloat = 41
         /// The same, for what is below the last field.
-        static let helpMiddle: CGFloat = 33
+        static let helpMiddle: CGFloat = 33.5
         static let existingX: CGFloat = 313
+        /// From the top of "Usar existente" to its field. It sits a little higher than the name of the field.
+        static let existingAboveField: CGFloat = 25
+        static let existingHeight: CGFloat = 17
         static let lineX: CGFloat = 25
         static let lineWidth: CGFloat = 452
         /// At the least, from the top of the card and from the bottom of the last field.
@@ -653,7 +657,7 @@ enum Metrics {
         static let listSide: CGFloat = 19
         static let rowSpacing: CGFloat = 9
         static let footerX: CGFloat = 25
-        static let footerMiddle: CGFloat = 305
+        static let footerMiddle: CGFloat = 305.5
         static let backWidth: CGFloat = 112
         static let confirmWidth: CGFloat = 154
         static let buttonSpacing: CGFloat = 10
