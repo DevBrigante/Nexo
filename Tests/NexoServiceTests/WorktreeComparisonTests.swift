@@ -653,6 +653,50 @@ struct WorktreeComparisonTests {
         #expect(single == .unavailable)
     }
 
+    @Test func `a worktree recreated after its branch moved is not read by the second try`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+        let worktree = disk.base + "/recreated"
+        try await disk.run(project, "worktree", "add", "-b", "feature", worktree)
+        let count = disk.base + "/count"
+        // The last look at the branch in the first try, when the worktree was already found to be the same.
+        func replacing(at look: Int) throws -> GitCommand {
+            try "".write(toFile: count, atomically: true, encoding: .utf8)
+            return try disk.git(at: "for-each-ref", """
+            echo >> '\(count)'
+            if [ $(wc -l < '\(count)') -eq \(look) ]; then
+                git -C '\(worktree)' -c user.name=Test -c user.email=test commit -q --allow-empty -m moved || exit 1
+                git -C '\(project)' worktree remove '\(worktree)' || exit 1
+                git -C '\(project)' worktree add -q '\(worktree)' feature || exit 1
+            fi
+            """)
+        }
+        func looks() throws -> Int { try String(contentsOfFile: count, encoding: .utf8).count }
+
+        // The source and the target, before and after the read.
+        let report = await compare(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "main",
+            git: try replacing(at: 3)
+        )
+        #expect(report == .problem(.failed))
+        #expect(try looks() == 4)
+
+        let counts = await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "main",
+            git: try replacing(at: 3)
+        )
+        #expect(counts == .unavailable)
+        #expect(try looks() == 4)
+
+        // Only the source, before and after.
+        let single = await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "feature",
+            git: try replacing(at: 2)
+        )
+        #expect(single == .unavailable)
+        #expect(try looks() == 2)
+    }
+
     @Test func `snapshot recheck retries once when a branch moves mid-read and fails if it keeps moving`() async throws {
         let disk = try Disk()
         let project = try await disk.project()
