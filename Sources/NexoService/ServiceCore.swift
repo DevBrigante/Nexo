@@ -299,19 +299,15 @@ public actor ServiceCore {
                 }
             }
         case .startIntegration(let plan):
-            // As with a worktree being made, the service stays until this is done.
-            pendingOpens += 1
-            let stop = GitCommand.Stop()
-            window.integrations.append(stop)
-            Task {
-                let outcome = await integrator.integrate(plan, stop: stop) { [weak self] in self?.busyFolders() ?? [] }
-                window.integrations.removeAll { $0 === stop }
-                send(.success(outcome), call.n, window)
-                didFinishOpening()
+            answerIntegration(call.n, window) { [integrator, busy = whereBusy] stop in
+                await integrator.integrate(plan, stop: stop, busyFolders: busy)
             }
-        // The service does not resolve any yet, and no `IntegrationOutcome` has `conflicts`.
-        case .readConflict: send(.success(ConflictReport.problem(.unsupportedConflict)), call.n, window)
-        case .finishIntegration: send(.success(IntegrationOutcome.problem(.unsupportedConflict)), call.n, window)
+        case .readConflict(let query):
+            answerIntegration(call.n, window) { [integrator] stop in await integrator.readConflict(query, stop: stop) }
+        case .finishIntegration(let resolved):
+            answerIntegration(call.n, window) { [integrator, busy = whereBusy] stop in
+                await integrator.integrate(resolved.plan, choosing: resolved.choices, stop: stop, busyFolders: busy)
+            }
         case .reopen(let id, let folder, let isChosen):
             pendingOpens += 1
             Task {
@@ -320,6 +316,28 @@ public actor ServiceCore {
                 didFinishOpening()
             }
         }
+    }
+
+    private var whereBusy: @Sendable () -> [String] { { [weak self] in self?.busyFolders() ?? [] } }
+
+    /// As with a worktree being made, the service stays until this is done. The window that leaves asks it to stop.
+    private func answerIntegration<Value: Encodable & Sendable>(
+        _ n: Int, _ window: Window, _ work: @escaping @Sendable (GitCommand.Stop) async -> Value
+    ) {
+        pendingOpens += 1
+        let stop = GitCommand.Stop()
+        window.integrations.append(stop)
+        Task {
+            let frame = await Self.frame(n) { await work(stop) }
+            window.integrations.removeAll { $0 === stop }
+            if let frame { window.channel.send(frame) }
+            didFinishOpening()
+        }
+    }
+
+    /// Away from the terminals: what is in a file takes a while to write in a frame.
+    private nonisolated static func frame<Value: Encodable & Sendable>(_ n: Int, _ work: @Sendable () async -> Value) async -> Frame? {
+        try? Message.encode(Result<Value, NexoError>.success(await work()), n: n)
     }
 
     /// The last window may have left during the wait. Half an hour with nothing running starts now.

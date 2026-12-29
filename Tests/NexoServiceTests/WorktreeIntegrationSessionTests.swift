@@ -64,6 +64,45 @@ import Testing
         try await pair.expectMerged(try await merging.value, isFast: true)
     }
 
+    @Test func `a window sees what is in conflict, chooses, and finishes`() async throws {
+        let pair = try await Pair(base: "echo a > f; echo a > g", source: "echo s > f; rm g", target: "echo m > f; echo m > g")
+        let plan = try await pair.plan(), factory = Factory(), (client, _) = try window(core(pair, nil, factory))
+        #expect(try await client.integrate(plan) == .conflicts([
+            ConflictFile(path: "f", kind: .contents), ConflictFile(path: "g", kind: .deletedInSource),
+        ]))
+        #expect(try await client.readConflict(ConflictQuery(plan: plan, path: Data("f".utf8)))
+            == .text(ConflictText(segments: [.conflict(target: ["m"], source: ["s"])])))
+        let f = ConflictChoice(path: Data("f".utf8), side: .source), g = ConflictChoice(path: Data("g".utf8), side: .source)
+        #expect(try await client.finishIntegration(ResolvedIntegration(plan: plan, choices: [f])) == .problem(.failed))
+        // The terminals count here too.
+        _ = try await client.request(
+            .open(id: TerminalID(), project: UUID(), folder: pair.project, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+        )
+        factory.created[0].inForeground = .program(name: "vim", agent: nil)
+        #expect(try await client.finishIntegration(ResolvedIntegration(plan: plan, choices: [f, g])) == .problem(.targetTerminalRunning))
+        factory.created[0].inForeground = .shell
+        try await pair.expectMerged(try await client.finishIntegration(ResolvedIntegration(plan: plan, choices: [f, g])), isFast: false)
+        #expect(pair.text(pair.project + "/f") == "s\n" && !isPresent(pair.project + "/g"))
+    }
+
+    @Test func `a file with thousands of conflicts gets to the window, and one that leaves stops looking`() async throws {
+        let pair = try await Pair(
+            base: "seq 10000 > f", source: "seq 10000 | awk '{print ($1%5 == 0) ? \"\\\"s\"$1 : $1}' > f",
+            target: "seq 10000 | awk '{print ($1%5 == 0) ? \"\\\"m\"$1 : $1}' > f"
+        )
+        let plan = try await pair.plan(), finished = Flag(), query = ConflictQuery(plan: plan, path: Data("f".utf8))
+        let (git, note, _) = try holding(pair.disk, "cat-file --batch"), (client, _) = try window(core(pair))
+        guard case .text(let text) = try await client.readConflict(query) else { throw NexoError.invalidResponse }
+        #expect(text.segments.count == 4000)
+        let (other, serving) = try windowToClose(core(pair, git) { finished.set() })
+        let reading = Task { try await other.readConflict(query) }
+        try #require(await waitUntil { isPresent(note) })
+        other.close()
+        await serving.value
+        _ = try? await reading.value
+        #expect(await waitUntil { finished.isSet })
+    }
+
     @Test(arguments: [false, true])
     func `a window that leaves cancels it only before it writes, and the service stays until it is over`(isLate: Bool) async throws {
         let pair = try await Pair(), finished = Flag(), disk = pair.disk

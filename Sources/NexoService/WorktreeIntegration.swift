@@ -1,7 +1,8 @@
 import Foundation
 import NexoProtocol
 
-/// Takes the branch of a worktree into another one, when there is no conflict. The repository may come from anyone: none of
+/// Takes the branch of a worktree into another one, when there is no conflict or the person chose a side for each one. The
+/// repository may come from anyone: none of
 /// its programs runs.
 ///
 /// The merge is made only among the objects of Git, without a folder. Then Git holds the branch of the target and the worktree
@@ -24,10 +25,14 @@ struct WorktreeIntegration {
     enum Refusal: Error {
         case problem(IntegrationProblem)
         case headChanged(String), sourceChanged(String)
+        /// Nothing else is in the way.
+        case conflicts([ConflictFile])
     }
 
     let git: GitCommand
     let plan: WorktreeIntegrationPlan
+    /// `nil` when the person was not told of any conflict yet.
+    var choices: [ConflictChoice]?
     var limits = Limits()
     /// Only counts until `mayWrite`.
     var stop: GitCommand.Stop
@@ -50,6 +55,7 @@ struct WorktreeIntegration {
             case .problem(let problem): .problem(problem)
             case .headChanged(let commit): .headChanged(branch: plan.targetBranch, currentCommit: commit)
             case .sourceChanged(let commit): .sourceChanged(branch: plan.sourceBranch, currentCommit: commit)
+            case .conflicts(let files): .conflicts(files)
             }
         }
     }
@@ -57,7 +63,7 @@ struct WorktreeIntegration {
     // MARK: Before anything is written
 
     /// A branch, and from where Git is asked about it.
-    private struct End {
+    struct End {
         var commit: String
         /// Of its worktree, without links. `nil` when none has it.
         var folder: String?
@@ -90,7 +96,7 @@ struct WorktreeIntegration {
         ("core.filesRefLockTimeout", "1000"), ("core.packedRefsTimeout", "1000"),
     ].map { (name: $0.0, value: $0.1) }
 
-    private struct Ends {
+    struct Ends {
         var source: End
         var target: End
         /// The target has nothing that the source does not.
@@ -106,6 +112,21 @@ struct WorktreeIntegration {
 
     /// Everything that can be told quickly, and without changing anything.
     private func look(
+        _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    ) throws(Refusal) -> Ends {
+        let ends = try find(repository, until: deadline)
+        guard !ends.target.rules.verifiesSignatures else { throw .problem(.signatureRequired) }
+        // Only a commit made here would need one.
+        guard ends.isAhead || !ends.target.rules.signsCommits else { throw .problem(.signatureRequired) }
+        try confirmPrograms(ends)
+        guard try showsEverything(ends.source, until: deadline), try changedFiles(of: ends.source, until: deadline) == []
+        else { throw .problem(.sourceDirty) }
+        try confirmTarget(ends.target, repository, until: deadline)
+        return ends
+    }
+
+    /// The two branches, where the person saw them.
+    func find(
         _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> Ends {
         guard !plan.sourceBranch.utf8.elementsEqual(plan.targetBranch.utf8) else { throw .problem(.sameBranch) }
@@ -138,19 +159,14 @@ struct WorktreeIntegration {
         guard base.code == 0 else { throw Self.refusal(base) }
         let ancestor = base.text.trimmingCharacters(in: .newlines)
         guard ancestor != sourceCommit else { throw .problem(.nothingToMerge) }
-        let ends = Ends(source: source, target: target, isAhead: ancestor == targetCommit)
+        return Ends(source: source, target: target, isAhead: ancestor == targetCommit)
+    }
 
-        guard !target.rules.verifiesSignatures else { throw .problem(.signatureRequired) }
-        guard !source.rules.hasMovingAttributes, !target.rules.hasMovingAttributes else { throw .problem(.needsPrograms) }
-        if !ends.isAhead {
-            // Only a commit made here would need one.
-            guard !target.rules.signsCommits else { throw .problem(.signatureRequired) }
-            guard !target.rules.hasDefaultDriver, !target.rules.hasReplacedDriver else { throw .problem(.needsPrograms) }
-        }
-        guard try showsEverything(source, until: deadline), try changedFiles(of: source, until: deadline) == []
-        else { throw .problem(.sourceDirty) }
-        try confirmTarget(target, repository, until: deadline)
-        return ends
+    /// Before any merge, also of the objects alone.
+    func confirmPrograms(_ ends: Ends) throws(Refusal) {
+        let rules = ends.target.rules
+        guard !ends.source.rules.hasMovingAttributes, !rules.hasMovingAttributes else { throw .problem(.needsPrograms) }
+        guard ends.isAhead || !rules.hasDefaultDriver && !rules.hasReplacedDriver else { throw .problem(.needsPrograms) }
     }
 
     /// The settings of the folder, already sure that their programs can be turned off.
@@ -362,13 +378,20 @@ struct WorktreeIntegration {
     }
 
     private func merge(_ ends: Ends) throws(Refusal) -> Merge {
-        let deadline = GitCommand.Deadline(awakeFor: limits.contents), target = ends.target, source = ends.source
-        // Fails at the first file that is not here. Found while they are written, it would be too late.
-        guard try ask(
-            ["rev-list", "--objects", "--quiet", "--no-walk", target.commit, source.commit, "--"], at: target, until: deadline
-        ).code == 0 else { throw .problem(.filesMissing) }
+        let deadline = GitCommand.Deadline(awakeFor: limits.contents)
+        try confirmObjects(ends, until: deadline)
+        return try inScratch(ends.target) { empty throws(Refusal) in try merge(ends, empty, until: deadline) }
+    }
 
-        // Git tells the attributes of a file by an index and a folder. Those of the person do not have these commits.
+    /// Fails at the first file that is not here. Found while they are written, it would be too late.
+    func confirmObjects(_ ends: Ends, until deadline: GitCommand.Deadline) throws(Refusal) {
+        guard try ask(
+            ["rev-list", "--objects", "--quiet", "--no-walk", ends.target.commit, ends.source.commit, "--"], at: ends.target, until: deadline
+        ).code == 0 else { throw .problem(.filesMissing) }
+    }
+
+    /// Git tells the attributes of a file by an index and a folder. Those of the person do not have these commits.
+    func inScratch<Value>(_ target: End, _ work: (Empty) throws(Refusal) -> Value) throws(Refusal) -> Value {
         let scratch = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID().uuidString)")
         guard (try? FileManager.default.createDirectory(
             at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
@@ -379,11 +402,24 @@ struct WorktreeIntegration {
             index: scratch.appending(path: "index").path(percentEncoded: false), of: target
         )
         guard mkdir(empty.folder, 0o700) == 0 else { throw .problem(.failed) }
+        return try work(empty)
+    }
 
-        var tree = source.commit
-        if !ends.isAhead {
-            try confirmAuthor(target, until: deadline)
-            tree = try mergedTree(ends, empty, until: deadline)
+    private func merge(_ ends: Ends, _ empty: Empty, until deadline: GitCommand.Deadline) throws(Refusal) -> Merge {
+        let target = ends.target, source = ends.source
+        var tree = source.commit, conflicts: [ConflictFile] = []
+        if !ends.isAhead { try confirmAuthor(target, until: deadline) }
+        switch ends.isAhead ? Merged.tree(tree) : try mergedTree(ends, empty, until: deadline) {
+        case .tree(let found):
+            guard choices?.isEmpty != false else { throw .problem(.failed) }
+            tree = found
+        case .conflicts(let merge):
+            conflicts = merge.files.map(\.shown)
+            // Every one of them now, and not only when the person gets to it.
+            try look(at: merge.files, ends, empty, until: deadline) { _ in }
+            // The source in all of them writes, adds and takes away everything that any other choice would.
+            let choices = choices ?? merge.files.map { ConflictChoice(path: $0.path, side: .source) }
+            tree = try self.tree(of: merge, choosing: choices, empty, until: deadline)
         }
         let changes = try changes(from: target.commit, to: tree, target, until: deadline)
         let touched = Set(changes.map(\.path))
@@ -392,6 +428,11 @@ struct WorktreeIntegration {
             else { throw .problem(.needsPrograms) }
         }
         if let folder = target.folder { try confirmFree(folder, changes, until: deadline) }
+        if choices == nil, !conflicts.isEmpty {
+            // Found only at the end, the person would have chosen for nothing.
+            guard target.folder == nil || !Self.isThere(target.record + "/SQUASH_MSG") else { throw .problem(.targetBusy) }
+            throw .conflicts(conflicts)
+        }
         guard !ends.isAhead else { return Merge(commit: source.commit, changes: changes, note: "Fast-forward") }
 
         let answer = try demand(
@@ -420,7 +461,7 @@ struct WorktreeIntegration {
     }
 
     /// A folder with nothing in it, and an index for one commit at a time.
-    private struct Empty {
+    struct Empty {
         var folder: String
         var index: String
         var end: End
@@ -431,6 +472,14 @@ struct WorktreeIntegration {
             self.end = end
             self.end.folder = folder
             self.end.place = folder
+        }
+
+        /// A file for Git to read, next to the index.
+        func note(_ content: Data) throws(Refusal) -> String {
+            let path = index + "-" + UUID().uuidString
+            guard FileManager.default.createFile(atPath: path, contents: content, attributes: [.posixPermissions: 0o600])
+            else { throw .problem(.noSpace) }
+            return path
         }
     }
 
@@ -445,7 +494,12 @@ struct WorktreeIntegration {
         }
     }
 
-    private func mergedTree(_ ends: Ends, _ empty: Empty, until deadline: GitCommand.Deadline) throws(Refusal) -> String {
+    enum Merged {
+        case tree(String)
+        case conflicts(ConflictedMerge)
+    }
+
+    func mergedTree(_ ends: Ends, _ empty: Empty, until deadline: GitCommand.Deadline) throws(Refusal) -> Merged {
         let target = ends.target, source = ends.source
         let version = Self.version(try demand(["version"], at: target, until: deadline).text)
         guard version >= Self.firstMergingTrees else { throw .problem(.gitTooOld) }
@@ -459,21 +513,25 @@ struct WorktreeIntegration {
         if !knowsAttributes, try !specialMerges(IntegrationSettings.specialMerges, ends, empty, until: deadline).isEmpty {
             throw .problem(.gitTooOld)
         }
+        // It only talks when there is a conflict.
+        let merge = (knowsAttributes ? ["--attr-source=" + target.commit] : []) + empty.end.prefix + ["merge-tree", "--write-tree", "-z"]
         let answer = try run(
-            (knowsAttributes ? ["--attr-source=" + target.commit] : []) + empty.end.prefix
-                + ["merge-tree", "--write-tree", "-z", "--no-messages", target.commit, source.commit],
-            in: empty.folder, until: deadline, limit: Self.metadataLimit, .init(settings: empty.end.settings, stop: stop)
+            merge + [target.commit, source.commit], in: empty.folder, until: deadline, limit: Self.metadataLimit,
+            .init(settings: empty.end.settings + Self.merging, stop: stop)
         )
         switch answer.code {
         case 0: break
-        case 1: throw .problem(.unsupportedConflict)
+        case 1:
+            return .conflicts(try conflicts(
+                answer, ends, empty, again: merge, knowsSides: version >= Self.firstWithSides, until: deadline
+            ))
         // It does not know the option.
         case 129: throw .problem(.gitTooOld)
         default: throw Self.refusal(answer)
         }
         let tree = String(decoding: answer.data.prefix { $0 != 0 }, as: UTF8.self)
         guard GitCommand.isCommit(tree) else { throw .problem(.failed) }
-        return tree
+        return .tree(tree)
     }
 
     /// Of the files that either side changed, the ones that are merged in some way of their own, by the attributes of either.
@@ -491,7 +549,7 @@ struct WorktreeIntegration {
         return found.intersection(touched)
     }
 
-    private func changes(
+    func changes(
         from old: String, to new: String, _ end: End, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> [TreeChange] {
         let answer = try demand(
@@ -697,7 +755,7 @@ struct WorktreeIntegration {
 
     // MARK: Git
 
-    private static let metadataLimit = 8 << 20
+    static let metadataLimit = 8 << 20
 
     private struct Version: Comparable {
         var major: Int, minor: Int
@@ -705,8 +763,9 @@ struct WorktreeIntegration {
         static func < (one: Version, other: Version) -> Bool { (one.major, one.minor) < (other.major, other.minor) }
     }
 
-    /// `merge-tree --write-tree`, and then `--attr-source`.
+    /// `merge-tree --write-tree`, then `--attr-source`, and then `merge-tree -X`.
     private static let firstMergingTrees = Version(major: 2, minor: 38), firstWithAttributes = Version(major: 2, minor: 41)
+    private static let firstWithSides = Version(major: 2, minor: 43)
 
     /// Of `git version 2.50.1 (Apple Git-155)`. Of anything else, as old as it can be.
     private static func version(_ text: String) -> Version {
@@ -755,28 +814,28 @@ struct WorktreeIntegration {
 
     private func ask(
         _ arguments: [String], at end: End, settings: [(name: String, value: String)] = [], keeping branch: String = "",
-        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
+        index: String? = nil, input: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
         isWriting: Bool = false
     ) throws(Refusal) -> GitCommand.Answer {
         try run(end.prefix + arguments, in: end.place, until: deadline, limit: limit, .init(
-            settings: end.settings + settings + Self.keeping(branch), index: index, stop: stop, isWriting: isWriting
+            settings: end.settings + settings + Self.keeping(branch), index: index, input: input, stop: stop, isWriting: isWriting
         ))
     }
 
     /// Of a command that has to go well.
     @discardableResult
-    private func demand(
+    func demand(
         _ arguments: [String], at end: End, settings: [(name: String, value: String)] = [], keeping branch: String = "",
-        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10
+        index: String? = nil, input: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10
     ) throws(Refusal) -> GitCommand.Answer {
         let answer = try ask(
-            arguments, at: end, settings: settings, keeping: branch, index: index, until: deadline, limit: limit
+            arguments, at: end, settings: settings, keeping: branch, index: index, input: input, until: deadline, limit: limit
         )
         guard answer.code == 0 else { throw Self.refusal(answer) }
         return answer
     }
 
-    private static func refusal(_ answer: GitCommand.Answer) -> Refusal {
+    static func refusal(_ answer: GitCommand.Answer) -> Refusal {
         switch answer.complaint {
         case .noSpace: .problem(.noSpace)
         case .busy: .problem(.gitBusy)
@@ -785,7 +844,7 @@ struct WorktreeIntegration {
         }
     }
 
-    private static func refusal(_ failure: GitCommand.Failure) -> Refusal {
+    static func refusal(_ failure: GitCommand.Failure) -> Refusal {
         switch failure {
         case .late: .problem(.timedOut)
         case .stopped: .problem(.cancelled)
