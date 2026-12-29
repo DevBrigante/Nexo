@@ -22,6 +22,9 @@ final class WorktreeCompareController {
         case unfinished(DialogContent)
     }
 
+    /// The disk may take forever to tell where a file is, and more clicks would only hold more threads.
+    private var isRevealing = false
+
     private let canvasView: CanvasView
     private let connection: ServiceConnection
     private let notices: NoticeBoard
@@ -246,18 +249,21 @@ final class WorktreeCompareController {
     /// If the file disappeared after the diff was read, reveals the closest existing folder inside the worktree;
     /// if even the worktree folder is gone, disables the action and announces the reason to VoiceOver.
     private func revealFile(at index: Int) {
-        guard let view, let request = currentRequest,
+        guard !isRevealing, let view, let request = currentRequest,
               case .diff(let diff, _) = view.state.content,
               diff.files.indices.contains(index),
               view.state.canRevealFile(at: index) else { return }
         let path = diff.files[index].path, root = request.sourcePath
+        isRevealing = true
         Task { [weak self, weak modal = view] in
             let target: String? = await withCheckedContinuation { continuation in
                 DispatchQueue.global().async {
                     continuation.resume(returning: Self.safeRevealPath(relativePath: path, in: root))
                 }
             }
-            guard let self, let modal, self.view === modal else { return }
+            guard let self else { return }
+            isRevealing = false
+            guard let modal, self.view === modal else { return }
             if let target {
                 environment().revealFolder(target)
                 return

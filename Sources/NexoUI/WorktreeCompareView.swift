@@ -588,6 +588,7 @@ private struct WorktreeCompareBodyView: View {
                 fileSidebar(diff, selectedIndex: selectedIndex)
                     .frame(width: sidebarWidth)
                 PanelDivider(color: tokens.frameBorder, vertical: true)
+                    .padding(.bottom, D.sidebarLineBottom)
                 fileDetail(diff, selectedIndex: selectedIndex)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -696,21 +697,24 @@ private struct WorktreeCompareBodyView: View {
                         .foregroundStyle(tokens.text.swiftUI)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        .frame(height: D.contentHeaderHeight)
                         .padding(.leading, D.contentLeading + D.contentHeaderLeading)
                         .padding(.trailing, D.contentTrailing)
                         .padding(.top, D.contentHeaderTop)
                         .padding(.bottom, D.contentHeaderBottom)
                         .accessibilityLabel(file.path)
 
-                    diffLinesView(for: file)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    GeometryReader { proxy in
+                        diffLinesView(for: file, width: max(0, proxy.size.width - D.contentLeading - D.contentTrailing))
+                    }
                 }
             }
             noteLine(for: diff)
         }
     }
 
-    private func diffLinesView(for file: DiffFile) -> some View {
+    /// Every line is at least as wide as what is in view, which is `width`.
+    private func diffLinesView(for file: DiffFile, width: CGFloat) -> some View {
         let rows = Self.rows(for: file)
         return ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -736,8 +740,12 @@ private struct WorktreeCompareBodyView: View {
                             .foregroundStyle(row.foreground(tokens).swiftUI)
                             .lineLimit(1)
                             .fixedSize(horizontal: true, vertical: false)
+                            .offset(y: D.codeTextOffset)
                             .padding(.horizontal, D.codeTextInset)
-                            .frame(maxWidth: .infinity, minHeight: D.codeLineHeight, maxHeight: D.codeLineHeight, alignment: .leading)
+                            .frame(
+                                minWidth: width, maxWidth: .infinity,
+                                minHeight: D.codeLineHeight, maxHeight: D.codeLineHeight, alignment: .leading
+                            )
                             .background(row.background(tokens).swiftUI)
                     }
                     if file.isTruncated {
@@ -751,6 +759,8 @@ private struct WorktreeCompareBodyView: View {
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        // With two directions to scroll, a short file would be in the middle.
+        .defaultScrollAnchor(.topLeading, for: .alignment)
         .padding(.leading, D.contentLeading)
         .padding(.trailing, D.contentTrailing)
     }

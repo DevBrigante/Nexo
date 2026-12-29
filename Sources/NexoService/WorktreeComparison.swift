@@ -30,8 +30,10 @@ struct WorktreeComparison {
     /// Full comparison for the compare modal. Retries once if a branch commit changed mid-read.
     func compare(_ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline) -> WorktreeCompareReport {
         do throws(WorktreeCompareProblem) {
+            var first: Identity?
             for attempt in 0..<2 {
-                let (context, report) = try compareOnce(request, until: deadline)
+                let (context, report) = try compareOnce(request, sameAs: first, until: deadline)
+                first = context.identity
                 if try matchesSnapshot(context, request: request, until: deadline) {
                     return report
                 }
@@ -44,9 +46,9 @@ struct WorktreeComparison {
     }
 
     private func compareOnce(
-        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+        _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> (Context, WorktreeCompareReport) {
-        let context = try prepare(request, until: deadline)
+        let context = try prepare(request, sameAs: first, until: deadline)
         let sourceStatus = try checkSourceStatus(context, until: deadline)
         let header = WorktreeDiffHeader(
             sourceBranch: request.sourceBranch, targetBranch: request.targetBranch,
@@ -122,9 +124,11 @@ struct WorktreeComparison {
     /// When `sourceBranch == targetBranch`, checks only whether the single worktree is clean within the summary deadline.
     func summary(_ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline) -> WorktreeDiffSummaryReport {
         do throws(WorktreeCompareProblem) {
+            var first: Identity?
             if request.sourceBranch == request.targetBranch {
                 for attempt in 0..<2 {
-                    let (context, isClean) = try singleCleanStatusOnce(request, until: deadline)
+                    let (context, isClean) = try singleCleanStatusOnce(request, sameAs: first, until: deadline)
+                    first = context.identity
                     if try matchesSnapshot(context, request: request, until: deadline) {
                         return isClean ? .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)) : .unavailable
                     }
@@ -133,7 +137,8 @@ struct WorktreeComparison {
                 return .unavailable
             }
             for attempt in 0..<2 {
-                let (context, report) = try summaryOnce(request, until: deadline)
+                let (context, report) = try summaryOnce(request, sameAs: first, until: deadline)
+                first = context.identity
                 if try matchesSnapshot(context, request: request, until: deadline) {
                     return report
                 }
@@ -146,17 +151,17 @@ struct WorktreeComparison {
     }
 
     private func singleCleanStatusOnce(
-        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+        _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> (Context, Bool) {
-        let context = try prepareSingle(request, until: deadline)
+        let context = try prepareSingle(request, sameAs: first, until: deadline)
         let status = try checkSourceStatus(context, until: deadline)
         return (context, status == .clean)
     }
 
     private func summaryOnce(
-        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+        _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> (Context, WorktreeDiffSummaryReport) {
-        let context = try prepare(request, until: deadline)
+        let context = try prepare(request, sameAs: first, until: deadline)
         if context.mergeBase == context.sourceCommit {
             return (context, .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)))
         }
@@ -176,22 +181,35 @@ struct WorktreeComparison {
 
     // MARK: Preparation
 
-    private struct Context {
+    /// Which worktree is read, whatever its branch points to.
+    private struct Identity: Equatable {
         let sourcePath: String
         let commonRecord: String
         let owner: WorktreeRecords.Owner
         let sourceRecord: String
+    }
+
+    private struct Context {
+        let identity: Identity
         let sourceCommit: String
         let targetCommit: String
         let mergeBase: String
         let off: [(name: String, value: String)]
 
-        var prefix: [String] { ["--git-dir", sourceRecord] }
+        var sourcePath: String { identity.sourcePath }
+        var prefix: [String] { ["--git-dir", identity.sourceRecord] }
     }
 
-    private func prepare(
-        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
-    ) throws(WorktreeCompareProblem) -> Context {
+    /// The second try has to read the worktree of the first one, and not another that took its place.
+    private func identify(
+        _ request: WorktreeCompareRequest, sameAs first: Identity?
+    ) throws(WorktreeCompareProblem) -> Identity {
+        guard let first else { return try identify(request) }
+        guard let identity = try? identify(request), identity == first else { throw .failed }
+        return identity
+    }
+
+    private func identify(_ request: WorktreeCompareRequest) throws(WorktreeCompareProblem) -> Identity {
         guard let repository = WorktreeCreation.Repository(project: request.project) else { throw .notRepository }
         guard GitCommand.isPath(request.sourcePath), let sourcePath = GitCommand.resolved(request.sourcePath) else {
             throw .sourceMissing
@@ -203,12 +221,22 @@ struct WorktreeComparison {
         case .unreadable(let reason): throw reason == EACCES || reason == EPERM ? .noAccess : .sourceMissing
         }
         guard let sourceRecord = WorktreeRecords.record(of: sourcePath) else { throw .sourceMissing }
+        return Identity(
+            sourcePath: sourcePath, commonRecord: repository.records.common, owner: owner, sourceRecord: sourceRecord
+        )
+    }
+
+    private func prepare(
+        _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> Context {
+        let identity = try identify(request, sameAs: first)
+        let sourcePath = identity.sourcePath
         guard Self.isUsableBranchName(request.sourceBranch), Self.isUsableBranchName(request.targetBranch) else {
             throw .branchMissing
         }
         guard request.sourceBranch != request.targetBranch else { throw .sameBranch }
 
-        let prefix = ["--git-dir", sourceRecord]
+        let prefix = ["--git-dir", identity.sourceRecord]
         let rawConfig = try demand(
             prefix + GitPrograms.question, in: sourcePath, until: deadline, limit: GitPrograms.limit
         )
@@ -241,30 +269,19 @@ struct WorktreeComparison {
         guard GitCommand.isCommit(mergeBase) else { throw .failed }
 
         return Context(
-            sourcePath: sourcePath, commonRecord: repository.records.common, owner: owner,
-            sourceRecord: sourceRecord, sourceCommit: sourceCommit,
-            targetCommit: targetCommit, mergeBase: mergeBase, off: programs.off
+            identity: identity, sourceCommit: sourceCommit, targetCommit: targetCommit, mergeBase: mergeBase, off: programs.off
         )
     }
 
     /// Preparation for the single-worktree clean check (`sourceBranch == targetBranch`).
     private func prepareSingle(
-        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+        _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Context {
-        guard let repository = WorktreeCreation.Repository(project: request.project) else { throw .notRepository }
-        guard GitCommand.isPath(request.sourcePath), let sourcePath = GitCommand.resolved(request.sourcePath) else {
-            throw .sourceMissing
-        }
-        let owner = repository.records.owner(of: sourcePath)
-        switch owner {
-        case .main, .linked: break
-        case .other: throw .sourceMissing
-        case .unreadable(let reason): throw reason == EACCES || reason == EPERM ? .noAccess : .sourceMissing
-        }
-        guard let sourceRecord = WorktreeRecords.record(of: sourcePath) else { throw .sourceMissing }
+        let identity = try identify(request, sameAs: first)
+        let sourcePath = identity.sourcePath
         guard Self.isUsableBranchName(request.sourceBranch) else { throw .branchMissing }
 
-        let prefix = ["--git-dir", sourceRecord]
+        let prefix = ["--git-dir", identity.sourceRecord]
         let rawConfig = try demand(
             prefix + GitPrograms.question, in: sourcePath, until: deadline, limit: GitPrograms.limit
         )
@@ -284,9 +301,7 @@ struct WorktreeComparison {
             request.sourceBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
         )
         return Context(
-            sourcePath: sourcePath, commonRecord: repository.records.common, owner: owner,
-            sourceRecord: sourceRecord, sourceCommit: commit,
-            targetCommit: commit, mergeBase: commit, off: programs.off
+            identity: identity, sourceCommit: commit, targetCommit: commit, mergeBase: commit, off: programs.off
         )
     }
 
@@ -294,14 +309,7 @@ struct WorktreeComparison {
     private func matchesSnapshot(
         _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Bool {
-        guard let repository = WorktreeCreation.Repository(project: request.project),
-              repository.records.common == context.commonRecord,
-              let resolvedSource = GitCommand.resolved(request.sourcePath),
-              resolvedSource == context.sourcePath,
-              repository.records.owner(of: resolvedSource) == context.owner,
-              WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
-            throw .failed
-        }
+        _ = try identify(request, sameAs: context.identity)
         let head = try ask(
             context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
             in: context.sourcePath, until: deadline, settings: context.off
@@ -900,7 +908,7 @@ final class WorktreeComparer: Sendable {
         private struct Job: Sendable {
             let connection: ObjectIdentifier?
             let stop: GitCommand.Stop
-            let folder: String
+            let project: String
             let deadline: GitCommand.Deadline
             let work: @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output
             let finish: @Sendable (Output) -> Void
@@ -918,8 +926,11 @@ final class WorktreeComparer: Sendable {
         private let timedOutValue: Output
         private let cancelledValue: Output
         // A timed-out disk call still owns its thread until the disk answers.
-        private let reading = Mutex<Set<String>>([])
-        private let maxReaders = 4
+        private let readers = Mutex<[String: Int]>([:])
+        private let maxReadersPerProject = 2
+        private let maxReaders = 8
+        /// How long a cancelled read has to end by itself before the lane goes on without it.
+        private let cancelGrace = 0.5
         private let state = Mutex(State())
 
         init(label: String, maxQueued: Int, timeout: Duration, timedOutValue: Output, cancelledValue: Output) {
@@ -940,12 +951,12 @@ final class WorktreeComparer: Sendable {
         }
 
         func submit(
-            connection: ObjectIdentifier?, folder: String,
+            connection: ObjectIdentifier?, project: String,
             work: @escaping @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output,
             finish: @escaping @Sendable (Output) -> Void
         ) {
             let job = Job(
-                connection: connection, stop: GitCommand.Stop(), folder: folder,
+                connection: connection, stop: GitCommand.Stop(), project: project,
                 deadline: GitCommand.Deadline(awakeFor: timeout), work: work, finish: finish
             )
             let action: SubmitAction = state.withLock { state in
@@ -954,7 +965,7 @@ final class WorktreeComparer: Sendable {
                 var replacedRunning = false
                 if let connection {
                     if state.running?.connection == connection {
-                        state.running?.stop.ask()
+                        cancelRunning(in: state)
                         replacedRunning = true
                     }
                     var kept: [Job] = []
@@ -992,7 +1003,7 @@ final class WorktreeComparer: Sendable {
 
         func cancel(connection: ObjectIdentifier) {
             let cancelled: [Job] = state.withLock { state in
-                if state.running?.connection == connection { state.running?.stop.ask() }
+                if state.running?.connection == connection { cancelRunning(in: state) }
                 var removed: [Job] = []
                 var kept: [Job] = []
                 for pending in state.queued {
@@ -1012,7 +1023,7 @@ final class WorktreeComparer: Sendable {
         func stop() {
             let cancelled: [Job] = state.withLock { state in
                 state.isStopped = true
-                state.running?.stop.ask()
+                cancelRunning(in: state)
                 let removed = state.queued
                 state.queued = []
                 for pending in removed { pending.stop.ask() }
@@ -1021,13 +1032,21 @@ final class WorktreeComparer: Sendable {
             for dropped in cancelled { dropped.finish(cancelledValue) }
         }
 
+        /// Git ends soon after it is asked to. A thread stuck in the disk may never return, and it stays among the readers.
+        private func cancelRunning(in state: State) {
+            guard let stop = state.running?.stop else { return }
+            stop.ask()
+            queue.asyncAfter(deadline: .now() + cancelGrace) { [weak self, weak stop] in
+                guard let self, let stop else { return }
+                finish(stop, cancelledValue)
+            }
+        }
+
         /// Only the serial queue advances the lane. Disk access, including realpath and stat, stays on a worker.
         private func start(_ job: Job) {
-            let stop = job.stop, deadline = job.deadline, folder = job.folder
+            let stop = job.stop, deadline = job.deadline, project = job.project
             guard !stop.isAsked else { return finish(stop, cancelledValue) }
-            guard deadline.remaining() > 0, reading.withLock({ folders in
-                folders.count < maxReaders && folders.insert(folder).inserted
-            }) else { return finish(stop, timedOutValue) }
+            guard deadline.remaining() > 0, takeReader(for: project) else { return finish(stop, timedOutValue) }
 
             queue.asyncAfter(deadline: .now() + deadline.remaining()) { [weak self, weak stop] in
                 guard let self, let stop else { return }
@@ -1035,12 +1054,29 @@ final class WorktreeComparer: Sendable {
             }
             DispatchQueue.global().async { [self, work = job.work] in
                 let output = stop.isAsked ? cancelledValue : work(stop, deadline)
-                reading.withLock { _ = $0.remove(folder) }
+                returnReader(of: project)
                 queue.async { [self] in finish(stop, output) }
             }
         }
 
-        /// The worker and its timer may both answer, even after another job started.
+        /// With one job at a time, whatever is still reading here belongs to a disk that did not answer in time.
+        private func takeReader(for project: String) -> Bool {
+            readers.withLock { readers in
+                let count = readers[project, default: 0]
+                guard count < maxReadersPerProject, readers.values.reduce(0, +) < maxReaders else { return false }
+                readers[project] = count + 1
+                return true
+            }
+        }
+
+        private func returnReader(of project: String) {
+            readers.withLock { readers in
+                let left = readers[project, default: 1] - 1
+                readers[project] = left > 0 ? left : nil
+            }
+        }
+
+        /// The worker and its timers may all answer, even after another job started.
         private func finish(_ stop: GitCommand.Stop, _ output: Output) {
             guard let job = state.withLock({ $0.running }), job.stop === stop else { return }
             let answer = stop.isAsked ? cancelledValue : (job.deadline.remaining() <= 0 ? timedOutValue : output)
@@ -1157,7 +1193,7 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, let compares, _):
-            compares.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
+            compares.submit(connection: connection, project: request.project, work: { stop, deadline in
                 guard let git else { return .problem(.failed) }
                 return WorktreeComparison(git: git, limits: limits, stop: stop).compare(request, until: deadline)
             }, finish: finish)
@@ -1183,7 +1219,7 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, _, let summaries):
-            summaries.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
+            summaries.submit(connection: connection, project: request.project, work: { stop, deadline in
                 guard let git else { return .unavailable }
                 return WorktreeComparison(git: git, limits: limits, stop: stop).summary(request, until: deadline)
             }, finish: finish)

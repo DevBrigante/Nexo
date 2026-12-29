@@ -298,7 +298,8 @@ struct WorktreeCompareViewTests {
         #expect(!modal.revealButton.isHidden && modal.revealButton.isEnabled)
         #expect(WorktreePresentation.binaryTitle(path: "assets/icons/logo.png", oldBytes: 32_768, newBytes: 41_984) == "logo.png   ·   32 KB → 41 KB")
 
-        // 1. Existing file reveals exact path.
+        // 1. Existing file reveals exact path, once for a click that comes before the answer of the other.
+        modal.revealButton.onClick?()
         modal.revealButton.onClick?()
         try #require(await waitUntil { revealed.count == 1 })
         #expect(revealed == [URL(filePath: logoPath).resolvingSymlinksInPath().standardized.path(percentEncoded: false)])
@@ -316,6 +317,7 @@ struct WorktreeCompareViewTests {
         try #require(await waitUntil { !modal.revealButton.isEnabled })
         #expect(!modal.state.canRevealSelectedFile)
         #expect(scene.announcements.last == "O arquivo não está mais disponível nesta worktree.")
+        #expect(revealed.count == 2)
 
         // Non-UTF-8 rawPath disables reveal uniformly under the single availability rule.
         let nonUTF8 = DiffFile(path: "bad.bin", rawPath: Data([0xFF]), change: .modified, kind: .binary)

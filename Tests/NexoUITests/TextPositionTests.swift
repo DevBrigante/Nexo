@@ -147,27 +147,69 @@ struct TextPositionTests {
         expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
     }
 
+    /// What `strokes` in the 20 × 20 box of an icon covers in the design, where the lines are 1.5 points wide.
+    private func icon(_ x: CGFloat, _ y: CGFloat, size: CGFloat, strokes: CGRect) -> CGRect {
+        let scale = CGAffineTransform(translationX: x, y: y).scaledBy(x: size / 20, y: size / 20)
+        return strokes.applying(scale).insetBy(dx: -0.75, dy: -0.75)
+    }
+
+    /// The smallest rectangle with everything that matches in `area`, in points.
+    private func place(
+        in area: CGRect, _ image: NSBitmapImageRep, where matches: (ColorValue) -> Bool
+    ) throws -> CGRect {
+        let scale = CGFloat(image.pixelsWide) / image.size.width
+        var found = CGRect.null
+        for y in Int(area.minY * scale)..<Int(area.maxY * scale) {
+            for x in Int(area.minX * scale)..<Int(area.maxX * scale) where matches(image.color(x, y)) {
+                found = found.union(CGRect(x: x, y: y, width: 1, height: 1))
+            }
+        }
+        try #require(!found.isNull, "nothing in \(area)")
+        return found.applying(CGAffineTransform(scaleX: 1 / scale, y: 1 / scale))
+    }
+
+    private func isClose(_ a: CGRect, _ b: CGRect) -> Bool {
+        isClose(a.minX, b.minX) && isClose(a.minY, b.minY) && isClose(a.maxX, b.maxX) && isClose(a.maxY, b.maxY)
+    }
+
     @Test func `the comparison header, state messages and destination note sit on their design lines`() async throws {
         let header = WorktreeDiffHeader(
             sourceBranch: "feat/filtros", targetBranch: "main",
             sourceCommit: "a", targetCommit: "b", mergeBase: "b", sourceStatus: .clean
         )
         let binary = DiffFile(path: "logo.png", change: .modified, kind: .binary, oldBytes: 32_768, newBytes: 41_984)
-        let text = DiffFile(path: "src/pedidos/Lista.tsx", change: .modified, kind: .text)
+        // Letters that end where the line does.
+        let text = DiffFile(path: "src/pedidos/Lista.tsx", change: .modified, kind: .text, hunks: [
+            DiffHunk(header: "HHHH", lines: [DiffLine(kind: .removed, text: "HHHH")]),
+        ])
         let single = WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [binary])
         let diff = WorktreeDiff(header: header, addedLines: 24, removedLines: 8, totalFiles: 2, files: [text, binary])
-        let scene = Scene()
+        let scene = Scene(), tokens = Tokens.of(.light), pixels = 4
+        scene.window.scale = CGFloat(pixels)
+        // Half way from the color of an icon, of the bar or of the code to what is behind counts as drawn.
+        let isIcon = { (color: ColorValue) in color.r < 176 }, isBar = { (color: ColorValue) in color.r < 235 }
+        let isCode = { (color: ColorValue) in color.r < 138 }
         func labels(_ view: NSView) -> [TextLabel] {
             view.subviews.filter { !$0.isHidden }.flatMap { child in
                 (child as? TextLabel).map { [$0] } ?? labels(child)
             }
         }
-        for (content, title, subtitle) in [
-            (.loading, "Comparando com main…", "Lendo as alterações da worktree."),
-            (.identical(header), "A mesma versão nas duas branches", "Não há alterações para integrar."),
-            (.diff(single, selectedIndex: 0), "logo.png   ·   32 KB → 41 KB", "A comparação em texto não está disponível."),
-            (.diff(diff, selectedIndex: 0), "", ""),
-        ] as [(WorktreeCompareState.Content, String, String)] {
+        // The last one is what the lines of the icon cover in its box.
+        for (content, title, subtitle, strokes) in [
+            (
+                .loading, "Comparando com main…", "Lendo as alterações da worktree.",
+                CGRect(x: 2, y: 2, width: 16, height: 16)
+            ),
+            (
+                .identical(header), "A mesma versão nas duas branches", "Não há alterações para integrar.",
+                CGRect(x: 4, y: 5, width: 12, height: 9)
+            ),
+            (
+                .diff(single, selectedIndex: 0), "logo.png   ·   32 KB → 41 KB", "A comparação em texto não está disponível.",
+                CGRect(x: 2, y: 4, width: 16, height: 13)
+            ),
+            (.diff(diff, selectedIndex: 0), "", "", .zero),
+        ] as [(WorktreeCompareState.Content, String, String, CGRect)] {
             let state = WorktreeCompareState(sourceBranch: "feat/filtros", targetBranch: "main", content: content)
             let modal = WorktreeCompareView(state: state, theme: .light) { _ in }
             scene.canvas.show(dialog: modal)
@@ -193,13 +235,54 @@ struct TextPositionTests {
                 #expect(button.label.text == title && modal.convert(button.bounds, from: button) == place, "\(title)")
                 #expect(isClose(modal.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: 623, 13)))
             }
+            var image = try scene.screenshot(pixelsPerPoint: pixels)
+            func expect(_ name: String, in area: CGRect, at expected: CGRect, where matches: (ColorValue) -> Bool) throws {
+                let found = try place(in: area, image, where: matches)
+                #expect(isClose(found, expected), "\(name) at \(found), expected \(expected)")
+            }
+            // From 260 to the target at 296. AppKit and the browser do not measure the name before it exactly the same.
+            try expect(
+                "arrow", in: CGRect(x: destination.x - 42, y: 170, width: 38, height: 32),
+                at: icon(destination.x - 36, 177, size: 18, strokes: CGRect(x: 3, y: 4, width: 14, height: 12)), where: isIcon
+            )
             if state.showsFileList {
                 let summary = try position("+24  −8   em 2 arquivos", expected: line(178, 13))
                 let message = try position(note, expected: line(523, 14))
                 #expect(summary.x == 759 && message.x == 380)
+
+                let code = CGRect(x: 357, y: 250, width: 640, height: 90), first = CGRect(x: 367, y: 267, width: 621, height: 30)
+                try #require(await waitUntil {
+                    guard let shown = try? scene.screenshot(pixelsPerPoint: pixels) else { return false }
+                    image = shown
+                    return image.color(Int(first.midX) * pixels, Int(first.midY) * pixels).isClose(tokens.diffContextBackground)
+                })
+                try expect("first line", in: code, at: first) { $0.isClose(tokens.diffContextBackground) }
+                try expect("second line", in: code, at: first.offsetBy(dx: 0, dy: 30)) { $0.isClose(tokens.diffRemovedBackground) }
+                let letter = NSAttributedString(string: "H", attributes: [.font: Fonts.diffCode])
+                let edge = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(letter), .useGlyphPathBounds).minX
+                let letters = try place(in: first, image, where: isCode)
+                #expect(isClose(letters.minX, 381 + edge), "code starts at \(letters.minX), expected \(381 + edge)")
+                let codeLine = line(273, 13, isMono: true)
+                #expect(isClose(letters.maxY, codeLine), "code sits at \(letters.maxY), expected \(codeLine)")
+
+                // Between the two horizontal lines.
+                try expect(
+                    "line beside the files", in: CGRect(x: 350, y: 210, width: 10, height: 376),
+                    at: CGRect(x: 355, y: 210, width: 1, height: 374)
+                ) { $0.isClose(tokens.frameBorder) }
             } else {
                 _ = try position(title, expected: line(middle: 373.5, 18))
                 _ = try position(subtitle, expected: line(middle: 417.5, 14))
+                try expect(
+                    "icon", in: CGRect(x: 520, y: 280, width: 74, height: 70), at: icon(537, 294, size: 39, strokes: strokes),
+                    where: isIcon
+                )
+                if content == .loading {
+                    try expect(
+                        "bar", in: CGRect(x: 360, y: 465, width: 400, height: 30), at: CGRect(x: 382, y: 478, width: 355, height: 4),
+                        where: isBar
+                    )
+                }
             }
         }
     }
