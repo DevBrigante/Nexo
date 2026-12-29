@@ -46,7 +46,7 @@ final class ServiceConnection {
     /// The service stopped and has not come back yet.
     private var isRecovering = false
     /// The folders of removals that stopped halfway, as the service last told.
-    private var stranded: [StrandedFolder] = []
+    private(set) var stranded: [StrandedFolder] = []
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
     private var seenFolders: [StrandedFolder] = []
     /// The ones that the person dismissed, wherever they are said to be now. One leaves when the service did not take it.

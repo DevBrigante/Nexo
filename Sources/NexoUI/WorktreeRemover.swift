@@ -1,3 +1,4 @@
+import Foundation
 import NexoProtocol
 
 /// Takes the worktrees of one project away. The service looks at each one, the person says yes to what it found, and then the
@@ -14,6 +15,9 @@ final class WorktreeRemover {
     private(set) var leaving: Worktree?
     /// Of the removal on its way. Only its own project shows it, and another one may have a branch with this name.
     private var progress: CanvasNotice?
+    /// The service did not say how this one ended, and will not if it leaves before that. `stranded` is of the ones that had
+    /// stopped halfway before it.
+    private var unanswered: (worktree: Worktree, stranded: Set<UUID>)?
     /// What the person still has to hear, in the order it came. See `CanvasController.tellFailure`.
     private var untold: [Outcome] = []
 
@@ -122,16 +126,19 @@ final class WorktreeRemover {
         progress = .removing(preview.branch)
         showProgress()
         canvas?.onWorktreesChange?()
+        unanswered = (worktree, Set(connection.stranded.map(\.id)))
         Task {
             var news: News?
             do {
                 let outcome = try await client.request(.removeWorktree(ticket: preview.ticket), as: RemovalOutcome.self)
+                unanswered = nil
                 endProgress()
                 // The person took too long to answer, or something else asked meanwhile.
                 news = outcome == .expired ? await look(at: worktree) : take(outcome, of: worktree)
             } catch NexoError.channelClosed {
-                // It may have been removed or not, and the next service puts back what is halfway.
+                // It may have been removed or not. The next service puts back what is halfway, and `serviceIsBack` tells the rest.
             } catch {
+                unanswered = nil
                 news = .problem(.unknown)
             }
             endProgress()
@@ -139,6 +146,16 @@ final class WorktreeRemover {
             // Whatever the answer, only the list says what there is now.
             canvas?.worktrees.readAnew()
         }
+    }
+
+    /// The next service told of all that is halfway. Without the removal that nobody answered for, there is nothing else to
+    /// wait for, and the person hears so.
+    func serviceIsBack() {
+        guard let (worktree, before) = unanswered else { return }
+        unanswered = nil
+        let folder = CleanName.withoutControls(worktree.path)
+        guard !connection.stranded.contains(where: { $0.folder == folder && !before.contains($0.id) }) else { return }
+        tell(.problem(.unknown), about: worktree)
     }
 
     /// Also when the project comes back to the screen.
@@ -171,8 +188,15 @@ final class WorktreeRemover {
         isRemoving = false
         leaving = nil
         canvas?.onWorktreesChange?()
+        guard let news else {
+            canvas?.tellFailure()
+            return
+        }
+        tell(news, about: worktree, turn: turn, isExpected: isExpected)
+    }
+
+    private func tell(_ news: News, about worktree: Worktree, turn: Int? = nil, isExpected: Bool = false) {
         guard let canvas else { return }
-        guard let news else { return canvas.tellFailure() }
         let turn = turn ?? canvas.newTurn()
         wait(Outcome(turn: turn, news: news, worktree: worktree))
         canvas.tellFailure(expecting: isExpected ? turn : nil)

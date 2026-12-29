@@ -1297,6 +1297,7 @@ final class WorkspaceController {
             // On the way in `showTerminals` asks.
             if isBack { active.worktrees.refresh() }
         }
+        canvases.values.forEach { $0.remover.serviceIsBack() }
         syncWorkspaceUI(syncPanels: !showedTerminals)
     }
 

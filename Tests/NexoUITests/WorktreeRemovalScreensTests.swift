@@ -898,16 +898,87 @@ struct WorktreeRemovalScreensTests {
         #expect(!scene.project.canRemove(worktree("exportar")))
     }
 
-    @Test func `a service that ends halfway says nothing of the removal, and the next one tells what there is`() async throws {
-        removals.change { $0.outcome = nil }
-        let scene = try await start(), readings = removals.readings
-        scene.project.choose(worktree("exportar"))
+    /// The service ends after the person said yes, and nobody gets to know how the removal ended.
+    private func endHalfway(_ scene: Scene, whileAway: () async throws -> Void = {}) async throws {
+        removals.change {
+            $0.outcome = nil
+            $0.holdsRemoving = true
+        }
         try await scene.ask()
         try scene.confirm()
-        #expect(await waitUntil { scene.remover.state == .none && removals.readings > readings })
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        try await whileAway()
+        removals.change { $0.holdsRemoving = false }
+    }
+
+    private var stopped: StrandedFolder { StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/.nexo-worktree/exportar") }
+
+    @Test(arguments: [true, false])
+    func `a service that ends halfway leaves it to the next one to tell what there is of the removal`(isHalfway: Bool) async throws {
+        let scene = try await start(), stopped = stopped
+        // Another one of before says nothing of this one, even in the same folder.
+        let before = StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/exportar")
+        removals.change { $0.stranded = [before] }
+        await scene.controller.connection.refreshTerminals { true }
+        scene.project.choose(worktree("exportar"))
+        let client = scene.controller.connection.client
+        try await endHalfway(scene) { if isHalfway { removals.change { $0.stranded.append(stopped) } } }
+        #expect(await waitUntil {
+            scene.remover.state == .none && scene.controller.connection.client.map { $0 !== client } == true
+        })
+        if !isHalfway {
+            #expect(await waitUntil { scene.canvas.dialog?.title.text == "Remoção não confirmada" })
+            scene.esc()
+        }
         try await scene.settle()
         #expect(scene.canvas.modal == nil && scene.folders == ["/wt/exportar"])
         #expect(scene.canvas.notice?.notice != .removing("feat/exportar"))
+        #expect(scene.controller.notices.has(.removalStopped(stopped)) == isHalfway)
+        // Only once.
+        scene.service.crash()
+        try #require(await waitUntil { scene.controller.connection.client == nil })
+        await scene.controller.connection.retry()
+        #expect(scene.controller.connection.client != nil)
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil)
+    }
+
+    /// It gave up, and the person asks again.
+    @Test func `a removal that nobody answered for waits as long as the service takes to come back`() async throws {
+        let scene = try await start()
+        try await endHalfway(scene) { removals.change { $0.isOffline = true } }
+        try #require(await waitUntil { scene.controller.connection.client == nil && scene.canvas.notice?.button != nil })
+        try #require(await waitUntil { scene.remover.state == .none })
+        await scene.controller.connection.retry()
+        await scene.project.finishTelling()
+        #expect(scene.canvas.modal == nil && scene.controller.connection.client == nil)
+        removals.change { $0.isOffline = false }
+        await scene.controller.connection.retry()
+        #expect(await waitUntil { scene.canvas.dialog?.title.text == "Remoção não confirmada" })
+    }
+
+    @Test func `a removal that nobody answered for is told in its own project`() async throws {
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), remover = scene.remover
+        let client = scene.controller.connection.client
+        try await endHalfway(scene) { await scene.controller.enter(other.id) }
+        try #require(await waitUntil {
+            !remover.isRemoving && scene.controller.connection.client.map { $0 !== client } == true
+        })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil)
+        await scene.controller.enter(Scene.project)
+        #expect(await waitUntil { scene.canvas.dialog?.title.text == "Remoção não confirmada" })
+    }
+
+    @Test func `leaving while nobody answers for a removal asks nothing about it`() async throws {
+        let scene = try await start(), remover = scene.remover
+        try await endHalfway(scene) { removals.change { $0.isOffline = true } }
+        try #require(await waitUntil { scene.controller.connection.client == nil && !remover.isRemoving })
+        let quitting = Task { await scene.controller.quit() }
+        #expect(await quitting.value)
+        await scene.project.finishTelling()
+        #expect(scene.canvas.modal == nil)
     }
 
     // MARK: What stopped halfway
