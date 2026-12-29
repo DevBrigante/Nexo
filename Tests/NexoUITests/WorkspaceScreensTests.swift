@@ -758,6 +758,43 @@ struct WorkspaceScreensTests {
         #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
     }
 
+    @Test func `what the panel was finding out about a shell that failed ends with the panel`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        try await leaveTerminals(in: [site], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+        let asked = disk.checks(of: site.folder).count
+        scene.window.switchProject(nil)
+        try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+        try await scene.wait(for: answers)
+
+        // The panel already had its first answers, and this question comes from the failure alone.
+        disk.hold(site.folder, onlyComplete: true)
+        service.shells[0].exit()
+        try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil, waitsForGit: true)) })
+        scene.esc()
+        try #require(scene.canvas.workspacePanel == nil)
+        disk.answer(site.folder, .denied)
+        disk.release(site.folder)
+        try await scene.wait(for: answers)
+        #expect(scene.controller.list.workspace(site.id)?.usesGit == false && scene.canvas.dialog == nil)
+
+        // Another panel finds out by itself.
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(model.folderBadges.isEmpty && model.subtitle(of: site) == "1 terminal")
+        #expect(await waitUntil { model.folderBadges[site.id] == .denied })
+    }
+
     /// With `isVisited`, a complete reading from before the failure said that the folder was good.
     @Test(arguments: [true, false])
     func `a shell that fails with the panel open makes its row wait for a single complete reading`(isVisited: Bool) async throws {

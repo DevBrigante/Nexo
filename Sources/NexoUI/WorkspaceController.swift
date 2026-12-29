@@ -66,7 +66,6 @@ final class WorkspaceController {
     private var lastFailures: [UUID: Int] = [:]
     /// Not `nil` while the panel is open.
     private var panelReading: PanelReading?
-    private var panelTask: Task<Void, Never>?
     /// Not `nil` while a folder is being read and the person waits for it.
     private var openingTask: Task<Void, Never>?
     /// Ends the wait for what was asked of the service because of the last choice.
@@ -116,7 +115,12 @@ final class WorkspaceController {
         var hasAsked = false
         /// Projects whose folder is being read all the way.
         var confirming: Set<UUID> = []
+        private var tasks: [Task<Void, Never>] = []
+
         init(_ model: WorkspacePanelModel) { self.model = model }
+
+        func run(_ work: @escaping @MainActor () async -> Void) { tasks.append(Task { await work() }) }
+        func cancel() { tasks.forEach { $0.cancel() } }
     }
 
     private func receive(_ notice: ServiceNotice) {
@@ -355,16 +359,16 @@ final class WorkspaceController {
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
         let reading = PanelReading(model)
+        panelReading?.cancel()
         panelReading = reading
         syncPanelState()
         let panel = WorkspacePanelHostView(model: model)
         panel.clipboard = environment.clipboard
         canvasView.show(panel: panel)
 
-        panelTask?.cancel()
         let workspaces = list.workspaces
         let activeID = activeWorkspaceID
-        panelTask = Task { [weak self] in
+        reading.run { [weak self] in
             guard let self else { return }
             if !self.isLocating { await self.connection.refreshTerminals { !self.isLocating } }
             guard !Task.isCancelled else { return }
@@ -421,7 +425,7 @@ final class WorkspaceController {
             lastFailures[id] = lastReading
             guard let reading = panelReading else { continue }
             reading.model.unconfirmed.insert(id)
-            if reading.hasAsked { Task { await self.confirm(id, for: reading) } }
+            if reading.hasAsked { reading.run { [weak self] in await self?.confirm(id, for: reading) } }
         }
         syncWorkspaceUI()
     }
@@ -444,8 +448,7 @@ final class WorkspaceController {
     }
 
     func closePanel() {
-        panelTask?.cancel()
-        panelTask = nil
+        panelReading?.cancel()
         panelReading = nil
         canvasView.show(panel: nil)
     }
@@ -697,7 +700,8 @@ final class WorkspaceController {
     private func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport? {
         guard let client = connection.client else { return nil }
         let report = try? await client.request(.inspectFolder(folder, check), as: FolderReport.self, isCancellable: true)
-        return connection.client === client ? report : nil
+        // The answer may arrive just before whoever asked gives up, and then it changes nothing either.
+        return connection.client === client && !Task.isCancelled ? report : nil
     }
 
     /// Every reading of the folder of a project comes through here, to know whether macOS lets Nexo in.
