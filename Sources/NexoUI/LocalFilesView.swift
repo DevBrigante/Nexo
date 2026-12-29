@@ -88,7 +88,7 @@ struct LocalFilesState: Equatable {
 
     // MARK: Each file
 
-    static let tooLarge = "Maior que \(LocalFilesPreview.fileLimit >> 20) MiB"
+    static let tooLarge = "Maior que \(LocalFilesPreview.fileLimit >> 20) MB"
 
     static func name(of file: LocalFile) -> String { CleanName.withoutControls(file.path) }
 
@@ -119,12 +119,20 @@ final class LocalFilesView: CardModalView {
         fileprivate(set) var focused: UUID?
         /// The list, and not a button.
         fileprivate(set) var hasKeyboard = false
+        /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
+        fileprivate(set) var showsFocusRing = false
+        /// The arrows chose the row. Without the ring, it is marked as the selected row of a panel.
+        fileprivate(set) var isChosen = false
         @ObservationIgnored fileprivate(set) var onToggle: (UUID) -> Void = { _ in }
         @ObservationIgnored fileprivate(set) var onRetry: () -> Void = {}
 
         fileprivate init(theme: Theme) {
             self.theme = theme
         }
+
+        var showsRing: Bool { hasKeyboard && showsFocusRing }
+
+        func isMarked(_ id: UUID) -> Bool { hasKeyboard && isChosen && !showsFocusRing && focused == id }
     }
 
     let model: Model
@@ -153,8 +161,14 @@ final class LocalFilesView: CardModalView {
         for view in [route, hosting, line, excludedTitle, footer] { card.addSubview(view) }
         for label in excluded { card.addSubview(label) }
         confirmButton.onClick = { onAction(.confirm) }
-        model.onToggle = { [weak self] in self?.toggle($0) }
-        model.onRetry = { onAction(.retry) }
+        model.onToggle = { [weak self] in
+            self?.hideMarks()
+            self?.toggle($0)
+        }
+        model.onRetry = { [weak self] in
+            self?.hideMarks()
+            onAction(.retry)
+        }
         show(state)
     }
 
@@ -257,6 +271,17 @@ final class LocalFilesView: CardModalView {
         return super.resignFirstResponder()
     }
 
+    override func moveFocus(by step: Int) {
+        model.showsFocusRing = true
+        super.moveFocus(by: step)
+    }
+
+    /// The person went on with the mouse.
+    private func hideMarks() {
+        model.showsFocusRing = false
+        model.isChosen = false
+    }
+
     override func keyDown(with event: NSEvent) {
         let isInList = hasKeyboard(self)
         switch event.charactersIgnoringModifiers {
@@ -276,6 +301,7 @@ final class LocalFilesView: CardModalView {
     private func move(by step: Int) {
         let files = state.files
         guard !files.isEmpty else { return }
+        model.isChosen = true
         let index = files.firstIndex { $0.id == model.focused } ?? 0, next = min(max(index + step, 0), files.count - 1)
         guard next != index else { return }
         model.focused = files[next].id
@@ -342,7 +368,7 @@ private struct LocalFileRows: View {
         HStack(spacing: 0) {
             SwiftUICheckBox(isOn: model.state.picked.contains(file.id), isEnabled: file.isAvailable, tokens: tokens)
                 .focusOutline(
-                    model.hasKeyboard && model.focused == file.id, radius: Metrics.CheckBox.radius + Metrics.border, tokens: tokens
+                    model.showsRing && model.focused == file.id, radius: Metrics.CheckBox.radius + Metrics.border, tokens: tokens
                 )
                 .padding(.trailing, L.boxGap)
             Text(LocalFilesState.name(of: file))
@@ -362,6 +388,13 @@ private struct LocalFileRows: View {
         .padding(.leading, L.boxX)
         .padding(.trailing, L.rowTrailing)
         .frame(maxWidth: .infinity, minHeight: L.row, maxHeight: L.row)
+        .background {
+            if model.isMarked(file.id) {
+                RoundedRectangle(cornerRadius: L.markRadius)
+                    .fill(tokens.selectedRowBackground.swiftUI)
+                    .padding(.horizontal, L.markInset)
+            }
+        }
         .contentShape(Rectangle())
         // A long path is cut in the middle.
         .help(LocalFilesState.name(of: file))
@@ -374,7 +407,7 @@ private struct LocalFileRows: View {
                 .foregroundStyle((model.state.content == .loading ? tokens.secondary : tokens.text).swiftUI)
             if model.state.canRetry {
                 SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: L.retryWidth) { model.onRetry() }
-                    .focusOutline(model.hasKeyboard, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
+                    .focusOutline(model.showsRing, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

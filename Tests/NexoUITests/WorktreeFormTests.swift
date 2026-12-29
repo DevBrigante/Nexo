@@ -930,7 +930,12 @@ struct WorktreeFormTests {
         let second = try #require(scene.files)
         try await scene.settle()
         #expect(second.state.picked.count == 2 && repository.listed.count == 1)
-        second.model.onToggle(second.state.files[0].id)
+        // Closed and opened again, with nothing changed and nothing asked of the service.
+        scene.click(second.closeButton)
+        scene.click(try #require(scene.form).filesButton)
+        let third = try #require(scene.files)
+        #expect(third.state == second.state && repository.listed.count == 1)
+        third.model.onToggle(third.state.files[0].id)
         scene.esc()
         try await scene.settle()
         #expect(scene.form?.state.files.choice == .on(count: 2))
@@ -1213,11 +1218,14 @@ struct WorktreeFormTests {
         let again = try #require(scene.form)
         try await scene.settle()
         #expect(scene.window.firstResponder === again.filesBox && again.filesBox.accessibilityValue() as? NSNumber == 1)
+        // Nobody pressed Tab in this form yet.
+        #expect(again.filesBox.focusOutline.isHidden)
         // With files, their number is one more place to stop.
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === again.filesButton)
         #expect(again.filesButton.accessibilityLabel() == "Rever o arquivo escolhido")
-        scene.window.makeFirstResponder(again.filesBox)
+        scene.key("\u{19}", code: 48)
+        #expect(scene.window.firstResponder === again.filesBox && !again.filesBox.focusOutline.isHidden)
         scene.key(" ")
         #expect(again.state.files.choice == .off && scene.form === again)
     }

@@ -701,6 +701,9 @@ enum Metrics {
         static let routeMiddle: CGFloat = 90.75
         static let listTop: CGFloat = 127
         static let row: CGFloat = 44
+        /// Of what marks the row the arrows got to.
+        static let markInset: CGFloat = 13
+        static let markRadius: CGFloat = 8
         static let boxX: CGFloat = 27
         static let boxGap: CGFloat = 10
         static let rowTrailing: CGFloat = 25

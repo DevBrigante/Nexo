@@ -350,6 +350,7 @@ final class WorktreeFormView: CardModalView {
     }
 
     override func moveFocus(by step: Int) {
+        filesBox.showsFocusRing = true
         super.moveFocus(by: step)
         if let view = stops.first(where: hasKeyboard) { reveal(view) }
     }

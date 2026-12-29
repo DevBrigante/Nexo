@@ -171,7 +171,7 @@ struct PanelAccessibilityTests {
             func row(_ name: String) -> (any NSAccessibilityProtocol)? {
                 elements(in: view).first { [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) }
             }
-            guard let free = row("a.swift"), let large = row("filme.mov, Maior que 50 MiB") else { return false }
+            guard let free = row("a.swift"), let large = row("filme.mov, Maior que 50 MB") else { return false }
             return free.isAccessibilityEnabled() && !large.isAccessibilityEnabled()
         })
     }

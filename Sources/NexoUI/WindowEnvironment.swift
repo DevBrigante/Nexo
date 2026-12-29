@@ -14,8 +14,15 @@ struct WindowEnvironment {
     /// Without a default, so that no test holds the keyboard of the real Mac.
     var secureInput: any SecureInputSystem
     var folderPicker: any FolderPicker
-    var revealFolder: @MainActor (String) -> Void = {
-        NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: $0)])
+    var revealFolder: @MainActor (String) -> Void = { folder in
+        Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
+    }
+
+    /// Without the folder the Finder might open another in its place, so nothing opens. A disk that does not answer must not
+    /// hold the window meanwhile.
+    static func reveal(_ folder: String, open: (URL) -> Void) async {
+        let isThere = await Task.detached { FileManager.default.fileExists(atPath: folder) }.value
+        if isThere { open(URL(filePath: folder)) }
     }
     /// Asks the app to quit, as ⌘Q does.
     var quit: @MainActor () -> Void = {}

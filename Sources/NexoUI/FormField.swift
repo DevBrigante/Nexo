@@ -211,8 +211,10 @@ final class CheckBox: Clickable {
             face.needsDisplay = true
         }
     }
+    /// Only after Tab or Shift+Tab. It may have the keyboard before that.
+    var showsFocusRing = false { didSet { showFocus() } }
     private var tokens: Tokens
-    private let focusOutline: FocusOutline
+    let focusOutline: FocusOutline
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     init(label: String, theme: Theme) {
@@ -253,13 +255,17 @@ final class CheckBox: Clickable {
     override var acceptsFirstResponder: Bool { isEnabled }
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
 
+    private var hasKeyboard = false { didSet { showFocus() } }
+
+    private func showFocus() { focusOutline.isHidden = !hasKeyboard || !showsFocusRing }
+
     override func becomeFirstResponder() -> Bool {
-        focusOutline.isHidden = false
+        hasKeyboard = true
         return super.becomeFirstResponder()
     }
 
     override func resignFirstResponder() -> Bool {
-        focusOutline.isHidden = true
+        hasKeyboard = false
         return super.resignFirstResponder()
     }
 

@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 @testable import NexoProtocol
 @testable import NexoUI
+import NexoTestSupport
 import Testing
 
 private func file(_ path: String, _ size: Int = 1) -> LocalFile { LocalFile(id: UUID(), path: path, size: size) }
@@ -21,7 +22,7 @@ private func state(_ files: [LocalFile], hasProtected: Bool = true, hasIgnored: 
         #expect(state.picked.isEmpty && state.footer == .count("0 de 2 arquivos selecionados") && state.isReady)
         for file in files { state.toggle(file.id) }
         #expect(state.picked == [files[0].id, files[1].id] && state.footer == .count("2 de 2 arquivos selecionados"))
-        #expect(state.spoken(files[2]) == "filme.mov, Maior que 50 MiB" && state.spoken(files[0]) == "a, marcado")
+        #expect(state.spoken(files[2]) == "filme.mov, Maior que 50 MB" && state.spoken(files[0]) == "a, marcado")
         state.toggle(files[0].id)
         // One of another list changes nothing.
         state.toggle(UUID())
@@ -172,7 +173,7 @@ struct LocalFilesViewTests {
         press(NSUpArrowFunctionKey)
         #expect(heard.texts.isEmpty)
         press(NSDownArrowFunctionKey)
-        #expect(view.model.focused == files[1].id && heard.texts == ["b, Maior que 50 MiB"])
+        #expect(view.model.focused == files[1].id && heard.texts == ["b, Maior que 50 MB"])
         scene.key(" ")
         #expect(view.state.picked.isEmpty && heard.actions.isEmpty)
         for _ in 0..<3 { press(NSDownArrowFunctionKey) }
@@ -190,6 +191,31 @@ struct LocalFilesViewTests {
         #expect(view.model.focused == files[2].id)
         scene.esc()
         #expect(heard.actions == [.toggle(files[2].id), .back])
+    }
+
+    @Test func `the ring shows only after Tab, and a click takes it away`() {
+        let scene = Scene(), files = [file("a"), file("b")]
+        let (view, _) = show(state(files), in: scene)
+        #expect(view.model.hasKeyboard && view.model.focused == files[0].id)
+        #expect(!view.model.showsRing && !view.model.isMarked(files[0].id))
+        // The arrows mark the row as in the panels, or nobody would see where Space goes.
+        scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad])
+        #expect(!view.model.showsRing && view.model.isMarked(files[1].id) && !view.model.isMarked(files[0].id))
+        for _ in 0..<3 { scene.key("\t", code: 48) }
+        #expect(scene.window.firstResponder === view && view.model.showsRing && !view.model.isMarked(files[1].id))
+        view.model.onToggle(files[0].id)
+        #expect(view.model.hasKeyboard && !view.model.showsRing && !view.model.isMarked(files[0].id))
+        #expect(view.state.picked == [files[0].id])
+    }
+
+    @Test func `a folder that is gone opens nothing in its place`() async throws {
+        let folder = TestFolder.new()
+        var opened: [URL] = []
+        await WindowEnvironment.reveal(folder.path) { opened.append($0) }
+        #expect(opened.isEmpty)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        await WindowEnvironment.reveal(folder.path) { opened.append($0) }
+        #expect(opened.map(\.path) == [folder.path])
     }
 
     @Test func `a button that goes away gives the keyboard to the list`() {
