@@ -40,6 +40,9 @@ final class WorktreeMaker: Sendable {
     /// Without it, nothing is removed.
     private let journal: RemovalJournal?
     private let moves: FolderMoves
+    private let inspections = LocalInspections()
+    private let writes: LocalWrites
+    private let unfinished: FreshReadings<String, Bool>
 
     private struct Place: Hashable {
         var path: String
@@ -52,12 +55,14 @@ final class WorktreeMaker: Sendable {
     /// `journal` is a folder of the service, for what it is removing.
     init(
         git: GitCommand?, limits: WorktreeCreation.Limits = WorktreeCreation.Limits(), journal: PrivateFolder? = nil,
-        moves: FolderMoves = FolderMoves()
+        moves: FolderMoves = FolderMoves(), writes: LocalWrites = LocalWrites()
     ) {
         self.git = git
         self.limits = limits
         self.journal = journal.map(RemovalJournal.init)
         self.moves = moves
+        self.writes = writes
+        unfinished = FreshReadings(queue: queue)
         places = FreshReadings(queue: queue)
         recoveries = FreshReadings(queue: queue)
         lists = FreshReadings(queue: queue)
@@ -91,18 +96,34 @@ final class WorktreeMaker: Sendable {
         return await perform { [self] in make(plan, git) }
     }
 
-    private func make(_ plan: WorktreePlan, _ git: GitCommand) -> WorktreeOutcome {
+    func inspectLocalFiles(_ plan: WorktreePlan, _ number: Int, _ stop: GitCommand.Stop) async -> LocalInspections.Answer {
+        await inspections.read(plan, number, stop, git: git, limits: limits)
+    }
+
+    func createWithFiles(_ plan: WorktreePlan, _ survey: LocalSurvey, _ ids: [UUID]) async -> LocalFilesOutcome {
+        guard let git else { return .refused(.reviewRequired) }
+        return await perform { [self] in
+            do {
+                let copy = LocalFileCopy(survey, try survey.select(plan, ids: ids), writes)
+                let outcome = make(plan, git, copy: copy)
+                return LocalFilesOutcome(outcome, phase: copy.phase, problem: copy.problem)
+            } catch let problem as LocalFilesProblem { return .refused(problem) }
+            catch { return .refused(.reviewRequired) }
+        }
+    }
+
+    private func make(_ plan: WorktreePlan, _ git: GitCommand, copy: LocalFileCopy? = nil) -> WorktreeOutcome {
         guard let repository = WorktreeCreation.Repository(project: plan.project) else {
             return .failed(.other, leavesWorktree: false)
         }
         let key = repository.records.common
-        guard state.withLock({ $0.repositories.insert(key).inserted }) else {
+        guard state.withLock({ $0.repositories.count < 2 && $0.repositories.insert(key).inserted }) else {
             return .failed(.gitBusy, leavesWorktree: false)
         }
         defer { state.withLock { _ = $0.repositories.remove(key) } }
         var reserved: String?
         defer { if let reserved { state.withLock { _ = $0.folders.remove(reserved) } } }
-        return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end).create(in: repository) { folder in
+        return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end, copy: copy).create(in: repository) { folder in
             guard state.withLock({ $0.mayReserve(folder) && $0.folders.insert(folder).inserted }) else { return false }
             reserved = folder
             return true
@@ -166,6 +187,17 @@ final class WorktreeMaker: Sendable {
         return await recoveries.read(true, within: Self.recoveryLimit) { [self] in
             journal.recover(moves) { id in state.withLock { $0.departures.contains(id) } }
         } ?? []
+    }
+
+    /// Also after restarting, and for a terminal opened without a worktree claim.
+    func isUnfinished(_ folder: String) async -> Bool {
+        for path in folders where await isInside(folder, path) != false { return true }
+        return await unfinished.read(folder, within: WorktreeReader.limit) {
+            guard let resolved = GitCommand.resolved(folder), case .folder(let root) = GitCommand.repository(around: resolved),
+                  let record = WorktreeRecords.record(of: root), let reason = LocalGit.content(of: record + "/locked")
+            else { return false }
+            return WorktreeCreation.unfinishedLocks.contains(reason)
+        } ?? true
     }
 
     /// Also when nobody can tell.
