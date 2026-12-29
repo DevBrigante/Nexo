@@ -508,7 +508,6 @@ private struct WorktreePanelView: View {
                 model.canRemoveSelected && model.showsFocusRing && model.focus == .remove,
                 radius: Metrics.Dialog.buttonRadius, tokens: tokens
             )
-            Spacer(minLength: 0)
             SwiftUIButton(
                 title: "Comparar",
                 style: isEnabled ? .primary : .unavailable,
