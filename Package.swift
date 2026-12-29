@@ -20,6 +20,7 @@ let package = Package(
             cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
         ),
         .target(name: "NexoStorage"),
+        .target(name: "NexoHandoff"),
         .target(name: "NexoUpdate"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
@@ -40,6 +41,7 @@ let package = Package(
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
         .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
+        .testTarget(name: "NexoHandoffTests", dependencies: ["NexoHandoff"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
         // Stands for the window or the service in the tests of the check between them, and never goes into the app either.
