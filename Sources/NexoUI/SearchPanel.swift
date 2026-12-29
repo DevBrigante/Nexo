@@ -677,7 +677,7 @@ private struct SearchPanelView: View {
                         .truncationMode(.middle)
                     HStack(spacing: 0) {
                         if let leading = item.subtitleLeading, !leading.isEmpty {
-                            if item.kind == .terminal {
+                            if item.kind == .terminal || item.kind == .element {
                                 Text(leading)
                                     .truncationMode(.middle)
                                 if !item.subtitleTrailing.isEmpty {
