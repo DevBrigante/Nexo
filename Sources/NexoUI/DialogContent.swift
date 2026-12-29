@@ -89,6 +89,7 @@ extension DialogContent {
             secondary: running ? "Os programas continuam rodando, mesmo sem aparecer aqui."
                 : "Você pode continuar sem os terminais. Nada salvo é apagado.",
             note: running ? "Nada salvo é apagado. Os outros projetos abrem normalmente." : "Os outros projetos abrem normalmente.",
+            hidesAreas: true,
             buttons: [
                 Button(title: "Continuar sem os terminais", width: Metrics.Dialog.continueWithoutWidth),
                 Button(title: "Tentar de novo", style: .primary, width: Metrics.Dialog.retryOpeningWidth),

@@ -512,7 +512,8 @@ final class WorkspaceController {
             },
             onOpenFolder: { [weak self] in
                 self?.closePanel()
-                Task { await self?.chooseFolder() }
+                // Start picking before the uncovered canvas can bring its question back.
+                Task.immediate { await self?.chooseFolder() }
             },
             onClose: { [weak self] in
                 self?.closePanel()
@@ -1814,7 +1815,9 @@ extension WorkspaceController: UpdateWindow {
                 active.tellFailureLater()
             }
         }
-        guard saveEverything(), connection.openings.stable() else { return .failed }
+        guard saveEverything() else { return .failed }
+        // The opening record is best effort, just as on a normal exit.
+        connection.openings.stable()
         let result = await connection.endForUpdate(
             approved, within: environment.timeout, canEnd: { self.projectsAreIdle && self.updates?.state != .leaving }
         ) { self.conflictsForUpdate() }

@@ -65,6 +65,25 @@ struct RepeatedCrashTests {
         #expect(scene.canvas.frameViews.isEmpty && !scene.service.shells[0].terminated)
     }
 
+    @Test func theCrashQuestionHidesWorktreesUntilItLeaves() async throws {
+        let scene = Scene()
+        await start(scene)
+        defer { scene.controller.shutDown() }
+        let area = AreaDisplay(
+            id: UUID(), title: "feat/copy", isDetached: false, folder: "~/copy",
+            areaFrame: CGRect(x: 60, y: 160, width: 400, height: 200), isEmpty: false, isHighlighted: false
+        )
+        scene.canvas.show(areas: [area])
+        let view = try #require(scene.canvas.areaViews.first)
+        #expect(!view.isHiddenOrHasHiddenAncestor)
+        let content = DialogContent.repeatedCrash(2, project: "tmp", running: false)
+        scene.canvas.show(dialog: DialogView(content, theme: .light) { _ in })
+        scene.canvas.show(areas: [area])
+        #expect(view.isHiddenOrHasHiddenAncestor)
+        scene.canvas.show(dialog: nil)
+        #expect(!view.isHiddenOrHasHiddenAncestor)
+    }
+
     @Test func thirdCrashAndLongNameUseTwoLinesAndKeepTheWholeNameForVoiceOver() async throws {
         let (scene, _) = try await repeated()
         scene.click(try await scene.dialog(title).confirmButton)
@@ -103,7 +122,7 @@ struct RepeatedCrashTests {
             return
         }
         #expect(saved.nodes == [old, CanvasNode(terminal: fresh.id.value, frame: moved)])
-        let next = Scene(service: scene.service, base: scene.base)
+        let next = Scene(service: scene.service, base: scene.base, loadingLimit: .seconds(60))
         await start(next)
         #expect(next.canvas.dialog == nil)
         _ = try await next.notice(warning)
@@ -146,6 +165,26 @@ struct RepeatedCrashTests {
         #expect(!shell.terminated && scene.canvas.frameViews.isEmpty)
     }
 
+    @Test func openingAFolderFromThePanelTakesPrecedenceOverTheUnansweredQuestion() async throws {
+        let (scene, _) = try await repeated()
+        defer { scene.controller.shutDown() }
+        scene.picker.isOpen = true
+        defer { scene.picker.isOpen = false }
+        scene.window.switchProject(nil)
+        try #require(scene.canvas.workspacePanel).model.onOpenFolder()
+        #expect(scene.picker.questions.count == 1)
+        #expect(scene.canvas.dialog == nil && scene.canvas.workspacePanel == nil)
+        scene.picker.isOpen = false
+        _ = try await scene.dialog(title)
+        scene.picker.answers = [other.folder]
+        scene.window.switchProject(nil)
+        try #require(scene.canvas.workspacePanel).model.onOpenFolder()
+        try #require(await waitUntil { scene.controller.document.id == other.id })
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        await scene.controller.enter(Scene.project)
+        _ = try await scene.dialog(title)
+    }
+
     @Test func switchingProjectsDoesNotChooseAndAnUpdateWaitsForTheAnswer() async throws {
         let engine = TestUpdater()
         engine.history.automatic = false
@@ -181,6 +220,35 @@ struct RepeatedCrashTests {
         let history = OpeningHistory(base: scene.base, boot: boot, clock: ManualClock())
         history.read()
         #expect(history.question(Scene.project) == 2)
+    }
+
+    @Test(arguments: [true, false])
+    func updatingDoesNotDependOnWritingTheOpeningRecord(linked: Bool) async throws {
+        let scene = Scene(), manager = FileManager.default
+        defer { scene.controller.shutDown() }
+        let folder = scene.base.appending(path: "openings")
+        let target = scene.base.appending(path: "target")
+        let record = folder.appending(path: "\(Scene.project.uuidString.lowercased()).json")
+        let original = Data("unreadable".utf8)
+        if linked {
+            try manager.createDirectory(at: target, withIntermediateDirectories: true)
+            try manager.createSymbolicLink(at: folder, withDestinationURL: target)
+        } else {
+            try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+            try original.write(to: record)
+            try #require(chmod(record.path, 0) == 0)
+        }
+        defer { if !linked { chmod(record.path, 0o600) } }
+        await start(scene)
+        _ = try await scene.open()
+        #expect(await scene.controller.saveForUpdate(UpdateLoss()) == .ended)
+        #expect(scene.service.shells.first?.terminated == true)
+        if linked {
+            #expect(try manager.contentsOfDirectory(atPath: target.path).isEmpty)
+        } else {
+            try #require(chmod(record.path, 0o600) == 0)
+            #expect(try Data(contentsOf: record) == original)
+        }
     }
 
     @Test func leavingForAnUpdateSavesTheChoice() async throws {
