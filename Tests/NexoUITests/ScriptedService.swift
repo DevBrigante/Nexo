@@ -6,6 +6,7 @@ import Synchronization
 final class ScriptedService: Sendable {
     struct Script {
         var terminals: [TerminalState] = []
+        var previous = Session.Previous.ok
         /// The connection ends right behind the answer to `list`.
         var closesBehindList = false
         /// Go out right before and right behind the answer to `list`.
@@ -41,13 +42,13 @@ final class ScriptedService: Sendable {
                 // Both reach the window before its main thread goes on, as on a busy Mac. Which one it takes first is up to
                 // the system, and it has to do well with either.
                 return await MainActor.run {
-                    self.send(Session(terminals: script.terminals), call.n, channel)
+                    self.send(Session(terminals: script.terminals, previous: script.previous), call.n, channel)
                     channel.close()
                     usleep(200_000)
                 }
             }
             for event in script.aheadOfList { send(event, channel) }
-            send(Session(terminals: script.terminals), call.n, channel)
+            send(Session(terminals: script.terminals, previous: script.previous), call.n, channel)
             for event in script.behindList { send(event, channel) }
         case .open(let id, let project, let folder, _, _, let grid):
             script.withLock { $0.isOpening = true }

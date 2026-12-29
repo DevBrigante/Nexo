@@ -138,6 +138,11 @@ final class ServiceConnection {
         onTerminalsChange?()
     }
 
+    @MainActor
+    private final class RestoreReply {
+        var accepted = false
+    }
+
     /// Retry through the same session listing as a fresh opening. Its events and reply must be applied in wire order.
     func restoreKept() async -> Bool {
         guard let client else { return false }
@@ -145,23 +150,26 @@ final class ServiceConnection {
         defer { endReopen() }
         await waitForAutomaticReopen(cancelling: true)
         guard self.client === client, let project = openings.retrying else { return false }
-        let request = openings.list
-        // A partial reply cannot authorize removing any of the places that were just set aside.
-        let expected = openings.restoring.intersection(terminals.filter { $0.project == project }.map(\.id))
-        let complete: @Sendable (Session) -> Bool = { session in
-            session.previous == .ok && expected.isSubset(of: session.terminals.filter { $0.project == project }.map(\.id))
-        }
+        let request = openings.list, restoring = openings.restoring
         let restored = await Self.race(environment().timeout) {
-            let session = try? await client.request(request, as: Session.self, isCancellable: true) {
+            let reply = RestoreReply()
+            _ = try? await client.request(request, as: Session.self, isCancellable: true) {
                 @MainActor [weak self] session in
-                guard let self, self.client === client, complete(session) else { return }
+                guard let self, self.client === client, self.openings.retrying == project else { return }
+                // An exit ahead of this reply already removed its terminal. The status of the previous
+                // session only matters when no known terminal remains to verify the list against.
+                let expected = restoring.intersection(self.terminals.filter { $0.project == project }.map(\.id))
+                guard expected.isEmpty ? session.previous == .ok
+                    : expected.isSubset(of: session.terminals.filter { $0.project == project }.map(\.id))
+                else { return }
+                reply.accepted = true
                 self.terminals = session.terminals
                 self.tell(session.stranded)
                 self.onTerminalsChange?()
             }
-            return session.map(complete) == true
+            return reply.accepted
         }
-        guard self.client === client else { return false }
+        guard self.client === client, openings.retrying == project else { return false }
         guard restored == true else {
             lost()
             return false
