@@ -358,6 +358,103 @@ struct UpdateFlowTests {
         #expect(engine.packages.count == 1)
     }
 
+    @Test(arguments: [false, true])
+    func `a new risk appearing during recheck returns to confirmation without shutting down`(atSave: Bool) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        let initial = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        let newcomer = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "npm", folder: "/api")])
+        window.loss = initial
+        engine.flow.answer(true)
+        try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
+        window.onSave = { [weak window] in
+            guard let window, window.saves.count == 1 else { return }
+            window.result = .changed(UpdateLoss())
+            if atSave {
+                window.loss = UpdateLoss()
+                window.onSave = { [weak window] in
+                    guard let window, window.saves.count == 2 else { return }
+                    window.loss = newcomer
+                    window.result = .changed(newcomer)
+                }
+            } else {
+                window.loss = newcomer
+            }
+        }
+        engine.flow.answer(true)
+        try #require(await waitUntil {
+            if case .confirm(_, let review) = engine.flow.state { return review == newcomer }
+            return false
+        })
+        #expect(window.saves == (atSave ? [initial, UpdateLoss()] : [initial]))
+        #expect(engine.installed.isEmpty && !window.finished)
+        window.onSave = nil
+        window.result = .ended
+        engine.flow.answer(true)
+        try #require(await waitUntil { window.finished })
+        #expect(window.saves.last == newcomer && engine.packages.count == 1 && engine.installed == engine.packages)
+    }
+
+    enum WaitBehavior: CaseIterable { case waitedBeforeReviewWithEdit, waitedAtSaveWithEdit, waitedWithoutEdit, immediate }
+
+    @Test(arguments: WaitBehavior.allCases)
+    func `waiting for other work reapplies the recent editing guard before shutting down`(behavior: WaitBehavior) async throws {
+        let engine = TestUpdater(), window = ReviewWindow(), start = ContinuousClock.now
+        defer { engine.clean() }
+        try await offer(engine, window)
+        let flow = engine.flow
+        flow.now = { start }
+        flow.edited()
+        flow.answer(true)
+        try #require(await waitUntil { flow.state.notice == .ready("1.2") })
+        switch behavior {
+        case .waitedBeforeReviewWithEdit:
+            window.canReviewUpdate = false
+            flow.runMenu()
+            try #require(await waitUntil { if case .waiting = flow.state { true } else { false } })
+            flow.now = { start + .milliseconds(2999) }
+            window.canReviewUpdate = true
+            flow.resume()
+            try #require(await waitUntil { flow.state.notice == .ready("1.2") })
+            #expect(window.saves.isEmpty && engine.installed.isEmpty && engine.discarded.isEmpty && !window.finished)
+            flow.runMenu()
+            try #require(await waitUntil { window.finished })
+            #expect(engine.packages.count == 1 && engine.installed == engine.packages)
+        case .waitedAtSaveWithEdit:
+            window.result = .waiting
+            window.onSave = { [weak window] in
+                window?.onSave = nil
+                window?.canReviewUpdate = false
+            }
+            flow.runMenu()
+            try #require(await waitUntil { if case .waiting = flow.state { true } else { false } })
+            window.result = .ended
+            flow.now = { start + .milliseconds(2999) }
+            window.canReviewUpdate = true
+            flow.resume()
+            try #require(await waitUntil { flow.state.notice == .ready("1.2") })
+            #expect(window.saves == [UpdateLoss()] && engine.installed.isEmpty && engine.discarded.isEmpty && !window.finished)
+            flow.runMenu()
+            try #require(await waitUntil { window.finished })
+            #expect(engine.packages.count == 1 && engine.installed == engine.packages)
+        case .waitedWithoutEdit:
+            window.canReviewUpdate = false
+            flow.runMenu()
+            try #require(await waitUntil { if case .waiting = flow.state { true } else { false } })
+            flow.now = { start + .milliseconds(3000) }
+            window.canReviewUpdate = true
+            flow.resume()
+            try #require(await waitUntil { window.finished })
+            #expect(window.saves == [UpdateLoss()] && engine.packages.count == 1 && engine.installed == engine.packages)
+        case .immediate:
+            flow.now = { start + .milliseconds(1000) }
+            flow.runMenu()
+            try #require(await waitUntil { window.finished })
+            #expect(window.saves == [UpdateLoss()] && engine.packages.count == 1 && engine.installed == engine.packages)
+        }
+    }
+
     enum Deferral: CaseIterable { case preflight, inspect, save }
 
     @Test(arguments: Deferral.allCases)

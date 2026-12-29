@@ -40,8 +40,23 @@ final class UpdateFlow {
         var retained: UUID?
     }
 
-    enum Review: Equatable {
-        case automatic, requested, approved(UpdateLoss), rechecking(Int)
+    struct Review: Equatable {
+        enum Origin: Equatable {
+            case automatic, requested, approved(UpdateLoss), rechecking(Int)
+        }
+
+        let origin: Origin
+        var waited = false
+
+        static let automatic = Review(origin: .automatic)
+        static let requested = Review(origin: .requested)
+        static func approved(_ loss: UpdateLoss) -> Review { Review(origin: .approved(loss)) }
+        static func rechecking(_ count: Int, waited: Bool = false) -> Review {
+            Review(origin: .rechecking(count), waited: waited)
+        }
+
+        var checksRecentEdit: Bool { origin == .automatic || waited }
+        func deferred() -> Review { Review(origin: origin, waited: true) }
     }
 
     enum SaveResult: Equatable {
@@ -271,7 +286,7 @@ final class UpdateFlow {
 
     private func prepare(_ offer: Offer) {
         let package = Package(release: offer.release, id: offer.retained ?? UUID(), retained: offer.retained != nil)
-        if offer.retained != nil { return check(package, .automatic) }
+        if offer.retained != nil { return check(package, .requested) }
         state = .downloading(package, received: 0, total: 0)
         task = Task {
             guard !Task.isCancelled else { return }
@@ -295,8 +310,9 @@ final class UpdateFlow {
     }
 
     private func check(_ package: Package, _ review: Review) {
-        state = .waiting(package, review)
-        resume()
+        let canStart = window?.canReviewUpdate == true
+        state = .waiting(package, canStart ? review : review.deferred())
+        if canStart { resume() }
     }
 
     /// A question or project switch may have started during the download or even while reading the service.
@@ -315,22 +331,24 @@ final class UpdateFlow {
                 return
             }
             guard !Task.isCancelled else { return }
-            guard window.canReviewUpdate else { return check(package, review) }
+            guard window.canReviewUpdate else { return check(package, review.deferred()) }
             let loss = await window.inspectUpdateLoss()
             guard !Task.isCancelled else { return }
             guard window.canReviewUpdate else {
-                state = .waiting(package, review)
+                state = .waiting(package, review.deferred())
                 return
             }
-            if review == .automatic, let lastEdit, now() - lastEdit < .seconds(3) {
-                state = .ready(package)
+            if review.checksRecentEdit, let lastEdit, now() - lastEdit < .seconds(3) {
+                var ready = package
+                ready.retained = true
+                state = .ready(ready)
                 return
             }
             guard let loss else {
                 state = .notSaved(package, noSpace: window.dataVolumeIsLow)
                 return
             }
-            if !loss.isEmpty, review != .approved(loss) {
+            if !loss.isEmpty, review.origin != .approved(loss) {
                 state = .confirm(package, loss)
                 return
             }
@@ -341,7 +359,7 @@ final class UpdateFlow {
                 return
             }
             switch result {
-            case .waiting: check(package, review)
+            case .waiting: check(package, review.deferred())
             case .failed: state = .notSaved(package, noSpace: window.dataVolumeIsLow)
             case .changed(let latest):
                 guard latest.isEmpty else {
@@ -349,9 +367,9 @@ final class UpdateFlow {
                     return
                 }
                 // The last probe found nothing to end. Read again without carrying any previous consent.
-                let retries = if case .rechecking(let count) = review { count } else { 0 }
+                let retries = if case .rechecking(let count) = review.origin { count } else { 0 }
                 if retries < 2 {
-                    check(package, .rechecking(retries + 1))
+                    check(package, .rechecking(retries + 1, waited: review.waited))
                 } else {
                     state = .found(Offer(release: package.release, retained: package.id))
                 }
