@@ -18,6 +18,8 @@ struct WorktreeCompareState: Equatable {
     var content: Content
     /// File indices where revealing failed because neither the file nor its worktree folder exists anymore.
     var unavailableRevealIndices: Set<Int> = []
+    /// The service is integrating what this shows, and the modal waits for its answer.
+    var isIntegrating = false
 
     var diff: WorktreeDiff? {
         if case .diff(let diff, _) = content { diff } else { nil }
@@ -56,6 +58,12 @@ struct WorktreeCompareState: Equatable {
         return problem == .timedOut || problem == .failed
     }
 
+    /// The commits to integrate are the ones of the diff. A single binary file has "Ver arquivo" in the place of the button.
+    var canIntegrate: Bool {
+        guard let diff, diff.totalFiles > 0 else { return false }
+        return !isSingleBinary && !isIntegrating
+    }
+
     /// Single availability rule for "Ver arquivo" in both single-binary and multi-file layouts.
     func canRevealFile(at index: Int) -> Bool {
         guard let diff, diff.files.indices.contains(index) else { return false }
@@ -79,11 +87,12 @@ struct WorktreeCompareState: Equatable {
     }
 }
 
-/// Modal card for read-only worktree comparison: loading, diff, identical, binary, and error states.
+/// Modal card for the comparison of a worktree: loading, diff, identical, binary, and error states. A diff can be integrated.
 final class WorktreeCompareView: CardModalView {
     enum Action: Equatable {
         case close
         case retry
+        case integrate
         case selectFile(Int)
         case revealFile(Int)
     }
@@ -112,6 +121,7 @@ final class WorktreeCompareView: CardModalView {
 
     let model: Model
     let revealButton: ActionButton
+    let integrateButton: ActionButton
     private let bottomLine = LineView()
     private let hosting: NSHostingView<WorktreeCompareBodyView>
     private let onAction: (Action) -> Void
@@ -127,6 +137,12 @@ final class WorktreeCompareView: CardModalView {
         hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box))
         revealButton = ActionButton("Ver arquivo", style: .normal, theme: theme)
         revealButton.label.font = Fonts.panelButton
+        // With the wider of its two fonts, so that the name stays the same when the button becomes available.
+        integrateButton = ActionButton(WorktreePresentation.fittingBranch(
+            state.targetBranch, between: "Integrar em ", and: "",
+            width: Metrics.Diff.actionWidth - Metrics.Dialog.buttonPadding * 2, font: Fonts.unavailableButton
+        ), style: .primary, theme: theme)
+        integrateButton.setAccessibilityLabel("Integrar em \(state.targetBranch)")
         super.init(title: "Comparar alterações", back: "Fechar", confirm: "Tentar de novo", theme: theme) {
             onAction(.close)
         }
@@ -134,8 +150,9 @@ final class WorktreeCompareView: CardModalView {
             self?.clearButtonFocus()
             onAction(action)
         }
-        for view in [hosting, bottomLine, revealButton] { card.addSubview(view) }
+        for view in [hosting, bottomLine, revealButton, integrateButton] { card.addSubview(view) }
         confirmButton.onClick = { onAction(.retry) }
+        integrateButton.onClick = { onAction(.integrate) }
         revealButton.onClick = { [weak self] in
             guard let self else { return }
             onAction(.revealFile(self.state.selectedIndex))
@@ -152,7 +169,13 @@ final class WorktreeCompareView: CardModalView {
         let showsFooterReveal = state.isSingleBinary
         revealButton.isHidden = !showsFooterReveal
         revealButton.isEnabled = showsFooterReveal && state.canRevealSelectedFile
-        revealButton.label.font = revealButton.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        integrateButton.isHidden = showsFooterReveal || state.canRetry
+        integrateButton.isEnabled = state.canIntegrate
+        backButton.isEnabled = !state.isIntegrating
+        closeButton.isEnabled = !state.isIntegrating
+        for button in [revealButton, integrateButton, backButton] {
+            button.label.font = button.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        }
         if hadFiles && !state.showsFileList {
             model.isFilesFocused = false
         }
@@ -160,7 +183,7 @@ final class WorktreeCompareView: CardModalView {
             model.isInlineRevealFocused = false
             if state.showsFileList { model.isFilesFocused = model.showsFocusRing }
         }
-        if hasKeyboard(revealButton), !revealButton.acceptsFirstResponder {
+        if [revealButton, integrateButton, backButton].contains(where: { hasKeyboard($0) && !$0.acceptsFirstResponder }) {
             takeKeyboard()
         }
         needsLayout = true
@@ -170,6 +193,7 @@ final class WorktreeCompareView: CardModalView {
         super.apply(theme)
         model.theme = theme
         revealButton.apply(theme)
+        integrateButton.apply(theme)
         showColors()
     }
 
@@ -196,11 +220,10 @@ final class WorktreeCompareView: CardModalView {
 
         let buttonY = height - D.buttonsBottom - M.buttonHeight
         let rightX = width - D.buttonsRight - D.actionWidth
-        let rightButton: ActionButton? = !revealButton.isHidden ? revealButton : (!confirmButton.isHidden ? confirmButton : nil)
-        if let rightButton {
+        // Only one of them is there at a time.
+        for rightButton in [revealButton, integrateButton, confirmButton] {
             rightButton.frame = CGRect(x: rightX, y: buttonY, width: D.actionWidth, height: M.buttonHeight)
         }
-        // "Fechar" stays aligned with the left footer slot (x = 639 at 1120x780), keeping the future right slot empty.
         backButton.frame = CGRect(
             x: rightX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
         )
@@ -213,6 +236,7 @@ final class WorktreeCompareView: CardModalView {
         case inlineReveal
         case back
         case reveal
+        case integrate
         case confirm
     }
 
@@ -224,6 +248,7 @@ final class WorktreeCompareView: CardModalView {
         if state.showsInlineReveal, state.canRevealSelectedFile { result.append(.inlineReveal) }
         if backButton.acceptsFirstResponder { result.append(.back) }
         if !revealButton.isHidden, revealButton.acceptsFirstResponder { result.append(.reveal) }
+        if !integrateButton.isHidden, integrateButton.acceptsFirstResponder { result.append(.integrate) }
         if !confirmButton.isHidden, confirmButton.acceptsFirstResponder { result.append(.confirm) }
         return result
     }
@@ -233,6 +258,7 @@ final class WorktreeCompareView: CardModalView {
         if state.showsFileList { result.append(self) }
         result.append(backButton)
         if !revealButton.isHidden, revealButton.isEnabled { result.append(revealButton) }
+        if !integrateButton.isHidden, integrateButton.isEnabled { result.append(integrateButton) }
         if !confirmButton.isHidden, confirmButton.isEnabled { result.append(confirmButton) }
         return result
     }
@@ -244,11 +270,17 @@ final class WorktreeCompareView: CardModalView {
         window?.makeFirstResponder(self)
     }
 
+    /// Back from the question about an integration, to the button that asked for it.
+    func returnToIntegrate() {
+        if integrateButton.acceptsFirstResponder { window?.makeFirstResponder(integrateButton) }
+    }
+
     override func leaveConfirm() { takeKeyboard() }
 
     private var currentFocusStop: FocusStop? {
         if hasKeyboard(backButton) { return .back }
         if hasKeyboard(revealButton) { return .reveal }
+        if hasKeyboard(integrateButton) { return .integrate }
         if hasKeyboard(confirmButton) { return .confirm }
         if model.isInlineRevealFocused { return .inlineReveal }
         if state.showsFileList, hasKeyboard(self) { return .files }
@@ -272,6 +304,7 @@ final class WorktreeCompareView: CardModalView {
         case .files, .inlineReveal: window?.makeFirstResponder(self)
         case .back: window?.makeFirstResponder(backButton)
         case .reveal: window?.makeFirstResponder(revealButton)
+        case .integrate: window?.makeFirstResponder(integrateButton)
         case .confirm: window?.makeFirstResponder(confirmButton)
         }
     }
@@ -285,7 +318,7 @@ final class WorktreeCompareView: CardModalView {
         model.hideFocusRing()
         model.isFilesFocused = false
         model.isInlineRevealFocused = false
-        if hasKeyboard(backButton) || hasKeyboard(revealButton) || hasKeyboard(confirmButton) {
+        if [backButton, revealButton, integrateButton, confirmButton].contains(where: { hasKeyboard($0) }) {
             window?.makeFirstResponder(self)
         }
     }
@@ -293,7 +326,7 @@ final class WorktreeCompareView: CardModalView {
     override func keyDown(with event: NSEvent) {
         guard let chars = event.charactersIgnoringModifiers else { return }
         if event.isARepeat, ["\u{1B}", "\r", "\u{03}", " "].contains(chars) { return }
-        let buttons: [ActionButton] = [backButton, revealButton, confirmButton]
+        let buttons: [ActionButton] = [backButton, revealButton, integrateButton, confirmButton]
         switch chars {
         case Direction.down.key:
             moveSelection(by: 1)

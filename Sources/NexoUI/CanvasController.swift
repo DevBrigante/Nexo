@@ -58,7 +58,7 @@ final class CanvasController {
     }()
     private(set) lazy var comparer: WorktreeCompareController = {
         let comparer = WorktreeCompareController(
-            canvasView: canvasView, connection: connection, questions: questions, environment: environment
+            canvasView: canvasView, connection: connection, notices: notices, questions: questions, environment: environment
         )
         comparer.canvas = self
         return comparer
@@ -447,10 +447,11 @@ final class CanvasController {
         lastWorktreeReadFailed = false
         stopSummaries(clearing: false)
         worktrees.leave()
-        // The ones about the terminals and the layout of this project come back with it.
+        // The ones about the terminals and the layout of this project come back with it. The one of an integration does not.
         notices.dismiss {
             switch $0 {
-            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged: true
+            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
+                 .merged: true
             default: false
             }
         }
@@ -925,7 +926,13 @@ final class CanvasController {
 
     /// Not now: whatever was over the canvas is still leaving.
     private func tellFailureLater() {
-        Task { [weak self] in self?.creator.tellFailure() }
+        Task { [weak self] in self?.tellWhatWaited() }
+    }
+
+    /// Of a worktree that was not made, and of an integration.
+    func tellWhatWaited() {
+        creator.tellFailure()
+        comparer.tellOutcome()
     }
 
     // MARK: Areas

@@ -251,7 +251,7 @@ enum Metrics {
         static let bottomInset: CGFloat = 80
         /// Between the two, when the panel takes the usual place of the notice.
         static let aboveZoomControls: CGFloat = 8
-        /// With an action, and not about the folder of a project.
+        /// With an action. See `CanvasNotice.hasStrongOutline`.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
         static let margin: CGFloat = 17
