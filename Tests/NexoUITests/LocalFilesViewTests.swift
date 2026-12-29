@@ -265,6 +265,25 @@ struct LocalFilesViewTests {
         #expect(scene.window.firstResponder === view && view.model.showsRing)
     }
 
+    @Test(arguments: Theme.allCases)
+    func `the ring stays apart from a box that is as blue as it is`(theme: Theme) async throws {
+        let scene = Scene(), (view, _) = show(state([file("a"), file("b")]), in: scene), blue = Tokens.of(theme).blue
+        view.apply(theme)
+        scene.key(" ")
+        for _ in 0..<3 { scene.key("\t", code: 48) }
+        #expect(view.model.showsRing && view.state.picked == [view.state.files[0].id])
+        scene.window.layoutIfNeeded()
+        typealias L = Metrics.LocalFiles
+        let side = Metrics.CheckBox.rowSide
+        let box = scene.canvas.convert(CGRect(x: L.boxX, y: (L.row - side) / 2, width: side, height: side), from: view.hosting)
+        // Going away from the left side of the box: the gap, the ring and the card.
+        func isBlue(_ distance: Int) throws -> Bool {
+            try scene.screenshot().color(Int(box.minX) - distance, Int(box.midY)).isClose(blue)
+        }
+        try #require(await waitUntil { (try? isBlue(2)) == true })
+        #expect(try !isBlue(1) && isBlue(3) && !isBlue(4))
+    }
+
     @Test func `a folder that is gone opens nothing in its place`() async throws {
         let folder = TestFolder.new()
         var opened: [URL] = []

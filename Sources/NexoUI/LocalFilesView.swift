@@ -373,7 +373,7 @@ private struct LocalFileRows: View {
         HStack(spacing: 0) {
             SwiftUICheckBox(isOn: model.state.picked.contains(file.id), isEnabled: file.isAvailable, tokens: tokens)
                 .focusOutline(
-                    model.showsRing && model.focused == file.id, radius: Metrics.CheckBox.radius + Metrics.border, tokens: tokens
+                    model.showsRing && model.focused == file.id, radius: Metrics.CheckBox.radius, gap: Metrics.border, tokens: tokens
                 )
                 .padding(.trailing, L.boxGap)
             Text(LocalFilesState.name(of: file))

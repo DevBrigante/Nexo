@@ -258,13 +258,14 @@ extension View {
         modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
     }
 
-    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control.
-    func focusOutline(_ active: Bool, radius: CGFloat, tokens: Tokens) -> some View {
+    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control. The gap keeps it apart from one that is
+    /// as blue as it is.
+    func focusOutline(_ active: Bool, radius: CGFloat, gap: CGFloat = 0, tokens: Tokens) -> some View {
         overlay {
             if active {
-                RoundedRectangle(cornerRadius: radius + Metrics.focus / 2)
+                RoundedRectangle(cornerRadius: radius + gap + Metrics.focus / 2)
                     .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
-                    .padding(-Metrics.focus / 2)
+                    .padding(-gap - Metrics.focus / 2)
             }
         }
     }
