@@ -529,6 +529,41 @@ struct LastSessionTests {
         }
         #expect(service.current.shells.allSatisfy { $0.typed.isEmpty })
     }
+
+    /// While the last session cannot be read, a terminal that is not there keeps its place. One that ended does not.
+    @Test(arguments: [true, false])
+    func `a terminal that ends with another project on the screen leaves no place behind`(isUnread: Bool) async throws {
+        if isUnread {
+            try FileManager.default.createDirectory(at: service.folder, withIntermediateDirectories: true)
+            let list = service.folder.appending(path: "terminals.json")
+            try Data(#"{"version":1,"terminals":[]}"#.utf8).write(to: list)
+            try #require(chmod(list.path, 0) == 0)
+        }
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = Workspace(id: UUID(), folder: folder.path)
+        let scene = Scene(projects: [Workspace(id: Scene.project, folder: Scene.home), other], connect: service.connect)
+        await scene.controller.start()
+        #expect(scene.controller.connection.keepsPlaces == isUnread)
+        let id = try await scene.open().id
+        func places() -> [UUID]? {
+            if case .current(let document) = scene.layoutFile.read() { document.nodes.map(\.terminal) } else { nil }
+        }
+        try #require(await waitUntil { places() == [id.value] })
+
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        #expect(places() == [id.value])
+        service.current.shells[0].exit()
+        #expect(await waitUntil { places() == [] })
+
+        await scene.controller.enter(Scene.project)
+        try #require(scene.controller.document.id == Scene.project)
+        #expect(scene.controller.document.nodes.isEmpty && scene.canvas.frameViews.isEmpty)
+        scene.controller.shutDown()
+        #expect(places() == [])
+    }
 }
 
 @MainActor

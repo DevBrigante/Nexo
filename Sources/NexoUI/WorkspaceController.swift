@@ -69,7 +69,7 @@ final class WorkspaceController {
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.syncWorkspaceUI() }
-        connection.onNotice = { [weak self] in self?.active.receive($0) }
+        connection.onNotice = { [weak self] in self?.receive($0) }
         connection.onLost = { [weak self] in
             // Before the notice that says why.
             self?.stopOpeningIndicator()
@@ -92,6 +92,14 @@ final class WorkspaceController {
     private final class Shared {
         var environment: WindowEnvironment
         init(_ environment: WindowEnvironment) { self.environment = environment }
+    }
+
+    private func receive(_ notice: ServiceNotice) {
+        active.receive(notice)
+        // It may be of a project out of the screen, whose layout still has its place.
+        if case .event(.ended(let id)) = notice {
+            for canvas in canvases.values where canvas !== active { canvas.removeTerminal(id) }
+        }
     }
 
     /// The layout of the project on the screen.

@@ -110,6 +110,15 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         #expect(m.savedDocument == m.document && m.document.nodes.map(\.terminal) == [ids[0], new])
     }
 
+    @Test func aPlaceThatWaitsGoesAwayWithItsTerminal() {
+        let m = model([terminalRect(0, 62), terminalRect(600, 62)])
+        let ids = m.document.nodes.map(\.terminal)
+        m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        let removed = m.remove(ids[0]), removedAgain = m.remove(ids[0])
+        #expect(removed && !removedAgain)
+        #expect(m.savedDocument.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(600, 62))])
+    }
+
     @Test func reconcileUsesEachTerminalsOwnSizeWhenUnsaved() {
         let m = model()
         let big = UUID(), small = UUID()

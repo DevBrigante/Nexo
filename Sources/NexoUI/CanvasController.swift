@@ -295,7 +295,8 @@ final class CanvasController {
         updateSecureInput()
     }
 
-    /// Only for the project on the screen. What is about the others finds nothing here.
+    /// Only for the project on the screen. What is about the others finds nothing here. Of those only the end of a terminal
+    /// matters, and it goes to `removeTerminal`.
     func receive(_ notice: ServiceNotice) {
         switch notice {
         case .snapshot(let id, let bytes):
@@ -774,7 +775,8 @@ final class CanvasController {
         updateSecureInput()
     }
 
-    private func removeTerminal(_ id: TerminalID) {
+    /// It ended. Out of the screen only its place goes away.
+    func removeTerminal(_ id: TerminalID) {
         snapshotArrived(id)
         if isActive {
             if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
