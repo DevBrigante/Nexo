@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+import NexoProtocol
 
 /// The only window of Nexo. The canvas takes all of it, even behind the three macOS buttons.
 class CanvasWindow: NSWindow {
@@ -22,7 +23,7 @@ class CanvasWindow: NSWindow {
     private var isMain = false
     private var isAppActive = NSApplication.shared.isActive
 
-    init(screenArea: CGRect? = nil, notifications: NotificationCenter = .default) {
+    init(channel: AppChannel = .current, screenArea: CGRect? = nil, notifications: NotificationCenter = .default) {
         fixedScreenArea = screenArea
         canvasView = CanvasView(theme: Theme(NSApplication.shared.effectiveAppearance), notifications: notifications)
         super.init(
@@ -31,7 +32,7 @@ class CanvasWindow: NSWindow {
             backing: .buffered,
             defer: false
         )
-        title = "Nexo"
+        title = channel.name
         titleVisibility = .hidden
         titlebarAppearsTransparent = true
         tabbingMode = .disallowed
@@ -277,7 +278,7 @@ class CanvasWindow: NSWindow {
             menuItem.title = "Ação do aviso"
             return false
         case #selector(closeTerminal):
-            return controller?.canCloseTerminal == true
+            return panelInFront != nil || controller?.canCloseTerminal == true
         default:
             return super.validateMenuItem(menuItem)
         }
@@ -342,7 +343,18 @@ class CanvasWindow: NSWindow {
         return false
     }
 
+    /// Who has the keyboard in the app.
+    var keyboardOwner: NSWindow? { NSApplication.shared.keyWindow }
+
+    /// One of its own over this window, such as the one about the app. AppKit still sends the commands here, and ⌘W is for it.
+    private var panelInFront: NSWindow? {
+        guard let front = keyboardOwner, !(front is CanvasWindow), front.sheetParent == nil, front.styleMask.contains(.closable)
+        else { return nil }
+        return front
+    }
+
     @objc func closeTerminal(_ sender: Any?) {
+        if let panelInFront { return panelInFront.close() }
         canvasView.shortcutUsed()
         onCloseTerminal?()
     }

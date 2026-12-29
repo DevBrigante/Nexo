@@ -393,7 +393,11 @@ final class TestWindow: CanvasWindow {
     /// Stands for the folder panel, which only opens over a window that is on a screen.
     var folderPanel: NSWindow?
 
+    /// The window of the app that has the keyboard, when it is not this one.
+    var otherWindow: NSWindow?
+
     override var attachedSheet: NSWindow? { folderPanel }
+    override var keyboardOwner: NSWindow? { otherWindow }
     override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }

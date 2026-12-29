@@ -16,6 +16,11 @@ public enum NexoApp {
         return missing.isEmpty ? 0 : 1
     }
 
+    /// `--check-channel <channel>`: 0 when this is the app of that channel. Opens no window.
+    public static func checkChannel(_ name: String?) -> Int32 {
+        AppChannel.current.rawValue == name ? 0 : 1
+    }
+
     /// `--check-service`: prints `ok` when this window and its service confirm each other, with the service of `NEXO_HOME`.
     /// `EX_TEMPFAIL` is a Mac that refuses the socket, where nothing was proved. Opens no window.
     public static func checkService() -> Never {
@@ -56,7 +61,7 @@ public enum NexoApp {
         app.run()
     }
 
-    static func menu() -> NSMenu {
+    static func menu(channel: AppChannel = .current) -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -80,11 +85,15 @@ public enum NexoApp {
             item.keyEquivalentModifierMask = [.command, .option]
             return item
         }
+        let about = NSMenuItem(title: "Sobre o \(channel.name)", action: #selector(AppDelegate.showAbout), keyEquivalent: "")
+        about.target = delegate
         let menuBar = NSMenu()
-        menuBar.addItem(submenu("Nexo", [
-            NSMenuItem(title: "Ocultar Nexo", action: #selector(NSApplication.hide), keyEquivalent: "h"),
+        menuBar.addItem(submenu(channel.name, [
+            about,
             .separator(),
-            NSMenuItem(title: "Encerrar Nexo", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
+            NSMenuItem(title: "Ocultar \(channel.name)", action: #selector(NSApplication.hide), keyEquivalent: "h"),
+            .separator(),
+            NSMenuItem(title: "Encerrar \(channel.name)", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ]))
         let switchProject = NSMenuItem(
             title: "Trocar de projeto…", action: #selector(CanvasWindow.switchProject), keyEquivalent: "o"
@@ -118,6 +127,11 @@ public enum NexoApp {
             NSMenuItem(title: "Enquadrar tudo", action: #selector(CanvasWindow.fitAll), keyEquivalent: "9"),
         ]))
         return menuBar
+    }
+
+    /// macOS takes the version and the build from the `Info.plist`. Outside a bundle it would call every channel Nexo.
+    static func aboutOptions(channel: AppChannel = .current) -> [NSApplication.AboutPanelOptionKey: Any] {
+        [.applicationName: channel.name]
     }
 
     @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -154,6 +168,10 @@ public enum NexoApp {
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate()
             Task { await controller.start() }
+        }
+
+        @objc func showAbout(_ sender: Any?) {
+            NSApplication.shared.orderFrontStandardAboutPanel(options: NexoApp.aboutOptions())
         }
 
         func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
