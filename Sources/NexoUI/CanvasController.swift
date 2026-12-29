@@ -85,6 +85,7 @@ final class CanvasController {
     private var isChoosingFolder = false
     /// The ones the person gave up showing, until their shells are tried again.
     private var foldersGivenUp: Set<String> = []
+    private var givenUpReopen: Task<Void, Never>?
     /// What is wrong with the folders whose terminals have no shell because of them.
     private var badFolders: [String: FolderProblem] = [:]
     private var folderCheck: Task<Void, Never>?
@@ -387,7 +388,7 @@ final class CanvasController {
         workspace.folder = folder
         if saveFailed { showSaveFailure() }
         if folder != old {
-            foldersGivenUp = []
+            forgetFoldersGivenUp()
             lastKnownProjectBranch = nil
             lastWorktreeReadFailed = false
             worktrees.forget()
@@ -1359,7 +1360,7 @@ final class CanvasController {
         missingReopen?.cancel()
         missingReopen = nil
         needsMissingReopen = false
-        foldersGivenUp = []
+        forgetFoldersGivenUp()
     }
 
     /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
@@ -1381,9 +1382,13 @@ final class CanvasController {
         guard !isChoosingFolder else { return }
         isChoosingFolder = true
         connection.cancelAutomaticReopen()
+        holdFoldersGivenUp()
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
-        if let chosen { await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil } }
+        if let chosen {
+            choseAnother(for: folder)
+            await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
+        }
         isChoosingFolder = false
         if chosen == nil { await reopenShells(backIn: folder) }
         resumeMissingReopen()
@@ -1396,8 +1401,37 @@ final class CanvasController {
         await reopenFoldersGivenUp()
     }
 
+    /// The person is about to show where a folder is. What is being read about the ones of before no longer counts, and they are
+    /// read again after that.
+    func holdFoldersGivenUp() {
+        givenUpReopen?.cancel()
+        givenUpReopen = nil
+    }
+
+    private func forgetFoldersGivenUp() {
+        holdFoldersGivenUp()
+        foldersGivenUp = []
+    }
+
+    /// Having given up before on this folder, or on one around or inside it, no longer counts.
+    func choseAnother(for folder: String) {
+        foldersGivenUp = foldersGivenUp.filter {
+            FolderPath.rest(of: $0, in: folder) == nil && FolderPath.rest(of: folder, in: $0) == nil
+        }
+    }
+
+    /// One at a time, and whoever comes meanwhile waits for the same one.
     private func reopenFoldersGivenUp() async {
-        while !isLocating, let folder = foldersGivenUp.popFirst() { await reopenFolderGivenUp(folder) }
+        if givenUpReopen == nil {
+            givenUpReopen = Task {
+                while !Task.isCancelled, !isLocating, let folder = foldersGivenUp.first {
+                    await reopenFolderGivenUp(folder)
+                    if !Task.isCancelled { foldersGivenUp.remove(folder) }
+                }
+                if !Task.isCancelled { givenUpReopen = nil }
+            }
+        }
+        await givenUpReopen?.value
     }
 
     private func reopenFolderGivenUp(_ folder: String) async {
@@ -1412,17 +1446,11 @@ final class CanvasController {
         let project = workspace.folder
         if FolderPath.rest(of: folder, in: project) != nil, worktree(around: folder)?.isCurrent != false {
             let isInPlace = await isProjectInPlace?() == true
-            guard isWaiting(), workspace.folder == project else { return }
-            // The person is showing a folder again, and what was read may no longer be so. It is read again after that.
-            guard !isLocating else {
-                foldersGivenUp.insert(folder)
-                return
-            }
-            guard isInPlace else { return }
+            guard isInPlace, !Task.isCancelled, isWaiting(), workspace.folder == project else { return }
         }
         await reopenShells { waits($0) ? $0.folder : nil }
         // The last reading of the worktrees is from when the folder was missing.
-        if isActive { worktrees.refresh() }
+        if isActive, !Task.isCancelled { worktrees.refresh() }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it

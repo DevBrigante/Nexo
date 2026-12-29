@@ -834,6 +834,7 @@ final class WorkspaceController {
             active.resumeMissingReopen()
             return
         }
+        canvases[id]?.choseAnother(for: workspace.folder)
         let choice = startChoice(changingWorkspace: true)
         locatingChoice = choice
         defer {
@@ -909,7 +910,10 @@ final class WorkspaceController {
         guard !isPicking, canvasView.modal == nil, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
-        if isLocation { connection.cancelAutomaticReopen() }
+        if isLocation {
+            connection.cancelAutomaticReopen()
+            active.holdFoldersGivenUp()
+        }
         defer {
             isPicking = false
             isPickingLocation = false
