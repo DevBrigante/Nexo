@@ -293,6 +293,7 @@ final class WorktreeCompareView: CardModalView {
     override func keyDown(with event: NSEvent) {
         guard let chars = event.charactersIgnoringModifiers else { return }
         if event.isARepeat, ["\u{1B}", "\r", "\u{03}", " "].contains(chars) { return }
+        let buttons: [ActionButton] = [backButton, revealButton, confirmButton]
         switch chars {
         case Direction.down.key:
             moveSelection(by: 1)
@@ -301,7 +302,7 @@ final class WorktreeCompareView: CardModalView {
         case "\r", "\u{03}", " ":
             if model.isInlineRevealFocused, state.showsInlineReveal, state.canRevealSelectedFile {
                 onAction(.revealFile(state.selectedIndex))
-            } else if let button = [backButton, revealButton, confirmButton].first(where: hasKeyboard), button.isEnabled {
+            } else if let button = buttons.first(where: { hasKeyboard($0) }), button.isEnabled {
                 button.onClick?()
             }
         case "\t":
