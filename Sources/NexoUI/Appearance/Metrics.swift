@@ -47,18 +47,26 @@ enum Metrics {
         static let highlightRadius: CGFloat = 8
     }
 
+    enum SearchButton {
+        static let size = CGSize(width: 42, height: 38)
+        static let y: CGFloat = 12
+        static let margin: CGFloat = 17
+        static let icon: CGFloat = 18
+    }
+
     enum ZoomControls {
-        static let size = CGSize(width: 162, height: 38)
+        static let size = CGSize(width: 200, height: 38)
         /// To the right and to the bottom of the canvas.
         static let margin: CGFloat = 16
         static let icon: CGFloat = 18
         /// Where the percentage starts, whatever it is.
-        static let textX: CGFloat = 42
+        static let textX: CGFloat = 80
         /// The columns of the bar that take each click.
-        static let zoomOut: ClosedRange<CGFloat> = 6...40
-        static let percentage: ClosedRange<CGFloat> = 40...84
-        static let zoomIn: ClosedRange<CGFloat> = 84...122
-        static let fitAll: ClosedRange<CGFloat> = 122...156
+        static let map: ClosedRange<CGFloat> = 6...40
+        static let zoomOut: ClosedRange<CGFloat> = 44...78
+        static let percentage: ClosedRange<CGFloat> = 78...122
+        static let zoomIn: ClosedRange<CGFloat> = 122...160
+        static let fitAll: ClosedRange<CGFloat> = 160...194
         static let step: CGFloat = 1.25
     }
 
@@ -680,5 +688,100 @@ enum Metrics {
         static let buttonSpacing: CGFloat = 10
         static let buttonsRight: CGFloat = 24
         static let buttonsBottom: CGFloat = 36
+    }
+
+    enum SearchPanel {
+        static let width: CGFloat = 568
+        static let minHeight: CGFloat = 359
+        static let maxHeight: CGFloat = 520
+        static let top: CGFloat = 126
+        static let margin: CGFloat = 16
+        static let radius: CGFloat = 17
+        static let shadow: CGFloat = 30
+        static let header: CGFloat = 56
+        static let headerLeading: CGFloat = 22
+        static let headerDrop: CGFloat = 1
+        static let closeSize: CGFloat = 18
+        static let closeHit: CGFloat = 32
+        static let closeTrailing: CGFloat = 13
+        static let contentHorizontal: CGFloat = 20
+        static let fieldTop: CGFloat = 17
+        static let fieldHeight: CGFloat = 38
+        static let fieldRadius: CGFloat = 8
+        static let fieldIcon: CGFloat = 18
+        static let fieldIconLeading: CGFloat = 12
+        static let fieldIconGap: CGFloat = 12
+        static let fieldTrailing: CGFloat = 12
+        static let listTop: CGFloat = 16
+        static let listBottom: CGFloat = 8
+        static let rowHeight: CGFloat = 57
+        static let rowSpacing: CGFloat = 3
+        static let rowRadius: CGFloat = 8
+        static let rowLeading: CGFloat = 12
+        static let rowTrailing: CGFloat = 15
+        static let rowIcon: CGFloat = 21
+        static let rowIconGap: CGFloat = 13
+        static let rowTextGap: CGFloat = 5
+        static let rowLift: CGFloat = 1
+        static let rowArrow: CGFloat = 16
+        static let rowArrowGap: CGFloat = 12
+        static let recentRowLeading: CGFloat = 22
+        static let recentRowWidth: CGFloat = 480
+        static let sectionLeading: CGFloat = 12
+        static let sectionTop: CGFloat = 31
+        static let sectionHintGap: CGFloat = 8
+        static let recentListTop: CGFloat = 16
+        static let clearButtonTop: CGFloat = 36
+        static let clearButtonWidth: CGFloat = 136
+        static let footerTop: CGFloat = 12
+        static let footerBottom: CGFloat = 18
+        static let footerLeading: CGFloat = 32
+        static let emptyTitleLines = 2
+    }
+
+    enum MapPanel {
+        static let width: CGFloat = 367
+        static let margin: CGFloat = 18
+        static let barGap: CGFloat = 18
+        static let topMargin: CGFloat = 62
+        static let radius: CGFloat = 17
+        static let shadow: CGFloat = 30
+        static let header: CGFloat = 56
+        static let headerLeading: CGFloat = 22
+        static let headerDrop: CGFloat = 1
+        static let closeSize: CGFloat = 18
+        static let closeHit: CGFloat = 32
+        static let closeTrailing: CGFloat = 13
+        static let mapHorizontal: CGFloat = 18
+        static let mapTop: CGFloat = 15
+        static let mapHeight: CGFloat = 133
+        static let mapRadius: CGFloat = 8
+        static let mapPadding: CGFloat = 12
+        static let mapAreaInset: CGFloat = 5
+        static let mapOuterMargin: CGFloat = 4
+        static let mapTerminalRadius: CGFloat = 4
+        static let mapActiveRadius: CGFloat = 5
+        static let mapEmptyDash: [CGFloat] = [3, 3]
+        static let mapMinTerminal = CGSize(width: 6, height: 4)
+        static let mapMinArea = CGSize(width: 12, height: 8)
+        static let listHorizontal: CGFloat = 14
+        static let listTop: CGFloat = 9
+        static let listBottom: CGFloat = 25
+        static let rowHeight: CGFloat = 36
+        static let rowSpacing: CGFloat = 1
+        static let rowRadius: CGFloat = 7
+        static let rowLeading: CGFloat = 10
+        static let rowTrailing: CGFloat = 10
+        static let rowIcon: CGFloat = 18
+        static let rowIconGap: CGFloat = 7
+        static let truncatedTop: CGFloat = 8
+        static let truncatedHeight: CGFloat = 20
+        static let messageHorizontal: CGFloat = 22
+        static let messageTop: CGFloat = 18
+        static let messageBottom: CGFloat = 20
+        static let messageHeight: CGFloat = 56
+        static let errorHeight: CGFloat = 104
+        static let retryTop: CGFloat = 14
+        static let retryWidth: CGFloat = 140
     }
 }

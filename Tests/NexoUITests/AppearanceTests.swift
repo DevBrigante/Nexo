@@ -60,6 +60,11 @@ struct ContrastTests {
             ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
             ("filter field placeholder", t.text, t.fieldBackground),
+            ("search placeholder", t.secondary, t.fieldBackground),
+            ("map active branch", t.blue, t.dialogBackground),
+            ("map empty label", t.secondary, t.mapSurface),
+            ("map active terminal", t.mapTerminal, t.mapSurface),
+            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
             ("active area label", t.blue, t.canvas),
@@ -79,9 +84,12 @@ struct ContrastTests {
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // The only exception: the approved design has the title of the active worktree in this blue on this background, and
-        // in the light theme that is 4.40. Nothing else may go below the limit because of it.
-        #expect(Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5), "active worktree title")
+        // The only exception: the approved design has the title of the active worktree and selected search row in this blue on
+        // this background, and in the light theme that is 4.40. Nothing else may go below the limit because of it.
+        #expect(
+            Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5),
+            "active worktree and selected search row title"
+        )
     }
 
     @Test("icons", arguments: Theme.allCases)

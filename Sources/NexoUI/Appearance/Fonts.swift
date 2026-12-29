@@ -55,6 +55,12 @@ enum Fonts {
     static var areaStatus: NSFont { inter(14, weight: 500) }
     static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
+    static var searchPanelTitle: NSFont { inter(18, weight: 400) }
+    static var searchField: NSFont { inter(15, weight: 400) }
+    static var searchSectionTitle: NSFont { inter(15, weight: 600) }
+    static var searchHint: NSFont { inter(13, weight: 400) }
+    static var mapPanelTitle: NSFont { inter(18, weight: 400) }
+    static var mapBranch: NSFont { inter(14, weight: 600) }
     static var worktreeTitle: NSFont { inter(14, weight: 400) }
     /// Of "Neste workspace", in the panel of the projects.
     static var worktreesHeader: NSFont { inter(13, weight: 400) }
