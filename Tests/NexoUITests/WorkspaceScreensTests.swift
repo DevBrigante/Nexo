@@ -852,6 +852,47 @@ struct WorkspaceScreensTests {
         #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
     }
 
+    @Test func `a shell that fails in a project says nothing about another whose folder has it inside`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var outer = makeProject(try disk.folder("loja")), inner = makeProject(try disk.folder("loja/site"))
+        outer.usesGit = false
+        inner.usesGit = false
+        try await leaveTerminals(in: [inner], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, outer, inner], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+
+        func openPanel() async throws -> WorkspacePanelModel {
+            let asked = disk.checks(of: outer.folder).count
+            scene.window.switchProject(nil)
+            try #require(await waitUntil { disk.checks(of: outer.folder).count > asked })
+            try await scene.wait(for: answers)
+            return try #require(scene.canvas.workspacePanel).model
+        }
+        var model = try await openPanel()
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal")
+
+        // While held, a row that waits for a complete reading stays without its label.
+        for project in [outer, inner] { disk.hold(project.folder, onlyComplete: true) }
+        service.shells[0].exit()
+        try #require(await waitUntil { model.subtitle(of: inner) == "1 terminal" })
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio")
+        for project in [outer, inner] { disk.release(project.folder) }
+        #expect(await waitUntil { model.subtitle(of: inner) == "Sem Git  ·  1 terminal" })
+        scene.esc()
+        // The same for a panel that opens with the shell already gone.
+        model = try await openPanel()
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio")
+        #expect(disk.checks(of: outer.folder).allSatisfy { $0 == .presence })
+        #expect(disk.checks(of: inner.folder).contains(.git(knownCommit: nil, waitsForGit: true)))
+    }
+
     @Test func `what the panel was finding out about a shell that failed ends with the panel`() async throws {
         let store = TestFolder.new()
         defer {

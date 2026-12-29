@@ -431,10 +431,13 @@ final class WorkspaceController {
     }
 
     /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
-    /// show. The other folders are not read all the way: that alone could make macOS ask the person about each of them.
+    /// show. The other folders are not read all the way: that alone could make macOS ask the person about each of them. So a
+    /// shell counts only for its own project, and not for one whose folder has that project inside.
     private func projectsWithoutShell(among terminals: Set<TerminalID>? = nil) -> Set<UUID> {
         let failed = connection.terminals.filter { $0.situation == .shellFailed && terminals?.contains($0.id) != false }
-        return Set(list.workspaces.filter { workspace in failed.contains { $0.isInFolder(of: workspace) } }.map(\.id))
+        return Set(list.workspaces.filter { workspace in
+            failed.contains { $0.project == workspace.id && $0.isInFolder(of: workspace) }
+        }.map(\.id))
     }
 
     /// Since the last time a shell of the project failed. A folder may open without a word from Git.
