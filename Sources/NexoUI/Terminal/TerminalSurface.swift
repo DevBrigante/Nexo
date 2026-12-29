@@ -63,7 +63,7 @@ final class TerminalSurface: NSView {
         super.init(frame: .zero)
         // The frame may get smaller before the program does.
         clipsToBounds = true
-        screen.setFrameOrigin(CGPoint(x: Metrics.Terminal.margin, y: Metrics.Terminal.margin))
+        screen.setFrameOrigin(CGPoint(x: Metrics.Terminal.margin, y: Metrics.Terminal.topMargin))
         addSubview(screen)
         addSubview(historyBar)
         screen.onHistoryChange = { [weak self] in self?.showHistory() }

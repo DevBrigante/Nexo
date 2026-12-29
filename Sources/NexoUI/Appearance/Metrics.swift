@@ -106,6 +106,8 @@ enum Metrics {
 
     enum Terminal {
         static let margin: CGFloat = 15
+        /// Above the first line. What it has less than `margin` stays below the last one.
+        static let topMargin: CGFloat = 13
         static let lineHeight: CGFloat = 19
         /// Of a line. A scroll this close to a whole one is only off by rounding.
         static let lineSlack: CGFloat = 0.001
