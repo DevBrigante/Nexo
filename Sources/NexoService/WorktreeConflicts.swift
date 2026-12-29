@@ -80,7 +80,12 @@ extension WorktreeIntegration {
         let versions = found.files.flatMap { $0.stages.dropFirst().compactMap { $0?.blob } }
         let sizes = try sizes(of: versions, empty, until: deadline), known = versions.compactMap { sizes[$0] }
         guard known.count == versions.count else { throw .problem(.failed) }
-        guard known.reduce(0, +) <= limits.conflictBytes else { throw .problem(.unsupportedConflict) }
+        // Git tells what each one says of itself, which may be any number.
+        var left = limits.conflictBytes
+        for size in known {
+            guard 0...left ~= size else { throw .problem(.unsupportedConflict) }
+            left -= size
+        }
 
         let sides = Mutex<[Result<GitCommand.Answer, GitCommand.Failure>?]>([nil, nil])
         let git = git, commits = [ends.target.commit, ends.source.commit]
@@ -171,10 +176,11 @@ extension WorktreeIntegration {
         let sizes = try sizes(of: files.flatMap(\.blobs), empty, until: deadline)
         var groups: [(files: [ConflictedMerge.File], bytes: Int)] = []
         for file in files {
-            let known = file.blobs.compactMap { sizes[$0] }, bytes = known.reduce(0, +)
+            let known = file.blobs.compactMap { sizes[$0] }
             guard known.count == file.blobs.count else { throw .problem(.failed) }
             // With both versions and the marks in one of them. What is a text is known only after it is read.
-            guard known.allSatisfy({ $0 <= 4 * ConflictLimits.versionBytes }) else { throw .problem(.unsupportedConflict) }
+            guard known.allSatisfy({ 0...(4 * ConflictLimits.versionBytes) ~= $0 }) else { throw .problem(.unsupportedConflict) }
+            let bytes = known.reduce(0, +)
             if let last = groups.last, last.bytes + bytes <= Self.groupBytes {
                 groups[groups.count - 1].files.append(file)
                 groups[groups.count - 1].bytes += bytes
@@ -239,7 +245,7 @@ extension WorktreeIntegration {
             guard let end = rest.firstIndex(of: UInt8(ascii: "\n")) else { throw .problem(.failed) }
             let parts = String(decoding: rest[..<end], as: UTF8.self).split(separator: " ")
             guard parts.count == 3, parts[0] == blob, parts[1] == "blob", let size = Int(parts[2]), size >= 0,
-                  rest.endIndex - end > size + 1 else { throw .problem(.failed) }
+                  rest.endIndex - end - 1 > size else { throw .problem(.failed) }
             defer { rest = rest[(end + size + 2)...] }
             return rest[(end + 1)..<(end + 1 + size)]
         }

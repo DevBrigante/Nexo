@@ -339,6 +339,18 @@ extension Pair {
 
     // MARK: What Git answers
 
+    /// An object says its size before what is in it, and Git repeats that without reading the rest.
+    @Test func `sizes that are too large to add are only too large`() async throws {
+        let pair = try await Pair(base: "echo a > f", source: "echo s > f", target: "echo m > f"), note = pair.disk.base + "/asked"
+        let sizes = "while read -r name; do echo \"$name blob \(Int.max)\"; done; exit 0"
+        let git = try pair.disk.git(at: "cat-file --batch-check", sizes)
+        try await pair.expectRefusal(.unsupportedConflict, git: git)
+        try await pair.expectFinishRefused(.unsupportedConflict, ["f": .source], git: git)
+        // Also when they come only with the question about what the person sees.
+        let later = try pair.disk.git(at: "cat-file --batch-check", "if [ -e '\(note)' ]; then \(sizes); fi; touch '\(note)'")
+        #expect(try await pair.read("f", git: later) == .problem(.unsupportedConflict))
+    }
+
     @Test func `only a conflict needs a Git that chooses a side`() async throws {
         let pair = try await Pair(base: "echo a > f", source: "echo s > f", target: "echo m > f")
         // The one of this Mac does.

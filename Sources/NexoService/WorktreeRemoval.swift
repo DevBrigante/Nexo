@@ -201,16 +201,21 @@ struct WorktreeRemoval: GitWorker {
             let parts = GitCommand.parts(path)
             found.repositories.insert((parts.last?.lowercased() == ".git" ? parts.dropLast() : parts[...]).joined(separator: "/"))
         }
-        var size: off_t = 0, isStrange = false, hasReference = false, isTogether = false
-        try lookInto(record, recordPatience(until: deadline), &hasher, outside: RecordCopy.isOfMonitor) { path, info in
+        var left = off_t(RecordCopy.sizeLimit), hasReference = false, isTogether = false
+        try lookInto(
+            record, recordPatience(until: deadline), &hasher, outside: RecordCopy.isOfMonitor
+        ) { path, info throws(RemovalProblem) in
             let kind = info.st_mode & S_IFMT
             // Anything else could not be copied, and leads somewhere or waits for somebody.
-            if ![S_IFDIR, S_IFREG].contains(kind) { isStrange = true }
-            if kind == S_IFREG { size += info.st_size }
+            guard [S_IFDIR, S_IFREG].contains(kind) else { throw .extraRecord }
+            if kind == S_IFREG {
+                // A file may say any size without having it.
+                guard 0...left ~= info.st_size else { throw .extraRecord }
+                left -= info.st_size
+            }
             if path == "reftable" { isTogether = true }
             if kind != S_IFDIR, GitCommand.parts(path).first == "refs" { hasReference = true }
         }
-        guard !isStrange, size <= RecordCopy.sizeLimit else { throw .extraRecord }
         // Git says nothing about a reference that leads nowhere, and it is only of this worktree. One that keeps them together
         // leaves a file here for the programs that do not know it.
         guard !hasReference || isTogether else { throw .extraRecord }
@@ -221,7 +226,7 @@ struct WorktreeRemoval: GitWorker {
     /// The paths start after `root`, without a bar. What is `outside` goes with nothing.
     private func lookInto(
         _ root: String, _ patience: Patience, _ hasher: inout Hasher, outside: (_ name: String, OpenFolder) -> Bool = { _, _ in false },
-        each: (_ path: String, stat) -> Void, eachFolder: (_ path: String, _ names: [String]) -> Void = { _, _ in }
+        each: (_ path: String, stat) throws(RemovalProblem) -> Void, eachFolder: (_ path: String, _ names: [String]) -> Void = { _, _ in }
     ) throws(RemovalProblem) {
         guard let disk = OpenFolder(root)?.info?.st_dev else { throw .gone }
         var left = [""]
@@ -245,7 +250,7 @@ struct WorktreeRemoval: GitWorker {
                     hasher.combine(info.st_mtimespec.tv_sec)
                     hasher.combine(info.st_mtimespec.tv_nsec)
                 }
-                each(path, info)
+                try each(path, info)
                 if info.st_mode & S_IFMT == S_IFDIR { left.append(path) }
             }
         }

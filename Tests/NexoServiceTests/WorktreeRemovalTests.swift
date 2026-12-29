@@ -210,6 +210,18 @@ extension Disk {
         ]).code == 0 && isPresent(disk.base + "/app/.git/reftable")
     }
 
+    /// The size is only a number: nothing is in the file.
+    func hugeFile(_ path: String) -> Bool {
+        let descriptor = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        defer { close(descriptor) }
+        return ftruncate(descriptor, 5_000_000_000_000_000_000) == 0
+    }
+
+    static func hasHugeFiles() throws -> Bool {
+        let disk = try Disk()
+        return disk.hugeFile(disk.base + "/huge")
+    }
+
     /// The name of a socket is shorter than the ones of the folders of the tests.
     func socket(_ path: String) throws {
         let link = "/tmp/nexo-" + UUID().uuidString.prefix(8), name = (path as NSString).lastPathComponent
@@ -1184,6 +1196,18 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == nil)
         limits.entries -= 1
         #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == .tooManyFiles)
+    }
+
+    @Test(.enabled("this disk has no file of that size") { try Disk.hasHugeFiles() })
+    func `sizes in the record that are too large to add are only too large`() async throws {
+        let site = try await RemovalSite(), record = try #require(WorktreeRecords.record(of: site.place))
+        for name in ["one", "other"] { try #require(site.disk.hugeFile(record + "/logs/" + name)) }
+        #expect(await site.look().problem == .extraRecord)
+        // They are of the person in the folder, and nothing adds them.
+        for name in ["one", "other"] {
+            try FileManager.default.moveItem(atPath: record + "/logs/" + name, toPath: site.place + "/node_modules/" + name)
+        }
+        #expect(await site.look().found != nil)
     }
 
     /// The name of the branch goes to the window before anything is known of the record.
