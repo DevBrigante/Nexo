@@ -71,8 +71,6 @@ final class AreaView: NSView {
     private var iconColor: NSColor { (isHighlighted ? tokens.blue : tokens.secondary).ns }
     /// Without a branch it is a warning, also when the area is the active one, and then the icon says that.
     private var titleColor: NSColor { isDetached ? tokens.warning.ns : iconColor }
-    var showsDashedBox: Bool { isEmpty }
-    var showsFolderAndPath: Bool { isEmpty && showsEmptyContent }
 
     func update(_ display: AreaDisplay) {
         areaFrame = display.areaFrame

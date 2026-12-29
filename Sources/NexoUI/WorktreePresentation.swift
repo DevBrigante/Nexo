@@ -36,6 +36,11 @@ enum WorktreePresentation {
         return [parts.state, parts.folder].compactMap { $0 }.joined(separator: subtitleSeparator)
     }
 
+    /// What VoiceOver says of a row, whether it reads it or the arrows get to it.
+    static func spokenName(of worktree: Worktree, isOnly: Bool) -> String {
+        "\(title(of: worktree)), \(subtitle(of: worktree, isOnly: isOnly))"
+    }
+
     /// As Git tells them, with the main one, which it tells first, at the end.
     static func ordered(_ worktrees: [Worktree]) -> [Worktree] {
         beyondMain(worktrees) + worktrees.filter(\.isMain)

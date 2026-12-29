@@ -73,10 +73,6 @@ final class WorktreePanelModel {
         if case .list(let items, _) = content { items } else { [] }
     }
 
-    var isTruncated: Bool {
-        if case .list(_, let truncated) = content { truncated } else { false }
-    }
-
     var activePath: String? {
         worktrees.first { WorktreePresentation.matches($0, activeFolder: activeFolder) }?.path
     }
@@ -108,7 +104,7 @@ final class WorktreePanelModel {
         let isAnother = chosen.path != selectedPath
         selectedPath = chosen.path
         scroll(to: chosen.path)
-        if isAnother { onAnnounce(WorktreePresentation.title(of: chosen)) }
+        if isAnother { onAnnounce(WorktreePresentation.spokenName(of: chosen, isOnly: worktrees.count == 1)) }
     }
 
     /// Goes only to what the person sees selected. A selected row out of view just comes back into it.
@@ -325,7 +321,7 @@ struct WorktreeRowView: View {
 
     private var title: String { WorktreePresentation.title(of: worktree) }
     private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
-    private var subtitle: String { WorktreePresentation.subtitle(of: worktree, isOnly: isOnly) }
+    private var spokenName: String { WorktreePresentation.spokenName(of: worktree, isOnly: isOnly) }
     private var titleColor: ColorValue {
         guard isEnabled else { return tokens.secondary }
         return isSelected ? selectedTitle : tokens.text
@@ -337,11 +333,13 @@ struct WorktreeRowView: View {
                 rowContent
             }
             .buttonStyle(.clickable)
-            .accessibilityLabel("\(title), \(subtitle)")
+            .accessibilityLabel(spokenName)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
         } else {
             rowContent
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("\(title), \(subtitle)")
+                .accessibilityLabel(spokenName)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
         }
     }
 

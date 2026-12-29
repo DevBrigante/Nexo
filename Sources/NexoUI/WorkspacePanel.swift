@@ -221,7 +221,8 @@ final class WorkspacePanelModel {
             guard let workspace = list.workspace(id) else { return nil }
             let name = displayName(of: workspace)
             return isDuplicateName(workspace) ? "\(name), \(path(of: workspace))" : name
-        case .worktree(let path): return worktrees.first { $0.path == path }.map(WorktreePresentation.title)
+        case .worktree(let path):
+            return worktrees.first { $0.path == path }.map { WorktreePresentation.spokenName(of: $0, isOnly: false) }
         }
     }
 

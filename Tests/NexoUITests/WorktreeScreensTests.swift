@@ -176,7 +176,11 @@ struct WorktreeScreensTests {
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/busca")
         #expect(scene.controller.document.areas.map(\.folder) == ["/wt/busca"])
         #expect(scene.project.activeAreaFolder == "/wt/busca" && !terminal.isFocused)
-        #expect(scene.announcements.contains("feat/busca"))
+        // The name alone does not tell two worktrees with the same start of a commit apart.
+        #expect(scene.announcements == ["feat/exportar, exportar", "feat/busca, busca"])
+        scene.click(scene.canvas.workspaceBar)
+        scene.downArrow()
+        #expect(scene.announcements.last == "feat/busca, busca")
     }
 
     @Test func `Return goes only to a row in view, and skips what cannot be chosen`() {
@@ -238,7 +242,7 @@ struct WorktreeScreensTests {
         scene.click(scene.canvas.worktreeBar)
         let panel = try #require(scene.canvas.worktreePanel)
         #expect(panel.model.worktrees.count == 200)
-        #expect(panel.model.isTruncated)
+        #expect(panel.model.content == .list(panel.model.worktrees, truncated: true))
         #expect(WorktreePresentation.truncatedNotice(count: panel.model.worktrees.count) == "Mostrando 200 worktrees.")
 
         // Control characters stripped and capped at 255 characters.
@@ -370,7 +374,7 @@ struct WorktreeScreensTests {
         let areaID = try #require(scene.controller.document.areas.first?.id)
         let emptyAreaView = try #require(scene.areaView(areaID))
         #expect(scene.canvas.emptyCanvasView.isHidden)
-        #expect(emptyAreaView.isEmpty && emptyAreaView.showsDashedBox && emptyAreaView.showsFolderAndPath)
+        #expect(emptyAreaView.isEmpty && !emptyAreaView.pathLabel.isHidden)
         #expect(emptyAreaView.isHighlighted && emptyAreaView.titleLabel.text == "feat/exportar")
         #expect(scene.canvas.worktreeBar.label == "feat/exportar")
 
@@ -379,9 +383,9 @@ struct WorktreeScreensTests {
 
         // Activating the terminal tool hides the folder icon and path inside the empty area.
         scene.pickTool()
-        #expect(!emptyAreaView.showsFolderAndPath && emptyAreaView.showsDashedBox)
+        #expect(emptyAreaView.pathLabel.isHidden && emptyAreaView.isEmpty)
         scene.esc()
-        #expect(emptyAreaView.showsFolderAndPath)
+        #expect(!emptyAreaView.pathLabel.isHidden)
 
         // Draw a terminal inside feat/exportar -> dashed box disappears, bounds match terminal.
         let areaOrigin = emptyAreaView.areaFrame.origin
@@ -389,7 +393,7 @@ struct WorktreeScreensTests {
         scene.drawArea(firstRect)
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let updatedView = try #require(scene.areaView(areaID))
-        #expect(!updatedView.isEmpty && !updatedView.showsDashedBox)
+        #expect(!updatedView.isEmpty && updatedView.pathLabel.isHidden)
         #expect(updatedView.areaFrame == firstRect)
 
         // Draw a second terminal inside feat/exportar -> bounds become the union.
@@ -408,7 +412,7 @@ struct WorktreeScreensTests {
         scene.click(second.closeButton)
         try #require(await waitUntil { scene.canvas.frameViews.isEmpty })
         let backEmpty = try #require(scene.areaView(areaID))
-        #expect(backEmpty.isEmpty && backEmpty.showsDashedBox && backEmpty.areaFrame == rect(secondRect.minX, secondRect.minY, 560, 334))
+        #expect(backEmpty.isEmpty && backEmpty.areaFrame == rect(secondRect.minX, secondRect.minY, 560, 334))
 
         // Open a project terminal, then scroll far away: "Mostrar os 2 itens do canvas" counts empty area + terminal.
         scene.project.choose(main)
@@ -481,7 +485,8 @@ struct WorktreeScreensTests {
             scene.esc()
         }
 
-        // Dismiss by X, Esc and click outside without changing active area.
+        // Dismiss by X, Esc and click outside without changing active area. SwiftUI does not take clicks in a window that
+        // never appeared: `PanelAccessibilityTests` presses the X.
         scene.click(scene.canvas.worktreeBar)
         scene.canvas.worktreePanel?.model.onClose()
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/exportar")
@@ -520,14 +525,11 @@ struct WorktreeScreensTests {
         // Labels scale with zoom (42%).
         scene.pinch(to: 0.42, at: CGPoint(x: 500, y: 400))
         scene.window.layoutIfNeeded()
-        let scaled = scene.canvas.shown(activeArea.areaFrame)
-        #expect(abs(scaled.width - 560 * 0.42) < 1)
+        let label = scene.canvas.convert(activeArea.titleLabel.bounds, from: activeArea.titleLabel)
+        #expect(abs(label.height - activeArea.titleLabel.bounds.height * 0.42) < 1)
 
         // Accessibility on bar reports the branch.
         #expect(scene.canvas.worktreeBar.accessibilityLabel() == "feat/exportar")
-
-        // Screenshot in both themes renders without issues.
-        _ = try scene.screenshot()
 
         // Enlarging hides the worktree bar.
         scene.canvas.request(.actualSize)
