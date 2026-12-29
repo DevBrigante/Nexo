@@ -1033,20 +1033,23 @@ public actor ServiceCore {
         }
     }
 
-    /// Nothing ends when saving fails, takes longer than `until`, or gives time for a program to start in a terminal that is
-    /// not `confirmed`. Without `confirmed` there was no question, and programs end too.
+    /// Nothing ends when saving fails, or when the disk takes longer than `until` or gives time for a program to start in a
+    /// terminal that is not `confirmed`. Without `confirmed` there was no question, and programs end too, unless it is
+    /// `onlyIfIdle`.
     private func end(
-        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil
+        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil, onlyIfIdle: Bool = false
     ) -> Result<QuitResult, NexoError> {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
             check(terminals.keys)
             guard saveEverything() else { return .failure(.storageFailed) }
-            if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
         }
-        if let until, clock >= until { return .failure(.tooLate) }
         retryRemovalsBeforeClosing()
+        // Nothing waits for the disk from here on, so what these see is still true when it ends.
+        if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
+        if onlyIfIdle, !isIdle() { return .success(.busy([])) }
+        if let until, clock >= until { return .failure(.tooLate) }
         finishEnding()
         return .success(.ended)
     }
@@ -1073,11 +1076,13 @@ public actor ServiceCore {
                 // With the Mac asleep no time passes here, so that opening the lid does not end everything.
                 try? await Task.sleep(for: delay, clock: .suspending)
                 if Task.isCancelled { return }
-                if !hasShell || isQuiet(), case .success = end(saving: true) { return }
+                if isIdle(), case .success(.ended) = end(saving: true, onlyIfIdle: true) { return }
                 delay = timing.quietCheck
             }
         }
     }
+
+    private func isIdle() -> Bool { !hasShell || isQuiet() }
 
     private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
 

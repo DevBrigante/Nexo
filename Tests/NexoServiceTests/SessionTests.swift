@@ -184,8 +184,10 @@ import Testing
         await service.hasEnded()
     }
 
-    /// Saving may take a while, and what starts meanwhile was not in the question.
-    @Test func `a program that starts while the disk is busy stops the end, and nothing ends`() async throws {
+    /// The disk may take a while, also when only a text to delete is left for it, and what starts meanwhile was not in the
+    /// question.
+    @Test(arguments: [true, false])
+    func `a program that starts while the disk is busy stops the end, and nothing ends`(saving: Bool) async throws {
         let service = Service(folder)
         let (client, inbox) = try service.window()
         let a = try await open(client, api), b = try await open(client, docs)
@@ -196,9 +198,9 @@ import Testing
         let disk = DispatchSemaphore(value: 0)
         service.store.save(text: Data(), of: b) { _ in disk.wait() }
         let checks = shells[1].checks
-        let quitting = Task { try await client.quit(confirmed: [a], saving: true, before: .now + .seconds(60)) }
+        let quitting = Task { try await client.quit(confirmed: [a], saving: saving, before: .now + .seconds(60)) }
         // One for the answer about what is running, and one right before saving.
-        try #require(await waitUntil { shells[1].checks >= checks + 2 })
+        try #require(await waitUntil { shells[1].checks >= checks + (saving ? 2 : 1) })
         shells[1].inForeground = .program(name: "vim", agent: nil)
         disk.signal()
         let running = [
@@ -207,9 +209,9 @@ import Testing
         #expect(try await quitting.value == .busy(running))
         #expect(shells.allSatisfy { !$0.terminated })
         #expect(try await list(client).terminals.map(\.id) == [a, b])
-        #expect(folder.text(b) == "important")
+        if saving { #expect(folder.text(b) == "important") }
 
-        #expect(try await quit(client, [a, b]) == .ended)
+        #expect(try await quit(client, [a, b], saving: saving) == .ended)
         #expect(shells.allSatisfy { $0.terminated })
     }
 
@@ -251,18 +253,16 @@ import Testing
         await #expect(throws: NexoError.tooLate) {
             try await client.request(.quit(confirmed: [id], saving: saving, until: clock), as: QuitResult.self)
         }
-        if saving {
-            // It arrived in time, and the disk took too long.
-            let disk = DispatchSemaphore(value: 0)
-            shell.emit("\r\nand more")
-            service.store.save(text: Data(), of: id) { _ in disk.wait() }
-            let limit = ContinuousClock.now + .seconds(1)
-            let quitting = Task { try await client.quit(confirmed: [id], saving: true, before: limit) }
-            try await Task.sleep(until: limit + .milliseconds(100))
-            disk.signal()
-            await #expect(throws: NexoError.tooLate) { try await quitting.value }
-            #expect(folder.text(id) == "important\nand more")
-        }
+        // It arrived in time, and the disk took too long.
+        let disk = DispatchSemaphore(value: 0)
+        shell.emit("\r\nand more")
+        service.store.save(text: Data(), of: id) { _ in disk.wait() }
+        let limit = ContinuousClock.now + .seconds(1)
+        let quitting = Task { try await client.quit(confirmed: [id], saving: saving, before: limit) }
+        try await Task.sleep(until: limit + .milliseconds(100))
+        disk.signal()
+        await #expect(throws: NexoError.tooLate) { try await quitting.value }
+        if saving { #expect(folder.text(id) == "important\nand more") }
         #expect(!shell.terminated)
         #expect(try await list(client).terminals.map(\.id) == [id])
 
@@ -1349,6 +1349,30 @@ import Testing
         #expect(await finished.value >= quiet + .milliseconds(550))
         #expect(shell.terminated)
         #expect(folder.text(id) == "the work" && folder.listed == [id])
+    }
+
+    @Test func `a program that starts while the disk is busy keeps the service from ending by itself`() async throws {
+        let service = Service(folder, timing: .init(quietLimit: .milliseconds(100), quietCheck: .milliseconds(50)))
+        let (client, _) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: id) { _ in disk.wait() }
+        let checks = shell.checks
+        client.close()
+        // Right before saving.
+        try #require(await waitUntil { shell.checks > checks })
+        shell.inBackground = true
+        disk.signal()
+        // While it ends, it refuses new windows.
+        let (again, _) = try service.window()
+        #expect(try await list(again).terminals.map(\.id) == [id])
+        #expect(!shell.terminated)
+
+        shell.inBackground = false
+        again.close()
+        await service.hasEnded()
+        #expect(shell.terminated)
     }
 
     @Test func `without being able to save, it does not end by itself and tries later`() async throws {
