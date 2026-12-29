@@ -2,6 +2,7 @@ import AppKit
 import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -34,6 +35,7 @@ private final class FakeGit: @unchecked Sendable {
         home: "main", "/wt/exportar": "feat/exportar", "/wt/timeout": "feat/timeout", "/wt/busca": "feat/busca",
     ]
     private var _missing: Set<String> = []
+    private var _denied: Set<String> = []
     private var _identities: [String: String] = [:]
 
     /// What the next reading says, of the folder of the project.
@@ -64,6 +66,8 @@ private final class FakeGit: @unchecked Sendable {
         return gate
     }
     func change(_ folder: String, to branch: String) { lock.withLock { _branches[folder] = branch } }
+    /// macOS does not let Nexo open it, which a quick look does not notice.
+    func setDenied(_ folders: Set<String>) { lock.withLock { _denied = folders } }
     func remove(_ folder: String) { lock.withLock { _ = _missing.insert(folder) } }
     /// Another worktree is in this folder, on a branch with the same name.
     func replace(_ folder: String, by identity: String) { lock.withLock { _identities[folder] = identity } }
@@ -77,11 +81,12 @@ private final class FakeGit: @unchecked Sendable {
         return branch
     }
 
-    func service() -> TestService {
+    func service(folder: URL? = nil, firstPID: Int = 1000) -> TestService {
         TestService(
-            git: LocalGit(timeout: .seconds(30)) { [self] in look($0) },
-            inspectFolder: { [self] folder, _ in
+            folder: folder, firstPID: firstPID, git: LocalGit(timeout: .seconds(30)) { [self] in look($0) },
+            inspectFolder: { [self] folder, check in
                 if lock.withLock({ _missing.contains(folder) }) { return .missing }
+                if check != .presence, lock.withLock({ _denied.contains(folder) }) { return .denied }
                 return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
             },
             readWorktrees: { [self] folder in
@@ -624,6 +629,42 @@ struct WorktreeAreaTests {
         #expect(await waitUntil { scene.service.shells[0].typed == "e" })
         try await scene.read(repository("exportar"), git)
         #expect(scene.controller.document == document)
+    }
+
+    @Test func `the shell of a worktree out of the project comes back when macOS lets Nexo into its folder again`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(
+            .open(id: id, project: Scene.project, folder: folder, expectedBranch: nil, grid: TerminalFrameView.grid(for: frame.size)),
+            as: TerminalState.self
+        )
+        client.close()
+        last.crash()
+
+        let service = git.service(folder: store, firstPID: 2000)
+        service.refusedFolders = [folder]
+        git.setDenied([folder])
+        git.report = .repository([main, worktree("exportar", .denied)], .complete)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        let scene = Scene(service: service)
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "Sem acesso à pasta" })
+        scene.esc()
+        try await scene.settleReadings()
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.shellFailed] && service.shells.isEmpty)
+
+        // The folder of the project never had a problem, so only the list tells.
+        git.setDenied([])
+        service.refusedFolders = []
+        git.report = repository("exportar")
+        scene.controller.openPanel()
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [folder] && scene.controller.document.nodes.map(\.area) == [area.id])
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
     }
 
     @Test func `the label of a worktree without a branch warns of it, also in the active area`() async throws {

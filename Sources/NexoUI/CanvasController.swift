@@ -618,6 +618,10 @@ final class CanvasController {
             save()
             showDestination()
         }
+        // The project hears of its own folder in `folderIsBack`.
+        checkFolders(Set(badFolders.keys.filter { folder in
+            worktree(around: folder).map { !$0.isCurrent && $0.folder == .ready } ?? false
+        }))
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
