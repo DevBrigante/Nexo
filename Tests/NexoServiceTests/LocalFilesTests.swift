@@ -1,0 +1,181 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import Synchronization
+import Testing
+
+struct LocalSite {
+    let disk: Disk
+    let project: String
+    var plan: WorktreePlan
+
+    init() async throws {
+        disk = try Disk()
+        project = try await disk.project()
+        plan = WorktreePlan(project: project, start: .new(branch: "new", from: .branch("main")), folder: disk.base + "/new")
+    }
+
+    func put(_ path: String, _ text: String = "change") throws {
+        try Data(text.utf8).write(to: URL(filePath: project + "/" + path))
+    }
+
+    func maker(_ git: GitCommand? = nil, writes: LocalWrites = LocalWrites()) -> WorktreeMaker {
+        WorktreeMaker(git: git ?? disk.git, limits: patient, writes: writes)
+    }
+
+    func inspect(_ maker: WorktreeMaker? = nil) async throws -> LocalFilesReport {
+        let result = await (maker ?? self.maker()).inspectLocalFiles(plan, 1, GitCommand.Stop())
+        return try Message.readResponse(try #require(result.frame).body, as: LocalFilesReport.self)
+    }
+
+    func survey(_ maker: WorktreeMaker? = nil) async throws -> LocalSurvey {
+        let result = await (maker ?? self.maker()).inspectLocalFiles(plan, 1, GitCommand.Stop())
+        return try #require(result.survey)
+    }
+
+    func copy(_ survey: LocalSurvey, with maker: WorktreeMaker? = nil) async -> LocalFilesOutcome {
+        await (maker ?? self.maker()).createWithFiles(plan, survey, survey.preview.files.map(\.id))
+    }
+}
+
+@Suite(.serialized, .timeLimit(.minutes(4))) struct LocalFilesTests {
+    @Test func onlyTheChosenBaseContributesItsDiskBytesAndTheIndexStaysClean() async throws {
+        var site = try await LocalSite()
+        let disk = site.disk, source = disk.base + "/source", active = disk.base + "/active"
+        for branch in ["source", "active"] {
+            try await disk.run(site.project, "worktree", "add", "-b", branch, disk.base + "/" + branch)
+        }
+        site.plan.project = active + "/src"
+        site.plan.start = .new(branch: "new", from: .branch("source"))
+        try site.put("a.txt", "main")
+        try Data("active".utf8).write(to: URL(filePath: active + "/a.txt"))
+        let changed = URL(filePath: source + "/a.txt")
+        try Data("staged".utf8).write(to: changed)
+        try await disk.run(source, "add", "a.txt")
+        let binary = Data([0, 1, 255, 0, 128])
+        try binary.write(to: changed)
+        try Data().write(to: URL(filePath: source + "/empty"))
+        try #require(chmod(source + "/run.sh", 0o600) == 0)
+        let record = try #require(WorktreeRecords.record(of: source))
+        let before = try disk.files(source), index = try Data(contentsOf: URL(filePath: record + "/index"))
+        let config = try Data(contentsOf: URL(filePath: site.project + "/.git/config"))
+        let head = try await disk.run(source, "rev-parse", "HEAD"), stash = try await disk.run(source, "stash", "list")
+        let survey = try await site.survey()
+        #expect(survey.preview.sourceBranch == "source")
+        #expect(survey.preview.files.map(\.path) == ["a.txt", "empty", "run.sh"])
+        let ids = survey.preview.files.filter { $0.path != "empty" }.map(\.id)
+        let result = await site.maker().createWithFiles(site.plan, survey, ids)
+        guard case .created(let tree) = result.outcome else { throw NexoError.invalidResponse }
+        #expect(tree.commit == head && tree.branch == "new")
+        #expect(try Data(contentsOf: URL(filePath: tree.path + "/a.txt")) == binary)
+        #expect(!isPresent(tree.path + "/empty"))
+        #expect(access(tree.path + "/run.sh", X_OK) != 0)
+        #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
+        #expect(try await disk.run(tree.path, "status", "--porcelain") == " M a.txt\n M run.sh")
+        #expect(try disk.files(source) == before)
+        #expect(try Data(contentsOf: URL(filePath: record + "/index")) == index)
+        #expect(try Data(contentsOf: URL(filePath: site.project + "/.git/config")) == config)
+        #expect(try await disk.run(source, "rev-parse", "HEAD") == head)
+        #expect(try await disk.run(source, "stash", "list") == stash)
+        #expect(try String(contentsOfFile: active + "/a.txt", encoding: .utf8) == "active")
+        #expect(try String(contentsOfFile: site.project + "/a.txt", encoding: .utf8) == "main")
+    }
+
+    @Test func omittedNamesAndSecretsNeverReachTheWire() async throws {
+        let site = try await LocalSite(), disk = site.disk, project = site.project
+        try site.put(".env", "committed")
+        try await disk.run(project, "add", ".env")
+        try await disk.run(project, "commit", "-m", "fixture")
+        try site.put(".env")
+        try site.put("a.txt")
+        try site.put(".gitignore", "ignored/\na.txt\n")
+        try site.put(".git/info/exclude", "local.txt\n")
+        try site.put("src/.gitignore", "*.dat\n!keep.dat\n")
+        try Data("global.txt\n".utf8).write(to: URL(filePath: disk.base + "/ignore"))
+        try await disk.run(project, "config", "--global", "core.excludesFile", disk.base + "/ignore")
+        for folder in ["ignored", "out"] { _ = try disk.folder("app/" + folder) }
+        for path in ["local.txt", "global.txt", "ignored/file", "src/no.dat", "src/keep.dat", "out/file", "Tokens.swift"] {
+            try site.put(path)
+        }
+        let marker = "ghp_" + String(repeating: "A", count: 36)
+        try site.put("crossing", String(repeating: " ", count: (64 << 10) - 2) + marker)
+        let survey = try await site.survey()
+        let text = String(decoding: try Message.encode(.success(LocalFilesReport.ready(survey.preview)), n: 1).body, as: UTF8.self)
+        for secret in [".env", "a.txt", "local.txt", "global.txt", "ignored/file", "no.dat", "out/file", "crossing", marker] {
+            #expect(!text.contains(secret))
+        }
+        #expect(survey.preview.hasProtected && survey.preview.hasIgnored)
+        #expect(survey.preview.files.map(\.path) == [".gitignore", "Tokens.swift", "src/.gitignore", "src/keep.dat"])
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        #expect(try String(contentsOfFile: tree.path + "/.env", encoding: .utf8) == "committed")
+        #expect(try String(contentsOfFile: tree.path + "/a.txt", encoding: .utf8) == "a\n")
+    }
+
+    @Test func renameDeletionRestoredDiskAndSpecialFiles() async throws {
+        let site = try await LocalSite(), disk = site.disk, root = site.project
+        try await disk.run(root, "mv", "a.txt", "moved")
+        try await disk.run(root, "rm", "run.sh")
+        try site.put("src/b c.txt")
+        try await disk.run(root, "add", "src/b c.txt")
+        try site.put("src/b c.txt", "b\r\n")
+        try #require(mkfifo(root + "/pipe", 0o600) == 0)
+        try #require(symlink("moved", root + "/alias") == 0)
+        try site.put("one")
+        try #require(link(root + "/one", root + "/two") == 0)
+        for name in ["bad\n", "bad\t", "bad\u{202e}", "cafe", "café", ":(glob)*", "-á ;\""] { try site.put(name) }
+        let survey = try await site.survey()
+        #expect(Set(survey.preview.files.map(\.path)) == ["moved", ":(glob)*", "-á ;\""])
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(tree.path + "/a.txt") && isPresent(tree.path + "/moved") && isPresent(tree.path + "/run.sh"))
+        #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
+    }
+
+    @Test func branchAvailabilityAndUnsafeGitStates() async throws {
+        var site = try await LocalSite()
+        let original = site.plan.start
+        try await site.disk.run(site.project, "branch", "free")
+        for start in [
+            WorktreePlan.Start.existing(branch: "free"), .new(branch: "new", from: .branch("free")),
+            .new(branch: "new", from: .commit(try await site.disk.run(site.project, "rev-parse", "HEAD"))),
+        ] {
+            site.plan.start = start
+            #expect(try await site.inspect() == .blocked(.unavailable))
+        }
+        site.plan.start = original
+        #expect(try await site.survey().preview.files.isEmpty)
+        try site.put(".git/MERGE_HEAD")
+        #expect(try await site.inspect() == .blocked(.operationUnderway))
+        try FileManager.default.removeItem(atPath: site.project + "/.git/MERGE_HEAD")
+        for flag in ["skip-worktree", "assume-unchanged"] {
+            try await site.disk.run(site.project, "update-index", "--" + flag, "a.txt")
+            #expect(try await site.inspect() == .blocked(.unsafeIndex))
+            try await site.disk.run(site.project, "update-index", "--no-" + flag, "a.txt")
+        }
+        try site.put(".gitattributes", "a.txt filter=lfs\n")
+        #expect(try await site.inspect() == .git(.needsPrograms))
+        try await site.disk.run(site.project, "config", "remote.origin.promisor", "true")
+        #expect(try await site.inspect() == .git(.filesMissing))
+    }
+
+    @Test func lateChangesInvalidateTheWholeSelectionBeforeWriting() async throws {
+        let site = try await LocalSite()
+        try site.put("a.txt", "123")
+        for change in ["bytes", "inode", "ignore", "head", "link"] {
+            let survey = try await site.survey()
+            switch change {
+            case "bytes": try site.put("a.txt", "321")
+            case "inode": try Data("321".utf8).write(to: URL(filePath: site.project + "/a.txt"), options: .atomic)
+            case "ignore": try site.put(".git/info/exclude", "a.txt\n")
+            case "head": try await site.disk.run(site.project, "commit", "--allow-empty", "-m", "advance")
+            default:
+                try FileManager.default.removeItem(atPath: site.project + "/a.txt")
+                try #require(symlink("run.sh", site.project + "/a.txt") == 0)
+            }
+            let result = await site.copy(survey)
+            #expect(result.phase == .checking && result.problem == .reviewRequired)
+            #expect(!isPresent(site.plan.folder))
+            #expect(try await site.disk.branches(site.project) == ["main"])
+            if change == "ignore" { try site.put(".git/info/exclude", "") }
+        }
+    }
+}
