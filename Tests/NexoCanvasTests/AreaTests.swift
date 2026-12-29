@@ -335,12 +335,13 @@ private func model(
         #expect(m.addArea(for: list[0], visibleArea: screen) == known.id)
     }
 
-    @Test func `choosing one that Git moved goes to the area it has, which goes to the new folder`() {
+    @Test func `choosing one that Git moved goes to the area it has, which gets its folder and its name of now`() {
         let old = area("/a", branch: "a", identity: "a@1"), (m, _) = model([(rect(0, 0), old.id)], [old]), before = m.document
-        let list = [ListedWorktree(folder: "/b", title: "a", identity: "a@1")]
+        let list = [ListedWorktree(folder: "/b", title: "nova", identity: "a@1")]
         #expect(!m.update(with: list, isComplete: false, project: "/app"))
         #expect(m.addArea(for: list[0], visibleArea: screen) == old.id)
-        #expect(m.document.areas == [area(old, in: "/b")] && m.document.nodes == before.nodes)
+        let now = CanvasArea(id: old.id, folder: "/b", branch: "nova", identity: "a@1", frame: old.frame)
+        #expect(m.document.areas == [now] && m.document.nodes == before.nodes)
         #expect(!m.update(with: list, isComplete: true, project: "/app"))
     }
 

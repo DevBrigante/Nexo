@@ -248,6 +248,7 @@ public final class CanvasModel {
             // A list with something missing did not take it there, and now the person asks for this one.
             if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
                 document.areas[i].folder = worktree.folder
+                document.areas[i].branch = worktree.title
                 document.areas[i].identity = worktree.identity
             }
             return known.id
