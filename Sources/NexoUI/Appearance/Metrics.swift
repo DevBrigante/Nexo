@@ -194,11 +194,11 @@ enum Metrics {
                 shape.secondaryWidth = 321
                 return shape
             }()
-            static let removal = {
-                var shape = locate
-                shape.secondaryPitch = 24
-                return shape
-            }()
+            /// The first line is the branch. See `Removal`.
+            static let removal = Shape(
+                size: CGSize(width: 490, height: 286), textY: 76, secondaryY: 135, titleX: 22, buttonsRight: 25,
+                buttonsBottom: 24, buttonSpacing: 11, secondaryPitch: 24
+            )
         }
 
         static let radius: CGFloat = 17
@@ -590,7 +590,8 @@ enum Metrics {
         static let listLeading: CGFloat = 16
         static let listTrailing: CGFloat = 17
         static let listTop: CGFloat = 17
-        static let listBottom: CGFloat = 17
+        /// From the last row to the end of the panel, which ends sooner with a single worktree.
+        static func listBottom(single: Bool) -> CGFloat { single ? 16 : 26 }
         static let rowHeight: CGFloat = 57
         static let rowSpacing: CGFloat = 7
         static let rowRadius: CGFloat = 8
@@ -601,6 +602,16 @@ enum Metrics {
         static let rowTextGap: CGFloat = 5
         static let rowLift: CGFloat = 1
         static let rowArrow: CGFloat = 16
+        /// The button of the menu of a worktree, and its three dots.
+        static let menuButton: CGFloat = 30
+        static let menuButtonRadius: CGFloat = 7
+        static let menuButtonTrailing: CGFloat = 12
+        static let menuButtonGap: CGFloat = 8
+        static let menuDot: CGFloat = 3
+        /// From the start of one dot to the start of the next.
+        static let menuDotPitch: CGFloat = 6
+        /// Of a name in the menu, which macOS makes as wide as its longest line.
+        static let menuLetters = 40
         static let truncatedTop: CGFloat = 10
         static let truncatedHeight: CGFloat = 20
         /// From the last worktree to the line above "Nova worktree", and from it to the row.
@@ -620,20 +631,6 @@ enum Metrics {
         static let noGitVertical: CGFloat = 19
         static let noGitGap: CGFloat = 13
         static let errorHeight: CGFloat = 132
-        /// Footer with action buttons, prepared for two side-by-side buttons.
-        static let footerTop: CGFloat = 11
-        /// Extra top gap in the single-worktree layout (`treesSingle`, internal height 288).
-        static let singleFooterTop: CGFloat = 18
-        static let footerBottom: CGFloat = 26
-        static let footerLeading: CGFloat = 22
-        static let footerTrailing: CGFloat = 25
-        static let footerSpacing: CGFloat = 13
-        static let removeWidth: CGFloat = 170
-        static let compareWidth: CGFloat = 166
-        static func footerHeight(single: Bool) -> CGFloat {
-            (single ? singleFooterTop : footerTop) + Dialog.buttonHeight + footerBottom
-        }
-        static let footerHeight: CGFloat = footerHeight(single: false)
         static let shadow: CGFloat = 30
     }
 
@@ -663,14 +660,27 @@ enum Metrics {
         static let barWidth: CGFloat = 340
     }
 
-    /// The question before a worktree leaves with files that Git ignores. In the same places as the one without them, which has
-    /// `Dialog.Shape.removal`, and with the list before the buttons.
+    /// The question before a worktree leaves, in `Dialog.Shape.removal`. A long branch or folder takes more lines, and the rest
+    /// goes down.
+    enum Removal {
+        static let folderY: CGFloat = 99
+        /// At the least, from the branch to the folder, and from it to the text.
+        static let folderTop: CGFloat = 5
+        static let textTop: CGFloat = 16
+        /// Of the branch and of the folder, more than any window has room for.
+        static let nameLines = 100
+        static let backWidth: CGFloat = 104
+        static let confirmWidth: CGFloat = 171
+    }
+
+    /// The files that Git ignores, in the same question, before the buttons.
     enum RemovalList {
         /// From the last line of the text to the title of the list, and from it to the list.
         static let headingTop: CGFloat = 12
         static let listTop: CGFloat = 8
-        /// The smallest window has room for all of it.
         static let listHeight: CGFloat = 126
+        /// Where a long branch or folder takes the room in a small window.
+        static let minListHeight: CGFloat = 56
         static let listBottom: CGFloat = 22
         static let listRadius: CGFloat = 8
         static let textInset = CGSize(width: 12, height: 8)

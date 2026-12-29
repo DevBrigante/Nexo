@@ -167,7 +167,7 @@ struct WorktreeResultsTests {
         case .remove:
             let before = desk.count(.remove)
             scene.project.remover.inspect(export)
-            scene.click(try await scene.dialog("Remover feat/exportar?").confirmButton)
+            scene.click(try await scene.removalQuestion(of: "feat/exportar").confirmButton)
             try #require(await waitUntil { desk.count(.remove) == before + 1 })
         case .integrate:
             scene.click(try await compare(filters, in: scene).integrateButton)
@@ -426,7 +426,7 @@ struct WorktreeResultsTests {
         try desk.end(.integrate, merged)
         try #require(await waitUntil { scene.canvas.notice?.notice == .merged(request) })
         scene.project.remover.inspect(export)
-        scene.click(try await scene.dialog("Remover feat/exportar?").cancelButton)
+        scene.click(try await scene.removalQuestion(of: "feat/exportar").backButton)
         #expect(scene.canvas.notice?.notice == .merged(request))
 
         try await fail(.create, in: scene)
@@ -436,7 +436,7 @@ struct WorktreeResultsTests {
         #expect(scene.canvas.modal == nil)
         scene.controller.notices.dismissTemporary()
         try await hear(.create, in: scene)
-        _ = try await scene.dialog("Remover feat/exportar?")
+        _ = try await scene.removalQuestion(of: "feat/exportar")
     }
 
     @Test func `a removal that is looked at again holds nobody, and still asks`() async throws {
@@ -456,7 +456,7 @@ struct WorktreeResultsTests {
         try #require(await waitUntil { !scene.project.remover.isRemoving })
         #expect(scene.canvas.dialog === dialog)
         try await hear(.create, in: scene)
-        _ = try await scene.dialog("Remover feat/exportar?")
+        _ = try await scene.removalQuestion(of: "feat/exportar")
     }
 
     // MARK: The same worktree
@@ -492,7 +492,7 @@ struct WorktreeResultsTests {
         try desk.end(.integrate, merged)
         try #require(await waitUntil { scene.canvas.notice?.notice == .merged(request) })
         scene.project.remover.inspect(filters)
-        scene.click(try await scene.dialog("Remover feat/filtros?").confirmButton)
+        scene.click(try await scene.removalQuestion(of: "feat/filtros").confirmButton)
         try #require(await waitUntil { desk.has(.remove) })
         desk.change { $0.worktrees.removeAll { $0.path == filters.path } }
         try desk.end(.remove, RemovalOutcome.removed(branch: "feat/filtros"))

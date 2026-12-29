@@ -17,6 +17,8 @@ private final class CompareStub: Sendable {
         var compareReport: WorktreeCompareReport = .problem(.failed)
         var summaries: [String: WorktreeDiffSummaryReport] = [:]
         var compareRequests: [WorktreeCompareRequest] = []
+        /// What there is in every folder. `nil` for a repository.
+        var folder: FolderReport?
     }
 
     private let state = Mutex(State())
@@ -29,6 +31,10 @@ private final class CompareStub: Sendable {
         state.withLock { $0.compareReport = report }
     }
 
+    func setFolder(_ report: FolderReport) {
+        state.withLock { $0.folder = report }
+    }
+
     func setSummary(_ report: WorktreeDiffSummaryReport, for sourcePath: String) {
         state.withLock { $0.summaries[sourcePath] = report }
     }
@@ -37,8 +43,9 @@ private final class CompareStub: Sendable {
 
     func service() -> TestService {
         TestService(
-            inspectFolder: { folder, _ in
-                .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
+            inspectFolder: { [self] folder, _ in
+                state.withLock { $0.folder }
+                    ?? .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
             },
             readWorktrees: { [self] folder in
                 state.withLock { $0.worktrees[folder] ?? .noRepository }
@@ -138,8 +145,11 @@ struct WorktreeCompareViewTests {
         scene.click(scene.canvas.worktreeBar)
         let panel = try #require(scene.canvas.worktreePanel)
         #expect(panel.model.selectedPath == linked.path)
-        #expect(panel.model.canCompareSelected)
-        #expect(panel.model.focusOrder.contains(.compare))
+        #expect(panel.model.canCompare(linked) && panel.model.focusOrder == [.list, .actions, .create, .close])
+        for worktree in [detached, preparing, unfinished] {
+            let menu = try await scene.openMenu(of: worktree.path)
+            #expect(menu.items[2].title == "Comparar com main" && !menu.items[2].isEnabled)
+        }
 
         // Main worktree, detached HEAD, underway and unfinished are all unavailable.
         #expect(!scene.project.canCompare(main))
@@ -152,20 +162,18 @@ struct WorktreeCompareViewTests {
             #expect(!scene.project.canCompare(unavailable))
         }
 
-        // Tab through Nova worktree keeps Comparar enabled; focusing Comparar highlights and acts on the same worktree.
+        // Tab goes from the row to its menu and to Nova worktree, and Shift+Tab comes back to the same menu.
         scene.key("\t", code: 48)
-        #expect(panel.model.focus == .create && panel.model.canCompareSelected && panel.model.showsFocusRing)
+        #expect(panel.model.focus == .actions && panel.model.showsFocusRing && panel.model.selectedPath == linked.path)
         scene.key("\t", code: 48)
-        #expect(panel.model.focus == .remove && panel.model.canRemoveSelected && panel.model.selectedPath == linked.path)
-        scene.key("\t", code: 48)
-        #expect(panel.model.focus == .compare && panel.model.showsFocusRing)
-        #expect(panel.model.selectedPath == linked.path && panel.model.comparedWorktree?.path == linked.path)
+        #expect(panel.model.focus == .create && panel.model.selectedWithMenu?.path == linked.path)
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(panel.model.focus == .actions && panel.model.selectedPath == linked.path)
 
-        // Arrow after focusing Comparar returns to the list starting from that worktree (linked -> detached).
+        // The arrow goes back to the list, from that worktree to the one below.
         scene.downArrow()
         #expect(panel.model.focus == .list && panel.model.selectedPath == detached.path)
-        #expect(!panel.model.canCompareSelected)
-        #expect(!panel.model.focusOrder.contains(.compare))
+        #expect(!panel.model.canCompare(detached) && panel.model.focusOrder.contains(.actions))
     }
 
     @Test func `compare modal flows through loading, diff, keyboard navigation, scroll lock and 640x480 layout`() async throws {
@@ -201,8 +209,7 @@ struct WorktreeCompareViewTests {
 
         // Open panel and trigger Comparar.
         scene.click(scene.canvas.worktreeBar)
-        let panel = try #require(scene.canvas.worktreePanel)
-        panel.model.compareSelected()
+        try await scene.openMenu(of: linked.path).performActionForItem(at: 2)
         #expect(scene.canvas.worktreePanel == nil)
 
         // Loading state: "Fechar" sits at x = 639 on the 1120x780 canvas.
@@ -625,7 +632,31 @@ struct WorktreeCompareViewTests {
         }
     }
 
-    @Test func `treesSingle height is 288 with clean subtitle and treesDetached drops folder only when unique`() async throws {
+    @Test(arguments: [
+        (.volumeMissing, .sourceMissing), (.missing, .sourceMissing), (.notResponding, .sourceMissing), (.denied, .noAccess),
+        (.ready(path: homePath, git: .none), .notRepository),
+    ] as [(FolderReport, WorktreeCompareProblem)])
+    func `only a folder that is there is said to have no repository`(
+        folder: FolderReport, expected: WorktreeCompareProblem
+    ) async throws {
+        let stub = CompareStub()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
+        let linked = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: commitA)
+        stub.setWorktrees(.repository([main, linked], .complete), for: homePath)
+        stub.setCompare(.problem(.notRepository))
+        let scene = Scene(service: stub.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+        stub.setFolder(folder)
+        scene.project.comparer.open(for: linked, targetBranch: "main")
+        let modal = try #require(scene.compareModal)
+        #expect(await waitUntil { modal.state.content == .problem(expected) })
+        let copy = WorktreeCompareView.problemCopy(for: expected)
+        #expect(scene.project.comparer.lastReport == .problem(expected))
+        #expect((copy.title == "Repositório indisponível") == (expected == .notRepository))
+    }
+
+    @Test func `treesSingle height is 211 with clean subtitle and treesDetached drops folder only when unique`() async throws {
         let stub = CompareStub()
         let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true, identity: Worktree.mainIdentity)
         stub.setWorktrees(.repository([main], .complete), for: homePath)
@@ -638,7 +669,7 @@ struct WorktreeCompareViewTests {
 
         scene.click(scene.canvas.worktreeBar)
         let panel = try #require(scene.canvas.worktreePanel)
-        #expect(panel.model.desiredHeight == 288)
+        #expect(panel.model.desiredHeight == 211)
         #expect(WorktreePresentation.subtitle(
             of: main, isOnly: true, isCleanOnly: panel.model.isOnlyWorktreeClean
         ) == "Principal  ·  sem alterações")

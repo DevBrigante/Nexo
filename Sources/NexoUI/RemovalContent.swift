@@ -53,19 +53,6 @@ extension DialogContent {
         truncateMiddle(WorktreePresentation.cleanBranch(name), to: letters)
     }
 
-    /// Before it leaves. `RemovalListView` shows the same, with the files that Git ignores.
-    static func removal(ofBranch branch: String) -> DialogContent {
-        DialogContent(
-            layout: .removal, title: "Remover \(short(branch))?", spokenTitle: "Remover \(WorktreePresentation.cleanBranch(branch))?",
-            text: "A pasta está sem alterações pendentes.",
-            secondary: "Não há terminais ativos nesta área.\nSó a pasta será removida. A branch fica no Git.",
-            buttons: [
-                Button(title: "Voltar", width: Metrics.Dialog.locateBackWidth),
-                Button(title: "Remover área", style: .destructive, width: Metrics.Dialog.locateWidth),
-            ]
-        )
-    }
-
     /// The worktree is still there, or part of it.
     static func notRemoved(_ failure: RemovalFailure) -> DialogContent {
         typealias D = Metrics.Dialog
