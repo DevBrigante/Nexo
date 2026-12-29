@@ -287,7 +287,7 @@ import Testing
     func `a file of the repository that has another name somewhere is not written`(path: String) async throws {
         let traps = try await Traps(), pair = traps.pair, file = pair.project + "/.git/" + path, outside = pair.disk.base + "/outside"
         try await pair.commit("echo f > a.txt", in: pair.source)
-        try await pair.shell("git update-ref ORIG_HEAD main; git pack-refs --all; [ -e '\(file)' ] || touch '\(file)'", in: pair.project)
+        try await pair.shell("git rev-parse main > .git/ORIG_HEAD; git pack-refs --all; [ -e '\(file)' ] || touch '\(file)'", in: pair.project)
         try #require(link(file, outside) == 0)
         let before = FileManager.default.contents(atPath: outside)
         try await pair.expectRefusal(.failed)
@@ -298,7 +298,7 @@ import Testing
         let traps = try await Traps(), pair = traps.pair
         try await pair.disk.run(pair.project, "branch", "outra", "main~1")
         try await pair.commit("echo f > a.txt", in: pair.source)
-        try await pair.disk.run(pair.project, "symbolic-ref", "ORIG_HEAD", "refs/heads/outra")
+        try await pair.shell("echo 'ref: refs/heads/outra' > .git/ORIG_HEAD; git symbolic-ref ORIG_HEAD", in: pair.project)
         try await pair.expectRefusal(.failed)
     }
 

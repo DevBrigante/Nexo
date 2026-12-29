@@ -82,10 +82,10 @@ struct Pair {
 
     func shell(_ script: String, in folder: String) async throws {
         let (code, output) = try await runToEnd(
-            "/bin/sh", ["-e", "-c", "git() { '\(disk.git.executable)' \"$@\"; }\ncd \"$0\"\n" + script, folder],
+            "/bin/sh", ["-e", "-c", "exec 2>&1\ngit() { '\(disk.git.executable)' \"$@\"; }\ncd \"$0\"\n" + script, folder],
             environment: ["HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
         )
-        try #require(code == 0, "\(output)")
+        try #require(code == 0, "\(script)\n\(output)")
     }
 
     func plan(from source: String? = nil, _ branch: String = Pair.branch, into target: String = "main") async throws -> WorktreeIntegrationPlan {
@@ -165,7 +165,7 @@ struct Pair {
         try await pair.commit("echo b > a.txt; mkdir new; echo n > new/n.txt; rm run.sh; rm link; echo l > link", in: pair.source)
         for name in ["user.name", "user.email"] { try await disk.run(pair.project, "config", "--unset", name) }
         // What the person already had there comes back in nobody's way.
-        try await disk.run(pair.project, "update-ref", "ORIG_HEAD", "main~1")
+        try await pair.shell("git rev-parse main~1 > .git/ORIG_HEAD", in: pair.project)
         let source = try disk.files(pair.source), commit = try await pair.commit(of: Pair.branch), old = try await pair.commit(of: "main")
         // Git takes one that was only touched for a changed one.
         try await pair.shell("touch -t 203001010000 a.txt", in: pair.project)
@@ -375,8 +375,8 @@ struct Pair {
         let pair = try await Pair(), disk = pair.disk
         try await pair.commit("echo f > f.txt", in: pair.source)
         for (start, end) in [
-            ("git bisect start", "git bisect reset"), ("git update-ref MERGE_HEAD feat/a", "rm .git/MERGE_HEAD"),
-            ("git update-ref CHERRY_PICK_HEAD feat/a", "rm .git/CHERRY_PICK_HEAD"),
+            ("git bisect start", "git bisect reset"), ("git rev-parse feat/a > .git/MERGE_HEAD", "rm .git/MERGE_HEAD"),
+            ("git rev-parse feat/a > .git/CHERRY_PICK_HEAD", "rm .git/CHERRY_PICK_HEAD"),
             ("mkdir .git/sequencer", "rmdir .git/sequencer"), ("mkdir .git/rebase-apply", "rmdir .git/rebase-apply"),
         ] {
             try await pair.shell(start, in: pair.project)
