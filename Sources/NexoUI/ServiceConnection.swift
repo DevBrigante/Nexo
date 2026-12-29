@@ -420,36 +420,46 @@ final class ServiceConnection {
 
     // MARK: Service of another version
 
+    enum UpgradeService {
+        case unavailable, replaced, stopped
+    }
+
     /// A service holds the lock needed for an upgrade. Ask only for its greeting, without launching a new one.
-    func replaceBeforeOpening() async -> Bool {
+    func replaceBeforeOpening(within limit: Duration) async -> UpgradeService {
         let connect = environment().connectIfRunning ?? environment().connect
         generation += 1
         let generation = generation
         state = .otherVersion
         let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
-        let found = await Self.withTimeout(environment().timeout) {
-            let client = NexoClient(channel: try await connect(), receive: receive)
-            return try await withTaskCancellationHandler {
-                (client, try await client.hello())
+        let result = await Self.race(limit, environment().silenceClock) { () -> (NexoClient, HelloResponse)? in
+            guard let channel = try? await connect() else { return nil }
+            let client = NexoClient(channel: channel, receive: receive)
+            return await withTaskCancellationHandler {
+                guard let hello = try? await client.hello(), !Task.isCancelled else {
+                    client.close()
+                    return nil
+                }
+                return (client, hello)
             } onCancel: {
                 client.close()
             }
         }
+        let found = result ?? nil
         guard generation == self.generation else {
             found?.0.close()
-            return false
+            return .stopped
         }
         guard let (client, hello) = found else {
-            notices.notify(.otherVersion)
-            return false
+            state = .disconnected
+            return .unavailable
         }
         // Another window may have finished the upgrade in the meantime.
         if client.otherProcess == nil, hello.version == protocolVersion {
             client.close()
             state = .disconnected
-            return true
+            return .replaced
         }
-        return await replace(client, hello, true, reconnect: connect)
+        return await replace(client, hello, true, reconnect: connect) ? .replaced : .stopped
     }
 
     func retryOpening() {

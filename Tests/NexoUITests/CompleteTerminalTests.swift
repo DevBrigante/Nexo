@@ -4,7 +4,7 @@ import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
-import NexoStorage
+@testable import NexoStorage
 @testable import NexoUI
 import Synchronization
 import Testing
@@ -1075,6 +1075,66 @@ struct OtherVersionSwitchTests {
         await starting.value
         #expect(scene.service.connections == 1 && scene.canvas.dialog == nil && scene.canvas.notice == nil)
         #expect(scene.quitRequests == 0)
+    }
+
+    @Test(arguments: [true, false])
+    func serviceDuringUpgrade(exiting: Bool) async throws {
+        let scene = Scene(), clock = ManualClock()
+        let lock = try DataStore(base: scene.base, appVersion: "0.1.0").openService()
+        defer { try? lock.close() }
+        let silent = FakeOtherVersionService(terminals: [])
+        await silent.setSilent(true)
+        scene.controller.environment.silenceClock = clock
+        scene.controller.environment.openData = { base, _ in
+            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow()
+        }
+        scene.controller.environment.connectIfRunning = {
+            if exiting { throw NexoError.serviceUnavailable }
+            return try await silent.connect()
+        }
+        let starting = Task { await scene.controller.start() }
+        if exiting {
+            try #require(await waitUntil { clock.waits == [.milliseconds(100)] })
+            #expect(scene.canvas.notice == nil)
+            try lock.close()
+            clock.advance(by: .milliseconds(100))
+        } else {
+            try #require(await waitUntil { await silent.requests.count == 1 && clock.waits == [.seconds(3)] })
+            #expect(scene.canvas.notice == nil)
+            clock.advance(by: .seconds(3))
+        }
+        await starting.value
+        #expect(scene.service.connections == (exiting ? 1 : 0))
+        if exiting {
+            #expect(scene.canvas.notice == nil)
+        } else {
+            #expect(scene.canvas.notice?.notice == .otherVersion)
+            #expect(await silent.requests.endings == 0)
+        }
+        scene.controller.shutDown()
+    }
+
+    @Test func quitWhileCapturing() async throws {
+        let scene = Scene(), gate = DispatchSemaphore(value: 0), writing = Mutex(false)
+        defer { gate.signal() }
+        scene.controller.environment.openData = { base, _ in
+            var store = DataStore(base: base, appVersion: "0.2.0", format: 2)
+            store.disk.write = { file, bytes in
+                writing.withLock { $0 = true }
+                guard gate.wait(timeout: .now() + .seconds(30)) == .success else { throw DataStore.Problem.other }
+                try file.write(contentsOf: bytes)
+            }
+            return try store.openWindow()
+        }
+        let starting = Task { await scene.controller.start() }
+        try #require(await waitUntil { writing.withLock { $0 } })
+        #expect(await scene.controller.quit())
+        gate.signal()
+        await starting.value
+        #expect(scene.service.connections == 0 && scene.canvas.dialog == nil)
+        #expect(!PrivateFolder(scene.base).names().contains("data-version.json"))
+        #expect(scene.controller.list.workspaces.isEmpty)
+        scene.controller.shutDown()
     }
 
     @Test func serviceBeforeUpgrade() async throws {

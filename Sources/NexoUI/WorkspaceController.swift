@@ -22,6 +22,7 @@ final class WorkspaceController {
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
     )
     private var dataAccess: FileHandle?
+    private var openingData: Task<FileHandle, any Error>?
     private let file: WorkspaceFile
     private(set) var list = WorkspaceList()
     /// What is in the file. `nil` while it does not have a good list.
@@ -149,23 +150,41 @@ final class WorkspaceController {
     var document: CanvasDocument { active.document }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
-    private func openData() async -> Bool {
+    private func openData<C: Clock>(clock: C) async -> Bool where C.Duration == Duration {
         var mayReplace = true
+        var deadline: C.Instant?
         while !questions.isClosed {
             let open = environment.openData, base = environment.base, version = environment.appVersion
             do {
-                let access = try await Task.detached { try open(base, version) }.value
+                let task = Task.detached { try open(base, version) }
+                openingData = task
+                defer { openingData = nil }
+                let access = try await task.value
                 guard !questions.isClosed else { return false }
                 dataAccess = access
                 return true
             } catch DataStore.Problem.serviceRunning {
                 guard !questions.isClosed else { return false }
-                guard mayReplace else {
+                // An exiting service may have closed its socket while it still holds the lock.
+                let end = deadline ?? clock.now.advanced(by: .seconds(3))
+                deadline = end
+                let remaining = clock.now.duration(to: end)
+                guard remaining > .zero else {
                     notices.notify(.otherVersion)
                     return false
                 }
-                guard await connection.replaceBeforeOpening() else { return false }
-                mayReplace = false
+                if mayReplace {
+                    switch await connection.replaceBeforeOpening(within: remaining) {
+                    case .stopped: return false
+                    case .replaced:
+                        mayReplace = false
+                        deadline = nil
+                        continue
+                    case .unavailable: break
+                    }
+                }
+                let delay = min(Duration.milliseconds(100), clock.now.duration(to: end))
+                if delay > .zero { try? await clock.sleep(for: delay) }
             } catch {
                 let problem = error as? DataStore.Problem ?? .unreadable
                 guard let answer = await questions.ask(.openingData(problem)) else { return false }
@@ -173,6 +192,8 @@ final class WorkspaceController {
                     environment.quit()
                     return false
                 }
+                deadline = nil
+                mayReplace = true
             }
         }
         return false
@@ -180,7 +201,7 @@ final class WorkspaceController {
 
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
-        guard await openData() else { return }
+        guard await openData(clock: environment.silenceClock) else { return }
         canvasView.isOpeningData = false
         active.takeCanvas()
         file.removeLeftovers()
@@ -276,6 +297,7 @@ final class WorkspaceController {
     func shutDown() {
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
+        openingData?.cancel()
         defer { dataAccess = nil }
         guard dataAccess != nil else {
             connection.close()
@@ -1255,6 +1277,7 @@ final class WorkspaceController {
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
         guard dataAccess != nil else {
+            openingData?.cancel()
             questions.isClosed = true
             questions.answer(nil)
             return true
