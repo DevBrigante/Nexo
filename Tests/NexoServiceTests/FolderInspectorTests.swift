@@ -196,9 +196,10 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         let disk = try Disk(), (folder, first) = try await disk.repository("a"), commit = try #require(first)
         let branch = disk.base + "/branch", asked = disk.base + "/asked", release = disk.base + "/release"
         try "before".write(toFile: branch, atomically: true, encoding: .utf8)
-        // After the settings comes what Git has to do. The branch is the first thing it is asked.
+        // The branch is the first thing Git is asked.
         let script = try disk.script("git", """
-            case "$7" in
+            \(skipGitSettings)
+            case "$1" in
             symbolic-ref) echo "refs/heads/$(/bin/cat '\(branch)')" ;;
             rev-parse)
                 echo >> '\(asked)'
@@ -290,7 +291,8 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
             echo start >> '\(note)'
             while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done
             echo end >> '\(note)'
-            case "$7" in
+            \(skipGitSettings)
+            case "$1" in
             symbolic-ref) echo refs/heads/main ;;
             *) echo \(commit) ;;
             esac

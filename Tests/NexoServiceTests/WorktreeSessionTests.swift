@@ -70,7 +70,8 @@ import Testing
                 return await inspector.inspect(folder, check)
             },
             lookInto: { await inspector.look(into: $0) },
-            checkWorktree: check ?? { await reader.isStill($0, $1) }, findPlace: { await reader.place(of: $0, in: $1) }
+            checkWorktree: check ?? { await reader.isStill($0, $1) }, findPlace: { await reader.place(of: $0, in: $1) },
+            maker: WorktreeMaker(git: disk.git, limits: patient)
         )
         let (client, inbox) = try window(core)
         return Life(
@@ -474,6 +475,26 @@ import Testing
         try await disk.run(moved, "worktree", "remove", place)
         try await disk.run(moved, "worktree", "add", "-b", "feat/outra", place)
         #expect(try await start().list().map(\.situation) == [.folderMissing])
+    }
+
+    @Test func `a worktree made in the folder of one that left gets only its own terminals`() async throws {
+        let (folder, place, claim) = try await project(), first = try start()
+        _ = try await first.open(place, claim)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", "--force", place)
+        try await disk.run(folder, "branch", "-D", "feat/exportar")
+
+        let second = try start()
+        let plan = WorktreePlan(project: folder, start: .new(branch: "feat/exportar", from: .branch("main")), folder: place)
+        guard case .created(let made) = try await second.client.request(.createWorktree(plan), as: WorktreeOutcome.self)
+        else { throw NexoError.invalidResponse }
+        #expect(try await second.list().map(\.situation) == [.folderMissing] && second.shells.created.isEmpty)
+        _ = try await second.open(place, WorktreeClaim(project: folder, identity: made.identity))
+        try await second.quit()
+
+        let third = try start()
+        #expect(try await third.list().map(\.situation) == [.folderMissing, .live] && third.shells.created.count == 1)
+        try await third.quit()
     }
 
     @Test func `a slash at the end does not make it another folder`() async throws {

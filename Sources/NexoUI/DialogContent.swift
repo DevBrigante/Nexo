@@ -10,6 +10,8 @@ struct DialogContent {
         case quit, save
         /// About a folder, and about where the one of a project went.
         case folder, locate
+        /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
+        case worktree, occupied
 
         var shape: Metrics.Dialog.Shape {
             switch self {
@@ -17,18 +19,25 @@ struct DialogContent {
             case .alert: .alert
             case .quit: .quit
             case .save: .save
-            case .folder: .folder
+            case .folder, .worktree: .folder
             case .locate: .locate
+            case .occupied: .occupied
             }
         }
+
+        /// Those of a worktree are lighter.
+        private var isLight: Bool { self == .worktree || self == .occupied }
+        var titleFont: NSFont { isLight ? Fonts.formTitle : Fonts.dialogTitle }
+        var buttonFont: NSFont { isLight ? Fonts.panelButton : Fonts.button }
 
         /// Of the first line, which stands out.
         var textFont: NSFont {
             switch self {
             case .closing: Fonts.dialogText
             case .alert, .quit, .save: Fonts.alertText
-            case .folder: Fonts.folderText
+            case .folder, .worktree: Fonts.folderText
             case .locate: Fonts.locateText
+            case .occupied: Fonts.secondaryText
             }
         }
     }

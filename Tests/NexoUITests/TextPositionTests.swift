@@ -106,6 +106,126 @@ struct TextPositionTests {
         }
     }
 
+    /// The form of the design is taller, with a part that is still to come. Here everything counts from the top of the card.
+    @Test func `the texts of the form of a worktree and of the list of the branches sit where the design has them`() {
+        let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
+        form.frame = CGRect(origin: .zero, size: Metrics.window)
+        func expect(_ texts: [(String, CGFloat, CGFloat, CGFloat)], in card: NSView) {
+            card.superview?.layoutSubtreeIfNeeded()
+            func labels(_ view: NSView) -> [TextLabel] {
+                view.subviews.filter { !$0.isHidden }.flatMap { view in (view as? TextLabel).map { [$0] } ?? labels(view) }
+            }
+            for (text, x, top, size) in texts {
+                guard let label = labels(card).first(where: { $0.text == text }) else {
+                    Issue.record("no \(text)")
+                    continue
+                }
+                let place = card.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
+                #expect(place.x == x && isClose(place.y, line(top, size)), "\(text): \(place) of \(line(top, size))")
+            }
+        }
+        var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
+        form.show(state)
+        expect([
+            ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
+            ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
+            ("O terminal pode ser criado na área depois.", 26, 305, 13),
+        ], in: form.card)
+        state.problem = FieldProblem(.blankName)
+        form.show(state)
+        expect([
+            ("Usar existente", 313, 148, 13), ("Dê um nome à nova branch.", 26, 235, 13), ("Pasta de destino", 26, 264, 13),
+        ], in: form.card)
+        state.problem = FieldProblem(.branchMissing)
+        form.show(state)
+        // The name of the field and what is beside it go down together.
+        expect([("Nova branch", 26, 191, 13), ("Usar existente", 313, 189, 13)], in: form.card)
+
+        let list = BranchListView(theme: .light) { _ in }
+        list.frame = CGRect(origin: .zero, size: Metrics.window)
+        list.show(BranchListState(footer: .warning("Todas as branches estão em uso."), confirm: "Nova branch"))
+        expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
+    }
+
+    @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
+        let folder = "/casa/worktrees/app-pedidos/exportar"
+        for (problem, card, text, secondary, buttons, weight) in [
+            (.gitBusy, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
+            (.noSpace, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
+            (.folderOccupied, CGRect(x: 341, y: 253, width: 438, height: 260), 330, 354, [483, 585], 400),
+        ] as [(WorktreeProblem, CGRect, CGFloat, CGFloat, [CGFloat], CGFloat)] {
+            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa"), theme: .light) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+            dialog.layout()
+            #expect(dialog.card.frame == card, "\(dialog.card.frame)")
+            #expect(card.minY + dialog.text.frame.minY == text && card.minY + dialog.secondary.frame.minY == secondary)
+            #expect(dialog.buttons.map { $0.frame.minX + card.minX } == buttons)
+            #expect(dialog.title.font == Fonts.inter(18, weight: 400) && dialog.text.font == Fonts.inter(14, weight: weight))
+            #expect(dialog.secondary.font == Fonts.inter(14, weight: 400))
+            #expect(dialog.secondary.frame.width == (problem == .folderOccupied ? 321 : 444))
+            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 400) })
+        }
+        let other = DialogView(.damagedLayout, theme: .light) { _ in }
+        #expect(other.secondary.linePitch == nil && other.title.font == Fonts.dialogTitle)
+        #expect(other.buttons.allSatisfy { $0.label.font == Fonts.button })
+    }
+
+    /// Only what is drawn tells where AppKit puts the second line.
+    @Test func `both lines about a folder with something in it sit where the design has them`() throws {
+        let scene = Scene(), scale = 4
+        scene.window.scale = CGFloat(scale)
+        let dialog = DialogView(.notCreated(.folderOccupied, folder: "/casa/a", home: "/casa"), theme: .light) { _ in }
+        scene.canvas.show(dialog: dialog)
+        var image = try scene.screenshot(pixelsPerPoint: scale)
+        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 354)
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 703.
+        for (top, expected) in [(354, 642), (378, 668)] as [(Int, CGFloat)] {
+            let last = (364 * scale..<770 * scale).last { x in
+                ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
+            }
+            let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
+            // AppKit and the browser do not measure a text exactly the same.
+            #expect(abs(end - expected) <= 4, "\(end) of \(expected)")
+        }
+
+        // One word for each line, in letters that end where the line does.
+        dialog.secondary.text = Array(repeating: String(repeating: "H", count: 25), count: 2).joined(separator: " ")
+        image = try scene.screenshot(pixelsPerPoint: scale)
+        // The box of each line, on the screen. Half way from the letters to the card counts as a letter.
+        for top in [354, 378] {
+            let last = ((top * scale)..<((top + 20) * scale)).last { y in
+                (364 * scale..<400 * scale).contains { image.color($0, y).r < 176 }
+            }
+            let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
+            #expect(isClose(end, line(CGFloat(top), 14)), "\(end) of \(line(CGFloat(top), 14))")
+        }
+    }
+
+    @Test func `the arrow of a field is where the design has it`() throws {
+        let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
+        form.frame = CGRect(origin: .zero, size: Metrics.window)
+        form.layout()
+        form.folder.layout()
+        let button = try #require(form.folder.button)
+        // 18 × 18, from 757 on the screen and 9 below the top of the field.
+        #expect(form.card.frame.minX + form.folder.frame.minX + button.frame.midX == 766 && button.frame.midY == 18)
+        #expect(Metrics.WorktreeForm.icon == 18 && form.folder.bounds.contains(button.frame))
+    }
+
+    @Test func `the texts of an area whose worktree is being made sit where the design has them`() {
+        let area = AreaView(
+            AreaDisplay(
+                id: nil, title: "feat/exportar", isDetached: false, folder: "~/a",
+                areaFrame: CGRect(x: 0, y: 32, width: 560, height: 334), isEmpty: true, isHighlighted: true, origin: "main",
+                isPreparing: true
+            ), theme: .light, showsEmptyContent: true
+        )
+        #expect(isClose(area.titleLabel.baseline, line(0, 14)) && isClose(area.originLabel.baseline, line(1, 13)))
+        #expect(isClose(area.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
+        #expect(isClose(area.statusLabel.baseline, line(middle: CanvasMetrics.areaLabel + 232.5, 14)))
+        #expect(area.statusLabel.frame.minX == 12 && area.statusLabel.frame.width == 536)
+    }
+
     @Test(arguments: [1, 2])
     func `the letters are drawn on their line, and on whole pixels`(scale: Int) throws {
         let scene = Scene(), label = TextLabel("HHH", font: Fonts.frameTitle, color: .black)
