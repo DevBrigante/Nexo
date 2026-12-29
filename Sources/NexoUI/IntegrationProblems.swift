@@ -46,7 +46,48 @@ struct DestinationNote: Equatable {
     }
 }
 
+/// How much of `room` each of two names gets. The one that needs less than half leaves the rest to the other.
+func share(_ room: CGFloat, _ first: CGFloat, _ second: CGFloat) -> (first: CGFloat, second: CGFloat) {
+    let half = (max(0, room) / 2).rounded(.down), width = min(first, max(half, room - second))
+    return (width, min(second, max(0, room) - width))
+}
+
 extension DialogContent {
+    static let abortIntegration = DialogContent(
+        layout: .worktree, title: "Abortar integração?", text: "A resolução em andamento será descartada.",
+        secondary: "Os commits das duas branches serão mantidos.",
+        buttons: [
+            Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+            Button(title: "Abortar integração", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+        ]
+    )
+
+    /// Before the end of an integration that had conflicts.
+    @MainActor
+    static func resolved(source: String, target: String) -> DialogContent {
+        typealias D = Metrics.Dialog
+        let source = WorktreePresentation.cleanBranch(source), target = WorktreePresentation.cleanBranch(target)
+        let width = D.Shape.occupied.size.width, arrow = " → ", font = Fonts.secondaryText
+        func measure(_ text: String) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+        }
+        let room = share(width - D.margin * 2 - measure(arrow), measure(source), measure(target))
+        return DialogContent(
+            layout: .occupied,
+            title: WorktreePresentation.fittingBranch(
+                target, between: "Integrar em ", and: "?", width: width - D.margin - D.titleToEdge, font: Fonts.formTitle
+            ),
+            spokenTitle: "Integrar em \(target)?",
+            text: fitMiddle(source, width: room.first, font: font) + arrow + fitMiddle(target, width: room.second, font: font),
+            spokenText: "\(source) para \(target)",
+            secondary: "Os conflitos foram resolvidos. A worktree continuará disponível após a integração.",
+            buttons: [
+                Button(title: "Voltar", width: D.locateBackWidth),
+                Button(title: "Concluir", style: .primary, width: D.locateWidth),
+            ]
+        )
+    }
+
     @MainActor
     static func branchChanged(_ branch: String) -> DialogContent {
         typealias D = Metrics.Dialog
@@ -84,8 +125,8 @@ extension DialogContent {
         case .detachedHead: return content("Esta worktree não está mais na branch comparada.")
         case .nothingToMerge: return content("O destino já tem todas estas alterações.")
         case .unrelatedHistories: return content("As duas branches não têm um histórico em comum.")
-        case .hasConflicts:
-            return content("As duas branches mudaram os mesmos trechos.", "Nada foi alterado. Resolva o conflito pelo terminal.")
+        case .unsupportedConflict:
+            return content("Este conflito não pode ser resolvido aqui.", "Nada foi alterado. Resolva pelo terminal.")
         case .wouldOverwrite:
             return content("Um arquivo da pasta de destino seria substituído.", "Mova o arquivo e tente de novo.")
         case .sourceDirty: return content("Esta worktree tem alterações sem commit.", "Faça o commit antes de integrar.")
