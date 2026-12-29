@@ -425,7 +425,7 @@ final class ServiceConnection {
     }
 
     /// A service holds the lock needed for an upgrade. Ask only for its greeting, without launching a new one.
-    func replaceBeforeOpening(within limit: Duration) async -> UpgradeService {
+    func replaceBeforeOpening(within limit: Duration, onOtherVersion: @MainActor () async -> Bool) async -> UpgradeService {
         let connect = environment().connectIfRunning ?? environment().connect
         generation += 1
         let generation = generation
@@ -458,6 +458,10 @@ final class ServiceConnection {
             client.close()
             state = .disconnected
             return .replaced
+        }
+        guard await onOtherVersion(), generation == self.generation else {
+            client.close()
+            return .stopped
         }
         return await replace(client, hello, true, reconnect: connect) ? .replaced : .stopped
     }

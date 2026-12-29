@@ -981,7 +981,7 @@ struct OtherVersionSwitchTests {
         return try await scene.dialog(Self.title)
     }
 
-    @Test(arguments: ["space", "escape", "close", "button"])
+    @Test(arguments: ["space", "escape", "close", "button", "quit"])
     func newerData(action: String) async throws {
         let service = FakeOtherVersionService(version: protocolVersion + 1, terminals: [.init(program: "demo", folder: "/demo")])
         let scene = Scene { try await service.connect() }
@@ -1001,11 +1001,12 @@ struct OtherVersionSwitchTests {
         case "space": scene.key(" ", code: 49)
         case "escape": scene.esc()
         case "close": scene.click(dialog.closeButton)
+        case "quit": #expect(await scene.controller.quit())
         default: scene.click(dialog.buttons[0])
         }
         await starting.value
-        #expect(scene.quitRequests == 1)
-        #expect(await scene.controller.quit())
+        #expect(scene.quitRequests == (action == "quit" ? 0 : 1))
+        if action != "quit" { #expect(await scene.controller.quit()) }
         scene.controller.shutDown()
         #expect(await service.requests.isEmpty)
         #expect(await service.running.count == 1)
@@ -1040,7 +1041,7 @@ struct OtherVersionSwitchTests {
     @Test(arguments: [true, false])
     func openingDataNotice(denied: Bool) async throws {
         let scene = Scene()
-        scene.controller.environment.openData = { _, _ in
+        scene.controller.environment.openData = { _, _, _ in
             throw denied ? DataStore.Problem.accessDenied : DataStore.Problem.unreadable
         }
         let starting = Task { await scene.controller.start() }
@@ -1056,9 +1057,9 @@ struct OtherVersionSwitchTests {
     @Test func dataOpeningRetry() async throws {
         let scene = Scene()
         let problems = Mutex<[DataStore.Problem]>([.noSpace, .noAccess, .other])
-        scene.controller.environment.openData = { base, version in
+        scene.controller.environment.openData = { base, version, willCapture in
             if let problem = problems.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { throw problem }
-            return try DataStore(base: base, appVersion: version).openWindow()
+            return try DataStore(base: base, appVersion: version).openWindow(willCapture: willCapture)
         }
         let starting = Task { await scene.controller.start() }
         for (text, note) in [
@@ -1086,8 +1087,8 @@ struct OtherVersionSwitchTests {
         let silent = FakeOtherVersionService(terminals: [])
         await silent.setSilent(true)
         scene.controller.environment.silenceClock = clock
-        scene.controller.environment.openData = { base, _ in
-            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow()
+        scene.controller.environment.openData = { base, _, willCapture in
+            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow(willCapture: willCapture)
         }
         scene.controller.environment.connectIfRunning = {
             if exiting { throw NexoError.serviceUnavailable }
@@ -1110,6 +1111,9 @@ struct OtherVersionSwitchTests {
             #expect(scene.canvas.notice == nil)
         } else {
             #expect(scene.canvas.notice?.notice == .otherVersion)
+            let quitting = scene.startQuitting()
+            scene.click(try await scene.dialog("O serviço do Nexo não respondeu").cancelButton)
+            #expect(await quitting.value == false)
             #expect(await silent.requests.endings == 0)
         }
         scene.controller.shutDown()
@@ -1118,14 +1122,14 @@ struct OtherVersionSwitchTests {
     @Test func quitWhileCapturing() async throws {
         let scene = Scene(), gate = DispatchSemaphore(value: 0), writes = Mutex(0)
         defer { gate.signal() }
-        scene.controller.environment.openData = { base, _ in
+        scene.controller.environment.openData = { base, _, willCapture in
             var store = DataStore(base: base, appVersion: "0.2.0", format: 2)
             store.disk.write = { file, bytes in
                 guard writes.withLock({ $0 += 1; return $0 }) == 1 else { throw DataStore.Problem.other }
                 guard gate.wait(timeout: .now() + .seconds(30)) == .success else { throw DataStore.Problem.other }
                 try file.write(contentsOf: bytes)
             }
-            return try store.openWindow()
+            return try store.openWindow(willCapture: willCapture)
         }
         let starting = Task { await scene.controller.start() }
         try #require(await waitUntil { writes.withLock { $0 } == 1 })
@@ -1144,8 +1148,8 @@ struct OtherVersionSwitchTests {
         let scene = Scene()
         let folder = PrivateFolder(scene.base)
         let lock = try DataStore(base: scene.base, appVersion: "0.1.0").openService()
-        scene.controller.environment.openData = { base, _ in
-            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow()
+        scene.controller.environment.openData = { base, _, willCapture in
+            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow(willCapture: willCapture)
         }
         scene.controller.environment.connectIfRunning = { try await old.connect() }
         try folder.write(".pending.tmp", Data())

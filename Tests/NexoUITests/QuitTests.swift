@@ -764,6 +764,69 @@ struct QuitTests {
         #expect(service.services.count == 1 && scene.canvas.dialog == nil)
     }
 
+    private func holdDataCheck(_ scene: Scene, clock: ManualClock) -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        let open = scene.controller.environment.openData
+        scene.controller.environment.silenceClock = clock
+        scene.controller.environment.openData = { base, version, willCapture in
+            _ = gate.wait(timeout: .now() + .seconds(30))
+            return try open(base, version, willCapture)
+        }
+        return gate
+    }
+
+    @Test func `quitting during the data check still asks about running programs`() async throws {
+        let (first, service, shells) = try await busyScene()
+        first.controller.shutDown()
+        let scene = Scene(base: first.base, connect: service.connect)
+        let clock = ManualClock(), gate = holdDataCheck(scene, clock: clock)
+        defer { gate.signal() }
+        let start = Task { await scene.controller.start() }
+        let quitting = scene.startQuitting()
+        try #require(await waitUntil { clock.waits == [.seconds(60)] })
+        #expect(scene.canvas.toolbar.isHidden && !scene.canvas.takesCommands)
+        #expect(await scene.controller.quit() == false)
+        gate.signal()
+        let dialog = try await scene.dialog("Encerrar o Nexo?")
+        #expect(dialog.text.text == "Em execução: claude em filtros e npm em api.")
+        scene.click(dialog.cancelButton)
+        #expect(await quitting.value == false)
+        await start.value
+        #expect(shells.allSatisfy { !$0.terminated })
+        scene.controller.shutDown()
+    }
+
+    @Test func `system exit does not wait for the data check`() async throws {
+        let scene = Scene(), gate = holdDataCheck(scene, clock: ManualClock())
+        defer { gate.signal() }
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.isOpeningData })
+        #expect(await scene.controller.quit(systemExit: true))
+        gate.signal()
+        await start.value
+        #expect(scene.service.connections == 0 && scene.canvas.dialog == nil)
+        scene.controller.shutDown()
+    }
+
+    @Test(arguments: [true, false])
+    func `a slow data check gives a choice before the service is contacted`(leave: Bool) async throws {
+        let scene = Scene(), clock = ManualClock(), gate = holdDataCheck(scene, clock: clock)
+        defer { gate.signal() }
+        let start = Task { await scene.controller.start() }
+        let quitting = scene.startQuitting()
+        try #require(await waitUntil { clock.waits == [.seconds(60)] })
+        clock.advance(by: .seconds(60))
+        let dialog = try await scene.dialog("O serviço do Nexo não respondeu")
+        gate.signal()
+        try #require(await waitUntil { FileManager.default.fileExists(atPath: scene.base.appending(path: "data-version.json").path) })
+        #expect(scene.service.connections == 0 && scene.canvas.dialog === dialog)
+        scene.click(dialog.buttons[leave ? 1 : 0])
+        #expect(await quitting.value == leave)
+        await start.value
+        #expect(scene.service.connections == (leave ? 0 : 1))
+        scene.controller.shutDown()
+    }
+
     @Test func `quitting while it connects to nobody ends in the question`() async throws {
         let service = RestartingService()
         service.isDown = true

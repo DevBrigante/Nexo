@@ -159,7 +159,7 @@ public enum NexoApp {
             self.controller = controller
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate()
-            Task { await controller.start() }
+            Task.immediate { await controller.start() }
         }
 
         func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

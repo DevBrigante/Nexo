@@ -23,6 +23,10 @@ final class WorkspaceController {
     )
     private var dataAccess: FileHandle?
     private var openingData: Task<FileHandle, any Error>?
+    /// Until the version is known, quitting cannot assume that the service is stopped.
+    private var dataCheck = AsyncStream<Void>.makeStream()
+    private var waitingToQuit = false
+    private var resumeOpening: CheckedContinuation<Void, Never>?
     private let file: WorkspaceFile
     private(set) var list = WorkspaceList()
     /// What is in the file. `nil` while it does not have a good list.
@@ -150,18 +154,27 @@ final class WorkspaceController {
     var document: CanvasDocument { active.document }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
+    /// A slow check or greeting may finish while the person decides whether to leave anyway.
+    private func mayContinueOpening() async -> Bool {
+        if questions.isLeaving { await withCheckedContinuation { resumeOpening = $0 } }
+        return !questions.isClosed
+    }
+
     private func openData<C: Clock>(clock: C) async -> Bool where C.Duration == Duration {
         var mayReplace = true
         var deadline: C.Instant?
         while !questions.isClosed {
             let open = environment.openData, base = environment.base, version = environment.appVersion
+            let checked = dataCheck.continuation
             do {
-                let task = Task.detached { try open(base, version) }
+                // Only after the service and window locks are held can a copy be cancelled without asking.
+                let task = Task.detached { try open(base, version) { checked.finish() } }
                 openingData = task
                 defer { openingData = nil }
-                let access = try await task.value
-                guard !questions.isClosed else { return false }
-                dataAccess = access
+                let result = await task.result
+                guard await mayContinueOpening() else { return false }
+                dataAccess = try result.get()
+                checked.finish()
                 return true
             } catch DataStore.Problem.serviceRunning {
                 guard !questions.isClosed else { return false }
@@ -171,11 +184,18 @@ final class WorkspaceController {
                 let remaining = clock.now.duration(to: end)
                 guard remaining > .zero else {
                     notices.notify(.otherVersion)
+                    checked.finish()
                     return false
                 }
                 if mayReplace {
-                    switch await connection.replaceBeforeOpening(within: remaining) {
-                    case .stopped: return false
+                    let result = await connection.replaceBeforeOpening(within: remaining) {
+                        checked.finish()
+                        return await self.mayContinueOpening()
+                    }
+                    switch result {
+                    case .stopped:
+                        checked.finish()
+                        return false
                     case .replaced:
                         mayReplace = false
                         deadline = nil
@@ -186,12 +206,14 @@ final class WorkspaceController {
                 let delay = min(Duration.milliseconds(100), clock.now.duration(to: end))
                 if delay > .zero { try? await clock.sleep(for: delay) }
             } catch {
+                checked.finish()
                 let problem = error as? DataStore.Problem ?? .unreadable
                 guard let answer = await questions.ask(.openingData(problem)) else { return false }
                 if answer == 0 {
                     environment.quit()
                     return false
                 }
+                dataCheck = AsyncStream.makeStream()
                 deadline = nil
                 mayReplace = true
             }
@@ -297,6 +319,7 @@ final class WorkspaceController {
     func shutDown() {
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
+        dataCheck.continuation.finish()
         openingData?.cancel()
         defer { dataAccess = nil }
         guard dataAccess != nil else {
@@ -1273,18 +1296,39 @@ final class WorkspaceController {
 
     // MARK: Quit
 
+    private func waitForDataCheck() async -> Bool {
+        // The timeout cancels only this wait. The check still belongs to the window if the person stays.
+        let stream = dataCheck.stream
+        let checked = Task { for await _ in stream {} }
+        return await ServiceConnection.race(environment.timeout, environment.silenceClock) {
+            await checked.value
+            return true
+        } == true
+    }
+
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
-        guard dataAccess != nil else {
-            openingData?.cancel()
-            questions.isClosed = true
-            questions.answer(nil)
-            return true
+        if dataAccess == nil {
+            var checked = false
+            if !systemExit {
+                guard !waitingToQuit, !questions.isLeaving else { return false }
+                waitingToQuit = true
+                checked = await waitForDataCheck()
+                waitingToQuit = false
+                guard !questions.isClosed else { return false }
+            }
+            if dataAccess == nil, systemExit || (checked && !notices.has(.otherVersion)) {
+                openingData?.cancel()
+                dataCheck.continuation.finish()
+                questions.isClosed = true
+                questions.answer(nil)
+                return true
+            }
         }
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
-        if connection.isOfOtherVersion || isChoosingLayout {
+        if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             questions.isClosed = true
             return true
         }
@@ -1300,14 +1344,19 @@ final class WorkspaceController {
         }
         guard !questions.isLeaving else { return false }
         questions.isLeaving = true
-        defer { questions.isLeaving = false }
+        defer {
+            questions.isLeaving = false
+            resumeOpening?.resume()
+            resumeOpening = nil
+        }
         // Nothing the person was waiting for comes over the question, nor takes it away.
         startChoice()
         questions.answer(nil)
         let flow = QuitFlow(
-            saveLayout: { self.saveEverything() },
+            saveLayout: { self.dataAccess == nil || self.saveEverything() },
             end: { confirmed, saving in
-                await self.connection.end(within: self.environment.timeout) { client, deadline in
+                guard self.dataAccess != nil else { return .silent }
+                return await self.connection.end(within: self.environment.timeout) { client, deadline in
                     try await client.quit(confirmed: confirmed, saving: saving, before: deadline)
                 }
             },
@@ -1325,6 +1374,8 @@ final class WorkspaceController {
         }
         // The app is going, and whatever still arrives has nobody to be told to.
         questions.isClosed = true
+        openingData?.cancel()
+        dataCheck.continuation.finish()
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
@@ -1457,6 +1508,7 @@ final class WorkspaceController {
             Task {
                 guard dataAccess != nil else {
                     connection.retryOpening()
+                    dataCheck = AsyncStream.makeStream()
                     await start()
                     return
                 }
