@@ -482,10 +482,33 @@ import Testing
         for client in [life.client, other] {
             #expect(try await client.request(.list, as: Session.self).stranded == site.stranded(at: nil))
         }
-        _ = try await other.request(.dismissStranded(try site.journaled()), as: Done.self)
+        // The window hears whether the disk forgot it.
+        let id = try site.journaled(), folder = site.service + "/removals"
+        try #require(chmod(folder, 0o500) == 0)
+        defer { chmod(folder, 0o700) }
+        await #expect(throws: NexoError.storageFailed) { try await other.request(.dismissStranded(id), as: Done.self) }
+        #expect(try await life.list().stranded == site.stranded(at: nil))
+        try #require(chmod(folder, 0o700) == 0)
+        _ = try await other.request(.dismissStranded(id), as: Done.self)
         #expect(try await life.list().stranded.isEmpty)
         #expect(try await Life(site).list().stranded.isEmpty)
         #expect(try RemovalSite.ownEntries(away) == site.files)
+    }
+
+    /// The window shows, and gives to the Finder, the path without what hides letters.
+    @Test func `the path told for one that waits never leads to a folder that is not of Nexo`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, place = disk.base + "/tre\u{7}es/expor\u{7}tar"
+        _ = try disk.folder("tre\u{7}es")
+        try await disk.run(site.project, "worktree", "move", site.place, place)
+        // Where the paths lead without the characters.
+        _ = try disk.folder("trees/exportar")
+        let record = try #require(WorktreeRecords.record(of: place)), mark = try #require(FileMark(place))
+        let departure = Departure(id: UUID(), folder: place, record: record, moves: FolderMoves())
+        try #require(departure.prepare(mark) && RemovalJournal(files: site.journal).write(departure) && departure.leave())
+        mkdir(place, 0o700)
+        let told = try #require(try await Life(site).list().stranded.first), shown = try #require(told.place)
+        #expect(shown != told.folder && isPresent(departure.place) && isPresent(told.folder))
+        #expect(shown == disk.base + "/trees/.nexo-removing-\(departure.id.uuidString.lowercased())/exportar" && !isPresent(shown))
     }
 
     @Test func `a terminal whose worktree is on its way back gets its shell in the first list`() async throws {

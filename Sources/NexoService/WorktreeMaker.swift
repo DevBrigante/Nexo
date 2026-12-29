@@ -244,19 +244,22 @@ final class WorktreeMaker: Sendable {
     }
 
     /// The person knows of this one, and there is nothing else to do about it. One that still waits where Nexo put it stays in
-    /// the journal: nobody else knows of it.
-    func dismiss(_ id: UUID) async {
-        guard let journal else { return }
-        _ = await dismissals.read(id, within: WorktreeReader.limit) { [self] in
-            guard !state.withLock({ $0.departures.contains(id) }), let departure = journal.departures(moves)?.first(where: { $0.id == id }),
-                  departure.dismiss() else { return false }
+    /// the journal: nobody else knows of it. False when the journal still has it, or may have.
+    func dismiss(_ id: UUID) async -> Bool {
+        guard let journal else { return true }
+        return await dismissals.read(id, within: WorktreeReader.limit) { [self] in
+            guard !state.withLock({ $0.departures.contains(id) }) else { return false }
+            if let departure = journal.departures(moves)?.first(where: { $0.id == id }) {
+                guard departure.dismiss(), journal.remove(id) else { return false }
+            } else if journal.has(id) {
+                return false
+            }
             state.withLock { state in
                 state.dismissed.insert(id)
                 state.stranded[id] = nil
             }
-            journal.remove(id)
             return true
-        }
+        } ?? false
     }
 
     /// Whether a program of the person that is in no terminal is in a folder. `nil` when nobody can tell.

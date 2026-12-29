@@ -974,13 +974,14 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let maker = site.maker(), waiting = try #require(try site.waiting()), taken = site.disk.base + "/taken"
         let id = try site.journaled()
         // Only Nexo knows of this place.
-        await maker.dismiss(id)
+        #expect(await !maker.dismiss(id))
         #expect(try await maker.recover() == site.stranded(at: waiting))
         try FileManager.default.moveItem(atPath: waiting, toPath: taken)
         for _ in 0..<2 { #expect(try await maker.recover() == site.stranded(at: nil)) }
-        await maker.dismiss(UUID())
+        #expect(await maker.dismiss(UUID()))
         #expect(try await maker.recover() == site.stranded(at: nil))
-        await maker.dismiss(id)
+        // The second time, there is nothing left to dismiss.
+        for _ in 0..<2 { #expect(await maker.dismiss(id)) }
         for maker in [maker, site.maker()] { #expect(await maker.recover().isEmpty) }
         #expect(try RemovalSite.ownEntries(taken) == site.files && site.rooms().isEmpty && site.journal.names().isEmpty)
     }
@@ -1038,8 +1039,16 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try #require(chmod(folder, 0o700) == 0)
         for _ in 0..<2 { #expect(try await site.maker().recover() == site.stranded(at: nil)) }
         #expect(try site.whole() == [.trash])
-        await site.maker().dismiss(try site.journaled())
-        #expect(await site.maker().recover().isEmpty && site.journal.names().isEmpty)
+        // It is dismissed only when the disk forgets it.
+        let last = site.maker(), id = try site.journaled()
+        try #require(chmod(folder, 0o500) == 0)
+        #expect(await !last.dismiss(id))
+        #expect(try await last.recover() == site.stranded(at: nil))
+        try #require(chmod(folder, 0) == 0)
+        #expect(await !last.dismiss(id))
+        try #require(chmod(folder, 0o700) == 0)
+        #expect(await last.dismiss(id))
+        for maker in [last, site.maker()] { #expect(await maker.recover().isEmpty && site.journal.names().isEmpty) }
     }
 
     enum Return: CaseIterable { case waiting, waitingWhole, back, backWhole }
@@ -1061,7 +1070,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(try RemovalSite.ownEntries(place) == site.files)
         #expect(isPresent(place + "/.git") == [.waitingWhole, .backWhole].contains(how))
         #expect(try RemovalSite.entries(record) == before)
-        await maker.dismiss(try site.journaled())
+        #expect(try await maker.dismiss(site.journaled()) == isBack)
         #expect(await maker.recover().isEmpty == isBack)
         #expect(try RemovalSite.ownEntries(place) == site.files)
     }
@@ -1340,7 +1349,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(try site.whole() == [step == .afterTrash ? .trash : .waiting] && site.journal.names().count == 1)
         #expect(try await site.maker().recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
         if step != .afterTrash { return try await site.expectUntouched() }
-        await site.maker().dismiss(try site.journaled())
+        #expect(try await site.maker().dismiss(site.journaled()))
         #expect(try site.whole() == [.trash] && site.rooms().isEmpty && site.journal.names().isEmpty)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
     }

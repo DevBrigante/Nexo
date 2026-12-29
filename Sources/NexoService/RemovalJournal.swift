@@ -255,7 +255,12 @@ struct RemovalJournal: Sendable {
         return (try? files.write(Self.name(departure.id), data)) != nil
     }
 
-    func remove(_ id: UUID) { files.remove(Self.name(id)) }
+    /// False when it is still there, or may be.
+    @discardableResult
+    func remove(_ id: UUID) -> Bool { files.remove(Self.name(id)) }
+
+    /// Also when the disk does not tell, or when only a newer Nexo reads it.
+    func has(_ id: UUID) -> Bool { files.readNames()?.contains(Self.name(id)) != false }
 
     func setAside(_ id: UUID) { files.setAside(Self.name(id)) }
 

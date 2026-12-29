@@ -43,7 +43,7 @@ public enum Request: Equatable, Sendable {
     /// stays. The answer is a `RemovalOutcome`, and everything else goes on meanwhile, as with `createWorktree`.
     case removeWorktree(ticket: UUID)
     /// The person was told of the `StrandedFolder` with this `id` and does not want to hear of it again, also from the next
-    /// service. Does nothing to one that still waits where Nexo put it. Answers `Done`.
+    /// service. Does nothing to one that still waits where Nexo put it. Answers `Done` only when the disk has it no more.
     case dismissStranded(UUID)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
