@@ -13,6 +13,11 @@ final class LocalFileRequests {
 
     private var entries: [ObjectIdentifier: Entry] = [:]
 
+    func isInspecting(_ channel: Channel) -> Bool {
+        guard let entry = entries[ObjectIdentifier(channel)] else { return false }
+        return entry.survey == nil
+    }
+
     func cancel(_ channel: Channel, number: Int? = nil) {
         let key = ObjectIdentifier(channel)
         if let number, entries[key]?.number != number { return }
