@@ -616,6 +616,61 @@ struct WorkspaceScreensTests {
         #expect(scene.controller.document.id == (byEsc ? a : c).id && scene.canvas.dialog == nil)
     }
 
+    @Test func `giving up on a project does not wait for the shells of another, which open all the same`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))
+        try await leaveTerminals(in: [a, b], store)
+        for project in [a, b] { try FileManager.default.removeItem(atPath: project.folder) }
+        let found = try disk.folder("found"), asked = Record<Bool>(), released = Record<Bool>(), disk = self.disk
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: { folder, check in
+            // The quick look is of the service, before it opens the shell there.
+            if folder == found, check == .presence {
+                asked.add(true)
+                while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            return await disk.inspect(folder, check)
+        })
+        let answers = FolderAnswers()
+        let scene = Scene(
+            service: service, openingDelay: .milliseconds(20), projects: [a, b], connect: connect(to: service, answers)
+        )
+        await scene.controller.start()
+        #expect(scene.canvas.dialog?.title.text == "Localizar a")
+        scene.esc()
+        scene.picker.answers = [found]
+        let locating = Task { await scene.controller.locate(a.id) }
+        try #require(await waitUntil { !asked.all.isEmpty })
+        #expect(scene.controller.document.id == a.id && service.shells.isEmpty)
+
+        // The folder of the other is back, and its terminal waits for the first one.
+        _ = try disk.folder("b")
+        for _ in 0..<2 {
+            let looks = disk.checks(of: b.folder).count
+            let entering = Task { await scene.controller.enter(b.id) }
+            try #require(await waitUntil {
+                scene.canvas.openingView != nil && disk.checks(of: b.folder).count == looks + 2
+            })
+            try await scene.wait(for: answers)
+            #expect(scene.canvas.openingView != nil)
+            scene.esc()
+            await entering.value
+            #expect(scene.controller.document.id == a.id && scene.canvas.openingView == nil && service.shells.isEmpty)
+        }
+
+        released.add(true)
+        await locating.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [found])
+        await scene.controller.enter(b.id)
+        #expect(scene.controller.document.id == b.id)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [found, b.folder])
+    }
+
     // MARK: Sem acesso
 
     @Test(arguments: [true, false])
