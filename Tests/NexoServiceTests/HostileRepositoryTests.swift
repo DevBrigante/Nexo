@@ -17,6 +17,13 @@ private struct Traps {
         _ = try disk.folder("trap/.git/hooks")
     }
 
+    init(_ site: RemovalSite) throws {
+        (disk, project) = (site.disk, site.project)
+        traces = try disk.folder("traces")
+        _ = try disk.folder("app/.git/hooks")
+        _ = try disk.folder("app/.git/info")
+    }
+
     func fired() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: traces)) }
 
     func clear() throws {
@@ -98,6 +105,43 @@ private struct Traps {
             #expect(try disk.files(made.path) == disk.files(traps.project))
             #expect(FileManager.default.contents(atPath: traps.project + "/.git/config") == settings)
         }
+    }
+
+    /// Looking at it, taking it away, bringing it back and what the next service does.
+    @Test func `no program of a repository runs while a worktree of it leaves`() async throws {
+        let site = try await RemovalSite(), traps = try Traps(site), disk = site.disk
+        let events = ["post-checkout", "reference-transaction", "post-index-change"]
+        for name in events { _ = try traps.program(name, at: "app/.git/hooks/" + name) }
+        await traps.careless("config", "core.fsmonitor", try traps.program("monitor", then: "exit 1"))
+        await traps.careless("config", "hook.evil.command", try traps.program("setting"))
+        for event in events { await traps.careless("config", "--add", "hook.evil.event", event) }
+        let filter = try traps.program("filter", then: "cat")
+        for name in ["clean", "smudge", "process"] { await traps.careless("config", "filter.evil." + name, filter) }
+        try traps.write("a.txt filter=evil\n", ".git/info/attributes")
+        /// Git has to read the file again, and to write what it found.
+        func touch() throws {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: site.place + "/a.txt")
+        }
+        try touch()
+        await traps.careless("-C", site.place, "status")
+        await traps.careless("worktree", "add", "-b", "one", disk.base + "/one")
+        var sprung = Set(events + ["monitor", "filter"])
+        if try await traps.hasSettingHooks() { sprung.insert("setting") }
+        try #require(try traps.fired() == sprung)
+
+        try traps.clear()
+        try touch()
+        #expect(await site.look().problem == .git(.needsPrograms))
+        // Of a file that this worktree does not have.
+        try traps.write("*.psd filter=evil\n", ".git/info/attributes")
+        #expect(try await site.remove(site.maker(site.moves(refusesTrash: true))).outcome == .refused)
+        #expect(try site.whole() == [.home])
+        try touch()
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        #expect(await site.maker().recover().isEmpty)
+        #expect(try site.whole() == [.trash])
+        #expect(try traps.fired().isEmpty)
+        try await site.expectBranch()
     }
 
     /// Each worktree may have settings of its own, and the ones of another are not in the list of what is turned off.
