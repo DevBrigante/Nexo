@@ -893,7 +893,9 @@ struct WorkspaceScreensTests {
         #expect(disk.checks(of: inner.folder).contains(.git(knownCommit: nil, waitsForGit: true)))
     }
 
-    @Test func `what the panel was finding out about a shell that failed ends with the panel`() async throws {
+    /// The person closes it or, with `byQuestion`, a question takes its place.
+    @Test(arguments: [false, true])
+    func `what the panel was finding out about a shell that failed ends with the panel`(byQuestion: Bool) async throws {
         let store = TestFolder.new()
         defer {
             disk.cleanUp()
@@ -904,7 +906,8 @@ struct WorkspaceScreensTests {
         site.usesGit = false
         try await leaveTerminals(in: [site], store)
         let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
-        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        let gone = makeProject(disk.base + "/gone")
+        let scene = Scene(service: service, projects: [app, site, gone], connect: connect(to: service, answers))
         await scene.controller.start()
         try #require(service.shells.count == 1)
         let asked = disk.checks(of: site.folder).count
@@ -916,12 +919,18 @@ struct WorkspaceScreensTests {
         disk.hold(site.folder, onlyComplete: true)
         service.shells[0].exit()
         try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil, waitsForGit: true)) })
-        scene.esc()
+        if byQuestion {
+            await scene.controller.enter(gone.id)
+            try #require(scene.canvas.dialog?.title.text == "Localizar gone")
+        } else {
+            scene.esc()
+        }
         try #require(scene.canvas.workspacePanel == nil)
         disk.answer(site.folder, .denied)
         disk.release(site.folder)
         try await scene.wait(for: answers)
-        #expect(scene.controller.list.workspace(site.id)?.usesGit == false && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspace(site.id)?.usesGit == false && (scene.canvas.dialog != nil) == byQuestion)
+        if byQuestion { scene.esc() }
 
         // Another panel finds out by itself.
         scene.window.switchProject(nil)

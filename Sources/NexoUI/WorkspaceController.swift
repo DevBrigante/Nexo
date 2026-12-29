@@ -64,8 +64,8 @@ final class WorkspaceController {
     /// The terminals whose shell did not open, and the last reading asked for before one of a project failed.
     private var failedShells: Set<TerminalID> = []
     private var lastFailures: [UUID: Int] = [:]
-    /// Not `nil` while the panel is open.
-    private var panelReading: PanelReading?
+    /// Not `nil` while the panel is open. What one was finding out ends when it leaves, or when another takes its place.
+    private var panelReading: PanelReading? { didSet { oldValue?.cancel() } }
     /// Not `nil` while a folder is being read and the person waits for it.
     private var openingTask: Task<Void, Never>?
     /// Ends the wait for what was asked of the service because of the last choice.
@@ -78,6 +78,7 @@ final class WorkspaceController {
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
+        canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
@@ -359,7 +360,6 @@ final class WorkspaceController {
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
         let reading = PanelReading(model)
-        panelReading?.cancel()
         panelReading = reading
         syncPanelState()
         let panel = WorkspacePanelHostView(model: model)
@@ -450,11 +450,7 @@ final class WorkspaceController {
         FolderBadge(report) ?? (deniedProjects.contains(id) ? .denied : nil)
     }
 
-    func closePanel() {
-        panelReading?.cancel()
-        panelReading = nil
-        canvasView.show(panel: nil)
-    }
+    func closePanel() { canvasView.show(panel: nil) }
 
     private func syncWorkspaceUI() {
         canvasView.hasProjects = !list.workspaces.isEmpty
