@@ -16,7 +16,8 @@ trap '[ -z "$watcher" ] || kill "$watcher" 2>/dev/null || true; rm -f "$output" 
 
 # A test that never gives the main thread back also stops the time limits. `swift test` holds the last lines, so a run
 # cancelled from outside does not even tell which test it was. Tells where it stopped, and ends it so the lines come out.
-hang_limit=${NEXO_TEST_HANG_LIMIT:-240}
+# The lines come in blocks: a run that goes well was seen without any for almost four minutes.
+hang_limit=${NEXO_TEST_HANG_LIMIT:-480}
 watch_for_hang() {
     local last=-1 still=0 size tests pid
     while sleep 10 > /dev/null 2>&1; do
