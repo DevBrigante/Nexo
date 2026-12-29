@@ -497,6 +497,33 @@ struct WorktreeComparisonTests {
         _ = await hanging.value
     }
 
+    @Test func `recreating the same worktree on the same branch invalidates the read without retrying`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+        let worktree = disk.base + "/recreated"
+        try await disk.run(project, "worktree", "add", "-b", "feature", worktree)
+        let marker = disk.base + "/replaced"
+        let replaceOnce = try disk.git(at: "status --porcelain", """
+        if [ ! -f '\(marker)' ]; then
+            git -C '\(project)' worktree remove '\(worktree)' || exit 1
+            git -C '\(project)' worktree add -q '\(worktree)' feature || exit 1
+            touch '\(marker)'
+        fi
+        """)
+        let report = await compare(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "main", git: replaceOnce
+        )
+        try #require(FileManager.default.fileExists(atPath: marker))
+        #expect(report == .problem(.failed))
+
+        try FileManager.default.removeItem(atPath: marker)
+        let single = await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "feature", git: replaceOnce
+        )
+        try #require(FileManager.default.fileExists(atPath: marker))
+        #expect(single == .unavailable)
+    }
+
     @Test func `snapshot recheck retries once when a branch moves mid-read and fails if it keeps moving`() async throws {
         let disk = try Disk()
         let project = try await disk.project()

@@ -27,7 +27,7 @@ struct WorktreeComparison {
     var limits = Limits()
     let stop: GitCommand.Stop
 
-    /// Full comparison for the compare modal. Retries once if HEAD, branches, or worktree identity changed mid-read.
+    /// Full comparison for the compare modal. Retries once if a branch commit changed mid-read.
     func compare(_ request: WorktreeCompareRequest) -> WorktreeCompareReport {
         let deadline = GitCommand.Deadline(awakeFor: limits.compare)
         do throws(WorktreeCompareProblem) {
@@ -127,7 +127,7 @@ struct WorktreeComparison {
             if request.sourceBranch == request.targetBranch {
                 for attempt in 0..<2 {
                     let (context, isClean) = try singleCleanStatusOnce(request, until: deadline)
-                    if try matchesSingleSnapshot(context, request: request, until: deadline) {
+                    if try matchesSnapshot(context, request: request, until: deadline) {
                         return isClean ? .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)) : .unavailable
                     }
                     if attempt == 1 { return .unavailable }
@@ -292,35 +292,7 @@ struct WorktreeComparison {
         )
     }
 
-    private func matchesSingleSnapshot(
-        _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
-    ) throws(WorktreeCompareProblem) -> Bool {
-        guard let repository = WorktreeCreation.Repository(project: request.project),
-              repository.records.common == context.commonRecord,
-              let resolvedSource = GitCommand.resolved(request.sourcePath),
-              resolvedSource == context.sourcePath,
-              repository.records.owner(of: resolvedSource) == context.owner,
-              WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
-            return false
-        }
-        let head = try ask(
-            context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
-            in: context.sourcePath, until: deadline, settings: context.off
-        )
-        guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
-            return false
-        }
-        do throws(WorktreeCompareProblem) {
-            let current = try resolveBranch(
-                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            return current == context.sourceCommit
-        } catch .branchMissing {
-            return false
-        }
-    }
-
-    /// Re-verifies worktree identity, HEAD, and both branch commits at the end of a read so mixed-moment snapshots are rejected.
+    /// Only a moved commit can be retried. Never switch to a replacement worktree during the same request.
     private func matchesSnapshot(
         _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Bool {
@@ -330,26 +302,23 @@ struct WorktreeComparison {
               resolvedSource == context.sourcePath,
               repository.records.owner(of: resolvedSource) == context.owner,
               WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
-            return false
+            throw .failed
         }
         let head = try ask(
             context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
             in: context.sourcePath, until: deadline, settings: context.off
         )
         guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
-            return false
+            throw .failed
         }
-        do throws(WorktreeCompareProblem) {
-            let currentSource = try resolveBranch(
-                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            let currentTarget = try resolveBranch(
-                request.targetBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            return currentSource == context.sourceCommit && currentTarget == context.targetCommit
-        } catch .branchMissing {
-            return false
-        }
+        let source = try resolveBranch(
+            request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+        )
+        if request.sourceBranch == request.targetBranch { return source == context.sourceCommit }
+        let target = try resolveBranch(
+            request.targetBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+        )
+        return source == context.sourceCommit && target == context.targetCommit
     }
 
     private func confirmOff(
