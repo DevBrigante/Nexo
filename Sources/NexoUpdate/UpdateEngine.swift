@@ -1,0 +1,44 @@
+import Foundation
+
+/// Untrusted display data. The engine remains responsible for identifying the exact release and verifying its origin.
+public struct UpdateRelease: Equatable, Sendable {
+    public let version: String
+    public let notes: String
+
+    public init?(version: String, notes: String = "") {
+        guard version.utf8.count <= 32, let first = version.utf8.first, (48...57).contains(first),
+              version.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
+                  || $0 == 46 || $0 == 45 || $0 == 43 }) else { return nil }
+        self.version = version
+        // Bound the work even for a single grapheme with thousands of combining marks.
+        let scalars = notes.unicodeScalars.prefix(8192).filter {
+            $0 == "\n" || (!CharacterSet.controlCharacters.contains($0) && !$0.properties.isDefaultIgnorableCodePoint
+                && !CharacterSet.newlines.contains($0))
+        }
+        self.notes = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+}
+
+public enum UpdateFailure: String, Error, Sendable {
+    case interrupted, badPackage, noSpace, noAccess, installation
+}
+
+/// An opaque package ID belongs to one download attempt. No file paths cross this boundary.
+/// Cancellation of the calling task cancels the operation, including a search in another process.
+/// Download, verification and preflight MUST leave the package inert, even on normal or unexpected app exit.
+/// Only an explicit install after successful shutdown authorizes replacement.
+@MainActor
+public protocol UpdateEngine: AnyObject {
+    func search() async throws(UpdateFailure) -> UpdateRelease?
+    func download(
+        _ release: UpdateRelease, as package: UUID,
+        progress: @escaping @MainActor (_ receivedBytes: Int64, _ totalBytes: Int64) -> Void
+    ) async throws(UpdateFailure)
+    func verify(_ package: UUID) async throws(UpdateFailure)
+    /// Check free space and permission to replace the running app, including for a retained package.
+    func preflight(_ package: UUID) async throws(UpdateFailure)
+    /// Idempotent. Stop work on this ID and discard even partial or late results.
+    func discard(_ package: UUID)
+    /// Hand off to the installer. The window exits as soon as this returns, including on failure.
+    func install(_ package: UUID) async throws(UpdateFailure)
+}
