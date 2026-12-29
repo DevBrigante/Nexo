@@ -7,7 +7,7 @@ enum WorktreePresentation {
     static let subtitleSeparator = "  ·  "
 
     static func cleanBranch(_ text: String) -> String {
-        String(CleanName.withoutControls(text).prefix(maxBranchLength))
+        truncateMiddle(CleanName.withoutControls(text), to: maxBranchLength)
     }
 
     static func title(of worktree: Worktree) -> String {
