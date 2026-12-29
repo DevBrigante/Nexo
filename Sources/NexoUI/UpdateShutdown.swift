@@ -31,9 +31,11 @@ extension ServiceConnection {
     /// The service itself also checks for newly busy terminals after writing its files.
     func endForUpdate(
         _ approved: UpdateLoss, within limit: Duration,
+        canEnd: @escaping @MainActor () -> Bool = { true },
         conflicts: @escaping @MainActor () -> [UpdateLoss.Conflict]
     ) async -> UpdateFlow.SaveResult {
         guard let original = client else { return .failed(noSpace: false) }
+        var deferred = false
         let result = await end(within: limit, reconnecting: false) { client, deadline in
             guard client === original else { throw NexoError.tooLate }
             let until = try await client.serviceClock(at: deadline)
@@ -42,9 +44,14 @@ extension ServiceConnection {
                 throw NexoError.tooLate
             }
             guard programs == approved.programs, conflicts() == approved.conflicts else { return .busy(programs) }
+            guard canEnd() else {
+                deferred = true
+                return .busy(programs)
+            }
             let quit = Request.quit(confirmed: programs.map(\.id), saving: true, until: until)
             return try await client.request(quit, as: QuitResult.self)
         }
+        if deferred { return .waiting }
         switch result {
         case .ended: return .ended
         case .busy(let programs): return .changed(UpdateLoss(programs: programs, conflicts: conflicts()))

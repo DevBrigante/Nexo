@@ -543,6 +543,7 @@ final class WorktreeCreator {
                 outcome = .failed(.other, leavesWorktree: true)
             }
             isMaking = false
+            defer { questions.onAvailable?() }
             let made: Worktree? = if case .created(let worktree) = outcome { worktree } else { nil }
             canvas?.finishMaking(made)
             // Also after a failure: only the list says what it left.

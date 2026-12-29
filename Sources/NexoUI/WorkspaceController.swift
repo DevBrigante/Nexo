@@ -1455,9 +1455,14 @@ extension TerminalState {
 }
 
 extension WorkspaceController: UpdateWindow {
+    private var projectsAreIdle: Bool {
+        !connection.isReopening && !canvases.values.contains {
+            $0.isOpeningTerminal || $0.creator.isMaking || $0.remover.isRemoving || $0.comparer.isUnanswered
+        }
+    }
+
     var canReviewUpdate: Bool {
-        guard questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, !connection.isReopening,
-              !canvases.values.contains(where: \.isOpeningTerminal),
+        guard questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
               canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil
         else { return false }
@@ -1549,7 +1554,9 @@ extension WorkspaceController: UpdateWindow {
         }
         guard !connection.keepsLayoutFiles, !connection.keepsPlaces, saveEverything(), !keepsListFile,
               canvases.values.allSatisfy(\.canSaveForUpdate) else { return .failed(noSpace: false) }
-        let result = await connection.endForUpdate(approved, within: environment.timeout) { self.conflictsForUpdate() }
+        let result = await connection.endForUpdate(
+            approved, within: environment.timeout, canEnd: { self.projectsAreIdle }
+        ) { self.conflictsForUpdate() }
         if result == .ended { finishSaving() }
         return result
     }

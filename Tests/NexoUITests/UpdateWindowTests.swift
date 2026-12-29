@@ -63,6 +63,23 @@ struct UpdateWindowTests {
         #expect(scene.canvas.dialog == nil && engine.packages.isEmpty)
     }
 
+    @Test func `cancelling the folder picker without a project reveals a pending update`() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = Scene(projects: nil, updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        scene.picker.isOpen = true
+        let picking = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { !scene.picker.questions.isEmpty })
+        engine.flow.runMenu()
+        try #require(await waitUntil { if case .found = engine.flow.state { true } else { false } })
+        #expect(scene.canvas.dialog == nil)
+        scene.picker.isOpen = false
+        await picking.value
+        _ = try await scene.dialog("Nexo 1.2 disponível")
+    }
+
     @Test(arguments: [TestUpdater.Step.search, .download, .verify])
     func `notice actions cancel each operation without taking terminal focus`(step: TestUpdater.Step) async throws {
         let engine = TestUpdater(), scene = await start(engine)
@@ -180,6 +197,8 @@ struct UpdateWindowTests {
         let connection = scene.controller.connection
         let changed = await connection.endForUpdate(approved, within: .seconds(60)) { [] }
         #expect(changed == .changed(latest) && !shell.terminated)
+        let deferred = await connection.endForUpdate(latest, within: .seconds(60), canEnd: { false }) { [] }
+        #expect(deferred == .waiting && !shell.terminated)
         let conflict = UpdateLoss.Conflict(project: UUID(), branch: "timeout", choices: [Data([0]): .source])
         let again = await connection.endForUpdate(latest, within: .seconds(60)) { [conflict] }
         #expect(again == .changed(UpdateLoss(programs: latest.programs, conflicts: [conflict])))

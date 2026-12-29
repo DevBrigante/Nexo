@@ -144,10 +144,11 @@ struct WorktreeResultsTests {
 
     private let other = Workspace(id: UUID(), folder: "/other")
 
-    private func start() async throws -> Scene {
+    private func start(updates: UpdateFlow? = nil) async throws -> Scene {
         let service = desk.service(), desk = desk
         let scene = Scene(
-            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home), other]
+            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home), other],
+            updates: updates
         ) { try desk.connect(to: service) }
         scene.controller.environment.typingPause = .zero
         await scene.controller.start()
@@ -220,6 +221,32 @@ struct WorktreeResultsTests {
         guard change == .create else { return }
         #expect(scene.canvas.modal is WorktreeFormView)
         scene.esc()
+    }
+
+    @Test(arguments: Change.allCases)
+    private func `updates wait for repository changes even after switching projects`(change: Change) async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = try await start(updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        engine.pause = .download
+        engine.flow.runMenu()
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").confirmButton)
+        try #require(await waitUntil { engine.paused })
+        try await ask(for: change, in: scene)
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        engine.flow.now = { .now + .seconds(4) }
+        engine.resume()
+        try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+        #expect(!engine.steps.contains(.preflight) && engine.installed.isEmpty)
+        switch change {
+        case .create: try desk.end(change, WorktreeOutcome.created(worktree("nova")))
+        case .remove: try desk.end(change, RemovalOutcome.removed(branch: "feat/exportar"))
+        case .integrate: try desk.end(change, merged)
+        }
+        _ = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(engine.steps.last == .preflight && engine.installed.isEmpty)
     }
 
     // MARK: One at a time

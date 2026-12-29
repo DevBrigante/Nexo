@@ -1002,7 +1002,7 @@ final class CanvasController {
     /// to the screen, calls this. `expected` is what the person has just asked for, and with nothing before it, it does not wait
     /// for a notice that leaves by itself.
     func tellFailure(expecting expected: Int? = nil) {
-        defer { if isActive { questions.onAvailable?() } }
+        defer { questions.onAvailable?() }
         guard canTell else { return }
         // The person was going to leave, and stayed.
         if comparer.returnToConflicts() { return }

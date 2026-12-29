@@ -43,7 +43,7 @@ final class UpdateFlow {
     }
 
     enum SaveResult: Equatable {
-        case ended, changed(UpdateLoss), failed(noSpace: Bool)
+        case ended, waiting, changed(UpdateLoss), failed(noSpace: Bool)
     }
 
     enum State: Equatable {
@@ -237,6 +237,7 @@ final class UpdateFlow {
                 return
             }
             guard !Task.isCancelled else { return }
+            guard window.canReviewUpdate else { return check(package, review) }
             let loss = await window.inspectUpdateLoss()
             guard !Task.isCancelled else { return }
             guard window.canReviewUpdate else {
@@ -260,6 +261,7 @@ final class UpdateFlow {
             }
             state = .saving(package)
             switch await window.saveForUpdate(loss) {
+            case .waiting: check(package, review)
             case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
             case .changed(let latest):
                 reviewChange(package, latest)
