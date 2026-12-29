@@ -6,6 +6,10 @@
     <string>pt-BR</string>
     <key>CFBundleExecutable</key>
     <string>Nexo</string>
+    <key>CFBundleIconFile</key>
+    <string>@ICON@</string>
+    <key>CFBundleIconName</key>
+    <string>@ICON@</string>
     <key>CFBundleIdentifier</key>
     <string>@IDENTIFIER@</string>
     <key>CFBundleInfoDictionaryVersion</key>

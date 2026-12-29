@@ -14,11 +14,11 @@ fail() {
 [ $# -eq 2 ] || fail "usage: info-plist.sh <production|staging|debug> <build number>"
 channel=$1 build=$2
 case "$channel" in
-    production) identifier=local.nexo.app name="Nexo" ;;
-    staging) identifier=local.nexo.staging name="Nexo Homologação" ;;
-    debug) identifier=local.nexo.debug name="Nexo Debug" ;;
+    production) identifier=local.nexo.app name="Nexo" icon="Nexo" ;;
+    staging) identifier=local.nexo.staging name="Nexo Homologação" icon="NexoStaging" ;;
+    debug) identifier=local.nexo.debug name="Nexo Debug" icon="NexoDebug" ;;
     *) fail "unknown channel: $channel" ;;
 esac
 [[ $build =~ ^[1-9][0-9]*$ ]] || fail "not a build number: $build"
 
-sed -e "s/@IDENTIFIER@/$identifier/" -e "s/@NAME@/$name/" -e "s/@BUILD@/$build/" -e "s/@CHANNEL@/$channel/" Info.plist
+sed -e "s/@IDENTIFIER@/$identifier/" -e "s/@NAME@/$name/" -e "s/@BUILD@/$build/" -e "s/@CHANNEL@/$channel/" -e "s/@ICON@/$icon/" Info.plist

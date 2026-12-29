@@ -77,7 +77,17 @@ jobs:
           # build-app.sh chooses the folder inside .build, and a saved cache is never updated.
           key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
       - name: Build the apps
-        run: bash scripts/build-app.sh production staging
+        run: bash scripts/build-app.sh production staging debug
+      - name: Check the app icons
+        run: bash scripts/check-app-icons.sh "$RUNNER_TEMP/app-icons"
+      - name: Upload the app icon previews
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nexo-icons-${{ github.event_name == 'pull_request' && format('pr{0}-{1}-merge-{2}', github.event.number, github.event.pull_request.head.sha, github.sha) || github.sha }}
+          path: ${{ runner.temp }}/app-icons/*.png
+          if-no-files-found: error
+          retention-days: 3
       - name: Archive the QA apps
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         # Without UTF-8, tar does not know the name of the second one.
