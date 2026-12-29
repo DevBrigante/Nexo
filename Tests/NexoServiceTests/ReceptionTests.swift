@@ -189,6 +189,65 @@ import Testing
         channel.close()
     }
 
+    @Test func `without a hello, only a service with nothing open ends`() async throws {
+        let core = core(), reception = reception(core)
+        let (window, _) = try window(core)
+        let id = try await window.request(
+            .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
+            as: TerminalState.self
+        ).id
+        #expect(await reception.endForReplacement() == .notAuthorized)
+        #expect(!factory.created[0].terminated)
+        #expect(try await window.request(.list, as: Session.self).terminals.map(\.id) == [id])
+
+        #expect(try await window.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(await reception.endForReplacement() == .ended)
+    }
+
+    @Test func `every connection still open has to have seen what is running, at its first hello`() async throws {
+        let core = core(), gate = StrangerGate(limit: .seconds(120))
+        let reception = Reception(core: core, gate: gate, check: PeerCheck(expected: expected))
+        let (window, _) = try window(core)
+        _ = try await window.request(
+            .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
+            as: TerminalState.self
+        )
+        let shell = factory.created[0], hello = try Message.encode(.hello(version: 8), n: 1)
+
+        let (first, servingFirst) = try connect(gate, to: core)
+        // A connection that says nothing counts for nothing.
+        #expect(await reception.endForReplacement() == .notAuthorized)
+        first.send(hello)
+        try #require(try await first.next() != nil)
+        shell.inForeground = .program(name: "sleep", agent: nil)
+        shell.group = 600
+        #expect(await reception.endForReplacement() == .notAuthorized)
+        // Saying it again does not take in what started meanwhile.
+        first.send(hello)
+        try #require(try await first.next() != nil)
+        #expect(await reception.endForReplacement() == .notAuthorized)
+
+        // The signal does not say which of the two sent it.
+        let (second, _) = try connect(gate, to: core)
+        defer { second.close() }
+        second.send(hello)
+        try #require(try await second.next() != nil)
+        #expect(await reception.endForReplacement() == .notAuthorized)
+        #expect(!shell.terminated)
+
+        first.close()
+        await servingFirst.value
+        #expect(await reception.endForReplacement() == .ended)
+        #expect(shell.terminated)
+    }
+
+    /// Past the check. `serving` ends when the service has let go of the connection.
+    private func connect(_ gate: StrangerGate, to core: ServiceCore) throws -> (channel: Channel, serving: Task<Void, Never>) {
+        let (windowSide, serviceSide) = try socketPair()
+        let serving = Task { await gate.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit), at: core) }
+        return (Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit), serving)
+    }
+
     @Test func `a stranger who does not read its answers is let go`() async throws {
         // Longer than this waits, so that it is not the time that closes the connection.
         let reception = reception(core(), limit: .seconds(120))
@@ -360,5 +419,44 @@ struct StrangerWithRealShellTests {
         let isUntouched = await inbox.text[idle]?.contains("exit") == false
         #expect(isUntouched)
         #expect(try await window.request(.list, as: Session.self).terminals.map(\.pid) == states.map(\.pid))
+    }
+
+    /// The way of a window of another build: a hello, and then the signal with that connection still open.
+    @Test func `a program from before the hello ends with the service, and one that started later keeps it`() async throws {
+        let home = URL(filePath: try temporaryFolder(), directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: home) }
+        let expected = try #require(builtProgram("fake-peer").flatMap(CodeHash.ofFile))
+        let service = try DetachedService(home: home, trusting: expected)
+        let window = NexoClient(channel: service.confirmed) { _ in }
+        let state = try await window.request(
+            .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
+        )
+        func sayHello() async throws -> Channel {
+            while true {
+                let channel = try await service.connect(expecting: nil)
+                channel.send(try Message.encode(.hello(version: 8), n: 1))
+                // The service gives up on who takes 2 s to say something, as this may on a busy machine.
+                if try await channel.next() != nil { return channel }
+                channel.close()
+            }
+        }
+
+        let early = try await sayHello()
+        window.sendInput(state.id, Data("sleep 600\n".utf8))
+        #expect(try await waitUntil { try await window.hello().terminals.map(\.program) == ["sleep"] })
+        service.process.signal(SIGUSR1)
+        #expect(await !waitUntil(.seconds(1)) { !service.isRunning })
+        #expect(kill(state.pid, 0) == 0)
+        early.close()
+
+        let late = try await sayHello()
+        defer { late.close() }
+        // Again and again, because the service may still have the other connection.
+        #expect(await waitUntil {
+            service.process.signal(SIGUSR1)
+            return !service.isRunning
+        })
+        #expect(service.process.exitCode() == 0)
+        #expect(await waitUntil { kill(state.pid, 0) != 0 })
     }
 }

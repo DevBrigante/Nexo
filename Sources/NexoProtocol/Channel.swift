@@ -220,6 +220,19 @@ public final class Channel: @unchecked Sendable {
 
     // MARK: Close
 
+    /// Asks the system now, because the end of the other side may still be waiting to be read.
+    package var peerIsConnected: Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            // With something still to read, the end of the other side shows only here.
+            var status = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            guard poll(&status, 1, 0) >= 0, status.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0 else { return false }
+            var byte: UInt8 = 0
+            let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            return count > 0 || (count < 0 && errno == EAGAIN)
+        }
+    }
+
     public func close() {
         queue.async {
             self.shutDown(.success(()))

@@ -891,13 +891,94 @@ public actor ServiceCore {
     public func prepareToExit() async {
         for terminal in terminals.values { refresh(terminal) }
         _ = saveEverything()
+        retryRemovalsBeforeClosing()
         closeShells()
         await waitToExit()
     }
 
-    /// A window of another build asked. False when something could not be saved, and then nothing ended.
-    func endForReplacement() -> Bool {
-        if case .success = end(saving: true) { true } else { false }
+    enum ReplacementResult: Equatable, Sendable {
+        case ended
+        /// Something is open that was not in the snapshots, or it was not possible to tell.
+        case notAuthorized
+        case notSaved
+    }
+
+    /// What was open when a window of another build said hello.
+    struct ReplacementSnapshot: Sendable {
+        struct Terminal: Sendable {
+            enum Occupant: Equatable, Sendable {
+                /// Only the shell, or not even that.
+                case idle
+                case program(Foreground, group: pid_t)
+                case unknown
+            }
+
+            /// Tells apart two terminals that had the same id, one after the other.
+            let order: Int
+            let occupant: Occupant
+
+            /// A program that ended is no reason to refuse. One that started, or took the place of another, is.
+            func permits(_ current: Terminal) -> Bool {
+                guard order == current.order, occupant != .unknown else { return false }
+                switch current.occupant {
+                case .idle: return true
+                case .program: return occupant == current.occupant
+                case .unknown: return false
+                }
+            }
+        }
+
+        let terminals: [TerminalID: Terminal]
+
+        func permits(_ current: ReplacementSnapshot) -> Bool {
+            current.terminals.allSatisfy { id, terminal in terminals[id]?.permits(terminal) == true }
+        }
+    }
+
+    /// Only looks: nobody hears of it, and the idle time goes on.
+    func replacementSnapshot() -> ReplacementSnapshot {
+        ReplacementSnapshot(terminals: terminals.mapValues { terminal in
+            let occupant: ReplacementSnapshot.Terminal.Occupant
+            if let process = terminal.process {
+                let group = process.foregroundGroup()
+                let foreground = process.foreground()
+                // With another group by now, the name may be of either one.
+                if let group, group == process.foregroundGroup(), foreground != .unknown {
+                    occupant = foreground == .shell ? .idle : .program(foreground, group: group)
+                } else {
+                    occupant = .unknown
+                }
+            } else {
+                occupant = .idle
+            }
+            return ReplacementSnapshot.Terminal(order: terminal.order, occupant: occupant)
+        })
+    }
+
+    /// For a window of another build. `snapshots` are asked for twice, because saving may take a while: a program may start
+    /// meanwhile, and the window may give up.
+    func endForReplacement(authorizedBy snapshots: @Sendable () -> [ReplacementSnapshot]) -> ReplacementResult {
+        guard phase != .ending else { return .ended }
+        guard mayEnd(authorizedBy: snapshots) else { return .notAuthorized }
+        forgetExited(Array(exited.keys))
+        check(terminals.keys)
+        // Beside the session of a newer version nothing is saved, and these terminals would not come back.
+        let saved = (phase != .readOnly || terminals.isEmpty) && saveEverything()
+        // It goes to the disk too, so it comes before the last look.
+        if saved { retryRemovalsBeforeClosing() }
+        guard mayEnd(authorizedBy: snapshots) else { return .notAuthorized }
+        guard saved else { return .notSaved }
+        finishEnding()
+        return .ended
+    }
+
+    /// Every one of them has to allow it. Without any, only a service with nothing open ends.
+    private func mayEnd(authorizedBy snapshots: @Sendable () -> [ReplacementSnapshot]) -> Bool {
+        // One on its way is not in any snapshot.
+        guard pendingOpens == 0 else { return false }
+        if terminals.isEmpty { return true }
+        let current = replacementSnapshot(), known = snapshots()
+        return !known.isEmpty && known.allSatisfy { $0.permits(current) }
     }
 
     private let started = ContinuousClock.now
@@ -919,12 +1000,15 @@ public actor ServiceCore {
         return running.allSatisfy { confirmed.contains($0.id) } ? nil : running
     }
 
+    private func retryRemovalsBeforeClosing() {
+        // The last chance here. What is left is up to the next service, and is no reason to stay.
+        if hasTextToRemove { store?.retryRemovalsNow() }
+    }
+
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
     /// back.
     private func closeShells() {
         phase = .ending
-        // The last chance here. What is left is up to the next service, and is no reason to stay.
-        if hasTextToRemove { store?.retryRemovalsNow() }
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()
@@ -956,12 +1040,17 @@ public actor ServiceCore {
             if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
         }
         if let until, clock >= until { return .failure(.tooLate) }
+        retryRemovalsBeforeClosing()
+        finishEnding()
+        return .success(.ended)
+    }
+
+    private func finishEnding() {
         closeShells()
         Task {
             await waitToExit()
             onFinish()
         }
-        return .success(.ended)
     }
 
     private func checkIdle() {

@@ -71,9 +71,9 @@ public enum Server {
                 await core.prepareToExit()
                 exit(0)
             },
-            // How a window of another build does. It never changes: save everything and end, and if something cannot be saved,
-            // end nothing.
-            answer(SIGUSR1) { await reception.endForReplacement() },
+            // How a window of another build does, after a hello and with that connection still open. It never changes: save
+            // everything and end. If something cannot be saved, or was not here at the hello, end nothing.
+            answer(SIGUSR1) { _ = await reception.endForReplacement() },
         ]
     }
 

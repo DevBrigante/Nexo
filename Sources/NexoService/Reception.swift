@@ -39,13 +39,17 @@ final class Reception: Sendable {
         let channel = Channel(descriptor: descriptor, inputLimit: Frame.windowToServiceLimit)
         switch result {
         case .sameBuild: await core.serve(channel)
-        case .other: await gate.serve(channel)
+        case .other: await gate.serve(channel, at: core)
         }
     }
 
-    /// What a window of another build asks for with `SIGUSR1`, since the socket takes no requests from it. Any program of the
-    /// same user could already kill the service, and this one saves first.
-    func endForReplacement() async {
-        if await !core.endForReplacement() { gate.endFailed() }
+    /// What a window of another build asks for with `SIGUSR1`, since the socket takes no requests from it. The signal does not
+    /// say who sent it, so it ends only what every connection still open found here when it said hello.
+    ///
+    /// A refusal is told to nobody: the window waits, says that the switch failed, and nothing ended.
+    func endForReplacement() async -> ServiceCore.ReplacementResult {
+        let result = await core.endForReplacement(authorizedBy: { [gate] in gate.snapshots() })
+        if result == .notSaved { gate.endFailed() }
+        return result
     }
 }

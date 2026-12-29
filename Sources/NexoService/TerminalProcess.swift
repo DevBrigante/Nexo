@@ -11,6 +11,8 @@ protocol TerminalProcess: AnyObject {
     func send(_ bytes: Data)
     func resize(_ grid: Grid)
     func foreground() -> Foreground
+    /// The process group in front. `nil` when the system does not tell.
+    func foregroundGroup() -> pid_t?
     /// Whether what is typed now is a line the program does not show.
     func hidesInput() -> Bool
     func currentFolder() -> String?
@@ -21,6 +23,11 @@ protocol TerminalProcess: AnyObject {
     var isGone: Bool { get }
     /// Asks the shell and the program to exit and, after the delay, kills whatever is left.
     func terminate()
+}
+
+/// For who has none to tell.
+extension TerminalProcess {
+    func foregroundGroup() -> pid_t? { nil }
 }
 
 typealias ProcessOpener = (UserShell, _ folder: String, Grid, DispatchQueue) throws(NexoError) -> any TerminalProcess
@@ -149,6 +156,12 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
 
     func foreground() -> Foreground {
         Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
+    }
+
+    func foregroundGroup() -> pid_t? {
+        guard !released else { return nil }
+        let group = nexo_foreground_group(master)
+        return group > 0 ? group : nil
     }
 
     func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
