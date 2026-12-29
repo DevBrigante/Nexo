@@ -103,12 +103,15 @@ struct WorktreeScreensTests {
         #expect(wtPanel.model.worktrees.map(\.path) == [homePath, "/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
         #expect(wtPanel.model.selectedPath == homePath)
         #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[0]) == "main")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[0]) == "Principal  ·  tmp")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[0], isOnly: false) == "Branch principal  ·  tmp")
         #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[1]) == "aef1b28")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[1]) == "Sem branch ativa  ·  rev-a")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[2]) == "Sem branch ativa  ·  rev-b")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[3]) == "alfa")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[4]) == "beta")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[1], isOnly: false) == "Sem branch ativa  ·  rev-a")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[2], isOnly: false) == "Sem branch ativa  ·  rev-b")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[3], isOnly: false) == "alfa")
+        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[4], isOnly: false) == "beta")
+
+        // Alone, the main one says it with fewer words.
+        #expect(WorktreePresentation.subtitle(of: worktrees[0], isOnly: true) == "Principal  ·  tmp")
 
         // Opening projects panel closes Worktrees panel and shows "Neste workspace" with the same 5 rows.
         scene.click(scene.canvas.workspaceBar)
@@ -140,7 +143,7 @@ struct WorktreeScreensTests {
         #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
         scene.pressReturn()
         #expect(scene.canvas.workspacePanel == nil)
-        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/alfa"])
         #expect(scene.project.activeAreaFolder == "/wt/alfa")
         #expect(scene.canvas.worktreeBar.label == "alfa")
 
@@ -162,7 +165,6 @@ struct WorktreeScreensTests {
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleReadings()
-        // On free space, and so of the project.
         let terminal = try await scene.open(at: 20, 100)
         try #require(terminal.isFocused)
 
@@ -177,7 +179,7 @@ struct WorktreeScreensTests {
         #expect(model.selectedPath == "/wt/busca")
         scene.pressReturn()
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.worktreeBar.label == "feat/busca")
-        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/busca", "/wt/exportar"])
+        #expect(scene.controller.document.areas.map(\.folder) == ["/wt/busca"])
         #expect(scene.project.activeAreaFolder == "/wt/busca" && !terminal.isFocused)
         #expect(scene.announcements.contains("feat/busca"))
     }
@@ -212,11 +214,11 @@ struct WorktreeScreensTests {
     ] as [(Worktree.Folder, String)])
     func `a row says what is wrong with its folder`(folder: Worktree.Folder, text: String) {
         var worktree = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit, folder: folder)
-        #expect(WorktreePresentation.subtitle(of: worktree) == text + "  ·  exportar")
+        #expect(WorktreePresentation.subtitle(of: worktree, isOnly: false) == text + "  ·  exportar")
         #expect(!WorktreePresentation.isEnabled(worktree, onCanvas: []))
         #expect(WorktreePresentation.isEnabled(worktree, onCanvas: ["/wt/exportar"]))
         worktree.branch = nil
-        #expect(WorktreePresentation.subtitle(of: worktree) == text + "  ·  Sem branch ativa  ·  exportar")
+        #expect(WorktreePresentation.subtitle(of: worktree, isOnly: false) == text + "  ·  Sem branch ativa  ·  exportar")
     }
 
     // MARK: S2 · Truncation, hostile names and missing worktree rows
@@ -249,12 +251,11 @@ struct WorktreeScreensTests {
         #expect(!cleanTitle.unicodeScalars.contains { $0.properties.generalCategory == .control })
         #expect(cleanTitle.count == 255)
 
-        // A worktree without its folder gets no area: its row is disabled, and a click does nothing.
+        // The row of a worktree without its folder and without an area is disabled, and a click does nothing.
         #expect(!panel.model.isEnabled(missing))
         panel.model.select(missing)
         #expect(scene.canvas.worktreePanel != nil)
-        #expect(scene.controller.document.areas.count == 198)
-        #expect(!scene.controller.document.areas.contains { $0.folder == missing.path })
+        #expect(scene.controller.document.areas.isEmpty)
 
         // Once its area is already on the canvas, the same missing worktree row becomes enabled and navigates to it.
         scene.esc()
@@ -334,7 +335,7 @@ struct WorktreeScreensTests {
         try await scene.settleReadings()
         #expect(scene.canvas.worktreePanel?.model.worktrees.count == 3)
         #expect(scene.canvas.worktreeBar.label == "main")
-        #expect(scene.project.onCanvasAreaFolders == ["/wt/a", "/wt/b"])
+        #expect(scene.project.onCanvasAreaFolders.isEmpty)
 
         // (e) Unreadable after a good list keeps the 3 rows.
         git.set(.unreadable, for: broken.folder)
@@ -364,16 +365,16 @@ struct WorktreeScreensTests {
         await scene.controller.start()
         try await scene.settleReadings()
 
-        // The empty dashed area is there from the first reading, instead of the hint of an empty canvas.
-        #expect(scene.canvas.emptyCanvasView.isHidden)
-        #expect(scene.canvas.areaViews.map(\.isHighlighted) == [false] && scene.canvas.worktreeBar.label == "main")
+        #expect(!scene.canvas.emptyCanvasView.isHidden && scene.canvas.areaViews.isEmpty)
+        #expect(scene.canvas.worktreeBar.label == "main")
 
-        // Choose feat/exportar -> its label is the blue one.
+        // Choose feat/exportar -> its empty dashed area takes the place of the hint of an empty canvas.
         scene.click(scene.canvas.worktreeBar)
         try await scene.settleReadings()
         scene.canvas.worktreePanel?.model.select(exportar)
         let areaID = try #require(scene.controller.document.areas.first?.id)
         let emptyAreaView = try #require(scene.areaView(areaID))
+        #expect(scene.canvas.emptyCanvasView.isHidden)
         #expect(emptyAreaView.isEmpty && emptyAreaView.showsDashedBox && emptyAreaView.showsFolderAndPath)
         #expect(emptyAreaView.isHighlighted && emptyAreaView.titleLabel.text == "feat/exportar")
         #expect(scene.canvas.worktreeBar.label == "feat/exportar")
@@ -460,9 +461,9 @@ struct WorktreeScreensTests {
 
         // One terminal in the area of the project, and feat/exportar is the active one.
         _ = try await scene.open(at: 80, 120)
-        #expect(scene.controller.document.areas.count == 29)
         scene.project.choose(longWT)
         scene.project.choose(exportar)
+        #expect(scene.controller.document.areas.map(\.folder) == [longWT.path, exportar.path])
 
         let tokens = Tokens.of(theme)
         let exportingID = try #require(scene.controller.document.areas.first { $0.folder == exportar.path }?.id)
