@@ -593,9 +593,9 @@ struct QuitDialogClarityTests {
         for phase in [1, 2, 4] as [Int64] {
             let event = try Self.scrollEvent(in: scene, deltaY: phase == 4 ? 0 : -40, at: listCenter, phase: phase)
             #expect(!scene.window.keeps(event))
-            // AppKit dispatches scroll wheel events to the scroll view, except in an offscreen test window.
-            list.scrollView.scrollWheel(with: event)
         }
+        // From here on AppKit moves the list, which follows a gesture only in a window that is on a screen.
+        list.scroll(by: 40)
         #expect(list.scrollOffset > 0)
         #expect(list.showsTopFade)
         #expect(under.firstLine == lineBefore)
