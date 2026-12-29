@@ -414,6 +414,35 @@ private final class Service {
         #expect(service.snapshot == plain.snapshot)
     }
 
+    /// The same output in a terminal that was not restored, where the reset is the one of the engine.
+    @Test(arguments: [
+        // A saved cursor, tab stops, stored modes and the protection of characters, on the main screen.
+        "\(esc)[31m\(esc)[5;10H\(esc)7", "\(esc)[3g\(esc)[1;6H\(esc)H", "\(esc)[?2004h\(esc)[?2004s", "\(esc)VX", "\(esc)[1\"qX",
+        "\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)7",
+        // On the alternate one, left on it or not.
+        "\(esc)[?47h\(esc)[3g\(esc)[31m\(esc)[5;10H\(esc)7\(esc)VX", "\(esc)[?47h\(esc)[3g\(esc)[3;9r\(esc)[5;10H\(esc)7X\(esc)[?47l",
+        "\(esc)7\(esc)[?1049h\(esc)[?69h\(esc)[5;20s\(esc)7\(esc)[?1002;1006h", "\(esc)[?69h\(esc)[5;20s\(esc)7\(esc)[?47h",
+    ])
+    func `a reset leaves the same state as in any other terminal`(before: String) {
+        let (service, window) = restored(3), plain = Service()
+        window.feed(service.feed(before + "\(esc)c"))
+        plain.feed(before + "\(esc)c")
+        func compare(_ step: String) {
+            #expect(service.snapshot.hasSuffix(plain.snapshot), "\(step)")
+            #expect(window.snapshot == service.snapshot, "\(step)")
+        }
+        compare("reset")
+        // What comes back from before only shows when something asks for it.
+        for next in [
+            "Y\(esc)[2J", "\(esc)8a\tb", "\(esc)[?2004r", "\(esc)[?47h", "\(esc)8c\td", "\(esc)[?47l", "\(esc)[?1049l", "\(esc)[?69he",
+        ] {
+            window.feed(service.feed(next))
+            plain.feed(next)
+            compare(next)
+        }
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+    }
+
     @Test func `a new size while the shell opens does not lose the place of its text`() {
         let previous = (1...6).map { "\($0)" + String(repeating: "-", count: 50) }.joined(separator: "\n")
         for sizes in [[Grid(columns: 30, rows: 13)], [Grid(columns: 62, rows: 9), Grid(columns: 90, rows: 20)], [Grid(columns: 20, rows: 30)]] {

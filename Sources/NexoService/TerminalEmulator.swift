@@ -88,15 +88,25 @@ final class TerminalEmulator {
             case .other(let sequence):
                 if sequence.elementsEqual([0x1B, UInt8(ascii: "c")]) {
                     deliverPending()
-                    if restoredEnd != nil {
-                        if alternate != nil { rewrite("\u{1B}[?47h\u{1B}[r\u{1B}[?1047l") }
-                        return rewrite(modesReset + "\u{1B}[r\u{1B}[m\u{1B}[H\u{1B}[2J")
+                    if restoredEnd == nil {
+                        settleMain()
+                        main.feed(text: Self.fullReset)
+                        forWindows.append(contentsOf: sequence)
+                    } else {
+                        // The reset itself would take the history away. Each screen goes back to how it starts, and `CSI ? 1047 l`
+                        // erases the alternate one.
+                        if let alternate {
+                            rewrite("\u{1B}[?47h")
+                            rewrite(resetSequences(of: alternate) + "\u{1B}[?1047l")
+                        }
+                        rewrite(resetSequences(of: main) + "\u{1B}[H\u{1B}[2J")
+                        deliverPending()
+                        // `CSI ! p` takes the colors of the program away, and a full reset does not. After any OSC the windows show
+                        // them again, and this one changes nothing.
+                        forWindows.append(contentsOf: "\u{1B}]0;\u{07}".utf8)
                     }
-                    settleMain()
                     alternate = nil
                     stoppedModes = ModeTracker()
-                    main.feed(text: Self.fullReset)
-                    forWindows.append(contentsOf: sequence)
                 } else {
                     pending += sequence
                 }
@@ -309,11 +319,7 @@ final class TerminalEmulator {
         if buffer.scrollTop != 0 || buffer.scrollBottom != grid.rows - 1 {
             state += "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r"
         }
-        // SwiftTerm keeps them in an internal field.
-        let tabStops = (Mirror(reflecting: buffer).descendant("tabStops") as? [Bool] ?? []).prefix(grid.columns)
-        if tabStops.enumerated().contains(where: { $1 != ($0 % 8 == 0) }) {
-            state += "\u{1B}[3g" + tabStops.indices.filter { tabStops[$0] }.map { "\u{1B}[1;\($0 + 1)H\u{1B}H" }.joined()
-        }
+        if let tabStops = changedTabStops(of: engine) { state += Self.setting(tabStops: tabStops) }
         let saved = modes.savedCursor(on: screen)
         // On the main screen, a new size also depends on whether a program saved one.
         let isSaved = screen == .main && buffer.hasSavedPosition
@@ -326,6 +332,18 @@ final class TerminalEmulator {
             state += ModeTracker.saving(saved, position: place(cursor, over: engine), pen: Self.pen(buffer.savedAttr))
         }
         return state
+    }
+
+    /// The columns with a tab stop, or `nil` when they are as in a new terminal: every 8 columns.
+    private func changedTabStops(of engine: SwiftTerm.Terminal) -> [Int]? {
+        // SwiftTerm keeps them in an internal field.
+        let tabStops = (Mirror(reflecting: engine.buffer).descendant("tabStops") as? [Bool] ?? []).prefix(grid.columns)
+        guard tabStops.enumerated().contains(where: { $1 != ($0 % 8 == 0) }) else { return nil }
+        return tabStops.indices.filter { tabStops[$0] }
+    }
+
+    private static func setting(tabStops: [Int]) -> String {
+        "\u{1B}[3g" + tabStops.map { "\u{1B}[1;\($0 + 1)H\u{1B}H" }.joined()
     }
 
     private func margins(of engine: SwiftTerm.Terminal) -> String {
@@ -721,9 +739,13 @@ final class TerminalEmulator {
         return output
     }
 
-    /// What a full reset does besides erasing. The reset itself would take the history away.
-    private var modesReset: String {
-        ModeTracker().handover(to: .main, from: modes, position: "", pen: "") + "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2026l"
+    /// What a full reset does to the screen in use, which is of this engine, besides erasing it. `CSI ! p` takes away the saved
+    /// cursor, the scroll region, the margins, the colors and the protection of characters.
+    private func resetSequences(of engine: SwiftTerm.Terminal) -> String {
+        var output = ModeTracker().handover(to: .main, from: modes, position: "", pen: "")
+        output += "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2026l\u{1B}[!p"
+        if changedTabStops(of: engine) != nil { output += Self.setting(tabStops: Array(stride(from: 0, to: grid.columns, by: 8))) }
+        return output
     }
 
     /// A new size changes how many rows the text takes, but the lines are still the same objects. With the cursor above them,
