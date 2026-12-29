@@ -100,14 +100,17 @@ import Testing
         #expect(try await queued.value == .ready(.init(folder: site.project, available: 0)))
     }
 
-    @Test func aCountArrivingDuringAnInspectionDoesNotStart() async throws {
+    @Test func aCountHeardBeforeTheListIsCancelledStillAnswers() async throws {
         let site = try await LocalSite(), flag = site.disk.base + "/listing"
         let core = try ServiceCore(power: FakePower(), maker: site.maker(blockedGit(site, flag)))
         let (client, _) = try window(core)
         defer { client.close() }
         let list = Task { try await client.inspectLocalFiles(site.plan) }
         let pid = try await started(flag)
-        #expect(try await client.countLocalFiles(project: site.project, branch: "main") == .git(.interrupted))
+        #expect(
+            try await client.countLocalFiles(project: site.project, branch: "main")
+                == .ready(.init(folder: site.project, available: 0))
+        )
         #expect(kill(pid, 0) == 0)
         list.cancel()
         await #expect(throws: CancellationError.self) { try await list.value }

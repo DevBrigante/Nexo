@@ -341,9 +341,7 @@ public actor ServiceCore {
                 }
             }
         case .countLocalFiles(let project, let branch):
-            guard !localFiles.isInspecting(window.channel) else {
-                return send(.success(LocalFileCountReport.git(.interrupted)), call.n, window)
-            }
+            // Even during a list: the form counts again when the person leaves the list, and may be heard before its cancellation.
             window.cancelFileCount()
             let stop = GitCommand.Stop()
             window.fileCount = (call.n, stop)
