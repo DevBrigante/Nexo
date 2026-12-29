@@ -389,10 +389,12 @@ final class WorktreePanelHostView: NSView {
 
     /// Below its button.
     private func openMenu(of worktree: Worktree) {
-        guard let button = first(WorktreeMenuButton.self, in: self, where: {
-            WorktreePresentation.isSame($0.worktree, worktree)
-        }) else { return }
+        guard let button = button(of: worktree) else { return }
         openMenu(of: worktree, at: CGPoint(x: 0, y: button.bounds.maxY), in: button)
+    }
+
+    private func button(of worktree: Worktree) -> WorktreeMenuButton? {
+        first(WorktreeMenuButton.self, in: self) { WorktreePresentation.isSame($0.worktree, worktree) }
     }
 
     /// Where the person clicked, in window points. Returns whether there is a row with a menu there.
@@ -409,10 +411,12 @@ final class WorktreePanelHostView: NSView {
     /// would hold every other one.
     private func openMenu(of worktree: Worktree, at point: CGPoint, in view: NSView) {
         let opened = WorktreeMenu(of: worktree, in: model) { [weak self] in self?.window != nil }
+        let button = button(of: worktree)
         openedMenu = opened
         model.menuWorktree = worktree
         showMenu(opened.menu, point, view)
         model.menuWorktree = nil
+        button?.findPointer()
     }
 
     /// What can be done may have changed while the menu is open.

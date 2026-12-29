@@ -236,6 +236,60 @@ struct WorktreeMenuTests {
         #expect(model.focus == .close)
     }
 
+    /// Tab opens the menu of the row it comes back to, and that one is not the last when its folder is gone.
+    @Test(arguments: [true, false])
+    func `Shift and Tab stop at the menu of the worktree they come back to`(isListed: Bool) async throws {
+        let (a, b) = (worktree("a"), worktree("b")), model = show([a, b])
+        var gone = b
+        gone.folder = .missing
+        model.moveSelection(delta: 1)
+        for _ in 1...2 { scene.key("\t", code: 48) }
+        #expect(model.focus == .create && model.selectedWithMenu == b)
+        // The one of the active area is in its place.
+        model.report = .repository([main, a] + (isListed ? [gone] : []), .complete)
+        #expect(model.focus == .create && model.selectedWithMenu == a)
+        #expect(model.focusOrder == [.list, .actions, .create, .close])
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(model.focus == .actions && model.selectedPath == a.path)
+        _ = try await scene.menuButton(of: a.path)
+        var names: [String] = []
+        scene.whenMenuOpens { names.append($0.items[0].title) }
+        scene.key("\r", code: 36)
+        #expect(names == ["feat/a"])
+    }
+
+    @Test func `there is no stop for a menu when Tab comes back to the main worktree`() async throws {
+        let model = show([worktree("a")])
+        var gone = worktree("a")
+        gone.folder = .missing
+        for _ in 1...2 { scene.key("\t", code: 48) }
+        #expect(model.focus == .create)
+        model.report = .repository([main, gone], .complete)
+        #expect(model.focusOrder == [.list, .create, .close])
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(model.focus == .list && model.selectedPath == main.path)
+    }
+
+    /// While a menu is open macOS may not tell that the pointer left.
+    @Test func `the three dots are grey after their menu only with the pointer still there`() async throws {
+        scene.window.orderFront(nil)
+        defer { scene.window.orderOut(nil) }
+        scene.window.setContentSize(Metrics.minWindow)
+        let model = show([worktree("a"), worktree("b")]), button = try await scene.menuButton(of: "/wt/b")
+        let inside = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let outside = CGPoint(x: inside.x - 200, y: inside.y)
+        for end in [outside, inside] {
+            button.mouseEntered(with: try #require(NSEvent.mouseEvent(
+                with: .mouseMoved, location: inside, modifierFlags: [], timestamp: 0, windowNumber: scene.window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            )))
+            #expect(button.isHovered)
+            scene.whenMenuOpens { _ in self.scene.window.pointer = end }
+            try #require(button.accessibilityPerformPress())
+            #expect(button.isHovered == (end == inside) && model.menuWorktree == nil)
+        }
+    }
+
     /// As the arrows do with the row.
     @Test func `the menu of a row out of view waits for it to come back`() async throws {
         let model = show([worktree("a"), worktree("b")])
