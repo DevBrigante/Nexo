@@ -34,6 +34,8 @@ struct Tokens: Sendable {
     let progressTrack: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
     let activeIconBackground, selectedRowBackground: ColorValue
+    /// Of the button of a menu, while it is open or under the pointer.
+    let menuButtonBackground: ColorValue
     /// Backgrounds for the comparison modal: active file row and diff lines.
     let diffActiveRow, diffContextBackground, diffRemovedBackground, diffAddedBackground: ColorValue
     /// The same for what a choice gives in a file in conflict.
@@ -90,6 +92,7 @@ struct Tokens: Sendable {
             progressTrack: color(0xDADCE0, 0x3A3B40),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
             selectedRowBackground: color(0xE6F1FF, 0x2A3B52),
+            menuButtonBackground: color(0xE9EAED, 0x3A3B40),
             diffActiveRow: color(0xE4EEFD, 0x2A3B52),
             diffContextBackground: color(0xF4F5F6, 0x1C1D20),
             diffRemovedBackground: color(0xFFE7E5, 0x3D2225),

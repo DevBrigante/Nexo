@@ -35,6 +35,7 @@ import Testing
         }
         try site.put("item-1000", "")
         #expect(try await site.inspect() == .blocked(.tooManyFiles))
+        #expect(await site.maker().countLocalFiles(project: site.project, branch: "main", stop: .init()) == .blocked(.tooManyFiles))
         #expect(!isPresent(site.plan.folder))
     }
 

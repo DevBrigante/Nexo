@@ -97,6 +97,7 @@ final class WorkspaceController {
             // Before the notice that says why.
             self?.stopOpeningIndicator()
             self?.active.serviceLost()
+            self?.canvasView.worktreePanel?.updateMenu()
         }
         connection.onRecover = { [weak self] in
             // It stopped before the folder of the first project was read.
@@ -521,6 +522,7 @@ final class WorkspaceController {
         model.canCompareWorktree = { [weak self] worktree in
             self?.active.canCompare(worktree) ?? false
         }
+        model.compareTarget = { [weak self] in self?.active.compareTarget(for: $0) }
         model.removal = active.remover.state
         model.canRemoveWorktree = { [weak self] in self?.active.canRemove($0) ?? false }
         model.onRemove = { [weak self] in self?.active.remover.inspect($0) }
@@ -529,8 +531,8 @@ final class WorkspaceController {
             self?.closeWorktreePanel()
             self?.active.creator.open()
         }
-        model.onCompare = { [weak self] worktree in
-            guard let self, let target = self.active.compareTarget(for: worktree) else { return }
+        model.onCompare = { [weak self] worktree, target in
+            guard let self else { return }
             self.closeWorktreePanel()
             self.active.comparer.open(for: worktree, targetBranch: target)
         }
@@ -747,6 +749,7 @@ final class WorkspaceController {
                 panel.model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
                 panel.model.canCreate = active.canCreateWorktree
                 panel.model.removal = active.remover.state
+                panel.updateMenu()
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()
             }

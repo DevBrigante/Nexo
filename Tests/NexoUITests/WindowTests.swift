@@ -336,7 +336,7 @@ struct CloseTests {
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
         let dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.text.text == "npm está em execução em api.")
+        #expect(dialog.text.text == "npm está em execução na pasta api.")
         #expect(frameView.state.program == nil && frameView.state.agent == nil)
         #expect(!scene.service.shells[0].terminated)
         scene.click(dialog.confirmButton)
@@ -360,7 +360,7 @@ struct CloseTests {
         let dialog = try #require(scene.canvas.dialog)
         scene.window.layoutIfNeeded()
         #expect(dialog.title.text == "Fechar este terminal?")
-        #expect(dialog.text.text == "npm está em execução em api.")
+        #expect(dialog.text.text == "npm está em execução na pasta api.")
         #expect(dialog.secondary.text == "Fechar interrompe a tarefa.")
         #expect(dialog.cancelButton.label.text == "Cancelar")
         #expect(dialog.confirmButton.label.text == "Fechar terminal")
@@ -395,7 +395,7 @@ struct CloseTests {
         scene.service.shells[1].inForeground = .unknown
         scene.window.closeTerminal(nil)
         try #require(await waitUntil { scene.canvas.dialog != nil })
-        #expect(scene.canvas.dialog?.text.text == "Um programa está em execução em ~.")
+        #expect(scene.canvas.dialog?.text.text == "Um programa está em execução na pasta ~.")
         scene.service.shells[1].exit()
         #expect(await waitUntil { scene.canvas.dialog == nil })
         #expect(scene.canvas.frameViews.map(\.id) == [other.id])
@@ -515,7 +515,7 @@ struct CloseTests {
         scene.key("\t", code: 48)
         #expect(buttons.map { $0.isAccessibilityFocused() } == [false, true])
         let texts = children.compactMap { ($0 as? TextLabel)?.text }
-        #expect(texts.contains("npm está em execução em ~."))
+        #expect(texts.contains("npm está em execução na pasta ~."))
     }
 
     enum DialogEnd: CaseIterable {
@@ -531,14 +531,16 @@ struct CloseTests {
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
         scene.click(busy.closeButton)
         try #require(await waitUntil { scene.canvas.dialog != nil })
-        // The outline stays on the terminal in use, but the keyboard and ⌘W are not its own while the question is open.
-        #expect(!inUse.isFocused)
-        #expect(inUse.isOutlined && !busy.isOutlined)
+        // The terminal in question rises above the veil with a text-colored outline, and no terminal shows the blue ring.
+        #expect(!inUse.isFocused && !inUse.isOutlined)
+        #expect(busy.isDialogTarget && busy.isOutlined)
+        #expect(scene.canvas.highlightedFrame === busy)
         scene.window.closeTerminal(nil)
         let dialog = try #require(scene.canvas.dialog)
         let screenshot = try scene.screenshot()
-        #expect(screenshot.color(428, 600).isClose(Self.blueUnderDialog))
-        #expect(!screenshot.color(28, 250).isClose(Self.blueUnderDialog))
+        #expect(screenshot.color(28, 250).isClose(Tokens.of(.light).text))
+        #expect(!screenshot.color(428, 600).isClose(Self.blueUnderDialog))
+        #expect(!screenshot.color(428, 600).isClose(Tokens.of(.light).blue))
         switch end {
         case .cancelled: scene.click(dialog.cancelButton)
         case .confirmed: scene.click(dialog.confirmButton)

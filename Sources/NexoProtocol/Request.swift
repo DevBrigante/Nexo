@@ -35,6 +35,8 @@ public enum Request: Equatable, Sendable {
     case compareWorktree(WorktreeCompareRequest)
     /// Lightweight diff counts for a worktree against a target branch. Read-only. Answers `WorktreeDiffSummaryReport`.
     case worktreeDiffSummary(WorktreeCompareRequest)
+    /// Available changes in the worktree of this branch, without a destination or a selection ticket.
+    case countLocalFiles(project: String, branch: String)
     case inspectLocalFiles(WorktreePlan)
     case cancelLocalFiles(request: Int)
     case createWorktreeWithFiles(WorktreePlan, ticket: UUID, fileIDs: [UUID])
@@ -188,6 +190,13 @@ extension Request: Codable {
                 guard payload.allKeys.count == 1 else { throw NexoError.unknownRequest }
                 self = name == "createWorktree" ? .createWorktree(plan) : .inspectLocalFiles(plan)
             }
+        case "countLocalFiles":
+            let payload = try payload()
+            guard payload.allKeys.count == 2 else { throw NexoError.unknownRequest }
+            self = .countLocalFiles(
+                project: try payload.decode(String.self, forKey: Key("project")),
+                branch: try payload.decode(String.self, forKey: Key("branch"))
+            )
         case "cancelLocalFiles":
             self = .cancelLocalFiles(request: try payload().decode(Int.self, forKey: Key("request")))
         case "compareWorktree":
@@ -297,6 +306,10 @@ extension Request: Codable {
         case .worktreeDiffSummary(let request):
             var payload = payload("worktreeDiffSummary")
             try payload.encode(request, forKey: Key("request"))
+        case .countLocalFiles(let project, let branch):
+            var payload = payload("countLocalFiles")
+            try payload.encode(project, forKey: Key("project"))
+            try payload.encode(branch, forKey: Key("branch"))
         case .inspectLocalFiles(let plan):
             var payload = payload("inspectLocalFiles")
             try payload.encode(plan, forKey: Key("plan"))

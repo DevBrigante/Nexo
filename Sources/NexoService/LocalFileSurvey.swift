@@ -131,6 +131,32 @@ struct LocalFileSurvey: GitWorker {
         guard case .new(let target, .branch(let branch)) = plan.start else { throw LocalFilesProblem.unavailable }
         let source = try source(for: branch, outside: destination)
         let ancestor = try LocalDirectory.root(Self.existingAncestor(of: destination)).identity
+        let reading = try read(source)
+        let preview = LocalFilesPreview(
+            ticket: UUID(), sourceFolder: source.folder, sourceBranch: branch, targetBranch: target, files: reading.files,
+            hasProtected: reading.hasProtected, hasIgnored: reading.hasIgnored
+        )
+        return LocalSurvey(
+            plan: plan, source: source, destination: destination, ancestor: ancestor, index: reading.index,
+            choices: reading.choices, preview: preview
+        )
+    }
+
+    func count(_ branch: String) throws -> LocalFileCount {
+        let source = try source(for: branch, outside: nil)
+        let reading = try read(source)
+        return LocalFileCount(folder: source.folder, available: reading.files.count { $0.isAvailable })
+    }
+
+    private struct Reading {
+        let index: Data
+        let choices: [LocalChoice]
+        let files: [LocalFile]
+        let hasProtected: Bool
+        let hasIgnored: Bool
+    }
+
+    private func read(_ source: LocalSource) throws -> Reading {
         let commands = try commands(for: source)
         var budget = LocalBudget(stop: stop, deadline: deadline)
         let inventory = try LocalInventory(commands, source.commit, budget)
@@ -171,13 +197,9 @@ struct LocalFileSurvey: GitWorker {
         try verify(source)
         guard try commands.indexDigest() == inventory.digest,
               try commands.ignored(files.map(\.path)).isEmpty else { throw LocalFilesProblem.reviewRequired }
-        let preview = LocalFilesPreview(
-            ticket: UUID(), sourceBranch: branch, targetBranch: target, files: files,
-            hasProtected: hasProtected, hasIgnored: !ignored.isEmpty || inventory.hasIgnored
-        )
-        return LocalSurvey(
-            plan: plan, source: source, destination: destination, ancestor: ancestor, index: inventory.digest,
-            choices: choices, preview: preview
+        return Reading(
+            index: inventory.digest, choices: choices, files: files, hasProtected: hasProtected,
+            hasIgnored: !ignored.isEmpty || inventory.hasIgnored
         )
     }
 

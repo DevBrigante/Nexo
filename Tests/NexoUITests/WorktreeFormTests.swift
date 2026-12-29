@@ -47,6 +47,11 @@ private final class FakeRepository: Sendable {
         /// Takes the place of the list of them.
         var localAnswer: LocalFilesReport?
         var holdsLocal = false
+        var countAnswer: LocalFileCountReport?
+        var heldCounts: Set<String> = []
+        fileprivate var counts: [(number: Int, branch: String)] = []
+        fileprivate var cancelledCounts: [String] = []
+        fileprivate var finishedCounts: [String] = []
         /// How the making with files ends. `nil` is well.
         var copyAnswer: LocalFilesOutcome?
         /// The list that nobody used yet, if any. As the service, it keeps one for the window.
@@ -67,6 +72,8 @@ private final class FakeRepository: Sendable {
     var answered: [WorktreePlan] { state.withLock { $0.answered } }
     var made: [WorktreePlan] { state.withLock { $0.made } }
     var readings: Int { state.withLock { $0.readings } }
+    var counted: [String] { state.withLock { $0.counts.map(\.branch) } }
+    var cancelledCounts: [String] { state.withLock { $0.cancelledCounts } }
     var listed: [WorktreePlan] { state.withLock { $0.listed } }
     var cancelledLists: Int { state.withLock { $0.cancelledLists.count } }
     var keepsList: Bool { state.withLock { !$0.offers.isEmpty } }
@@ -140,6 +147,19 @@ private final class FakeRepository: Sendable {
                 await wait(while: \.holdsMaking)
                 send(finish(plan), call.n, channel)
             }
+        case .countLocalFiles(_, let branch):
+            let answer: LocalFileCountReport = state.withLock { state in
+                state.counts.append((call.n, branch))
+                if let answer = state.countAnswer { return answer }
+                guard let source = state.worktrees.first(where: { $0.branch == branch }) else { return .blocked(.unavailable) }
+                let count = state.local.count { $0.1 <= LocalFilesPreview.fileLimit }
+                return .ready(.init(folder: source.path, available: count))
+            }
+            Task {
+                await wait { $0.heldCounts.contains(branch) }
+                send(answer, call.n, channel)
+                change { $0.finishedCounts.append(branch) }
+            }
         case .inspectLocalFiles(let plan):
             change {
                 $0.listed.append(plan)
@@ -151,6 +171,10 @@ private final class FakeRepository: Sendable {
             }
         case .cancelLocalFiles(let number):
             change { state in
+                if let count = state.counts.first(where: { $0.number == number }) {
+                    state.cancelledCounts.append(count.branch)
+                    return
+                }
                 state.cancelledLists.append(number)
                 state.offers = state.offers.filter { $0.value.number != number }
             }
@@ -176,7 +200,8 @@ private final class FakeRepository: Sendable {
             let ticket = UUID(), files = state.local.map { LocalFile(id: UUID(), path: $0.0, size: $0.1) }
             state.offers[ticket] = (number, plan, files)
             return .ready(LocalFilesPreview(
-                ticket: ticket, sourceBranch: "main", targetBranch: plan.branch, files: files, hasProtected: true, hasIgnored: true
+                ticket: ticket, sourceFolder: state.worktrees.first { $0.branch == plan.origin }?.path ?? home,
+                sourceBranch: plan.origin ?? "", targetBranch: plan.branch, files: files, hasProtected: true, hasIgnored: true
             ))
         }
     }
@@ -235,6 +260,7 @@ private extension Scene {
             await before.lookup?.value
             await before.branches?.value
             await before.files?.value
+            await creator.countingFiles?.value
             try #require(await waitUntil { !self.project.worktrees.isReading && !creator.isPicking })
             // Behind whatever is still on its way, in both directions.
             _ = try await controller.connection.client?.request(.clock, as: Int.self)
@@ -459,7 +485,7 @@ struct WorktreeFormTests {
 
     @Test func `the service looks again before anything is made, and the form says what it found`() async throws {
         let scene = try await start(), form = try await scene.openForm()
-        // Without a name there is nothing to ask the service.
+        // A name is needed only to check the plan.
         scene.click(form.confirmButton)
         #expect(form.state.problem?.text == "Dê um nome à nova branch." && !form.problem.isHidden && form.help.isHidden)
         #expect(form.branch.isWrong && !form.confirmButton.isEnabled && repository.checked.isEmpty)
@@ -971,10 +997,236 @@ struct WorktreeFormTests {
 
     // MARK: Files without a commit
 
+    @Test(arguments: ["", "bad", "existing", "taken"])
+    func theCountFollowsOnlyTheSource(evenWith name: String) async throws {
+        repository.change {
+            $0.worktrees.append(worktree("aberta"))
+            $0.problems = ["bad": .invalidName, "existing": .branchExists]
+            $0.taken = ["/taken"]
+        }
+        let scene = try await start(), form = try await scene.openForm()
+        #expect(repository.counted == ["main"] && form.filesDetail.text == "3 arquivos de main, em ~")
+        if name.isEmpty { scene.click(form.confirmButton) } else { try scene.write(name, in: form.branch) }
+        if name == "taken" { try scene.write("/taken", in: form.folder) }
+        try await scene.settle()
+        #expect(form.state.problem != nil && repository.counted == ["main"])
+        repository.change { $0.local = [("small", 1), ("large", LocalFilesPreview.fileLimit + 1)] }
+        form.openMenu = { menu, _ in menu.performActionForItem(at: 1) }
+        scene.click(form.base)
+        try await scene.settle()
+        #expect(repository.counted == ["main", "feat/aberta"] && repository.listed.isEmpty)
+        #expect(form.filesDetail.text == "1 arquivo de feat/aberta, em /wt/aberta" && form.state.problem != nil)
+        scene.click(form.filesBox)
+        #expect(form.hasKeyboard(name == "taken" ? form.folder.field : form.branch.field) && repository.listed.isEmpty)
+    }
+
+    @Test func aLateCountDoesNotReplaceTheNewSource() async throws {
+        repository.change {
+            $0.worktrees.append(worktree("aberta"))
+            $0.heldCounts = ["main"]
+        }
+        defer { repository.change { $0.heldCounts = [] } }
+        let scene = try await start()
+        scene.project.creator.open()
+        let form = try #require(scene.form)
+        try #require(await waitUntil { repository.counted == ["main"] && form.state.bases.count > 1 })
+        #expect(form.filesDetail.text == "Contando…" && form.confirmButton.isEnabled)
+        repository.change { $0.local = [] }
+        form.openMenu = { menu, _ in menu.performActionForItem(at: 1) }
+        scene.click(form.base)
+        try await scene.settle()
+        #expect(repository.cancelledCounts == ["main"])
+        repository.change { $0.heldCounts = [] }
+        try #require(await waitUntil { repository.state.withLock { $0.finishedCounts.last == "main" } })
+        try await scene.settle()
+        #expect(form.filesDetail.text == "Não há alterações disponíveis para copiar.")
+        #expect(!form.filesBox.isEnabled && !form.filesButton.isEnabled && form.filesAction.isHidden)
+        #expect(form.confirmButton.isEnabled && form.filesDetail.accessibilityValue() as? String == form.filesDetail.text)
+    }
+
+    @Test(arguments: ["close", "create", "disconnect", "project"])
+    func aPendingCountDoesNotHoldTheFormOpen(_ action: String) async throws {
+        repository.change { $0.heldCounts = ["main"] }
+        defer { repository.change { $0.heldCounts = [] } }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        scene.project.creator.open()
+        let form = try #require(scene.form)
+        try #require(await waitUntil { repository.counted == ["main"] })
+        try scene.write("feat/nova", in: form.branch)
+        #expect(form.confirmButton.isEnabled && form.filesDetail.text == "Contando…")
+        if action == "disconnect" {
+            try await scene.loseService(repository)
+            #expect(form.filesDetail.text == "Não foi possível contar os arquivos." && form.confirmButton.isEnabled)
+            repository.change { $0.isOffline = false; $0.heldCounts = [] }
+            scene.click(form.filesAction)
+            #expect(await waitUntil { form.filesDetail.text == "3 arquivos de main, em ~" })
+            return
+        }
+        if action == "create" {
+            scene.click(form.confirmButton)
+            try #require(await waitUntil { !scene.folders.isEmpty })
+        } else if action == "project" {
+            await scene.controller.enter(other.id)
+        } else { scene.esc() }
+        try #require(await waitUntil { repository.cancelledCounts == ["main"] && scene.form == nil })
+        repository.change { $0.heldCounts = [] }
+        try #require(await waitUntil { repository.state.withLock { $0.finishedCounts == ["main"] } })
+        try await scene.settle()
+        #expect(scene.form == nil && form.filesDetail.text == "Contando…")
+    }
+
+    @Test(arguments: [false, true])
+    func aSelectionCanBeGivenUpWhenTheNewSourceHasNoChanges(afterRetry retry: Bool) async throws {
+        repository.change { $0.worktrees.append(worktree("aberta")) }
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        repository.change { $0.local = [] }
+        if retry { repository.change { $0.countAnswer = .blocked(.reviewRequired) } }
+        form.openMenu = { menu, _ in menu.performActionForItem(at: 1) }
+        scene.click(form.base)
+        try await scene.settle()
+        if retry {
+            #expect(form.filesDetail.text == "Não foi possível contar os arquivos.")
+            try #require(form.filesAction.label.text == "Tentar de novo" && form.filesAction.accessibilityLabel() == "Tentar de novo")
+            #expect(form.filesBox.isOn && !form.confirmButton.isEnabled)
+            repository.change { $0.countAnswer = nil }
+            scene.click(form.filesAction)
+            try await scene.settle()
+        }
+        #expect(form.filesDetail.text == "Não há alterações disponíveis para copiar.")
+        #expect(form.filesBox.isOn && form.filesBox.isEnabled && form.filesAction.isHidden)
+        #expect(!form.confirmButton.isEnabled)
+        scene.click(form.filesBox)
+        #expect(!form.filesBox.isOn && !form.filesBox.isEnabled && form.confirmButton.isEnabled)
+        scene.click(form.confirmButton)
+        #expect(await waitUntil { !scene.folders.isEmpty })
+        #expect(repository.copied.isEmpty && repository.made.first?.origin == "feat/aberta")
+    }
+
+    @Test(arguments: [LocalFilesProblem.reviewRequired, .fileTooLarge, .selectionTooLarge])
+    func aFailedCountNeverAsksForASelection(_ problem: LocalFilesProblem) async throws {
+        repository.change { $0.countAnswer = .blocked(problem) }
+        let scene = try await start(), form = try await scene.openForm()
+        #expect(form.filesDetail.text == "Não foi possível contar os arquivos.")
+        #expect(form.filesAction.label.text == "Tentar de novo" && form.confirmButton.isEnabled)
+        repository.change { $0.countAnswer = nil }
+        scene.click(form.filesAction)
+        try await scene.settle()
+        #expect(form.filesDetail.text == "3 arquivos de main, em ~" && form.filesAction.isHidden)
+    }
+
+    @Test func aFailedCountCanBeRetriedOrSkipped() async throws {
+        repository.change { $0.countAnswer = .git(.other) }
+        let scene = try await start(), form = try await scene.openForm()
+        #expect(form.filesDetail.text == "Não foi possível contar os arquivos.")
+        #expect(form.filesAction.label.text == "Tentar de novo" && form.filesAction.accessibilityLabel() == "Tentar de novo")
+        for reason in [LocalFilesProblem.operationUnderway, .tooManyFiles] {
+            repository.change { $0.countAnswer = .blocked(reason) }
+            try #require(scene.window.makeFirstResponder(form.filesAction))
+            scene.key("\r", code: 36)
+            try await scene.settle()
+            #expect(form.filesDetail.text == reason.text && form.confirmButton.isEnabled)
+        }
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        scene.click(form.confirmButton)
+        #expect(await waitUntil { !scene.folders.isEmpty })
+        #expect(repository.counted.count == 3 && repository.copied.isEmpty)
+    }
+
+    @Test(arguments: [Theme.light, .dark], [Metrics.window, Metrics.minWindow])
+    func localFileDetailsFitTheForm(_ theme: Theme, _ size: CGSize) async throws {
+        let scene = try await start()
+        scene.window.setContentSize(size)
+        let form = try await scene.openForm(), tokens = Tokens.of(theme)
+        form.apply(theme)
+        var state = form.state
+        let source = String(repeating: "branch", count: 40) + ", em ~/" + String(repeating: "folder/", count: 80)
+        state.files.count = .ready(3, source: source)
+        state.files.choice = .on(count: 2)
+        form.show(state)
+        form.takeKeyboard(in: .files)
+        let cardHeight = form.card.frame.height, top = form.filesNote[0].frame.minY
+        #expect(form.filesDetail.accessibilityValue() as? String == "2 de 3 arquivos de " + source)
+        #expect(form.filesDetail.toolTip == nil)
+        #expect(form.filesDetail.naturalWidth > form.filesDetail.frame.width && !form.filesDetail.isHidden)
+        #expect(form.filesDetail.frame.maxX < form.filesAction.frame.minX && form.isInSight(form.filesAction))
+        #expect(form.filesAction.label.color == tokens.blue.ns && form.filesDetail.color == tokens.secondary.ns)
+        #expect(form.filesAction.accessibilityLabel() == "Rever os 2 arquivos escolhidos")
+
+        state.files = LocalFilesOption(count: .failed(LocalFilesProblem.operationUnderway.text))
+        form.show(state)
+        form.takeKeyboard(in: .files)
+        #expect(form.filesDetail.isHidden)
+        #expect(form.card.frame.height == cardHeight && form.filesNote[0].frame.minY > top)
+        #expect(form.filesNote.allSatisfy(form.isInSight) && form.filesAction.label.color == tokens.blue.ns)
+        state.files.count = .ready(0, source: source)
+        form.show(state)
+        form.layoutSubtreeIfNeeded()
+        #expect(!form.filesDetail.isHidden)
+        #expect(!form.filesBox.isEnabled && form.filesButton.label.color == tokens.secondary.ns)
+        #expect(form.hasKeyboard(form.base))
+    }
+
+    @Test(arguments: [false, true])
+    func cancellingTheListKeepsItsNewTotal(evenWhileCounting pending: Bool) async throws {
+        if pending { repository.change { $0.heldCounts = ["main"] } }
+        defer { repository.change { $0.heldCounts = [] } }
+        let scene = try await start()
+        scene.project.creator.open()
+        let form = try #require(scene.form)
+        try #require(await waitUntil { repository.counted == ["main"] })
+        try scene.write("feat/nova", in: form.branch)
+        if pending {
+            await scene.project.creator.lookup?.value
+            #expect(form.filesDetail.text == "Contando…")
+        } else {
+            try await scene.settle()
+            #expect(form.filesDetail.text == "3 arquivos de main, em ~")
+        }
+        repository.change { $0.local = [("small", 1)] }
+        scene.click(form.filesBox)
+        let files = try #require(scene.files)
+        try await scene.settle()
+        #expect(files.state.files.count == 1)
+        scene.click(files.backButton)
+        let again = try #require(scene.form)
+        #expect(again.filesDetail.text == "1 arquivo de main, em ~" && !again.filesBox.isOn)
+        if pending {
+            try #require(await waitUntil { repository.cancelledCounts == ["main"] })
+            repository.change { $0.heldCounts = [] }
+            try #require(await waitUntil { repository.state.withLock { $0.finishedCounts == ["main"] } })
+        }
+        try await scene.settle()
+        #expect(again.filesDetail.text == "1 arquivo de main, em ~" && repository.counted == ["main"])
+    }
+
+    @Test func theListReplacesTheCountEvenAfterGivingUpTheSelection() async throws {
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        repository.change { $0.local = [("small", 1), ("large", LocalFilesPreview.fileLimit + 1)] }
+        scene.click(form.filesButton)
+        try await scene.settle()
+        let files = try #require(scene.files)
+        let again = try await scene.choose(["small"], in: files)
+        #expect(again.filesDetail.text == "1 de 1 arquivo de main, em ~")
+        repository.change { $0.taken = [home + "/worktrees/tmp/nova"] }
+        try scene.write("~/worktrees/tmp/nova", in: again.folder)
+        try await scene.settle()
+        #expect(again.folder.isWrong && again.filesDetail.text == "1 de 1 arquivo de main, em ~")
+        scene.click(again.filesAction)
+        #expect(again.hasKeyboard(again.folder.field) && scene.files == nil)
+        scene.click(again.filesButton)
+        #expect(!again.filesBox.isOn && again.filesDetail.text == "1 arquivo de main, em ~")
+        #expect(repository.counted == ["main"] && repository.listed.count == 1)
+    }
+
     @Test func `only the files that were chosen go with a new worktree`() async throws {
         let scene = try await start(), form = try await scene.openForm()
         // Nothing goes unless the person says so.
-        #expect(form.state.files == LocalFilesOption() && !form.filesBox.isOn && form.filesBox.isEnabled)
+        #expect(form.state.files.choice == .off && !form.filesBox.isOn && form.filesBox.isEnabled)
+        #expect(form.filesDetail.text == "3 arquivos de main, em ~" && form.filesAction.isHidden)
         try scene.write("feat/nova", in: form.branch)
         try await scene.settle()
         #expect(repository.listed.isEmpty)
@@ -990,17 +1242,18 @@ struct WorktreeFormTests {
         let again = try await scene.choose(["README.md", "Tests/AppTests.swift"], in: files)
         #expect(files.footer.text == "2 de 3 arquivos selecionados" && scene.files == nil && repository.made.isEmpty)
         #expect(again.branch.text == "feat/nova" && again.filesBox.isOn && again.confirmButton.isEnabled)
-        #expect(again.filesButton.label.text == "Incluir alterações sem commit  ·  2 arquivos")
+        #expect(again.filesButton.label.text == "Incluir alterações sem commit")
+        #expect(again.filesDetail.text == "2 de 3 arquivos de main, em ~" && again.filesAction.label.text == "Alterar…")
         #expect(scene.window.firstResponder === again.filesBox)
 
         // They are still there for whoever looks again, and giving up changes nothing.
-        scene.click(again.filesButton)
+        scene.click(again.filesAction)
         let second = try #require(scene.files)
         try await scene.settle()
         #expect(second.state.picked.count == 2 && repository.listed.count == 1)
         // Closed and opened again, with nothing changed and nothing asked of the service.
         scene.click(second.closeButton)
-        scene.click(try #require(scene.form).filesButton)
+        scene.click(try #require(scene.form).filesAction)
         let third = try #require(scene.files)
         #expect(third.state == second.state && repository.listed.count == 1)
         third.model.onToggle(third.state.files[0].id)
@@ -1030,7 +1283,8 @@ struct WorktreeFormTests {
         repository.change { $0.worktrees.append(worktree("aberta")) }
         let scene = try await start(), files = try await scene.openFiles()
         let form = try await scene.choose(["README.md"], in: files)
-        #expect(form.filesButton.label.text == "Incluir alterações sem commit  ·  1 arquivo")
+        #expect(form.filesButton.label.text == "Incluir alterações sem commit")
+        #expect(form.filesDetail.text == "1 de 3 arquivos de main, em ~")
         switch change {
         case "name": try scene.write("feat/outra", in: form.branch)
         case "folder": try scene.write("/outra", in: form.folder)
@@ -1041,14 +1295,14 @@ struct WorktreeFormTests {
         }
         try await scene.settle()
         let text = "A seleção precisa ser revista. Confira os arquivos novamente."
-        #expect(form.state.files.choice == .review && form.filesNote[0].text == text && !form.confirmButton.isEnabled)
+        #expect(form.state.files.choice == .review && form.filesDetail.text == text && !form.confirmButton.isEnabled)
         #expect(scene.announcements.filter { $0 == text }.count == 1)
         // Return in a field does not go around the button.
         try scene.editor(form.branch).doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await scene.settle()
         #expect(scene.form === form && repository.made.isEmpty)
 
-        scene.click(form.filesButton)
+        scene.click(form.filesAction)
         let again = try #require(scene.files)
         try await scene.settle()
         #expect(again.state.picked.isEmpty && repository.listed.count == 2 && repository.listed[0] != repository.listed[1])
@@ -1153,7 +1407,7 @@ struct WorktreeFormTests {
         try scene.hold(key, code: code)
         #expect(scene.form === form && form.state.files.choice == .on(count: 1))
         try await scene.settle()
-        for button in [form.existingButton, form.filesButton, form.backButton, form.confirmButton] {
+        for button in [form.existingButton, form.filesAction, form.backButton, form.confirmButton] {
             try #require(scene.window.makeFirstResponder(button))
             try scene.hold(key, code: code)
         }
@@ -1201,9 +1455,9 @@ struct WorktreeFormTests {
         scene.click(form.base)
         try await scene.settle()
         #expect(form.base.text == "feat/livre" && !form.state.files.isAvailable && !form.confirmButton.isEnabled)
-        #expect(form.filesNote[0].text == "A branch escolhida não tem uma worktree disponível." && form.filesNote[1].isHidden)
+        #expect(form.filesDetail.text == "A branch escolhida não tem uma worktree disponível." && !form.filesNote[1].isHidden)
         // The box still gives up what was chosen, and then there is nothing to do with it.
-        #expect(form.filesBox.isEnabled && !form.filesButton.isEnabled)
+        #expect(form.filesBox.isEnabled && form.filesAction.isHidden)
         scene.click(form.filesBox)
         #expect(!form.filesBox.isOn && !form.filesBox.isEnabled && form.confirmButton.isEnabled)
         scene.click(form.filesBox)
@@ -1562,8 +1816,8 @@ struct WorktreeFormTests {
         #expect(again.filesBox.focusOutline.isHidden)
         // With files, their number is one more place to stop.
         scene.key("\t", code: 48)
-        #expect(scene.window.firstResponder === again.filesButton)
-        #expect(again.filesButton.accessibilityLabel() == "Rever o arquivo escolhido")
+        #expect(scene.window.firstResponder === again.filesAction)
+        #expect(again.filesAction.accessibilityLabel() == "Rever o arquivo escolhido")
         scene.key("\u{19}", code: 48)
         #expect(scene.window.firstResponder === again.filesBox && !again.filesBox.focusOutline.isHidden)
         scene.key(" ")
@@ -1578,14 +1832,17 @@ struct WorktreeFormTests {
         try await scene.ask(for: "feat/nova")
         try #require(await waitUntil { scene.canvas.dialog != nil })
         var dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.title.text == "Espaço insuficiente" && dialog.titles == ["Voltar", "Rever arquivos"])
+        #expect(dialog.title.text == "Espaço insuficiente" && dialog.titles == ["Voltar", "Rever destino"])
+        #expect(dialog.text.text == "Confira a pasta de destino antes de tentar novamente." && dialog.secondary.text.isEmpty)
         #expect(scene.folders.isEmpty && scene.preparing == nil && scene.canvas.worktreeBar.label == "main")
         let readings = repository.readings
         scene.click(dialog.confirmButton)
-        #expect(scene.revealedFolders == [home + "/worktrees/tmp/nova"] && scene.canvas.modal == nil)
+        #expect(scene.revealedFolders.isEmpty)
 
         // The next one comes with everything in it.
-        var form = try await scene.openForm()
+        var form = try #require(scene.form)
+        try await scene.settle()
+        #expect(form.hasKeyboard(form.folder.field))
         #expect(form.branch.text == "feat/nova" && form.confirmButton.isEnabled)
         repository.change { $0.failure = .denied }
         scene.click(form.confirmButton)

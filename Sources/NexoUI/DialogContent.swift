@@ -12,8 +12,6 @@ struct DialogContent {
         case folder, locate
         /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
         case worktree, occupied
-        /// Before a worktree leaves.
-        case removal
 
         var shape: Metrics.Dialog.Shape {
             switch self {
@@ -24,12 +22,11 @@ struct DialogContent {
             case .folder, .worktree: .folder
             case .locate: .locate
             case .occupied: .occupied
-            case .removal: .removal
             }
         }
 
         /// Those of a worktree are lighter.
-        private var isLight: Bool { [.worktree, .occupied, .removal].contains(self) }
+        private var isLight: Bool { [.worktree, .occupied].contains(self) }
         var titleFont: NSFont { isLight ? Fonts.formTitle : Fonts.dialogTitle }
         var buttonFont: NSFont { isLight ? Fonts.panelButton : Fonts.button }
 
@@ -40,7 +37,7 @@ struct DialogContent {
             case .alert, .quit, .save: Fonts.alertText
             case .folder, .worktree: Fonts.folderText
             case .locate: Fonts.locateText
-            case .occupied, .removal: Fonts.secondaryText
+            case .occupied: Fonts.secondaryText
             }
         }
     }
@@ -59,10 +56,14 @@ struct DialogContent {
     var text: String
     var spokenText: String?
     var textLines = Metrics.Dialog.textLines
+    /// One row per running program, shown below `text` when non-empty.
+    var programs: [ProgramList.Item] = []
     var secondary: String
+    var secondaryLeadIn: String?
     var spokenSecondary: String?
     /// One more line, below the secondary text.
     var note: String?
+    var noteLeadIn: String?
     /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.
     var buttons: [Button]
     /// The question goes away if this terminal ends.
@@ -71,10 +72,13 @@ struct DialogContent {
 
 extension DialogContent {
     static func closing(_ terminal: TerminalID, program: String?, folder: String, home: String) -> DialogContent {
-        DialogContent(
+        let clean = CleanName.withoutControls(program ?? "")
+        let name = clean.isEmpty ? "Um programa" : clean
+        return DialogContent(
             layout: .closing,
             title: "Fechar este terminal?",
-            text: "\(program ?? "Um programa") está em execução em \(ProgramList.name(ofFolder: folder, home: home)).",
+            text: "\(name) está em execução na pasta \(ProgramList.name(ofFolder: folder, home: home)).",
+            textLines: Metrics.Dialog.explanationLines,
             secondary: "Fechar interrompe a tarefa.",
             buttons: [
                 Button(title: "Cancelar", width: Metrics.Dialog.cancelWidth),
@@ -94,13 +98,16 @@ extension DialogContent {
         ]
         switch question {
         case .running(let programs):
+            let items = ProgramList.items(programs.map { ($0.program, $0.folder) }, home: home)
             return DialogContent(
                 layout: .quit,
                 title: "Encerrar o Nexo?",
-                text: "Em execução: \(ProgramList.text(programs.map { ($0.program, $0.folder) }, home: home)).",
-                textLines: D.listLines,
-                secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
-                note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
+                text: ProgramList.heading(count: items.count),
+                programs: items,
+                secondary: "Deixar rodando fecha só a janela. O Nexo se encerra 30 minutos depois que o último programa terminar.",
+                secondaryLeadIn: "Deixar rodando",
+                note: "Encerrar tudo interrompe os programas. Ao reabrir, os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho.",
+                noteLeadIn: "Encerrar tudo",
                 buttons: [
                     Button(title: "Cancelar", width: D.quitCancelWidth),
                     Button(title: "Deixar rodando", width: D.quitLeaveWidth),
@@ -150,6 +157,7 @@ extension DialogContent {
 
     static func otherVersion(_ service: HelloResponse, home: String, windowVersion: Int = protocolVersion) -> DialogContent {
         let running = service.runningPrograms
+        let items = ProgramList.items(running.map { ($0.program, $0.folder) }, home: home)
         let ending = if service.version < firstVersionKeepingText {
             "Essa versão não guardava o texto, e os terminais abertos não voltam."
         } else if service.version <= windowVersion {
@@ -159,10 +167,8 @@ extension DialogContent {
         }
         return DialogContent(
             title: "Os terminais abertos são de outra versão do Nexo",
-            text: running.isEmpty
-                ? "Nenhum programa está rodando."
-                : "Encerrar vai parar: \(ProgramList.text(running.map { ($0.program, $0.folder) }, home: home)).",
-            textLines: Metrics.Dialog.listLines,
+            text: items.isEmpty ? "Nenhum programa está rodando." : "Encerrar vai parar:",
+            programs: items,
             secondary: ending,
             buttons: [
                 Button(title: "Sair", width: Metrics.Dialog.alertBackWidth),
@@ -188,20 +194,31 @@ extension HelloResponse {
     var runningPrograms: [Summary] { terminals.filter { $0.program != nil } }
 }
 
-/// "claude em filtros e npm em api"
+/// Running programs formatted for dialogs and folder names shared across the window.
 enum ProgramList {
-    static let maxItems = 6
     static let maxLetters = 24
 
-    static func text(_ programs: [(name: String?, folder: String)], home: String) -> String {
-        let items = programs.prefix(maxItems).map { program in
-            let name = CleanName.withoutControls(program.name ?? "")
-            return "\(name.isEmpty ? "um programa" : short(name)) em \(short(self.name(ofFolder: program.folder, home: home)))"
+    struct Item: Equatable, Sendable {
+        let name: String
+        let folder: String
+        let fullFolder: String
+    }
+
+    static func items(_ programs: [(name: String?, folder: String)], home: String) -> [Item] {
+        programs.map { program in
+            let clean = CleanName.withoutControls(program.name ?? "")
+            let folderName = self.name(ofFolder: program.folder, home: home)
+            let fullFolder = CleanName.withoutControls(TerminalFrameView.abbreviate(program.folder, home: home))
+            return Item(
+                name: clean.isEmpty ? "Um programa" : clean,
+                folder: folderName,
+                fullFolder: fullFolder.isEmpty ? folderName : fullFolder
+            )
         }
-        let rest = programs.count - items.count
-        if rest > 0 { return items.joined(separator: ", ") + " e mais \(rest)" }
-        guard let last = items.last, items.count > 1 else { return items.first ?? "" }
-        return items.dropLast().joined(separator: ", ") + " e " + last
+    }
+
+    static func heading(count: Int) -> String {
+        "Em execução  ·  \(count) \(count == 1 ? "programa" : "programas")"
     }
 
     /// Only the last component, or `~`.

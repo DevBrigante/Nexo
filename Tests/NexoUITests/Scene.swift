@@ -392,7 +392,10 @@ final class TestWindow: CanvasWindow {
     var scale: CGFloat?
     /// Stands for the folder panel, which only opens over a window that is on a screen.
     var folderPanel: NSWindow?
+    /// Where the pointer is, when the test does not leave it to the machine.
+    var pointer: CGPoint?
 
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
     /// The window of the app that has the keyboard, when it is not this one.
     var otherWindow: NSWindow?
 
@@ -593,6 +596,43 @@ final class Scene {
 
     func click(_ view: NSView) { click(at: center(view)) }
 
+    /// The three dots of the worktree in this folder, in the panel that is open.
+    func menuButton(of path: String) async throws -> WorktreeMenuButton {
+        func find(in view: NSView) -> WorktreeMenuButton? {
+            if let button = view as? WorktreeMenuButton { return button.worktree.path == path ? button : nil }
+            for subview in view.subviews {
+                if let button = find(in: subview) { return button }
+            }
+            return nil
+        }
+        let panel = try #require(canvas.worktreePanel)
+        try #require(await waitUntil {
+            self.window.layoutIfNeeded()
+            return find(in: panel) != nil
+        })
+        return try #require(find(in: panel))
+    }
+
+    /// Runs this in place of the loop of AppKit that shows a menu, which would hold the test.
+    func whenMenuOpens(_ action: @escaping (NSMenu) -> Void) {
+        canvas.worktreePanel?.showMenu = { menu, _, _ in action(menu) }
+    }
+
+    /// What the three dots of this worktree show.
+    func openMenu(of path: String) async throws -> NSMenu {
+        let button = try await menuButton(of: path)
+        var opened: NSMenu?
+        whenMenuOpens { opened = $0 }
+        try #require(button.accessibilityPerformPress())
+        return try #require(opened)
+    }
+
+    func removalQuestion(of branch: String) async throws -> RemovalQuestionView {
+        try #require(await waitUntil { (self.canvas.modal as? RemovalQuestionView)?.branch.text == branch })
+        window.layoutIfNeeded()
+        return try #require(canvas.modal as? RemovalQuestionView)
+    }
+
     func click(at point: CGPoint, clicks: Int = 1) {
         mouse(.leftMouseDown, point.x, point.y, clicks: clicks)
         mouse(.leftMouseUp, point.x, point.y, clicks: clicks)
@@ -708,6 +748,8 @@ extension DialogView {
     var titles: [String] { buttons.map(\.label.text) }
     /// What it says between the title and the buttons.
     var lines: [TextLabel] { [text, secondary, note].compactMap(\.self).filter { !$0.text.isEmpty } }
+    /// Program rows displayed in the scrollable list, as `(name, folder)`.
+    var programItems: [ProgramList.Item] { programList?.items ?? [] }
 }
 
 extension TerminalFrameView {
