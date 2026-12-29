@@ -193,7 +193,7 @@ enum Metrics {
         /// At the least.
         static let textToButtons: CGFloat = 24
         /// From the end of a title that takes the whole line to the right edge.
-        static let titleToEdge: CGFloat = 48
+        static let titleToEdge: CGFloat = 54
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
