@@ -241,7 +241,10 @@ final class CanvasView: NSView {
     private func contentChanged() {
         layoutSubtreeIfNeeded()
         arrange.refresh()
-        frameViews.forEach { $0.closeButton.updateHover() }
+        frameViews.forEach {
+            $0.closeButton.updateHover()
+            $0.enlargeButton.updateHover()
+        }
         updateCursor()
     }
 
@@ -315,6 +318,11 @@ final class CanvasView: NSView {
         applyCamera()
         placeEnlarged()
         contentChanged()
+        // Buttons went from under the pointer, or came back to where it no longer is, and macOS tells of neither.
+        frameViews.forEach {
+            $0.closeButton.findPointer()
+            $0.enlargeButton.findPointer()
+        }
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
     }
