@@ -631,6 +631,24 @@ func isPresent(_ path: String) -> Bool {
         #expect(records.isLocked(place, for: ["mine"]))
     }
 
+    /// What a terminal keeps of its worktree does not take it to the next one in the same folder.
+    @Test func `a worktree made where another one was is not that one`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let reader = WorktreeReader(git: nil, timeout: .seconds(60))
+        var claims: [WorktreeClaim] = []
+        for _ in 0..<2 {
+            guard case .created(let made) = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place)
+            else { throw NexoError.invalidResponse }
+            claims.append(WorktreeClaim(project: project, identity: made.identity))
+            #expect(await reader.isStill(place, claims[claims.count - 1]))
+            #expect(await disk.worktrees(project).last?.identity == made.identity)
+            guard claims.count == 1 else { break }
+            try await disk.run(project, "worktree", "remove", "--force", place)
+            try await disk.run(project, "branch", "-D", "nova")
+        }
+        #expect(await !reader.isStill(place, claims[0]))
+    }
+
     // MARK: More than one
 
     /// The first one waits right before Git makes its folder, so nothing on the disk tells the others.
