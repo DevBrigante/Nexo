@@ -21,16 +21,27 @@ final class TerminalStore: Sendable {
         var claim: WorktreeClaim
 
         /// False for a shell that went somewhere else, which has nothing to do with the worktree anymore.
-        func contains(_ path: String) -> Bool { path == folder || path.hasPrefix(folder + "/") }
+        func contains(_ path: String) -> Bool { FolderPlace.writtenRest(of: path, in: folder) != nil }
 
         /// After what was in one folder of the worktree went to another, out of it.
         func moved(from old: String, to new: String) -> Origin {
-            guard contains(old), !contains(new) else { return self }
-            // The panel of macOS may leave a slash at the end, and Git never does.
-            let new = new.hasSuffix("/") ? String(new.dropLast()) : new, rest = String(old.dropFirst(folder.count))
+            guard let rest = FolderPlace.writtenRest(of: old, in: folder), !contains(new) else { return self }
+            return moved(rest, to: FolderPlace.normal(new))
+        }
+
+        /// After what was at `rest` in the worktree, as `FolderPlace` tells it, went to `new`.
+        func moved(_ rest: String, to new: String) -> Origin {
+            let top = new.hasSuffix(rest) ? String(new.dropLast(rest.count)) : new
             var moved = self
-            moved.folder = new.hasSuffix(rest) ? String(new.dropLast(rest.count)) : new
+            moved.folder = top.isEmpty ? "/" : top
             return moved
+        }
+
+        /// The file may have been changed by someone else. Without a worktree that can be told from the others, or with a
+        /// folder Git would never write, there is nothing to check.
+        var isValid: Bool {
+            GitCommand.isPath(folder) && FolderPlace.normal(folder) == folder && GitCommand.isPath(claim.project)
+                && claim.identity?.isEmpty == false
         }
     }
 
@@ -58,7 +69,7 @@ final class TerminalStore: Sendable {
             project = (try? container.decode(UUID.self, forKey: .project)) ?? firstProject
             folder = try container.decode(String.self, forKey: .folder)
             grid = try container.decode(Grid.self, forKey: .grid)
-            origin = try? container.decode(Origin.self, forKey: .origin)
+            origin = (try? container.decode(Origin.self, forKey: .origin)).flatMap { $0.isValid ? $0 : nil }
         }
 
         var isValid: Bool {
