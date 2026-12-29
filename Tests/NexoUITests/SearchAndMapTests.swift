@@ -976,7 +976,7 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
     }
 
-    @Test("search card grows with results up to 520 or window margin and click-outside uses current height", arguments: [Metrics.window, Metrics.minWindow])
+    @Test("search card grows with results until they do not fit and click-outside uses current height", arguments: [Metrics.window, Metrics.minWindow])
     func searchCardHeightGrowsWithResults(windowSize: CGSize) async throws {
         let git = MapSearchGit()
         var worktrees = [Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)]
@@ -1022,17 +1022,16 @@ struct SearchAndMapTests {
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
 
-        // Many results (10): clamps at 520 (or window height minus margins) with the last visible row cut.
+        // Many results (10): below 520 (or window height minus margins), with the last visible row cut in the middle.
         search.model.query = "feat"
         #expect(search.model.results.count == 10)
-        let cappedHeight = min(P.maxHeight, maxAvailable)
-        #expect(search.cardFrame.height == cappedHeight)
+        #expect(search.cardFrame.height == (windowSize == Metrics.window ? 502 : 442))
         if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
         #expect(allowed.contains(search.cardFrame))
         let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
         let step = P.rowHeight + P.rowSpacing
         let partialOffset = (listViewport - P.listTop).truncatingRemainder(dividingBy: step)
-        #expect(partialOffset > 0 && partialOffset < P.rowHeight)
+        #expect(abs(partialOffset - P.rowHeight / 2) <= 1)
 
         // Click outside uses the current grown card height: inside the grown footer keeps search open, below closes it.
         if windowSize == Metrics.window {
@@ -1045,6 +1044,60 @@ struct SearchAndMapTests {
             try #require(!search.cardFrame.contains(belowGrown))
             scene.click(at: belowGrown)
             #expect(scene.canvas.searchPanel == nil)
+        }
+    }
+
+    @Test(arguments: [
+        Metrics.window, Metrics.minWindow, CGSize(width: 700, height: 530), CGSize(width: 900, height: 577),
+        CGSize(width: 800, height: 611), CGSize(width: 1400, height: 1000),
+    ])
+    func `a list that does not fit ends in half a row, whatever the size of the window`(size: CGSize) async throws {
+        func items(_ count: Int) -> [SearchItem] {
+            (0..<count).map { index in
+                SearchItem(
+                    target: .worktree("path:/wt/r\(index)"), kind: .worktree, icon: .branch, title: "feat/r\(index)",
+                    subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
+                )
+            }
+        }
+        let scene = Scene()
+        scene.window.setContentSize(size)
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        /// How much of each row shows, from the first one down.
+        func rows() -> [CGFloat] {
+            func areas(_ view: NSView) -> [ClickArea] {
+                view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+            }
+            scene.window.layoutIfNeeded()
+            return areas(panel).filter { $0.bounds.height == Metrics.SearchPanel.rowHeight }
+                .sorted { panel.convert($0.bounds, from: $0).minY < panel.convert($1.bounds, from: $1).minY }
+                .map { $0.bounds.intersection($0.visibleRect).height }
+        }
+
+        let available = min(Metrics.SearchPanel.maxHeight, size.height - Metrics.SearchPanel.margin * 2)
+        for query in ["", "feat"] {
+            var cut = 0
+            for count in 1...10 {
+                (model.items, model.recentItems, model.query) = (items(count), items(count), query)
+                try #require(await waitUntil { rows().count == count })
+                // SwiftUI may still have something to do about the last change.
+                await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+                let shown = rows(), full = Metrics.SearchPanel.rowHeight, whole = shown.filter { $0 > full - 1 }.count
+                #expect(panel.cardFrame.height <= available)
+                if model.desiredHeight <= available {
+                    #expect(panel.cardFrame.height == model.desiredHeight && whole == count)
+                } else {
+                    cut += 1
+                    let last = try #require(shown.last { $0 > 1 })
+                    #expect(abs(last - full / 2) <= 3, "\(count) rows, \(last) of the last one")
+                    #expect(whole < count && shown.filter { $0 > 1 }.count == whole + 1)
+                }
+            }
+            #expect(cut > 0)
         }
     }
 }
