@@ -81,6 +81,17 @@ struct LocalSite {
         #expect(try String(contentsOfFile: site.project + "/a.txt", encoding: .utf8) == "main")
     }
 
+    @Test func aChunkOverlapIsNotAWordBoundary() async throws {
+        let site = try await LocalSite()
+        for offset in [0, 1, 126, 128, 129] {
+            let prefix = String(repeating: " ", count: (64 << 10) - 130 + offset)
+            try site.put("file-\(offset)", prefix + "task-list-item-checkbox-container" + String(repeating: " ", count: 160))
+        }
+        let survey = try await site.survey()
+        #expect(survey.preview.files.count == 5)
+        #expect(!survey.preview.hasProtected)
+    }
+
     @Test func omittedNamesAndSecretsNeverReachTheWire() async throws {
         let site = try await LocalSite(), disk = site.disk, project = site.project
         try site.put(".env", "committed")

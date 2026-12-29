@@ -155,7 +155,7 @@ final class LocalDirectory {
             if purpose == .copy { bytes.append(chunk) }
             if purpose != .checkout && !sensitive {
                 tail.append(chunk)
-                sensitive = LocalFilePolicy.containsSecret(tail)
+                sensitive = LocalFilePolicy.containsSecret(tail, atStart: tail.count == total)
                 tail = Data(tail.suffix(128))
             }
         }

@@ -70,8 +70,12 @@ enum LocalFilePolicy {
         pattern: #"-----BEGIN [A-Za-z0-9 -]{0,64}PRIVATE KEY-----|github_pat_|(?<![A-Za-z0-9])(?:AKIA[A-Z0-9]{16}|gh[pos]_[a-zA-Z0-9]{36}|xox[abprs]-|sk-[a-zA-Z0-9_-]{20})"#
     )
 
-    static func containsSecret(_ bytes: Data) -> Bool {
+    static func containsSecret(_ bytes: Data, atStart: Bool = true) -> Bool {
         let text = String(decoding: bytes, as: UTF8.self)
-        return markers.firstMatch(in: text, range: NSRange(location: 0, length: text.utf16.count)) != nil
+        // The 128-byte overlap exceeds every marker. Its first scalar was already checked and
+        // is only context for lookbehind, since the byte preceding it is no longer in the buffer.
+        let start = atStart ? 0 : (text.unicodeScalars.first?.utf16.count ?? 0)
+        let range = NSRange(location: start, length: text.utf16.count - start)
+        return markers.firstMatch(in: text, options: .withTransparentBounds, range: range) != nil
     }
 }
