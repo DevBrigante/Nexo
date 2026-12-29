@@ -99,6 +99,7 @@ final class TestService: @unchecked Sendable {
     private var _shells: [FakeProcess] = []
     private var _channels: [Channel] = []
     private var _refusesToOpen = false
+    private var _refusedFolders: Set<String> = []
     private var _exitsAtOnce = false
     /// While closed, opening a shell does not finish.
     let gate = DispatchSemaphore(value: 0)
@@ -125,7 +126,7 @@ final class TestService: @unchecked Sendable {
             timing: timing, git: branches, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
-                if refusesToOpen { throw .shellFailedToOpen }
+                if refusesToOpen || refusedFolders.contains(folder) { throw .shellFailedToOpen }
                 return lock.withLock {
                     let shell = FakeProcess(pid: pid_t(firstPID + _shells.count), folder: folder, queue: queue)
                     _shells.append(shell)
@@ -151,6 +152,11 @@ final class TestService: @unchecked Sendable {
     var refusesToOpen: Bool {
         get { lock.withLock { _refusesToOpen } }
         set { lock.withLock { _refusesToOpen = newValue } }
+    }
+    /// The same, only in these.
+    var refusedFolders: Set<String> {
+        get { lock.withLock { _refusedFolders } }
+        set { lock.withLock { _refusedFolders = newValue } }
     }
     /// The shell opens and exits before anyone can type.
     var exitsAtOnce: Bool {

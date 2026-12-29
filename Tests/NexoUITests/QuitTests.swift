@@ -75,9 +75,10 @@ final class RestartingService: @unchecked Sendable {
     }
 
     /// The service dies, and the next one reads the disk.
-    func crash(refusingToOpen: Bool = false) {
+    func crash(refusingToOpen: Bool = false, in folders: Set<String> = []) {
         let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1), timing: timing)
         next.refusesToOpen = refusingToOpen
+        next.refusedFolders = folders
         let old = lock.withLock {
             _services.append(next)
             return _services[_services.count - 2]

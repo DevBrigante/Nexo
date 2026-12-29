@@ -50,6 +50,8 @@ final class WorkspaceController {
     private var isChoosingLayout = false
     /// Projects on the screen whose folder macOS did not let Nexo read. The person hears about each one once.
     private var saidDenied: Set<UUID> = []
+    /// The same, for folders of terminals that are not the one of their project.
+    private var saidDeniedFolders: Set<String> = []
     /// Projects whose folder macOS did not let Nexo read, until a complete reading proves otherwise. A quick one does not
     /// notice.
     private var deniedProjects: Set<UUID> = []
@@ -508,6 +510,7 @@ final class WorkspaceController {
         change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path)
         saidDenied.remove(id)
+        deniedProjects.remove(id)
         // What was known is of the other folder.
         newestReadings[id] = nil
         know(report, from: reading, of: id)
@@ -630,7 +633,7 @@ final class WorkspaceController {
         newestReadings[id] = (reading, report)
         switch report {
         case .denied: deniedProjects.insert(id)
-        case .ready: deniedProjects.remove(id)
+        case .ready: if deniedProjects.remove(id) != nil { canvases[id]?.folderIsBack() }
         case .missing, .volumeMissing, .notResponding: break
         }
         return report
@@ -715,6 +718,23 @@ final class WorkspaceController {
         if id == active.workspace.id { tell(report == .missing ? .gone : problem, about: workspace) }
     }
 
+    /// What the folder of a terminal without a shell says. A question on the screen, or a folder being read, comes first, and
+    /// then this waits for the next time.
+    private func checkFolder(_ folder: String, ofTerminalIn id: UUID) async -> FolderReport? {
+        guard let workspace = list.workspace(id) else { return await inspect(folder, .git(knownCommit: nil)) }
+        let isOfProject = folder == workspace.folder
+        let report = await (
+            isOfProject ? inspect(workspace, .git(knownCommit: workspace.firstCommit)) : inspect(folder, .git(knownCommit: nil))
+        )
+        guard report == .denied, isShowing(id) else { return report }
+        if isOfProject { note(.unreadable, of: id) }
+        guard isOfProject ? !saidDenied.contains(id) : !saidDeniedFolders.contains(folder) else { return report }
+        guard canvasView.dialog == nil, openingTask == nil else { return nil }
+        if isOfProject { saidDenied.insert(id) } else { saidDeniedFolders.insert(folder) }
+        ask(.denied, project: workspace.name, folder: folder) { await $0.canvas(of: workspace).locate(folder) }
+        return report
+    }
+
     /// The folder of a project has a problem, and the person can show where it is.
     private func tell(_ problem: FolderProblem, about workspace: Workspace) {
         ask(problem, project: workspace.name, folder: workspace.folder) { await $0.locate(workspace.id) }
@@ -739,6 +759,7 @@ final class WorkspaceController {
             secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
         )
         canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id) }
+        canvas.onShellFailed = { [weak self] in await self?.checkFolder($0, ofTerminalIn: workspace.id) }
         canvas.onLocateProject = { [weak self] in await self?.locate(workspace.id) }
         canvas.onToolActivate = { [weak self] in
             guard let self, isShowingProject else { return }
