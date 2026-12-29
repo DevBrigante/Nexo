@@ -55,6 +55,7 @@ struct DialogContent {
         case loss(warning: String?)
     }
 
+    var allowsProjectSwitch = false
     var updateBody: UpdateBody?
     var layout = Layout.alert
     var title: String
@@ -80,6 +81,21 @@ struct DialogContent {
 }
 
 extension DialogContent {
+    static func repeatedCrash(_ count: Int, project: String, running: Bool) -> DialogContent {
+        let message = "Aconteceu \(count) vezes seguidas em \(CleanName.withoutControls(project))."
+        return DialogContent(
+            allowsProjectSwitch: true, title: "O Nexo fechou ao abrir este projeto",
+            text: message, spokenText: message, textLines: Metrics.Dialog.recoveryLines,
+            secondary: running ? "Os programas continuam rodando, mesmo sem aparecer aqui."
+                : "Você pode continuar sem os terminais. Nada salvo é apagado.",
+            note: running ? "Nada salvo é apagado. Os outros projetos abrem normalmente." : "Os outros projetos abrem normalmente.",
+            buttons: [
+                Button(title: "Continuar sem os terminais", width: Metrics.Dialog.continueWithoutWidth),
+                Button(title: "Tentar de novo", style: .primary, width: Metrics.Dialog.retryOpeningWidth),
+            ]
+        )
+    }
+
     static func closing(_ terminal: TerminalID, program: String?, folder: String, home: String) -> DialogContent {
         let clean = CleanName.withoutControls(program ?? "")
         let name = clean.isEmpty ? "Um programa" : clean

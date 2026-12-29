@@ -80,6 +80,7 @@ final class UpdateFlow {
     private let engine: any UpdateEngine
     weak var window: (any UpdateWindow)?
     var menuChanged: () -> Void = {}
+    var isChoosingRestore: () -> Bool = { false }
     var now: () -> ContinuousClock.Instant = { .now }
     var installClock: any Clock<Duration> = ContinuousClock()
     let installLimit: Duration = .seconds(5)
@@ -152,13 +153,15 @@ final class UpdateFlow {
     }
 
     var canRunMenu: Bool {
-        switch state {
+        guard !isChoosingRestore() else { return false }
+        return switch state {
         case .ask, .found, .confirm, .saving, .notSaved, .details, .installing, .leaving, .finished: false
         default: true
         }
     }
 
     func runMenu() {
+        guard !isChoosingRestore() else { return }
         switch state {
         case .opening, .updated, .idle: search(automatic: false)
         case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
@@ -172,7 +175,7 @@ final class UpdateFlow {
     }
 
     func search(automatic: Bool) {
-        guard !automatic || history.automatic == true else { return }
+        guard !isChoosingRestore(), !automatic || history.automatic == true else { return }
         switch state {
         case .opening, .updated, .installationFailed:
             if !automatic || startupSearch == nil { startupSearch = automatic ? .automatic : .manual }

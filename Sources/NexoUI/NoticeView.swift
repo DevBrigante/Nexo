@@ -44,6 +44,7 @@ enum LayoutMessage: Equatable, Sendable {
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
     case update(UpdateNotice)
+    case withoutTerminals(running: Bool)
     case shellFailedToOpen
     /// The terminal is there, with its text, waiting for a shell.
     case shellFailedToReopen
@@ -91,6 +92,8 @@ enum CanvasNotice: Equatable, Sendable {
         func branch(_ name: String) -> String { truncateMiddle(WorktreePresentation.cleanBranch(name), to: nameLetters) }
         return switch self {
         case .update(let notice): notice.text
+        case .withoutTerminals(true): "Os programas continuam rodando, sem os terminais."
+        case .withoutTerminals(false): "O projeto abriu sem os terminais. Nada foi apagado."
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
@@ -143,7 +146,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(.none), .update(.done): .success
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
-        case .folderMissing, .destinationChanged, .removalStopped: .warning
+        case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
@@ -174,7 +177,7 @@ enum CanvasNotice: Equatable, Sendable {
     var action: String? {
         switch self {
         case .update(let notice): notice.action
-        case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen:
+        case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved, .removing: nil
@@ -249,6 +252,19 @@ final class NoticeBoard {
     /// Of the one that is waiting for the person to say where the folder is.
     var missingFolder: String? {
         notices.lazy.compactMap { if case .folderMissing(let folder) = $0 { folder } else { nil } }.first
+    }
+
+    /// A program ending updates this notice in place, underneath any newer problem.
+    func showRecovery(running: Bool?) {
+        let next = running.map { CanvasNotice.withoutTerminals(running: $0) }
+        if let index = notices.firstIndex(where: { if case .withoutTerminals = $0 { true } else { false } }) {
+            guard notices[index] != next else { return }
+            if let next { notices[index] = next } else { notices.remove(at: index) }
+            show()
+            if let next, notices.last == next { announce(next) }
+        } else if let next {
+            notify(next)
+        }
     }
 
     /// Keep progress in its place in the stack. A new byte count must not cover an action or interrupt VoiceOver.

@@ -354,6 +354,7 @@ final class CanvasView: NSView {
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !elementViews.isEmpty || !areaViews.isEmpty || isToolActive
+            || dialog?.allowsProjectSwitch == true
     }
 
     private func hideOtherFrames() {
@@ -445,7 +446,7 @@ final class CanvasView: NSView {
     /// Whether there is a project to go to.
     var hasProjects = false
     var canSwitchProject: Bool {
-        hasProjects && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
+        hasProjects && (modal == nil || dialog?.allowsProjectSwitch == true) && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
         !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
