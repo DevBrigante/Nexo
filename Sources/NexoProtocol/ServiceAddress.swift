@@ -9,12 +9,18 @@ public struct ServiceAddress: Sendable {
         self.base = base
     }
 
-    /// `NEXO_HOME` changes the base in tests.
-    public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceAddress {
-        if let base = environment["NEXO_HOME"], !base.isEmpty {
-            return ServiceAddress(base: URL(filePath: base, directoryHint: .isDirectory))
-        }
-        return ServiceAddress(base: URL.applicationSupportDirectory.appending(path: "Nexo", directoryHint: .isDirectory))
+    /// Where the window looks. `NEXO_HOME` changes the base in tests.
+    public static func standard(
+        channel: AppChannel = .current, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ServiceAddress {
+        given(by: environment)
+            ?? ServiceAddress(base: URL.applicationSupportDirectory.appending(path: channel.folderName, directoryHint: .isDirectory))
+    }
+
+    /// Only what `NEXO_HOME` says. The window always says it to the service, which never chooses a folder by itself.
+    public static func given(by environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceAddress? {
+        guard let base = environment["NEXO_HOME"], !base.isEmpty else { return nil }
+        return ServiceAddress(base: URL(filePath: base, directoryHint: .isDirectory))
     }
 
     public var folder: URL { base.appending(path: "service", directoryHint: .isDirectory) }

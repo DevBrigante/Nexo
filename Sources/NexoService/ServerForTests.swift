@@ -24,9 +24,9 @@ extension Server {
             return options.contains("--trust") ? listen(expecting: window) : EX_USAGE
         }
 
-        let address = ServiceAddress.standard()
         var store: TerminalStore?
         if options.contains("--store") {
+            guard let address = ServiceAddress.given() else { return EX_USAGE }
             if let failure = takeLock(address) { return failure }
             store = TerminalStore(folder: address.folder)
         }

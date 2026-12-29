@@ -396,7 +396,11 @@ final class TestWindow: CanvasWindow {
     var pointer: CGPoint?
 
     override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
+    /// The window of the app that has the keyboard, when it is not this one.
+    var otherWindow: NSWindow?
+
     override var attachedSheet: NSWindow? { folderPanel }
+    override var keyboardOwner: NSWindow? { otherWindow }
     override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }
     override func zoom(_ sender: Any?) { actions.append(.zoom) }

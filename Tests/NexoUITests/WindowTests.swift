@@ -613,7 +613,7 @@ struct CanvasTerminalTests {
         // The limit of 3 seconds is of the service, and its own tests measure it.
         #expect(await waitUntil { frameView.folder.text == "~/projects/api" })
         #expect(frameView.name.text == "zsh")
-        #expect(scene.window.title == "Nexo")
+        #expect(scene.window.title == AppChannel.current.name)
 
         shell.folder = Scene.home + "/start/" + String(repeating: "long-folder/", count: 12) + "end"
         #expect(await waitUntil { frameView.folder.text.contains("…") })
