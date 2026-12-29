@@ -317,6 +317,15 @@ struct ManyProjectsTests {
         })
         #expect(scene.canvas.frameViews.map(\.id) == moved.ids && scene.canvas.frameViews.map(\.frame) == moved.frames)
 
+        try await scene.openAny(CGRect(x: 100, y: 470, width: 540, height: 242))
+        guard let request = asked().first(where: { if case .open = $0 { true } else { false } }),
+              case .open(_, let project, let folder, _, _) = request else {
+            Issue.record("no request to open the new terminal")
+            return
+        }
+        #expect(project == app.id && folder == (old == .itself ? app.folder : moved.folder))
+        #expect(service.current.shells.last?.folder == folder)
+
         // From here on the panel asks for the list again.
         scene.window.switchProject(nil)
         #expect(await waitUntil { lists(asked()) == 1 })
@@ -370,6 +379,37 @@ struct ManyProjectsTests {
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .folderMissing, .folderMissing] })
         #expect(shells(moved.service) == ["pedidos"])
         #expect(scene.canvas.notice?.notice == .folderMissing(moved.app.folder + "/sub"))
+    }
+
+    @Test func `only a refresh still wanted is sent after a shell reopens`() async throws {
+        defer { cleanUp() }
+        let moved = try await moveProject(), service = moved.service, connection = moved.scene.controller.connection
+        let before = service.requests.count
+        service.stall = .everything
+        defer { service.stall = nil }
+        let reopening = Task.immediate { await connection.reopen([(id: moved.ids[0], folder: moved.folder)]) }
+        try #require(await waitUntil { service.requests.count > before })
+
+        var isCurrent = true
+        let superseded = Task.immediate { await connection.refreshTerminals { isCurrent } }
+        let cancelled = Task.immediate { await connection.refreshTerminals { true } }
+        let current = Task.immediate { await connection.refreshTerminals { true } }
+        isCurrent = false
+        cancelled.cancel()
+        service.stall = nil
+
+        await reopening.value
+        await superseded.value
+        await cancelled.value
+        await current.value
+        let requests = service.requests.dropFirst(before)
+        #expect(lists(requests) == 1)
+        guard case .reopen(let id, let folder)? = requests.first else {
+            Issue.record("the shell did not reopen before the list request")
+            return
+        }
+        #expect(id == moved.ids[0] && folder == moved.folder)
+        #expect(shells(service) == ["pedidos"])
     }
 
     @Test func `the reading also waits for the terminals whose folder is back, and giving up on it changes nothing`() async throws {

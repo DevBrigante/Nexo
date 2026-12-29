@@ -105,11 +105,18 @@ final class ServiceConnection {
 
     /// Fetches the current list of terminals from the service, if connected. A terminal whose folder came back gets a shell.
     /// One that is getting it in another folder goes first, or it could open in what came to the place of the old one.
-    func refreshTerminals() async {
-        while reopenings > 0 { await withCheckedContinuation { waitingForShells.append($0) } }
-        guard let client, let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
-        terminals = session.terminals
-        onTerminalsChange?()
+    func refreshTerminals(while shouldRefresh: () -> Bool) async {
+        guard let client else { return }
+        while !Task.isCancelled, shouldRefresh(), self.client === client {
+            if reopenings > 0 {
+                await withCheckedContinuation { waitingForShells.append($0) }
+                continue
+            }
+            guard let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
+            terminals = session.terminals
+            onTerminalsChange?()
+            return
+        }
     }
 
     /// A new shell for each of these terminals, in this folder or not at all. The ones that fail stay as they are. The new

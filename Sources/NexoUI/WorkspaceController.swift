@@ -194,7 +194,8 @@ final class WorkspaceController {
     /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
-        let choice = startChoice()
+        let choice = startChoice(changingWorkspace: true)
+        defer { finishWorkspaceChange(of: choice) }
         readListAgain()
         // Without the service, the same.
         guard await connection.connect() != nil, connection.client != nil, choice == self.choice, !isShowing(id),
@@ -209,7 +210,7 @@ final class WorkspaceController {
                 stopOpeningIndicator(of: choice)
                 return tell(problem, about: workspace)
             }
-            await wakeTerminals(of: id)
+            await wakeTerminals(of: id, choice: choice)
         }
         guard choice == self.choice, await canvas(of: workspace).readLayout(), choice == self.choice,
               connection.client != nil else { return }
@@ -245,9 +246,9 @@ final class WorkspaceController {
 
     /// A folder may be back in its place, and the terminals that waited for it get a shell. Every way into a project comes
     /// through here.
-    private func wakeTerminals(of id: UUID) async {
+    private func wakeTerminals(of id: UUID, choice: Int) async {
         guard !isLocating, connection.terminals.contains(where: { $0.project == id && $0.situation == .folderMissing }) else { return }
-        await connection.refreshTerminals()
+        await connection.refreshTerminals { choice == self.choice && !self.isLocating }
     }
 
     // MARK: Welcome and panel
@@ -267,7 +268,7 @@ final class WorkspaceController {
                 Task { await self?.chooseFolder() }
             },
             onSelectProject: { [weak self] id in
-                Task { await self?.enter(id) }
+                Task.immediate { await self?.enter(id) }
             }
         )
         canvasView.show(welcome: WelcomeHostView(model: model))
@@ -289,7 +290,7 @@ final class WorkspaceController {
             onSelect: { [weak self] id in
                 // The switch may not happen, and the terminal in use has the keyboard until it does.
                 self?.closePanel()
-                Task { await self?.enter(id) }
+                Task.immediate { await self?.enter(id) }
             },
             onOpenFolder: { [weak self] in
                 self?.closePanel()
@@ -312,7 +313,8 @@ final class WorkspaceController {
         let activeID = activeWorkspaceID
         panelTask = Task { [weak self] in
             guard let self else { return }
-            if !self.isLocating { await self.connection.refreshTerminals() }
+            if !self.isLocating { await self.connection.refreshTerminals { !self.isLocating } }
+            guard !Task.isCancelled else { return }
             let complete = self.deniedProjects.union(activeID.map { [$0] } ?? [])
             await withTaskGroup(of: (UUID, FolderReport?).self) { group in
                 for workspace in workspaces {
@@ -390,7 +392,8 @@ final class WorkspaceController {
     /// The person chooses a folder, which becomes a project. One that already is a project comes to the screen.
     func chooseFolder() async {
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
-        let choice = startChoice()
+        let choice = startChoice(changingWorkspace: true)
+        defer { finishWorkspaceChange(of: choice) }
         // The project of this folder may be in the list that could not be read.
         readListAgain()
         guard let report = await read(folder, .git(knownCommit: nil), choice) else { return }
@@ -400,7 +403,7 @@ final class WorkspaceController {
             return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
         }
         let client = connection.client, known = await project(in: path, choice)
-        if let known, choice == self.choice { await wakeTerminals(of: known.id) }
+        if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
         guard choice == self.choice, let client, connection.client === client else { return }
@@ -417,10 +420,15 @@ final class WorkspaceController {
 
     /// From here on, whatever the person was waiting for changes nothing. Returns the number of the new choice.
     @discardableResult
-    private func startChoice() -> Int {
+    private func startChoice(changingWorkspace: Bool = false) -> Int {
         choice += 1
+        canvasView.isChangingWorkspace = changingWorkspace
         stopOpeningIndicator()
         return choice
+    }
+
+    private func finishWorkspaceChange(of choice: Int) {
+        if choice == self.choice { canvasView.isChangingWorkspace = false }
     }
 
     /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
@@ -433,9 +441,12 @@ final class WorkspaceController {
                   message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
               )
         else { return }
-        let choice = startChoice()
+        let choice = startChoice(changingWorkspace: true)
         locatingChoice = choice
-        defer { if locatingChoice == choice { locatingChoice = nil } }
+        defer {
+            if locatingChoice == choice { locatingChoice = nil }
+            finishWorkspaceChange(of: choice)
+        }
         guard let report = await read(folder, .git(knownCommit: workspace.firstCommit), choice) else { return }
         func refuse(_ problem: FolderProblem) {
             stopOpeningIndicator(of: choice)
@@ -468,6 +479,7 @@ final class WorkspaceController {
         } else {
             show(id, git: git)
         }
+        finishWorkspaceChange(of: choice)
         notices.notifyForAMoment(.folderLocated(path: path, restored: !canvasView.frameViews.isEmpty))
         // Only these, each one in its own folder. The whole list would also look at the old one, where there may be another.
         await active.reopenShells(movedFrom: workspace.folder, to: path)

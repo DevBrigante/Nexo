@@ -396,6 +396,64 @@ struct WorkspaceScreensTests {
         #expect(scene.canvas.openingView == nil && scene.controller.document.id == c.id)
     }
 
+    enum SwitchResult: CaseIterable { case superseded, cancelled, missing }
+
+    @Test(arguments: SwitchResult.allCases)
+    func `a pending switch accepts no terminal stroke and the next shell uses the resolved workspace`(
+        result: SwitchResult
+    ) async throws {
+        let a = makeProject(try disk.folder("a")), b = makeProject(disk.base + "/b"), c = makeProject(try disk.folder("c"))
+        defer {
+            disk.release(b.folder)
+            disk.release(c.folder)
+            disk.cleanUp()
+        }
+        if result != .missing { _ = try disk.folder("b") }
+        let scene = makeScene(projects: [a, b, c], openingDelay: .seconds(60))
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(scene.canvas.toolbar.terminalButton.isActive)
+        scene.mouse(.leftMouseDown, 290, 283)
+        scene.mouse(.leftMouseDragged, 830, 625)
+
+        disk.hold(b.folder)
+        let first = Task { await scene.controller.enter(b.id) }
+        try #require(await waitUntil { disk.wasAsked(b.folder) })
+        #expect(scene.canvas.openingView == nil && scene.controller.document.id == a.id)
+        scene.mouse(.leftMouseUp, 830, 625)
+        scene.pickTool()
+        #expect(!scene.canvas.toolbar.terminalButton.isActive)
+
+        switch result {
+        case .superseded:
+            disk.hold(c.folder)
+            let last = Task { await scene.controller.enter(c.id) }
+            try #require(await waitUntil { disk.wasAsked(c.folder) })
+            disk.release(b.folder)
+            await first.value
+            scene.pickTool()
+            #expect(!scene.canvas.toolbar.terminalButton.isActive)
+            disk.release(c.folder)
+            await last.value
+        case .cancelled:
+            scene.controller.cancelReading()
+        case .missing:
+            disk.release(b.folder)
+            await first.value
+            try #require(scene.canvas.dialog != nil)
+            scene.esc()
+        }
+
+        let expected = result == .superseded ? c : a
+        #expect(scene.controller.document.id == expected.id)
+        let terminal = try await scene.open()
+        #expect(terminal.state.project == expected.id)
+        #expect(scene.service.shells.map(\.folder) == [expected.folder])
+        disk.release(b.folder)
+        await first.value
+        #expect(scene.controller.document.id == expected.id)
+    }
+
     @Test func `the reading leaves when the service stops, and a project with a live terminal does not wait for its folder`() async throws {
         defer { disk.cleanUp() }
         let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))

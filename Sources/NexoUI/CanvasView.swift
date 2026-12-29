@@ -597,6 +597,10 @@ final class CanvasView: NSView {
     private var press = Press.none
     private var previewFolder = "~"
     private(set) var previewBranch: String?
+    /// A stroke belongs to the canvas on screen. Wait for the destination before accepting another stroke.
+    var isChangingWorkspace = false {
+        didSet { if isChangingWorkspace { deactivateTool() } }
+    }
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
         didSet {
@@ -614,7 +618,7 @@ final class CanvasView: NSView {
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if takesCommands { isToolActive = true }
+        if isToolActive { deactivateTool() } else if takesCommands, !isChangingWorkspace { isToolActive = true }
     }
 
     /// The release may never arrive, and what waits for it would be stuck.

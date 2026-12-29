@@ -169,12 +169,13 @@ final class CanvasController {
         (canvasView.window as? CanvasWindow)?.controller = self
         canvasView.onDrawArea = { [weak self] frame in
             guard let self else { return }
+            let folder = self.workspace.folder
             let expectedBranch = self.drawingBranch
             self.drawingBranch = nil
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
-            Task { await self.openTerminal(at: frame, expectedBranch: expectedBranch, choice: choice) }
+            Task { await self.openTerminal(at: frame, folder: folder, expectedBranch: expectedBranch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing() }
@@ -344,7 +345,7 @@ final class CanvasController {
         let current = inspectGeneration, folder = workspace.folder
         Task {
             guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return }
-            guard current == inspectGeneration, connection.client === client, isActive else { return }
+            guard current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive else { return }
             if forStroke { drawingBranch = info.branch }
             destinationBranch = info.branch
             showDestination()
@@ -354,15 +355,15 @@ final class CanvasController {
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
-    private func openTerminal(at frame: CGRect, expectedBranch: String?, choice: Int) async {
+    private func openTerminal(at frame: CGRect, folder: String, expectedBranch: String?, choice: Int) async {
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
-        guard let client = await connection.connect() else { return }
+        guard let client = await connection.connect(), workspace.folder == folder else { return }
 
         let id = TerminalID()
         opening.insert(id)
         defer { opening.remove(id) }
         let request = Request.open(
-            id: id, project: workspace.id, folder: workspace.folder, expectedBranch: expectedBranch,
+            id: id, project: workspace.id, folder: folder, expectedBranch: expectedBranch,
             grid: TerminalFrameView.grid(for: frame.size)
         )
         let state: TerminalState
