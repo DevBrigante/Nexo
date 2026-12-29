@@ -2,6 +2,7 @@ import Foundation
 @testable import NexoStorage
 import NexoTestSupport
 import Testing
+import Synchronization
 
 private struct DataFixture {
     let base: URL
@@ -215,6 +216,10 @@ private struct DataFixture {
         try f.folder.write("workspaces.json", Data([5]))
         try f.folder.write("extra", Data())
         try f.store(2).restore(name)
+        let current = try #require(f.names.first { $0 != name })
+        let kept = PrivateFolder(f.backups).subfolder(current).subfolder("data")
+        #expect(kept.read("workspaces.json", limit: 10) == .data(Data([5])))
+        #expect(kept.read("extra", limit: 1) == .data(Data()))
         #expect(try original.map { try Data(contentsOf: f.base.appending(path: $0)) } == bytes)
         #expect(Set(f.folder.names()) == ["service", "projects", "workspaces.json"])
         try f.folder.write("extra", Data())
@@ -243,10 +248,86 @@ private struct DataFixture {
         let f = DataFixture()
         try f.seed()
         let link = f.base.appending(path: "projects/link")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: f.base)
-        #expect(throws: DataStore.Problem.self) { try f.store(2).openWindow() }
+        let other = f.base.appending(path: "other")
+        let pipe = f.base.appending(path: "projects/pending")
+        let target = "../missing"
+        try FileManager.default.createSymbolicLink(atPath: link.path, withDestinationPath: target)
+        try FileManager.default.linkItem(at: f.base.appending(path: "workspaces.json"), to: other)
+        try #require(mkfifo(pipe.path, 0o600) == 0)
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        let data = f.backups.appending(path: name + "/data")
+        let savedLink = data.appending(path: "projects/link")
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: savedLink.path) == target)
+        #expect(!FileManager.default.fileExists(atPath: data.appending(path: "projects/pending").path))
+        try Data([4]).write(to: other)
+        #expect(try Data(contentsOf: data.appending(path: "other")) == Data([0, 1, 2]))
+        try f.store(2).restore(name)
+        #expect(try FileManager.default.destinationOfSymbolicLink(atPath: link.path) == target)
+        #expect(try Data(contentsOf: other) == Data([0, 1, 2]))
+        try FileManager.default.removeItem(at: savedLink)
+        try FileManager.default.createSymbolicLink(atPath: savedLink.path, withDestinationPath: "changed")
+        #expect(throws: DataStore.Problem.other) { try f.first.restore(name) }
+    }
+
+    @Test func finderMetadata() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.folder.write(".DS_Store", Data([42]))
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        let point = PrivateFolder(f.backups).subfolder(name)
+        #expect(point.subfolder("data").read(".DS_Store", limit: 5) == .missing)
+        try point.write(".DS_Store", Data())
+        try point.subfolder("data").subfolder("projects").write(".DS_Store", Data())
+        try f.store(2).restore(name)
+        #expect(f.folder.read(".DS_Store", limit: 5) == .missing)
+    }
+
+    @Test func preserveCurrentSet() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        let name = try #require(f.names.first)
+        try f.store(3).openWindow().close()
+        let before = try Data(contentsOf: f.marker)
+        var store = f.store(3)
+        store.disk.write = { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        #expect(throws: DataStore.Problem.noSpace) { try store.restore(name) }
+        #expect(try Data(contentsOf: f.marker) == before)
+        #expect(f.names.count == 2)
+        try f.store(3).restore(name)
+        #expect(f.names.count == 3)
         #expect(!FileManager.default.fileExists(atPath: f.marker.path))
-        #expect(f.names.isEmpty)
+    }
+
+    @Test func retentionAcrossClockChanges() throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.store(2).openWindow().close()
+        try f.store(3).openWindow().close()
+        var latest = f.store(4)
+        latest.disk.now = { Date(timeIntervalSince1970: 1) }
+        try latest.openWindow().close()
+        #expect(f.names.count == 2)
+        #expect(f.names.contains { $0.hasPrefix("0.3.0-v3-") })
+    }
+
+    @Test func durablePoint() throws {
+        let f = DataFixture()
+        try f.seed()
+        let calls = Mutex(0)
+        var store = f.store(2)
+        store.disk.fullSync = { _ in
+            calls.withLock { $0 += 1 }
+            errno = EIO
+            return -1
+        }
+        #expect(throws: DataStore.Problem.other) { try store.openWindow() }
+        #expect(calls.withLock { $0 } == 1)
+        #expect(!FileManager.default.fileExists(atPath: f.marker.path))
+        try f.store(2).openWindow().close()
+        #expect(f.names.count == 1)
     }
 
     @Test(arguments: [ENOSPC, EACCES, EIO])
@@ -292,5 +373,48 @@ private struct DataFixture {
         try f.store(2).openWindow().close()
         #expect(f.names == [published])
         #expect(throws: DataStore.Problem.newer) { try f.first.openService() }
+    }
+}
+
+/// Only this suite uses these environment keys to pass a fixture to the child process.
+@Suite(.serialized) struct DataProcessTests {
+    @Test func captureAndRestore() async throws {
+        let f = DataFixture()
+        try f.seed()
+        setenv("NEXO_TEST_DATA_SET", f.base.path, 1)
+        defer { unsetenv("NEXO_TEST_DATA_SET") }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            let path = try #require(ProcessInfo.processInfo.environment["NEXO_TEST_DATA_SET"])
+            var store = DataFixture(base: URL(filePath: path)).store(2)
+            store.disk.write = { file, bytes in
+                try file.write(contentsOf: bytes.prefix(1))
+                kill(getpid(), SIGKILL)
+            }
+            try store.openWindow().close()
+        }
+        let backups = PrivateFolder(f.backups)
+        let partial = try #require(backups.names().first { $0.hasPrefix(".capture-") })
+        #expect(f.names.isEmpty && !FileManager.default.fileExists(atPath: f.marker.path))
+        try f.store(2).openWindow().close()
+        #expect(!backups.names().contains(partial))
+        let point = try #require(f.names.first)
+        try f.folder.write("extra", Data([9]))
+        setenv("NEXO_TEST_RESTORE_POINT", point, 1)
+        defer { unsetenv("NEXO_TEST_RESTORE_POINT") }
+        await #expect(processExitsWith: .signal(SIGKILL)) {
+            let env = ProcessInfo.processInfo.environment
+            let path = try #require(env["NEXO_TEST_DATA_SET"])
+            var store = DataFixture(base: URL(filePath: path)).store(2)
+            store.disk.swap = { from, to in
+                let result = renamex_np(from, to, UInt32(RENAME_SWAP))
+                if result == 0 { kill(getpid(), SIGKILL) }
+                return result
+            }
+            try store.restore(try #require(env["NEXO_TEST_RESTORE_POINT"]))
+        }
+        #expect(f.folder.read("extra", limit: 1) == .missing)
+        let stage = try #require(backups.names().first { $0.hasPrefix(".restore-") })
+        try f.store(2).openWindow().close()
+        #expect(backups.subfolder(stage).read("extra", limit: 1) == .data(Data([9])))
     }
 }

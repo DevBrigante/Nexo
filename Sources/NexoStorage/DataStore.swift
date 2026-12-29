@@ -146,9 +146,8 @@ public struct DataStore: Sendable {
         let windows = try exclusiveMarker(existing)
         defer { withExtendedLifetime(windows) {} }
         let points = RestorePoints(base: base, disk: disk)
-        if previous.version < target.version {
-            try points.capture(previous)
-        }
+        let point = previous.version < target.version ? try points.capture(previous) : nil
+        try Task.checkCancellation()
         var folder = PrivateFolder(base)
         folder.disk = disk
         do {
@@ -157,7 +156,7 @@ public struct DataStore: Sendable {
             }
             try folder.write(Self.marker, JSONEncoder().encode(target))
         } catch let error as PrivateFolder.WriteError { throw Problem.opening(error.reason) }
-        if previous.version < target.version { points.trim() }
+        if let point { points.trim(keeping: point) }
     }
 }
 
@@ -169,7 +168,7 @@ extension DataStore {
             let service = try serviceLock(create: false)
             let windows = try exclusiveMarker(version)
             try withExtendedLifetime((service, windows)) {
-                try RestorePoints(base: base, disk: disk).restore(name)
+                try RestorePoints(base: base, disk: disk).restore(name, current: version.record)
             }
         }
     }

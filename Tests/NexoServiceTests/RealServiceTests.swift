@@ -1074,6 +1074,9 @@ struct RealServiceTests {
         try PrivateFolder(base).write("workspaces.json", Data([0, 1, 2]))
         let socket = try address.startListening()
         close(socket)
+        let other = address.folder.appending(path: "other.sock")
+        try FileManager.default.moveItem(at: address.socketFile, to: other)
+        close(try address.startListening())
         let store = DataStore(base: base, appVersion: "0.2.0", format: 2)
         try store.openWindow().close()
         let root = base.deletingLastPathComponent().appending(path: base.lastPathComponent + " Backups")
@@ -1081,6 +1084,7 @@ struct RealServiceTests {
         let name = try #require(PrivateFolder(root).names().first)
         #expect(PrivateFolder(root).subfolder(name).subfolder("data").subfolder("service").readNames() == [])
         #expect(FileManager.default.fileExists(atPath: address.socketFile.path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
     }
 
     private static let isSupported: Bool = {

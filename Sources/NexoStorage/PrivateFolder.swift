@@ -21,6 +21,9 @@ public struct PrivateFolder: Sendable {
     struct Disk: Sendable {
         var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
         var sync: @Sendable (Int32) -> Int32 = { fsync($0) }
+        var fullSync: @Sendable (Int32) -> Int32 = { fcntl($0, F_FULLFSYNC) }
+        var now: @Sendable () -> Date = { Date() }
+        var swap: @Sendable (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_SWAP)) }
         var rename: @Sendable (_ from: String, _ to: String) -> Int32 = { Darwin.rename($0, $1) }
     }
 
