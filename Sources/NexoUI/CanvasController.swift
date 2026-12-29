@@ -380,9 +380,10 @@ final class CanvasController {
             id: id, project: workspace.id, folder: folder, expectedBranch: expectedBranch,
             grid: TerminalFrameView.grid(for: frame.size)
         )
-        let state: TerminalState
         do {
-            state = try await client.request(request, as: TerminalState.self)
+            _ = try await client.request(request, as: TerminalState.self) { @MainActor [weak connection] state in
+                connection?.add(state, from: client)
+            }
         } catch {
             guard connection.client === client else { return }
             switch error as? NexoError {
@@ -393,12 +394,13 @@ final class CanvasController {
             return
         }
         guard connection.client === client else { return }
-        let known = connection.add(state)
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
         notices.dismiss(.destinationChanged)
         // The folder is good after all.
         if !isSettled, isActive { showTerminals() }
+        // Its shell may have exited already.
+        guard let known = connection.terminals.first(where: { $0.id == id }) else { return }
         model.add(id.value, at: frame)
         if isActive {
             showFrameView(known, client, at: frame)
@@ -437,7 +439,7 @@ final class CanvasController {
         Task { [weak frameView] in
             // The shell may have exited between the response and this request.
             do {
-                let attached = try await client.request(.attach(id), as: TerminalState.self) { @MainActor [weak frameView] in
+                let attached = try await client.request(.attach(id), as: TerminalState.self) { @MainActor [weak frameView] _ in
                     frameView?.isAttached = true
                 }
                 guard connection.client === client else { return }

@@ -118,9 +118,12 @@ final class ServiceConnection {
                 await withCheckedContinuation { waitingForShells.append($0) }
                 continue
             }
-            guard let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
-            terminals = session.terminals
-            onTerminalsChange?()
+            // An event right behind the list is newer than it.
+            _ = try? await client.request(.list, as: Session.self) { @MainActor [weak self] session in
+                guard let self, self.client === client else { return }
+                self.terminals = session.terminals
+                self.onTerminalsChange?()
+            }
             return
         }
     }
@@ -147,12 +150,11 @@ final class ServiceConnection {
         client?.post(.appearance(TerminalPalette.of(theme())))
     }
 
-    /// A terminal that was just opened. Returns what is known of it now, which may be newer than the answer.
-    func add(_ state: TerminalState) -> TerminalState {
-        if let known = terminals.first(where: { $0.id == state.id }) { return known }
+    /// A terminal that `client` has just opened. Only as the answer arrives: the next event may be about its end.
+    func add(_ state: TerminalState, from client: NexoClient) {
+        guard self.client === client, !terminals.contains(where: { $0.id == state.id }) else { return }
         terminals.append(state)
         onTerminalsChange?()
-        return state
     }
 
     /// What the service said of one it already has, with nothing newer from it.
