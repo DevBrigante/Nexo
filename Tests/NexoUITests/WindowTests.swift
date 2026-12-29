@@ -1254,20 +1254,76 @@ struct PointerTests {
         }
     }
 
-    @Test func `with the tool on, the canvas and the terminals have the crosshair`() async throws {
+    @Test func `with the tool on, the canvas and the terminals have the cursor of a drawing`() async throws {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
         let text = scene.center(frameView.surface)
         scene.pickTool()
         for point in [CGPoint(x: 50, y: 700), text, scene.center(frameView.closeButton)] {
-            #expect(cursor(scene, point) == .crosshair)
+            #expect(cursor(scene, point) == Cursors.drawing)
         }
-        #expect(frameView.surface.screen.pointerCursor(modifiers: []) == .crosshair)
+        #expect(frameView.surface.screen.pointerCursor(modifiers: []) == Cursors.drawing)
         #expect(cursor(scene, Scene.icon) == .pointingHand)
-        #expect(cursor(scene, text) == .crosshair)
+        #expect(cursor(scene, text) == Cursors.drawing)
         scene.esc()
         #expect(NSCursor.current == .iBeam)
+    }
+
+    @Test func `the cursor of a drawing leaves with the tool, the gesture and the pointer`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(), text = scene.center(frameView.surface), empty = CGPoint(x: 900, y: 300)
+        // Esc in the middle of the drawing, over the text of a terminal and out of the window.
+        for (end, expected) in [(text, NSCursor.iBeam), (CGPoint(x: 1300, y: 300), .arrow)] {
+            scene.pickTool()
+            #expect(cursor(scene, empty) == Cursors.drawing)
+            scene.mouse(.leftMouseDown, empty.x, empty.y)
+            scene.mouse(.leftMouseDragged, end.x, end.y)
+            #expect(scene.canvas.preview != nil && NSCursor.current == Cursors.drawing)
+            #expect(frameView.surface.screen.pointerCursor(modifiers: []) == Cursors.drawing)
+            scene.esc()
+            #expect(NSCursor.current == expected)
+            scene.mouse(.leftMouseUp, end.x, end.y)
+        }
+
+        // Out of the canvas with the tool on, and back.
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, CGPoint(x: -5, y: 300)))
+        #expect(NSCursor.current == .arrow && scene.canvas.isToolActive)
+        #expect(cursor(scene, empty) == Cursors.drawing)
+
+        // A click on the icon turns the tool off.
+        scene.click(at: Scene.icon)
+        #expect(!scene.canvas.isToolActive && cursor(scene, empty) == .arrow)
+
+        // The release.
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        scene.mouse(.leftMouseDown, empty.x, empty.y)
+        scene.mouse(.leftMouseDragged, 1300, 500)
+        scene.mouse(.leftMouseUp, 1300, 500)
+        #expect(!scene.canvas.isToolActive && NSCursor.current == .arrow)
+    }
+
+    @Test func `the cursor of a drawing is the one of the design, with its point in the middle`() throws {
+        #expect(Cursors.drawing.image.size == CGSize(width: 20, height: 20) && Cursors.drawing.hotSpot == CGPoint(x: 10, y: 10))
+        let drawings = Cursors.drawingImage().representations.compactMap { $0 as? NSBitmapImageRep }
+        // One for each kind of screen.
+        #expect(drawings.map(\.pixelsWide) == [20, 40] && drawings.map(\.pixelsHigh) == [20, 40])
+        #expect(drawings.allSatisfy { $0.size == CGSize(width: 20, height: 20) })
+        let image = try #require(drawings.last)
+        let blue = ColorValue(0x076DD7), black = ColorValue(0x202124), white = ColorValue(0xFFFFFF)
+        // Two pixels per point, and the middle is between the 19 and the 20.
+        for (a, b) in [(19, 19), (19, 20), (20, 19), (20, 20)] { #expect(image.color(a, b).isClose(blue)) }
+        for along in [10, 29] {
+            for (across, expected) in [(17, white), (19, black), (20, black), (22, white)] {
+                #expect(image.color(along, across).isClose(expected), "\(along), \(across)")
+                #expect(image.color(across, along).isClose(expected), "\(across), \(along)")
+            }
+        }
+        #expect(image.colorAt(x: 10, y: 10)?.alphaComponent == 0)
     }
 
     @Test func `the edges and the macOS buttons keep what macOS does with them`() {

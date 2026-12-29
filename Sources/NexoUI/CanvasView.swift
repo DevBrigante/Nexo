@@ -789,6 +789,7 @@ final class CanvasView: NSView {
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
+            pointer = bounds.contains(point) ? point : nil
             drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
             if toolbar.frame.contains(point) {
@@ -1014,8 +1015,17 @@ final class CanvasView: NSView {
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
     private func updateCursor() {
         arrange.pointerMoved(to: pointer)
-        guard let cursor = arrange.cursorInUse ?? pointer.flatMap(cursor), NSCursor.current != cursor else { return }
-        cursor.set()
+        var shown = cursorInUse ?? pointer.flatMap(cursor)
+        // Out of the canvas nobody else may take away the one of the drawing.
+        if shown == nil, pointer == nil, NSCursor.current == Cursors.drawing { shown = .arrow }
+        guard let shown, NSCursor.current != shown else { return }
+        shown.set()
+    }
+
+    /// Of the gesture, wherever the pointer goes. `nil` while there is none.
+    private var cursorInUse: NSCursor? {
+        if case .drawing = press { return Cursors.drawing }
+        return arrange.cursorInUse
     }
 
     /// `nil` at the edges, where macOS shows how the window resizes.
@@ -1025,7 +1035,7 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
-        if isToolActive, !isControl(point) { return .crosshair }
+        if isToolActive, !isControl(point) { return Cursors.drawing }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         switch found {
@@ -1059,7 +1069,7 @@ final class CanvasView: NSView {
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
-        if let cursor = arrange.cursorInUse { return cursor }
+        if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.
         if pointerReaches(screen) { return arrange.cursor(at: pointer) }

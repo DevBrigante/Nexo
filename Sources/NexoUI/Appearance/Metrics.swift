@@ -324,6 +324,18 @@ enum Metrics {
         static let minHeightForText: CGFloat = 36
     }
 
+    /// The cursor while an area is drawn: four lines around a point.
+    enum DrawingCursor {
+        static let side: CGFloat = 20
+        /// From the middle.
+        static let lineStart: CGFloat = 2
+        static let lineEnd: CGFloat = 8
+        static let thickness: CGFloat = 1.6
+        /// Of the line behind each of the four.
+        static let outlineThickness: CGFloat = 3.2
+        static let middle: CGFloat = 2
+    }
+
     enum WorkspaceBar {
         static let x: CGFloat = 88
         static let y: CGFloat = 12

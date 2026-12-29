@@ -887,7 +887,7 @@ struct DestinationNoticeCloseTests {
             #expect(scene.canvas.frameViews.isEmpty)
             #expect(scene.canvas.isToolActive)
 
-            #expect(cursor(noticeTextPoint) == .crosshair)
+            #expect(cursor(noticeTextPoint) == Cursors.drawing)
         }
 
         // Starting a drag on the notice text (outside the button) draws a 200×150 area and creates the terminal.

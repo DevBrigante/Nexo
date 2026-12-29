@@ -37,6 +37,7 @@ struct Tokens: Sendable {
     let fieldBackground, fieldBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
+    let cursorOutline, cursorLines, cursorMiddle: ColorValue
     let emptyAreaBorder: ColorValue
     let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
@@ -88,6 +89,9 @@ struct Tokens: Sendable {
             brandDot: color(0x6FAFFF, 0x6FAFFF),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),
+            cursorOutline: color(0xFFFFFF, 0xFFFFFF),
+            cursorLines: color(0x202124, 0x202124),
+            cursorMiddle: color(0x076DD7, 0x076DD7),
             emptyAreaBorder: color(0xADB6C2, 0x4E525A),
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),

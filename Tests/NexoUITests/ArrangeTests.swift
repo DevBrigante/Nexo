@@ -882,7 +882,7 @@ struct ArrangeDrawingTests {
         scene.esc()
         scene.release(corner)
         scene.pickTool()
-        #expect(cursor(scene, corner) == .crosshair && overlay.handle == nil)
+        #expect(cursor(scene, corner) == Cursors.drawing && overlay.handle == nil)
     }
 
     @Test(arguments: Theme.allCases, scales)
