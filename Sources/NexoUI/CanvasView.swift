@@ -1136,6 +1136,12 @@ final class CanvasView: NSView {
     /// Whether the last key was a Space that a list or a button took.
     private var tookSpace = false
 
+    /// An Esc that the input method kept for itself takes nothing away later: the next command may come without a key of its own.
+    func keyIsOver() {
+        searchPanel?.model.pendingAccent = nil
+        workspacePanel?.model.pendingAccent = nil
+    }
+
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         panel.model.pendingAccent = PendingAccent(in: window?.firstResponder, before: event)
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }

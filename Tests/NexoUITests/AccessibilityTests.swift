@@ -326,6 +326,15 @@ struct VoiceOverAccessibilityTests {
     }
 }
 
+/// A text with an accent waiting, whose keys never get to macOS.
+private final class ComposingText: NSTextView {
+    private(set) var keys = 0
+
+    override func hasMarkedText() -> Bool { true }
+    override func markedRange() -> NSRange { NSRange(location: 0, length: 1) }
+    override func keyDown(with event: NSEvent) { keys += 1 }
+}
+
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct KeyboardAccessibilityTests {
@@ -829,6 +838,23 @@ struct KeyboardAccessibilityTests {
         }
         scene.esc()
         #expect(!panel.isOpen())
+    }
+
+    /// The input method may take the accent away by itself, and then no command comes with the key.
+    @Test(arguments: Panel.allCases)
+    func `an accent that Esc found waiting counts only for that key`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene), field = try #require(panel.field())
+        await settle(scene)
+        let editor = ComposingText(frame: .zero)
+        try #require(scene.window.contentView).addSubview(editor)
+        try #require(scene.window.makeFirstResponder(editor))
+        editor.string = "alfa"
+        scene.esc()
+        #expect(editor.keys == 1 && panel.isOpen())
+        // As `⌘.` does, after something else was pasted.
+        editor.string = "alfa e beta"
+        #expect(field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true)
+        #expect(!panel.isOpen() && editor.string == "alfa e beta")
     }
 
     @Test(arguments: Panel.allCases)

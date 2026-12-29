@@ -186,6 +186,7 @@ class CanvasWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if !keeps(event) { super.sendEvent(event) }
+        if event.type == .keyDown { canvasView.keyIsOver() }
         // After everyone else: the views also set the cursor, and the canvas has the last word. During a drag it stays.
         if event.type == .mouseMoved || event.type == .leftMouseUp { canvasView.pointerMoved(event) }
     }
