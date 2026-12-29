@@ -981,7 +981,7 @@ struct OtherVersionSwitchTests {
         return try await scene.dialog(Self.title)
     }
 
-    @Test(arguments: ["return", "space", "escape", "close", "button"])
+    @Test(arguments: ["space", "escape", "close", "button"])
     func newerData(action: String) async throws {
         let service = FakeOtherVersionService(version: protocolVersion + 1, terminals: [.init(program: "demo", folder: "/demo")])
         let scene = Scene { try await service.connect() }
@@ -995,8 +995,9 @@ struct OtherVersionSwitchTests {
         #expect(scene.canvas.frameViews.isEmpty && scene.canvas.toolbar.isHidden)
         #expect(dialog.buttons.map(\.label.text) == ["Encerrar"])
         #expect(scene.window.firstResponder === dialog.buttons[0])
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.dialog === dialog)
         switch action {
-        case "return": scene.key("\r", code: 36)
         case "space": scene.key(" ", code: 49)
         case "escape": scene.esc()
         case "close": scene.click(dialog.closeButton)
