@@ -27,7 +27,12 @@ final class WorktreePanelModel {
         }
     }
     var onCanvasFolders: Set<String> { didSet { syncSelection() } }
+    /// Whether the last row makes another worktree.
+    var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
+    /// Of the selected row, or `createRow`.
     private(set) var selectedPath: String?
+    /// Stands for the path of the last row. No worktree has this one, which is not absolute.
+    static let createRow = "+"
     /// The arrows chose the selected row. Until then it is the one of the active area.
     private var isChosen = false
 
@@ -42,6 +47,7 @@ final class WorktreePanelModel {
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
 
     let onSelect: (Worktree) -> Void
+    @ObservationIgnored var onCreate: () -> Void = {}
     let onRetry: () -> Void
     let onClose: () -> Void
 
@@ -82,6 +88,10 @@ final class WorktreePanelModel {
     }
 
     var enabledWorktrees: [Worktree] { worktrees.filter(isEnabled) }
+    /// The rows the person can go to, in order.
+    private var rows: [String] { enabledWorktrees.map(\.path) + (showsCreate ? [Self.createRow] : []) }
+    /// Without a list there is no repository to make it in.
+    var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
     func select(_ worktree: Worktree) {
         guard isEnabled(worktree) else { return }
@@ -93,25 +103,31 @@ final class WorktreePanelModel {
     }
 
     func moveSelection(delta: Int) {
-        let items = enabledWorktrees
-        guard !items.isEmpty else {
+        let rows = rows
+        guard !rows.isEmpty else {
             selectedPath = nil
             return
         }
         isChosen = true
-        let index = items.firstIndex { $0.path == selectedPath }
-        let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
-        let isAnother = chosen.path != selectedPath
-        selectedPath = chosen.path
-        scroll(to: chosen.path)
-        if isAnother { onAnnounce(WorktreePresentation.spokenName(of: chosen, isOnly: worktrees.count == 1)) }
+        let index = rows.firstIndex { $0 == selectedPath }
+        let chosen = rows[index.map { min(max($0 + delta, 0), rows.count - 1) } ?? 0]
+        let isAnother = chosen != selectedPath
+        selectedPath = chosen
+        scroll(to: chosen)
+        guard isAnother else { return }
+        if let worktree = worktrees.first(where: { $0.path == chosen }) {
+            onAnnounce(WorktreePresentation.spokenName(of: worktree, isOnly: worktrees.count == 1))
+        } else {
+            onAnnounce(WorktreePresentation.createTitle)
+        }
     }
 
     /// Goes only to what the person sees selected, or retries when reading failed. A selected row out of view just comes back into it.
     func confirmSelection() {
         if content == .unreadable { return onRetry() }
-        guard let target = enabledWorktrees.first(where: { $0.path == selectedPath }) else { return }
-        if rowsOutOfView.contains(target.path) { scroll(to: target.path) } else { onSelect(target) }
+        guard let selectedPath, rows.contains(selectedPath) else { return }
+        if rowsOutOfView.contains(selectedPath) { return scroll(to: selectedPath) }
+        if let worktree = enabledWorktrees.first(where: { $0.path == selectedPath }) { onSelect(worktree) } else { onCreate() }
     }
 
     var shape: Metrics.WorktreePanel.Shape { content == .noRepository ? .noGit : .regular }
@@ -127,8 +143,15 @@ final class WorktreePanelModel {
                 + CGFloat(items.count) * P.rowHeight
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
+                + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
         }
         return P.header + Metrics.border + body
+    }
+
+    /// From the last worktree to the row that makes another. A project with a single one has no line between them.
+    private func createTop(rows: Int) -> CGFloat {
+        typealias P = Metrics.WorktreePanel
+        return rows == 1 ? P.rowSpacing : P.createDividerTop + Metrics.border + P.createTop
     }
 
     private func scroll(to path: String?) {
@@ -139,7 +162,7 @@ final class WorktreePanelModel {
     }
 
     private func syncSelection() {
-        let paths = enabledWorktrees.map(\.path)
+        let paths = rows
         if isChosen, let selectedPath, paths.contains(selectedPath) { return }
         isChosen = false
         selectedPath = activePath.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
@@ -278,6 +301,7 @@ private struct WorktreePanelView: View {
                                 .padding(.leading, P.rowLeading)
                                 .padding(.top, P.truncatedTop - P.rowSpacing)
                         }
+                        if model.showsCreate { createRow(isDivided: items.count > 1) }
                     }
                     .padding(.leading, P.listLeading)
                     .padding(.trailing, P.listTrailing)
@@ -293,6 +317,28 @@ private struct WorktreePanelView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    @ViewBuilder
+    private func createRow(isDivided: Bool) -> some View {
+        let isSelected = model.selectedPath == WorktreePanelModel.createRow
+        if isDivided {
+            PanelDivider(color: tokens.frameBorder)
+                .padding(.leading, P.createDividerLeading)
+                .padding(.trailing, P.createDividerTrailing)
+                .padding(.top, P.createDividerTop - P.rowSpacing)
+                .padding(.bottom, P.createTop - P.rowSpacing)
+        }
+        Button { model.onCreate() } label: {
+            PanelRow(
+                icon: .plus, title: WorktreePresentation.createTitle, detail: "Criar ou usar uma branch existente",
+                isSelected: isSelected, selectedTitle: tokens.blue, tokens: tokens
+            )
+        }
+        .buttonStyle(.clickable)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onRowMoved { model.rowMoved(WorktreePanelModel.createRow, isInView: $0) }
+        .id(WorktreePanelModel.createRow)
     }
 
     private func messageBox<Message: View>(
@@ -324,10 +370,6 @@ struct WorktreeRowView: View {
     private var title: String { WorktreePresentation.title(of: worktree) }
     private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
     private var spokenName: String { WorktreePresentation.spokenName(of: worktree, isOnly: isOnly) }
-    private var titleColor: ColorValue {
-        guard isEnabled else { return tokens.secondary }
-        return isSelected ? selectedTitle : tokens.text
-    }
 
     var body: some View {
         if isEnabled {
@@ -356,8 +398,35 @@ struct WorktreeRowView: View {
     }
 
     private var rowContent: some View {
+        PanelRow(
+            icon: .branch, title: title, state: parts.state, detail: parts.folder, isSelected: isSelected, isEnabled: isEnabled,
+            selectedTitle: selectedTitle, tokens: tokens
+        )
+    }
+}
+
+/// What every row about a worktree or a branch looks like.
+struct PanelRow: View {
+    private typealias P = Metrics.WorktreePanel
+    let icon: Icon
+    let title: String
+    /// Stays whole, and `detail` gives way.
+    var state: String?
+    let detail: String
+    let isSelected: Bool
+    /// Otherwise it leads nowhere.
+    var isEnabled = true
+    let selectedTitle: ColorValue
+    let tokens: Tokens
+
+    private var titleColor: ColorValue {
+        guard isEnabled else { return tokens.secondary }
+        return isSelected ? selectedTitle : tokens.text
+    }
+
+    var body: some View {
         HStack(spacing: 0) {
-            SwiftUIIcon(icon: .branch, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
+            SwiftUIIcon(icon: icon, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
                 .padding(.trailing, P.rowIconGap)
                 .padding(.bottom, P.rowLift * 2)
             VStack(alignment: .leading, spacing: P.rowTextGap) {
@@ -367,11 +436,11 @@ struct WorktreeRowView: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 0) {
-                    if let state = parts.state {
+                    if let state {
                         Text(state + WorktreePresentation.subtitleSeparator)
                             .fixedSize()
                     }
-                    Text(parts.folder)
+                    Text(detail)
                         .truncationMode(.middle)
                 }
                 .font(Fonts.rowSubtitle.swiftUI)

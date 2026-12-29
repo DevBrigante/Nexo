@@ -111,7 +111,7 @@ final class TerminalFrameView: NSView {
     }
 
     /// With `~` in place of the home folder.
-    static func abbreviate(_ folder: String, home: String) -> String {
+    nonisolated static func abbreviate(_ folder: String, home: String) -> String {
         if folder == home { return "~" }
         return folder.hasPrefix(home + "/") ? "~" + folder.dropFirst(home.count) : folder
     }

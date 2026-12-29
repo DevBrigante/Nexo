@@ -637,7 +637,8 @@ struct FolderProblemTests {
         // Each reading begins by asking for the branch, and stays there until the test lets that one go.
         try """
             #!/bin/sh
-            case "$7" in
+            \(skipGitSettings)
+            case "$1" in
             symbolic-ref)
                 echo >> '\(started)'
                 n=$(/usr/bin/wc -l < '\(started)')
@@ -862,5 +863,51 @@ struct FolderDialogTests {
         #expect(confirmed == 0)
         scene.key(" ", code: 49)
         #expect(confirmed == 1)
+    }
+}
+
+/// The whole way, with a real repository: what the person fills in, and what is on the disk at the end.
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct MadeWorktreeTests {
+    @Test func `a new branch and one that exists get their folders, and a taken folder stays as it is`() async throws {
+        let disk = try Disk()
+        defer { disk.cleanUp() }
+        let (repository, commit) = try await disk.repository("app")
+        try await disk.run(repository, "branch", "feat/pronta")
+        let taken = try disk.folder("worktrees/app/nova")
+        try Data("mine".utf8).write(to: URL(filePath: taken + "/file"))
+        let scene = Scene(service: TestService(), home: disk.base, projects: [project(repository)])
+        await scene.controller.start()
+        let canvas = try #require(scene.window.controller)
+        try #require(await waitUntil { canvas.canCreateWorktree })
+
+        canvas.creator.open()
+        let form = try #require(canvas.creator.form)
+        let editor = try #require(form.branch.field.currentEditor() as? NSTextView)
+        editor.insertText("feat/nova", replacementRange: editor.selectedRange())
+        #expect(await waitUntil { form.folder.text == "~/worktrees/app/feat-nova" })
+        scene.click(form.confirmButton)
+        let made = disk.base + "/worktrees/app/feat-nova"
+        try #require(await waitUntil { scene.controller.document.areas.map(\.folder) == [made] })
+        #expect(try await disk.run(made, "symbolic-ref", "HEAD") == "refs/heads/feat/nova")
+        #expect(try await disk.run(made, "rev-parse", "HEAD") == commit)
+        #expect(try String(contentsOfFile: taken + "/file", encoding: .utf8) == "mine")
+
+        canvas.creator.open()
+        scene.click(try #require(canvas.creator.form).existingButton)
+        let list = try #require(canvas.creator.list)
+        try #require(await waitUntil { list.state.selected == "feat/pronta" && list.state.isReady })
+        scene.click(list.confirmButton)
+        let second = disk.base + "/worktrees/app/pronta"
+        #expect(await waitUntil { scene.controller.document.areas.map(\.folder) == [made, second] })
+        #expect(try await disk.run(second, "rev-parse", "HEAD") == commit)
+        // Both are in the list as soon as they are ready, and whole.
+        try #require(await waitUntil { !canvas.worktrees.isReading })
+        guard case .repository(let listed, .complete)? = canvas.worktrees.report else {
+            Issue.record("the list was not read")
+            return
+        }
+        #expect(Set(listed.map(\.path)) == [repository, made, second] && listed.allSatisfy { $0.creation == .done })
     }
 }

@@ -24,6 +24,13 @@ public enum Request: Equatable, Sendable {
     /// The worktrees of the repository of this folder, as Git has them now. The answer is a `WorktreeReport`, and may take
     /// a few seconds. Everything else goes on meanwhile.
     case worktrees(folder: String)
+    /// The branches of the repository of this folder. The answer is a `BranchReport`, and may take as long as `worktrees`.
+    case branches(folder: String)
+    /// Whether this worktree can be made. Changes nothing. The answer is a `WorktreeCheck`.
+    case checkWorktree(WorktreePlan)
+    /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
+    /// meanwhile, also without the window, and one repository makes one at a time.
+    case createWorktree(WorktreePlan)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -139,6 +146,12 @@ extension Request: Codable {
             )
         case "worktrees":
             self = .worktrees(folder: try payload().decode(String.self, forKey: Key("folder")))
+        case "branches":
+            self = .branches(folder: try payload().decode(String.self, forKey: Key("folder")))
+        case "checkWorktree":
+            self = .checkWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
+        case "createWorktree":
+            self = .createWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -210,6 +223,15 @@ extension Request: Codable {
         case .worktrees(let folder):
             var payload = payload("worktrees")
             try payload.encode(folder, forKey: Key("folder"))
+        case .branches(let folder):
+            var payload = payload("branches")
+            try payload.encode(folder, forKey: Key("folder"))
+        case .checkWorktree(let plan):
+            var payload = payload("checkWorktree")
+            try payload.encode(plan, forKey: Key("plan"))
+        case .createWorktree(let plan):
+            var payload = payload("createWorktree")
+            try payload.encode(plan, forKey: Key("plan"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

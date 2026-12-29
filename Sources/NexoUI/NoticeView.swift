@@ -194,7 +194,11 @@ final class NoticeBoard {
         notices.append(notice)
         show()
         if !wasShown {
-            environment().announce(notice.text, notice.tone == .error ? .high : .medium)
+            if notice.tone == .error {
+                environment().announceError(notice.text)
+            } else {
+                environment().announce(notice.text)
+            }
         }
     }
 
@@ -230,7 +234,7 @@ final class NoticeBoard {
     /// With a notice on the canvas, only VoiceOver tells.
     func tell(_ replacement: LayoutMessage, about terminals: Set<UUID> = []) {
         dropMessage()
-        environment().announce(replacement.text, .medium)
+        environment().announce(replacement.text)
         guard notices.isEmpty else { return }
         message = replacement
         messageTerminals = terminals

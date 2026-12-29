@@ -232,6 +232,51 @@ struct WorktreeScreensTests {
         #expect(model.selectedPath == homePath)
     }
 
+    @Test func `the last row makes another worktree, and the panel has room for it`() {
+        let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
+        let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        var created = 0, chosen: [String] = []
+        func model(_ worktrees: [Worktree]) -> WorktreePanelModel {
+            let model = WorktreePanelModel(
+                theme: .light, report: .repository(worktrees, .complete), isReading: false, activeFolder: nil,
+                onCanvasFolders: [], onSelect: { chosen.append($0.path) }, onRetry: {}, onClose: {}
+            )
+            model.onCreate = { created += 1 }
+            return model
+        }
+        for (worktrees, height) in [([main], 64), ([main, other], 91)] as [([Worktree], CGFloat)] {
+            let model = model(worktrees), before = model.desiredHeight
+            model.canCreate = true
+            #expect(model.desiredHeight == before + height)
+        }
+
+        let model = model([main, other])
+        model.canCreate = true
+        #expect(model.selectedPath == homePath)
+        model.moveSelection(delta: 5)
+        #expect(model.selectedPath == WorktreePanelModel.createRow)
+        model.rowMoved(WorktreePanelModel.createRow, isInView: false)
+        model.confirmSelection()
+        #expect(created == 0)
+        model.confirmSelection()
+        #expect(created == 1 && chosen.isEmpty)
+        // The service went away, and the row with it.
+        model.canCreate = false
+        #expect(model.selectedPath == homePath && !model.showsCreate)
+        model.canCreate = true
+        model.report = .noRepository
+        #expect(!model.showsCreate)
+    }
+
+    @Test(arguments: [(.underway, "Preparando…"), (.unfinished, "Criação interrompida")] as [(Worktree.Creation, String)])
+    func `a worktree that is not whole says so, and leads nowhere`(creation: Worktree.Creation, text: String) {
+        let worktree = Worktree(
+            path: "/wt/exportar", branch: nil, commit: detachedCommit, folder: .missing, creation: creation
+        )
+        #expect(WorktreePresentation.subtitle(of: worktree, isOnly: false) == text + "  ·  exportar")
+        #expect(!WorktreePresentation.isEnabled(worktree, onCanvas: ["/wt/exportar"]))
+    }
+
     @Test(arguments: [
         (.missing, "Pasta movida"), (.volumeMissing, "Disco desconectado"), (.denied, "Sem acesso"),
         (.notResponding, "Pasta indisponível"),

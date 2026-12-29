@@ -376,18 +376,7 @@ final class WorkspacePanelHostView: NSView {
         guard let editor = filterField?.currentEditor() as? NSTextView, window?.firstResponder === editor else {
             return super.performKeyEquivalent(with: event)
         }
-        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
-        case ("a", .command): editor.selectAll(nil)
-        case ("x", .command):
-            let selected = editor.selectedRange()
-            guard selected.length > 0 else { break }
-            clipboard.text = (editor.string as NSString).substring(with: selected)
-            editor.delete(nil)
-        case ("z", .command): editor.undoManager?.undo()
-        case ("z", [.command, .shift]): editor.undoManager?.redo()
-        default: return super.performKeyEquivalent(with: event)
-        }
+        guard editor.edit(event, clipboard: clipboard) else { return super.performKeyEquivalent(with: event) }
         // The field does not tell of what is undone.
         if model.query != editor.string { model.query = editor.string }
         return true

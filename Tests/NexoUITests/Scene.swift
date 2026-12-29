@@ -149,7 +149,8 @@ final class TestService: @unchecked Sendable {
             inspectFolder: inspectFolder ?? { await inspector.inspect($0, $1) },
             lookInto: lookInto,
             readWorktrees: readWorktrees ?? { await reader.read($0) },
-            checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true }
+            checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
+            maker: WorktreeMaker(git: git)
         )
     }
 
@@ -460,7 +461,8 @@ final class Scene {
         window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
         window.onOpenFolder = { [weak controller] in Task { await controller?.chooseFolder() } }
         window.onSwitchProject = { [weak controller] in controller?.togglePanel() }
-        controller.environment.announce = { [weak self] text, priority in self?.announced.append((text, priority)) }
+        controller.environment.announce = { [weak self] in self?.announced.append(($0, .medium)) }
+        controller.environment.announceError = { [weak self] in self?.announced.append(($0, .high)) }
         controller.environment.silenceLimit = .seconds(60)
         window.layoutIfNeeded()
     }
