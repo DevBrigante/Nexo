@@ -42,7 +42,16 @@ import Testing
         #expect(try full.select(site.plan, ids: Array(ids.prefix(10))).count == 10)
         #expect(throws: LocalFilesProblem.selectionTooLarge) { _ = try full.select(site.plan, ids: ids) }
         try file.truncate(atOffset: (50 << 20) + 1)
-        #expect(try await site.inspect() == .blocked(.fileTooLarge))
+        try site.put("small")
+        let mixed = try await site.survey()
+        #expect(mixed.preview.files.map(\.path) == ["large", "small"])
+        let large = try #require(mixed.preview.files.first)
+        #expect(!large.isAvailable)
+        #expect(throws: LocalFilesProblem.fileTooLarge) { _ = try mixed.select(site.plan, ids: [large.id]) }
+        #expect(mixed.choices.map(\.file.path) == ["small"])
+        let result = await site.maker().createWithFiles(site.plan, mixed, mixed.choices.map(\.file.id))
+        guard case .created(let tree) = result.outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(tree.path + "/small") && !isPresent(tree.path + "/large"))
     }
 
     @Test func unavailableSourceAndOverlappingDestination() async throws {

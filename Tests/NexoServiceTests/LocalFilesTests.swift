@@ -86,7 +86,9 @@ struct LocalSite {
         try site.put(".env", "committed")
         try await disk.run(project, "add", ".env")
         try await disk.run(project, "commit", "-m", "fixture")
+        #expect(try await site.survey().preview.hasProtected == false)
         try site.put(".env")
+        #expect(try await site.survey().preview.hasProtected)
         try site.put("a.txt")
         try site.put(".gitignore", "ignored/\na.txt\n")
         try site.put(".git/info/exclude", "local.txt\n")
@@ -124,7 +126,7 @@ struct LocalSite {
         try #require(link(root + "/one", root + "/two") == 0)
         for name in ["bad\n", "bad\t", "bad\u{202e}", "cafe", "café", ":(glob)*", "-á ;\""] { try site.put(name) }
         let survey = try await site.survey()
-        #expect(Set(survey.preview.files.map(\.path)) == ["moved", ":(glob)*", "-á ;\""])
+        #expect(Set(survey.preview.files.map(\.path)) == ["moved", "src/b c.txt", ":(glob)*", "-á ;\""])
         guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
         #expect(isPresent(tree.path + "/a.txt") && isPresent(tree.path + "/moved") && isPresent(tree.path + "/run.sh"))
         #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)

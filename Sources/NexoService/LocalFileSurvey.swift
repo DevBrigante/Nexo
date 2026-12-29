@@ -38,6 +38,8 @@ struct LocalSurvey: Sendable {
               !ids.isEmpty else { throw LocalFilesProblem.reviewRequired }
         guard ids.count <= LocalFilesPreview.selectionLimit else { throw LocalFilesProblem.selectionTooLarge }
         let wanted = Set(ids)
+        guard !preview.files.contains(where: { !$0.isAvailable && wanted.contains($0.id) })
+        else { throw LocalFilesProblem.fileTooLarge }
         let selected = choices.filter { wanted.contains($0.file.id) }
         guard selected.count == ids.count else { throw LocalFilesProblem.reviewRequired }
         guard selected.reduce(0, { $0 + $1.file.size }) <= LocalFilesPreview.totalLimit else {
@@ -122,8 +124,10 @@ struct LocalFileSurvey: GitWorker {
             return try parent.stamp(name) != nil
         }
         let ignored = try commands.ignored(candidates)
-        try commands.checkFilters(candidates)
-        var choices: [LocalChoice] = [], hasProtected = false, names = 0
+        // A clean tracked file using a filter still rules out a copy.
+        let checked = inventory.index.union(candidates.map { Data($0.utf8) })
+        try commands.checkFilters(checked.map { String(decoding: $0, as: UTF8.self) })
+        var choices: [LocalChoice] = [], files: [LocalFile] = [], hasProtected = false, names = 0
         for path in candidates {
             try budget.check()
             let raw = Data(path.utf8)
@@ -131,20 +135,25 @@ struct LocalFileSurvey: GitWorker {
             let tracked = inventory.index.contains(raw)
             guard LocalFilePolicy.allows(path, tracked: tracked) else { hasProtected = true; continue }
             guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
-                  let result = try parent.read(name, sha256: source.commit.count == 64, budget: &budget) else { continue }
-            let base = inventory.tree[raw]
-            if result.reading.blob == base { continue }
-            if result.reading.sensitive { hasProtected = true; continue }
+                  let stamp = try parent.stamp(name) else { continue }
+            let file = LocalFile(id: UUID(), path: path, size: stamp.size)
+            if file.isAvailable {
+                guard let result = try parent.read(name, sha256: source.commit.count == 64, budget: &budget),
+                      result.reading.stamp == stamp else { throw LocalFilesProblem.reviewRequired }
+                if result.reading.sensitive { hasProtected = true; continue }
+                choices.append(LocalChoice(
+                    file: file, parents: parent.chain, reading: result.reading, base: inventory.tree[raw], tracked: tracked
+                ))
+            }
             names += raw.count
-            guard choices.count < LocalFilesPreview.listLimit, names <= 256 << 10 else { throw LocalFilesProblem.tooManyFiles }
-            let file = LocalFile(id: UUID(), path: path, size: result.reading.stamp.size)
-            choices.append(LocalChoice(file: file, parents: parent.chain, reading: result.reading, base: base, tracked: tracked))
+            guard files.count < LocalFilesPreview.listLimit, names <= 256 << 10 else { throw LocalFilesProblem.tooManyFiles }
+            files.append(file)
         }
         try verify(source)
         guard try commands.indexDigest() == inventory.digest,
-              try commands.ignored(choices.map { $0.file.path }).isEmpty else { throw LocalFilesProblem.reviewRequired }
+              try commands.ignored(files.map(\.path)).isEmpty else { throw LocalFilesProblem.reviewRequired }
         let preview = LocalFilesPreview(
-            ticket: UUID(), sourceBranch: branch, targetBranch: target, files: choices.map(\.file),
+            ticket: UUID(), sourceBranch: branch, targetBranch: target, files: files,
             hasProtected: hasProtected, hasIgnored: !ignored.isEmpty || inventory.hasIgnored
         )
         return LocalSurvey(
@@ -212,6 +221,10 @@ struct LocalQueries {
                 throw LocalFilesProblem.unsafeIndex
             }
         }
+    }
+
+    func status() throws -> Data {
+        try list(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"])
     }
 
     func index() throws -> Data { try list(["ls-files", "-v", "--stage", "--sparse", "-z", "--"]) }

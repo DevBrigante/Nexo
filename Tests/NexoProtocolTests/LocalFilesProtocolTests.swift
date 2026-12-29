@@ -40,8 +40,12 @@ import Testing
     @Test func responses() throws {
         let preview = LocalFilesPreview(
             ticket: UUID(), sourceBranch: "main", targetBranch: "b",
-            files: [LocalFile(id: UUID(), path: "-a/á", size: 0)], hasProtected: true, hasIgnored: false
+            files: [
+                LocalFile(id: UUID(), path: "-a/á", size: 0),
+                LocalFile(id: UUID(), path: "large", size: LocalFilesPreview.fileLimit + 1),
+            ], hasProtected: true, hasIgnored: false
         )
+        #expect(preview.files.map(\.isAvailable) == [true, false])
         for report in [LocalFilesReport.ready(preview), .blocked(.unavailable), .git(.needsPrograms)] {
             let frame = try Message.encode(.success(report), n: 1)
             #expect(try Message.readResponse(frame.body, as: LocalFilesReport.self) == report)

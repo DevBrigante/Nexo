@@ -1,15 +1,17 @@
 import Foundation
 
-/// Only eligible files have names on the wire. A selection carries just the opaque IDs.
+/// Ignored and protected names never go on the wire. A selection carries just the opaque IDs.
 public struct LocalFile: Codable, Equatable, Sendable {
     public let id: UUID
     public let path: String
     public let size: Int
+    public let isAvailable: Bool
 
     public init(id: UUID, path: String, size: Int) {
         self.id = id
         self.path = path
         self.size = size
+        isAvailable = size <= LocalFilesPreview.fileLimit
     }
 }
 
