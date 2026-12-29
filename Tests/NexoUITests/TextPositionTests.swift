@@ -162,6 +162,7 @@ struct TextPositionTests {
             #expect(dialog.buttons.map { $0.frame.minX + card.minX } == buttons)
             #expect(dialog.title.font == Fonts.inter(18, weight: 400) && dialog.text.font == Fonts.inter(14, weight: weight))
             #expect(dialog.secondary.font == Fonts.inter(14, weight: 400))
+            #expect(dialog.secondary.frame.width == (problem == .folderOccupied ? 321 : 444))
             #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 400) })
         }
         let other = DialogView(.damagedLayout, theme: .light) { _ in }
@@ -174,11 +175,22 @@ struct TextPositionTests {
         let scene = Scene(), scale = 4
         scene.window.scale = CGFloat(scale)
         let dialog = DialogView(.notCreated(.folderOccupied, folder: "/casa/a", home: "/casa"), theme: .light) { _ in }
+        scene.canvas.show(dialog: dialog)
+        var image = try scene.screenshot(pixelsPerPoint: scale)
+        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 354)
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 703.
+        for (top, expected) in [(354, 642), (378, 668)] as [(Int, CGFloat)] {
+            let last = (364 * scale..<770 * scale).last { x in
+                ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
+            }
+            let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
+            // AppKit and the browser do not measure a text exactly the same.
+            #expect(abs(end - expected) <= 4, "\(end) of \(expected)")
+        }
+
         // One word for each line, in letters that end where the line does.
         dialog.secondary.text = Array(repeating: String(repeating: "H", count: 25), count: 2).joined(separator: " ")
-        scene.canvas.show(dialog: dialog)
-        let image = try scene.screenshot(pixelsPerPoint: scale)
-        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 354)
+        image = try scene.screenshot(pixelsPerPoint: scale)
         // The box of each line, on the screen. Half way from the letters to the card counts as a letter.
         for top in [354, 378] {
             let last = ((top * scale)..<((top + 20) * scale)).last { y in

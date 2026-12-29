@@ -151,6 +151,8 @@ enum Metrics {
             var aboveMiddle: CGFloat = 0
             /// From one line of the secondary text to the next. `nil` as the font has it.
             var secondaryPitch: CGFloat?
+            /// `nil` for all the room there is.
+            var secondaryWidth: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -178,6 +180,8 @@ enum Metrics {
             static let occupied = {
                 var shape = locate
                 shape.secondaryPitch = 24
+                // The first line ends at "Escolha outro": it takes 278, the second one 304, and with one more word 339.
+                shape.secondaryWidth = 321
                 return shape
             }()
         }

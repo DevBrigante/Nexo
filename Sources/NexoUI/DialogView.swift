@@ -72,9 +72,10 @@ final class DialogView: ModalView {
 
         text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: text.height(forWidth: width))
         // A long name takes more lines and pushes the text below.
+        let secondaryWidth = min(width, shape.secondaryWidth ?? width)
         secondary.frame = CGRect(
             x: D.margin, y: max(shape.secondaryY, text.frame.maxY + shape.lineSpacing),
-            width: width, height: secondary.height(forWidth: width)
+            width: secondaryWidth, height: secondary.height(forWidth: secondaryWidth)
         )
         note?.frame = CGRect(
             x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: note?.height(forWidth: width) ?? 0
