@@ -30,7 +30,10 @@ struct LocalSite {
 
     func survey(_ maker: WorktreeMaker? = nil) async throws -> LocalSurvey {
         let result = await (maker ?? self.maker()).inspectLocalFiles(plan, 1, GitCommand.Stop())
-        return try #require(result.survey)
+        if let survey = result.survey { return survey }
+        let frame = try #require(result.frame)
+        let report = try Message.readResponse(frame.body, as: LocalFilesReport.self)
+        return try #require(result.survey, "Inspection returned \(report)")
     }
 
     func copy(_ survey: LocalSurvey, with maker: WorktreeMaker? = nil) async -> LocalFilesOutcome {
