@@ -164,6 +164,23 @@ import Testing
 
     // MARK: Terminals
 
+    @Test func `a kept terminal blocks removal even with an earlier ticket and after a restart`() async throws {
+        let site = try await RemovalSite(), first = try Life(site, store: store.url)
+        let ticket = try await first.ticket(), project = UUID()
+        let id = try await first.open(site.place, site.claim, project: project)
+        let hold = Request.listKeeping(projects: [], terminals: [project: [id]])
+        _ = try await first.client.request(hold, as: Session.self)
+        #expect(try await first.remove(ticket) == .changed(blocked(.terminals(1))))
+        #expect(!first.shells.created[0].terminated)
+        try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        let second = try Life(site, store: store.url)
+        #expect(try await second.client.request(hold, as: Session.self).terminals.map(\.id) == [id])
+        #expect(try await second.look() == blocked(.terminals(1)))
+        #expect(second.shells.created.isEmpty)
+        #expect(try await second.list().terminals.map(\.id) == [id])
+        try await site.expectUntouched()
+    }
+
     @Test func `every terminal that has to do with the worktree is counted once, and no other is`() async throws {
         let site = try await RemovalSite(), life = try Life(site), outside = try site.disk.folder("fora")
         let (other, _) = try window(life.core)

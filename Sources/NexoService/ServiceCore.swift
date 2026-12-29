@@ -261,7 +261,7 @@ public actor ServiceCore {
         case .systemExit:
             send(end(saving: true, keepingExited: true), call.n, window)
         case .list, .listKeeping:
-            restoreSession(for: request)
+            restoreSession(for: request, from: window)
             let opening = startOpening()
             let (folders, answered) = AsyncStream.makeStream(of: Void.self)
             let recovery = Task { await maker.recover() }
@@ -749,12 +749,14 @@ public actor ServiceCore {
 
     /// Only when the first window asks for the terminals. By then the theme has arrived, and a shell that asks for the
     /// colors gets them. The shells come with `startWaitingShells`.
-    private func restoreSession(for request: Request? = nil) {
+    private func restoreSession(for request: Request? = nil, from window: Window? = nil) {
         guard phase == .pending || request != nil else { return }
         loadSession()
+        // One window may hide a terminal without taking it away from another window using it.
+        let inUse = Set(windows.values.filter { $0 !== window }.flatMap(\.attached))
         for terminal in terminals.values {
             let state = terminal.state
-            if case .listKeeping(let projects, let ids)? = request,
+            if case .listKeeping(let projects, let ids)? = request, !inUse.contains(state.id),
                projects.contains(state.project) || ids[state.project]?.contains(state.id) == true {
                 terminal.kept = terminal.entry
                 terminal.textSave?.cancel()

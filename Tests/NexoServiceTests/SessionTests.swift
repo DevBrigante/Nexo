@@ -232,6 +232,27 @@ import Testing
         #expect(text.contains("before") && text.contains("after"))
     }
 
+    @Test func `a second window cannot set aside a terminal attached to the first`() async throws {
+        let service = Service(folder)
+        let (first, inbox) = try service.window()
+        let id = try await open(first), shell = service.shells.created[0]
+        let project = try #require(try await list(first).terminals.first?.project)
+        let (second, _) = try service.window()
+        let hold = Request.listKeeping(projects: [project], terminals: [:])
+        _ = try await second.request(hold, as: Session.self)
+        first.sendInput(id, Data("hello".utf8))
+        let grid = Grid(columns: 72, rows: 19)
+        #expect(try await first.request(.resize(id, grid), as: TerminalState.self).grid == grid)
+        #expect(shell.typed == "hello" && !shell.terminated)
+        try await emit("still here", shell, inbox, id)
+        _ = try await first.request(.detach(id), as: Done.self)
+        _ = try await second.request(hold, as: Session.self)
+        await #expect(throws: NexoError.unknownTerminal) {
+            try await second.request(.attach(id), as: TerminalState.self)
+        }
+        #expect(!shell.terminated)
+    }
+
     // MARK: Quit and come back
 
     @Test func `after quitting, each terminal comes back with its folder, its text in gray, the mark and a new shell`() async throws {
