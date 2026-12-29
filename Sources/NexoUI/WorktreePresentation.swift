@@ -19,6 +19,7 @@ enum WorktreePresentation {
     }
 
     static let detached = "Sem branch ativa"
+    static let createTitle = "Nova worktree"
 
     /// The second line of a row: what there is to know of the worktree, and then its folder. The first is short, and the
     /// folder may have any length and gives way.
@@ -72,4 +73,34 @@ enum WorktreePresentation {
     static func truncatedNotice(count: Int) -> String {
         "Mostrando \(count) worktrees."
     }
+
+    // MARK: Branches
+
+    static func truncatedBranchesNotice(count: Int) -> String {
+        "Mostrando \(count) branches."
+    }
+
+    static func subtitle(of place: BranchPlace) -> String {
+        switch place {
+        case .free: "Disponível"
+        case .area(_, terminals: 0): "Já aberta" + subtitleSeparator + "Ir para a área"
+        case .area(_, terminals: 1): "Em uso" + subtitleSeparator + "1 terminal"
+        case .area(_, let terminals): "Em uso" + subtitleSeparator + "\(terminals) terminais"
+        case .elsewhere(let worktree, folder: _):
+            worktree.flatMap { creationText($0.creation) } ?? "Já aberta em outra pasta"
+        case .unknown: "Em uso" + subtitleSeparator + "Pasta não identificada"
+        }
+    }
+}
+
+/// Where a branch is, for the one who wants to use it.
+enum BranchPlace: Equatable {
+    /// No worktree has it.
+    case free
+    /// In a worktree that can come to the canvas.
+    case area(Worktree, terminals: Int)
+    /// In a folder where the canvas cannot go now, or that is not in the list of the worktrees.
+    case elsewhere(Worktree?, folder: String)
+    /// In use, and the repository does not tell a folder that can be shown.
+    case unknown
 }
