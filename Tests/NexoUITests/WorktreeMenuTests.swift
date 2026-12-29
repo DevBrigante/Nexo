@@ -161,6 +161,7 @@ struct WorktreeMenuTests {
     /// The menu says the branch, or the commit when there is none. A new commit in the same branch is what the person sees there.
     @Test(arguments: [
         Switch(before: "feat/b", after: "feat/nova"),
+        Switch(before: "feat/\u{E9}", after: "feat/e\u{301}"),
         Switch(before: "feat/b", after: nil),
         Switch(before: nil, after: "feat/b"),
         Switch(before: nil, after: nil, isNewCommit: true),
@@ -284,7 +285,8 @@ struct WorktreeMenuTests {
                 context: nil, eventNumber: 0, clickCount: 0, pressure: 0
             )))
             #expect(button.isHovered)
-            scene.whenMenuOpens { _ in self.scene.window.pointer = end }
+            // The panel keeps this, and the window keeps the panel.
+            scene.whenMenuOpens { [weak window = scene.window] _ in window?.pointer = end }
             try #require(button.accessibilityPerformPress())
             #expect(button.isHovered == (end == inside) && model.menuWorktree == nil)
         }

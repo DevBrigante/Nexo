@@ -159,8 +159,12 @@ final class WorktreePanelModel {
     /// another branch: the menu said the one of before, or the commit when there was none.
     private func listed(_ worktree: Worktree) -> Worktree? {
         worktrees.first {
-            WorktreePresentation.isSame($0, worktree) && $0.branch == worktree.branch
-                && (worktree.branch != nil || $0.commit == worktree.commit)
+            guard WorktreePresentation.isSame($0, worktree) else { return false }
+            // By the bytes, as Git: two names that look the same may be two branches.
+            guard let before = worktree.branch, let now = $0.branch else {
+                return worktree.branch == nil && $0.branch == nil && $0.commit == worktree.commit
+            }
+            return now.utf8.elementsEqual(before.utf8)
         }
     }
 
