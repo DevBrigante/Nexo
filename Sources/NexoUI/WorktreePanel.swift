@@ -139,9 +139,15 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
-    /// The selected one, when it has a menu. The main one has none. Keeps the last row while Tab visits `Nova worktree`.
+    /// The worktree that Tab comes back to, also from `Nova worktree`. The last one may lead nowhere by now.
+    private var pathForTab: String? {
+        let enabled = enabledWorktrees.map(\.path)
+        return [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) } ?? enabled.first
+    }
+
+    /// That one, when it has a menu. The main one has none.
     var selectedWithMenu: Worktree? {
-        let path = selectedPath == Self.createRow ? lastWorktreePath : selectedPath
+        let path = pathForTab
         return worktrees.first { $0.path == path && !$0.isMain }
     }
 
@@ -196,9 +202,7 @@ final class WorktreePanelModel {
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
         case .list, .actions:
-            let enabled = enabledWorktrees.map(\.path)
-            let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
-                ?? enabled.first
+            let restored = pathForTab
             selectedPath = restored
             if let restored { scroll(to: restored) }
             if next == .actions, let worktree = selectedWithMenu {
