@@ -18,6 +18,7 @@ public actor ServiceCore {
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
     private let inspectFolder: FolderInspecting
+    private let lookInto: FolderLooking
     private let readWorktrees: WorktreeReading
     private let checkWorktree: WorktreeChecking
     private let store: TerminalStore?
@@ -89,6 +90,7 @@ public actor ServiceCore {
         power: any PowerSystem,
         opener: sending @escaping ProcessOpener = PTYProcess.init,
         inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
+        lookInto: @escaping FolderLooking = FolderInspector.localLook(),
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck()
     ) {
@@ -99,6 +101,7 @@ public actor ServiceCore {
         self.now = now
         self.opener = opener
         self.inspectFolder = inspectFolder
+        self.lookInto = lookInto
         self.readWorktrees = readWorktrees
         self.checkWorktree = checkWorktree
         self.git = git
@@ -402,7 +405,7 @@ public actor ServiceCore {
         guard let origin, origin.contains(folder) else { return .same }
         if await isStill(origin) { return .same }
         // macOS may be asking the person, who needs more time than a disk.
-        switch await inspectFolder(origin.folder, .git(knownCommit: nil)) {
+        switch await lookInto(origin.folder) {
         case .denied: return .denied
         case .ready: return await isStill(origin) ? .same : .other
         case .missing, .volumeMissing, .notResponding: return .other

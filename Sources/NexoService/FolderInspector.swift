@@ -3,6 +3,7 @@ import Foundation
 import NexoProtocol
 
 typealias FolderInspecting = @Sendable (String, FolderCheck) async -> FolderReport
+typealias FolderLooking = @Sendable (String) async -> FolderReport
 
 /// Looks at the folders of the projects, away from the queue of the terminals: a disk may take forever to answer, and macOS
 /// may be asking the person for permission.
@@ -51,20 +52,35 @@ actor FolderInspector {
         return { await inspector.inspect($0, $1) }
     }
 
-    func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
-        guard folder.hasPrefix("/"), !folder.utf8.contains(0), folder.utf8.count <= 1024 else { return .missing }
-        let presence = await perform(Job(folder: folder, step: .presence), within: presenceTimeout, late: .notResponding) {
-            Self.presence(of: folder)
-        }
-        guard case .ready = presence, case .git(let knownCommit, let waitsForGit) = check else { return presence }
+    /// Only whether this Mac lets Nexo into the folder.
+    static func localLook() -> FolderLooking {
+        let inspector = FolderInspector(git: nil)
+        return { await inspector.look(into: $0) }
+    }
 
-        // Here macOS may ask the person, who needs more time than a disk.
-        let contents = await perform(Job(folder: folder, step: .contents), within: gitTimeout, late: .notResponding) {
-            Self.open(folder)
-        }
+    func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
+        guard case .git(let knownCommit, let waitsForGit) = check else { return await look(at: folder) }
+        let contents = await look(into: folder)
         guard case .ready(let path, _) = contents else { return contents }
         guard let git else { return .ready(path: path, git: .unreadable) }
         return .ready(path: path, git: await read(Repository(path: path, knownCommit: knownCommit), git, waitsForGit))
+    }
+
+    /// Asks Git nothing.
+    func look(into folder: String) async -> FolderReport {
+        let presence = await look(at: folder)
+        guard case .ready = presence else { return presence }
+        // Here macOS may ask the person, who needs more time than a disk.
+        return await perform(Job(folder: folder, step: .contents), within: gitTimeout, late: .notResponding) {
+            Self.open(folder)
+        }
+    }
+
+    private func look(at folder: String) async -> FolderReport {
+        guard folder.hasPrefix("/"), !folder.utf8.contains(0), folder.utf8.count <= 1024 else { return .missing }
+        return await perform(Job(folder: folder, step: .presence), within: presenceTimeout, late: .notResponding) {
+            Self.presence(of: folder)
+        }
     }
 
     /// The folder already opened, and that is what a project needs to come to the screen. So a slow Git is answered with

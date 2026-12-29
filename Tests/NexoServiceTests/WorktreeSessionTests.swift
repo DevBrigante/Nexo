@@ -21,6 +21,7 @@ import Testing
         let client: NexoClient
         let inbox: Inbox
         let shells: Factory
+        let inspectedGit: Flag
 
         func open(_ folder: String, _ claim: WorktreeClaim? = nil) async throws -> TerminalID {
             let id = TerminalID()
@@ -42,17 +43,21 @@ import Testing
 
     /// Nothing here depends on how fast this Mac is. `check` stands for the disk.
     private func start(check: WorktreeChecking? = nil) throws -> Life {
-        let shells = Factory(), reader = WorktreeReader(git: nil, timeout: .seconds(30))
+        let shells = Factory(), inspectedGit = Flag(), reader = WorktreeReader(git: nil, timeout: .seconds(30))
         let inspector = FolderInspector(git: disk.git, presenceTimeout: .seconds(60), gitPatience: .seconds(60))
         let core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: TerminalStore(folder: store.url),
             timing: .init(listLimit: .seconds(60)), git: LocalGit(timeout: .seconds(30)), power: FakePower(),
             opener: { _, folder, _, queue throws(NexoError) in shells.create(queue, folder: folder) },
-            inspectFolder: { await inspector.inspect($0, $1) },
+            inspectFolder: { folder, check in
+                if check != .presence { inspectedGit.set() }
+                return await inspector.inspect(folder, check)
+            },
+            lookInto: { await inspector.look(into: $0) },
             checkWorktree: check ?? { await reader.isStill($0, $1) }
         )
         let (client, inbox) = try window(core)
-        return Life(client: client, inbox: inbox, shells: shells)
+        return Life(client: client, inbox: inbox, shells: shells, inspectedGit: inspectedGit)
     }
 
     /// What the window has of this worktree.
@@ -104,6 +109,8 @@ import Testing
             #expect(states.map(\.situation) == [.folderMissing, .folderMissing, .live])
             #expect(states.map(\.folder) == [place, inside, outside])
         }
+        // The history of a large repository would hold the shells.
+        #expect(!second.inspectedGit.isSet)
         // The one that had left the worktree has nothing to do with it.
         #expect(second.shells.created.map(\.folder) == [outside])
         try await second.attach(top)
