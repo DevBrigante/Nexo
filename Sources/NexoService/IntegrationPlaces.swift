@@ -217,7 +217,7 @@ struct IntegrationPlaces {
 }
 
 /// Which file was at a path, and since when. Nobody can write a file and leave this as it was.
-struct FileMark: Equatable {
+struct FileVersion: Equatable {
     private let numbers: [Int64]
 
     /// `nil` when there is none, or something that is not a plain file with a single name.

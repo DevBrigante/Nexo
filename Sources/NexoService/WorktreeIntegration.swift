@@ -77,7 +77,7 @@ struct WorktreeIntegration {
         var programs: GitPrograms
         var rules: IntegrationSettings
         /// Which file says the branch of the worktree.
-        var head: FileMark?
+        var head: FileVersion?
         /// Whether a file can be run is a thing of the disk itself, whatever the repository says of it.
         var keepsModes: Bool
 
@@ -211,7 +211,7 @@ struct WorktreeIntegration {
         guard try read(found.programs.off).programs.isOff else { throw .problem(.needsPrograms) }
         return End(
             commit: commit, folder: folder, record: record, identity: identity, place: place, programs: found.programs,
-            rules: IntegrationSettings(found.data, target: plan.targetBranch), head: folder.flatMap { _ in FileMark(record + "/HEAD") },
+            rules: IntegrationSettings(found.data, target: plan.targetBranch), head: folder.flatMap { _ in FileVersion(record + "/HEAD") },
             keepsModes: Self.keepsModes(place)
         )
     }
@@ -697,9 +697,9 @@ struct WorktreeIntegration {
     /// merge: Git starts it always in the same way, in its own words.
     private func clearMessage(_ merge: Merge, _ target: End) {
         let path = target.record + "/SQUASH_MSG", start = Data("Squashed commit of the following:\n\ncommit \(merge.commit)\n".utf8)
-        guard let mark = FileMark(path), let file = FileHandle(forReadingAtPath: path) else { return }
+        guard let mark = FileVersion(path), let file = FileHandle(forReadingAtPath: path) else { return }
         defer { try? file.close() }
-        guard (try? file.read(upToCount: start.count)) == start, FileMark(path) == mark else { return }
+        guard (try? file.read(upToCount: start.count)) == start, FileVersion(path) == mark else { return }
         unlink(path)
     }
 
