@@ -134,14 +134,6 @@ final class LocalDirectory {
         defer { close(file) }
         var info = stat()
         guard fstat(file, &info) == 0, LocalStamp(info) == before else { throw LocalFilesProblem.reviewRequired }
-        for attribute in ["com.apple.ResourceFork", "com.apple.quarantine"] {
-            guard fgetxattr(file, attribute, nil, 0, 0, 0) < 0, errno == ENOATTR else { return nil }
-        }
-        if let acl = acl_get_fd_np(file, ACL_TYPE_EXTENDED) {
-            defer { acl_free(UnsafeMutableRawPointer(acl)) }
-            var entry: acl_entry_t?
-            if acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0 { return nil }
-        } else if errno != ENOENT { return nil }
 
         var digest = SHA256(), short = Insecure.SHA1(), long = SHA256()
         let header = Data("blob \(before.size)\0".utf8)

@@ -142,19 +142,24 @@ struct LocalSite {
         #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "outside")
     }
 
-    @Test func filesWithAnACLOrQuarantineStayInTheSource() async throws {
-        let site = try await LocalSite()
-        for name in ["private", "download", "other"] { try site.put(name) }
-        let result = try await runToEnd(
-            "/bin/chmod", ["+a", "everyone deny execute", site.project + "/private"], environment: ["HOME": site.disk.base]
-        )
-        try #require(result.code == 0)
-        let flag = Data("0081;00000000;Test;".utf8)
+    @Test func quarantinedFilesAreOfferedAndOnlyTheirContentsAreCopied() async throws {
+        let site = try await LocalSite(), source = site.project + "/download"
+        let attribute = "com.apple.quarantine", flag = Data("0081;00000000;Test;".utf8)
+        let contents = Data("downloaded bytes".utf8)
+        try contents.write(to: URL(filePath: source))
         let status = flag.withUnsafeBytes { bytes in
-            setxattr(site.project + "/download", "com.apple.quarantine", bytes.baseAddress, bytes.count, 0, 0)
+            setxattr(source, attribute, bytes.baseAddress, bytes.count, 0, 0)
         }
         try #require(status == 0)
-        #expect(try await site.survey().preview.files.map(\.path) == ["other"])
+        let survey = try await site.survey()
+        try #require(survey.preview.files.map(\.path) == ["download"])
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        let destination = tree.path + "/download"
+        #expect(try Data(contentsOf: URL(filePath: destination)) == contents)
+        #expect(getxattr(source, attribute, nil, 0, 0, 0) > 0)
+        let result = getxattr(destination, attribute, nil, 0, 0, 0)
+        let reason = errno
+        #expect(result == -1 && reason == ENOATTR)
     }
 
     @Test func branchAvailabilityAndUnsafeGitStates() async throws {
