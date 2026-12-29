@@ -36,7 +36,12 @@ private final class FakeRemovals: Sendable {
         var stranded: [StrandedFolder] = []
         var holdsLooking = false
         var holdsRemoving = false
+        var holdsDismissing = false
+        /// The service answers with an error that says nothing of the folder.
+        var failsToRemove = false
         var refusesToDismiss = false
+        /// What the service answers when it is asked for a worktree. Without it, that it could not.
+        var makes: Worktree?
         /// No window gets to the service.
         var isOffline = false
         fileprivate(set) var looks: [Look] = []
@@ -108,6 +113,9 @@ private final class FakeRemovals: Sendable {
             change { $0.tickets.append(ticket) }
             Task {
                 await wait(while: \.holdsRemoving)
+                if state.withLock({ $0.failsToRemove }) {
+                    return send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, channel)
+                }
                 let outcome = state.withLock { state in
                     if case .removed(let branch) = state.outcome { state.worktrees.removeAll { $0.branch == branch } }
                     return state.outcome
@@ -115,12 +123,15 @@ private final class FakeRemovals: Sendable {
                 if let outcome { send(.success(outcome), call.n, channel) } else { channel.close() }
             }
         case .dismissStranded(let id):
-            let isRefused = state.withLock { state in
-                state.dismissed.append(id)
-                if !state.refusesToDismiss { state.stranded.removeAll { $0.id == id } }
-                return state.refusesToDismiss
+            change { $0.dismissed.append(id) }
+            Task {
+                await wait(while: \.holdsDismissing)
+                let isRefused = state.withLock { state in
+                    if !state.refusesToDismiss { state.stranded.removeAll { $0.id == id } }
+                    return state.refusesToDismiss
+                }
+                send(isRefused ? .failure(.storageFailed) : .success(Done()), call.n, channel)
             }
-            send(isRefused ? .failure(.serviceUnavailable) : .success(Done()), call.n, channel)
         case .branches:
             let branches = state.withLock { state in
                 let used = state.worktrees.compactMap { worktree in
@@ -132,8 +143,16 @@ private final class FakeRemovals: Sendable {
             send(.success(BranchReport.branches(branches, isTruncated: false)), call.n, channel)
         case .checkWorktree: send(.success(WorktreeCheck(problem: nil)), call.n, channel)
         case .createWorktree:
-            change { $0.made += 1 }
-            send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, channel)
+            let made = state.withLock { state in
+                state.made += 1
+                if let made = state.makes { state.worktrees.append(made) }
+                return state.makes
+            }
+            if let made {
+                send(.success(WorktreeOutcome.created(made)), call.n, channel)
+            } else {
+                send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, channel)
+            }
         case .list:
             change { $0.lists.insert(call.n) }
             return false
@@ -777,12 +796,67 @@ struct WorktreeRemovalScreensTests {
         scene.click(try #require(scene.canvas.notice?.button))
         #expect(scene.canvas.notice == nil)
         try #require(await waitUntil { removals.dismissed == [lost.id] })
-        try await scene.settle()
-        await scene.controller.connection.refreshTerminals { true }
-        #expect(scene.canvas.notice?.notice == .removalStopped(lost))
+        // Without waiting for the next list, and as many times as the service does not do it.
+        #expect(await waitUntil { scene.canvas.notice?.notice == .removalStopped(lost) })
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { removals.dismissed.count == 2 && scene.canvas.notice?.notice == .removalStopped(lost) })
         removals.change { $0.stranded = [] }
         await scene.controller.connection.refreshTerminals { true }
         #expect(scene.canvas.notice == nil)
+    }
+
+    @Test func `one dismissed without the service is told by the next, and one dismissed there is not told again`() async throws {
+        let lost = StrandedFolder(id: UUID(), folder: "/wt/busca", place: nil), notice = CanvasNotice.removalStopped(lost)
+        removals.change { $0.stranded = [lost] }
+        let scene = try await start(), connection = scene.controller.connection
+        try #require(await waitUntil { scene.canvas.notice?.notice == notice })
+        try await scene.loseService(removals)
+        connection.dismiss(lost)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(scene.canvas.notice?.notice != notice && removals.dismissed.isEmpty)
+        removals.change { $0.isOffline = false }
+        await connection.retry()
+        try #require(await waitUntil { scene.canvas.notice?.notice == notice })
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { removals.state.withLock { $0.stranded.isEmpty } })
+        try await scene.settle()
+        await connection.refreshTerminals { true }
+        #expect(scene.canvas.notice?.notice != notice && removals.dismissed == [lost.id])
+    }
+
+    @Test func `one dismissed is not told again because its place is another now, unless it waits there`() async throws {
+        let id = UUID(), foreign = StrandedFolder(id: id, folder: "/wt/busca", place: "/wt/busca")
+        let lost = StrandedFolder(id: id, folder: "/wt/busca", place: nil)
+        removals.change {
+            $0.stranded = [foreign]
+            $0.holdsDismissing = true
+        }
+        let scene = try await start(), connection = scene.controller.connection
+        try #require(await waitUntil { scene.canvas.notice?.notice == .removalStopped(foreign) })
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { removals.dismissed == [id] })
+        removals.change { $0.stranded = [lost] }
+        await connection.refreshTerminals { true }
+        #expect(scene.canvas.notice == nil)
+        // The service does not do it, and what it told last is what comes back.
+        removals.change {
+            $0.refusesToDismiss = true
+            $0.holdsDismissing = false
+        }
+        #expect(await waitUntil { scene.canvas.notice?.notice == .removalStopped(lost) })
+
+        let waiting = StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/.nexo-worktree/exportar")
+        removals.change { $0.stranded = [waiting] }
+        await connection.refreshTerminals { true }
+        try #require(scene.canvas.notice?.notice == .removalStopped(waiting))
+        scene.click(try #require(scene.canvas.notice?.button))
+        await connection.refreshTerminals { true }
+        #expect(scene.canvas.notice == nil && removals.dismissed == [id])
+        // Nobody dismissed this one: the person only saw where it was.
+        let gone = StrandedFolder(id: waiting.id, folder: waiting.folder, place: nil)
+        removals.change { $0.stranded = [gone] }
+        await connection.refreshTerminals { true }
+        #expect(scene.canvas.notice?.notice == .removalStopped(gone))
     }
 
     @Test func `a removal that stops now says where the folder is, and the area stays`() async throws {
