@@ -696,18 +696,21 @@ final class TerminalEmulator {
     /// Scrolls the restored rows that are still on the screen up to the history, before the shell erases them. What the shell
     /// wrote goes up along with its cursor, as if the screen had started with it. Nothing when they are not in the way.
     private func movingRestoredUp(erasing part: Int) -> String {
-        guard let restoredEnd, modes.screen == .main, !modes.hasMargins, !modes.hasOrigin else { return "" }
+        guard let restoredEnd, modes.screen == .main else { return "" }
         let (column, row) = main.getCursorLocation(), count = restoredEnd - main.screenTop
         // A prompt erases what is below it all the time.
         guard count > 0, part == 1 || part == 2 || (part == 0 && row < count) else { return "" }
         let buffer = main.buffer, hasRegion = buffer.scrollTop != 0 || buffer.scrollBottom != main.rows - 1
         // Only the last row of the whole screen scrolls into the history, and the new row takes the background in use. A window
         // that is changing its size may have more rows.
-        return "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
+        return (modes.hasOrigin ? "\u{1B}[?6l" : "") + (modes.hasMargins ? "\u{1B}[?69l" : "")
+            + "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
             // With the cursor above all of its rows, the shell erases them too.
             + (part == 0 ? "\u{1B}[H\u{1B}[\(main.rows)M" : "")
+            // The origin comes last, because it changes what a position means. Turning it on does not move the cursor.
+            + (modes.hasMargins ? margins(of: main) : "")
             + (hasRegion ? "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r" : "") + Self.pen(main.currentAttribute)
-            + "\u{1B}[\((row < count ? row : row - count) + 1);\(column + 1)H"
+            + "\u{1B}[\((row < count ? row : row - count) + 1);\(column + 1)H" + (modes.hasOrigin ? "\u{1B}[?6h" : "")
     }
 
     /// What a full reset does besides erasing. The reset itself would take the history away.

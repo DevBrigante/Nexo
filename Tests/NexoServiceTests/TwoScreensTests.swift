@@ -318,6 +318,8 @@ private final class Service {
         // As `clear` does on macOS, and with a terminfo that also erases the history.
         "\(esc)[H\(esc)[2J", "\(esc)[H\(esc)[2J\(esc)[3J", "\(esc)[3J\(esc)[H\(esc)[2J",
         "\(esc)c", "\(esc)c\(esc)[H\(esc)[2J\(esc)[3J",
+        // Neither the margins nor the origin hold back what is erased.
+        "\(esc)[?6h\(esc)[2J\(esc)[?6l", "\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)[2J\(esc)[?6l\(esc)[?69l",
         "welcome\r\nto the shell\(esc)[H\(esc)[2J", "welcome\(esc)[H\(esc)[J", "welcome\(esc)c",
         // The alternate screen, left as it should be or by a reset.
         "\(esc)[?1049h\(esc)[2J\(esc)[Hinside\(esc)[?1049l", "\(esc)[?47h\(esc)[Hinside\(esc)c",
@@ -382,6 +384,16 @@ private final class Service {
         above.feed("shell\(esc)[4;2H\(esc)[Jx")
         #expect(above.cursor == "\(esc)[4;3R")
         #expect(!above.savedText.contains("shell") && above.savedText.contains("line-3\n\n── Sessão restaurada"))
+    }
+
+    @Test func `the margins, the region and the origin are still there after the text goes up`() {
+        let service = restored(3).service, new = Service()
+        for terminal in [service, new] {
+            terminal.feed("\(esc)[2;9r\(esc)[?69h\(esc)[5;20s\(esc)[?6h\(esc)[31m\(esc)[H\(esc)[2Jx")
+        }
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+        #expect(service.snapshot.hasSuffix(new.snapshot))
+        #expect(service.cursor == new.cursor)
     }
 
     @Test func `a reset turns off what was on, also on the alternate screen`() {
