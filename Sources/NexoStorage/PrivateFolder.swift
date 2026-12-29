@@ -111,6 +111,11 @@ public struct PrivateFolder: Sendable {
         // The umask may have removed owner bits.
         guard fchmod(descriptor, 0o600) == 0, disk.sync(descriptor) == 0, disk.rename(temporary, path(name)) == 0
         else { throw WriteError() }
+        // The new name too. Some disks do not know how, and the file is already whole.
+        let folder = open(url.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard folder >= 0 else { return }
+        fsync(folder)
+        close(folder)
     }
 
     /// Creates the folder with 0700. In one that already exists, only removes the access of others.
