@@ -523,22 +523,10 @@ final class Scene {
         case .leftMouseDown:
             pressed = canvas.hitTest(canvas.convert(CGPoint(x: x, y: y), to: canvas.superview))
             // AppKit does not come back from a press in a text before the release, which here only comes after it.
-            if let text = pressed as? NSTextView {
+            // Nor may the release wait in the queue: a loop of AppKit also stops the one of the tests.
+            if let text = pressed, text is NSTextView || (text as? NSTextField)?.isEditable == true {
                 window.makeFirstResponder(text)
                 pressed = nil
-            }
-            // In a field that is not being edited yet the press is of the app, so the release already waits in the queue.
-            if let field = pressed as? NSTextField, field.isEditable, field.isEnabled {
-                pressed = nil
-                let release = NSEvent.mouseEvent(
-                    with: .leftMouseUp, location: event.locationInWindow, modifierFlags: modifiers, timestamp: 0,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 0
-                )!
-                NSApplication.shared.postEvent(release, atStart: true)
-                field.mouseDown(with: event)
-                _ = NSApplication.shared.nextEvent(
-                    matching: .leftMouseUp, until: .distantPast, inMode: .eventTracking, dequeue: true
-                )
             }
             pressed?.mouseDown(with: event)
         case .leftMouseDragged: pressed?.mouseDragged(with: event)
