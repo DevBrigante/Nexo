@@ -794,7 +794,7 @@ final class CanvasView: NSView {
             if toolbar.frame.contains(point) {
                 hidePreview()
             } else if let area = drawing.area {
-                showPreview(area)
+                showPreview(area, from: drawing.start)
             }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
@@ -972,9 +972,12 @@ final class CanvasView: NSView {
         } || noticeButton(at: point) != nil
     }
 
-    private func showPreview(_ area: CGRect) {
+    private func showPreview(_ area: CGRect, from start: CGPoint) {
         let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
+        preview.start = start
+        // The other way, with the same size, the point goes to another corner.
+        preview.needsLayout = true
         if preview.superview == nil { previewLayer.addSubview(preview) }
         preview.layoutSubtreeIfNeeded()
         self.preview = preview

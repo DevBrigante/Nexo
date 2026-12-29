@@ -317,6 +317,8 @@ enum Metrics {
         static let branchInset: CGFloat = 113
         /// From the top of the text to the bottom edge.
         static let textBase: CGFloat = 29
+        /// Of the point where the drawing began, outline included.
+        static let origin: CGFloat = 7.5
         /// Below this height, no folder or branch fits without clipping.
         static let minHeightForText: CGFloat = 36
     }

@@ -14,7 +14,7 @@ public enum CanvasElement: Sendable {
 /// One press on the canvas that draws an area: from where it started to the pointer, in any direction. It does not know
 /// what the area is for. Everything here is in document points.
 public struct AreaDrawing: Sendable {
-    private let start: CGPoint
+    public let start: CGPoint
     private let slack: CGFloat
     private var end: CGPoint
     /// Exactly the stroke, in whole points and inside the visible area. `nil` until the pointer moves far enough to not be
