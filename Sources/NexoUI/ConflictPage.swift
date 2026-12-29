@@ -5,8 +5,6 @@ struct ConflictPage {
     private(set) var rows: [CodeRow] = []
     /// Where the first place in conflict is.
     private(set) var firstConflict = 0
-    /// Of the longest line, in letters of the same width.
-    private(set) var columns = 0
 
     /// As the comparison cuts them. What is written never comes from here.
     static let maxLineLength = 4096
@@ -60,7 +58,6 @@ struct ConflictPage {
 
     private mutating func add(_ text: String, _ style: CodeRow.Style) {
         rows.append(CodeRow(style: style, text: text))
-        columns = max(columns, Self.columns(of: text))
     }
 
     /// Returns whether one of them was too long.
@@ -73,12 +70,5 @@ struct ConflictPage {
             isCut = isCut || isLong
         }
         return isCut
-    }
-
-    /// At the most: what comes after the first two thousand code points may be twice as wide.
-    private static func columns(of text: String) -> Int {
-        var count = 0
-        for byte in text.utf8 where byte & 0xC0 != 0x80 { count += byte < 0xE0 ? 1 : 2 }
-        return count
     }
 }

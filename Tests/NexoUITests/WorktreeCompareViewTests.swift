@@ -264,6 +264,96 @@ struct WorktreeCompareViewTests {
         #expect(scene.compareModal == nil)
     }
 
+    // MARK: The code
+
+    /// Two files: one with these lines, and a short one.
+    private func compared(_ lines: [String], isTruncated: Bool = false) -> WorktreeCompareState {
+        let header = WorktreeDiffHeader(
+            sourceBranch: "feat/filtros", targetBranch: "main",
+            sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceStatus: .clean
+        )
+        func file(_ path: String, _ lines: [String], isTruncated: Bool = false) -> DiffFile {
+            DiffFile(
+                path: path, change: .modified, kind: .text,
+                hunks: [DiffHunk(header: "@@ -1 +1 @@", lines: lines.map { DiffLine(kind: .added, text: $0) })], isTruncated: isTruncated
+            )
+        }
+        let files = [file("long.txt", lines, isTruncated: isTruncated), file("short.txt", ["+ curta"])]
+        return WorktreeCompareState(sourceBranch: "feat/filtros", targetBranch: "main", content: .diff(
+            WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 2, files: files), selectedIndex: 0
+        ))
+    }
+
+    private func select(_ index: Int, in state: inout WorktreeCompareState) {
+        if case .diff(let diff, _) = state.content { state.content = .diff(diff, selectedIndex: index) }
+    }
+
+    /// In the window, with its code in place.
+    private func open(_ state: WorktreeCompareState, in scene: Scene) async throws -> WorktreeCompareView {
+        let modal = WorktreeCompareView(state: state, theme: .light) { _ in }
+        scene.canvas.show(dialog: modal)
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return modal.code.window != nil && modal.code.contentSize.height > 0
+        })
+        return modal
+    }
+
+    @Test func `code that is wider and taller than the card scrolls to both ends, and a short file starts in the corner`() async throws {
+        let scene = Scene(), long = "+" + String(repeating: "W", count: 460)
+        var state = compared(Array(repeating: "+ meio", count: 60) + [long] + Array(repeating: "+ fim", count: 60))
+        let modal = try await open(state, in: scene), code = modal.code, table = code.table
+        #expect(table.numberOfRows == 122 && code.contentView.bounds.origin == .zero)
+        #expect(table.frame.width > code.contentSize.width && table.frame.height > code.contentSize.height)
+        // All of the longest line, and the color of the others under all of it.
+        let line = try #require(table.view(atColumn: 0, row: 61, makeIfNecessary: true) as? CodeLine)
+        line.layoutSubtreeIfNeeded()
+        #expect(line.label.text == long && line.label.naturalWidth <= line.label.frame.width)
+        let other = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true))
+        #expect(other.frame.width == line.frame.width && other.frame.width >= code.contentSize.width)
+        let end = CGPoint(x: table.frame.width - code.contentSize.width, y: table.frame.height - code.contentSize.height)
+        code.contentView.scroll(to: end)
+        #expect(code.contentView.bounds.origin == end)
+
+        // It stays there while it is the same file.
+        state.isIntegrating = true
+        modal.show(state)
+        scene.window.layoutIfNeeded()
+        #expect(code.contentView.bounds.origin == end)
+        select(1, in: &state)
+        modal.show(state)
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return table.frame.width == code.contentSize.width
+        })
+        #expect(table.numberOfRows == 2 && code.contentView.bounds.origin == .zero)
+    }
+
+    @Test func `every line of the code comes with its color, and one that was cut says so`() throws {
+        let modal = WorktreeCompareView(state: compared(["+ a", "+ b"], isTruncated: true), theme: .light) { _ in }
+        #expect(modal.code.rows.map(\.style) == [.hunk, .added, .added, .note])
+        #expect(modal.code.rows.map(\.text) == ["@@ -1 +1 @@", "+ a", "+ b", "Alterações truncadas por limite de tamanho."])
+        modal.apply(.dark)
+        let line = try #require(modal.code.table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CodeLine)
+        #expect(line.label.color == Tokens.of(.dark).success.ns)
+    }
+
+    @Test func `the longest line is the one that takes more room, and not the one with more letters`() {
+        let font = Fonts.diffCode
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        let texts = [
+            String(repeating: "a", count: 40), String(repeating: "e\u{301}", count: 39), String(repeating: "ã", count: 38),
+            String(repeating: "\u{65E5}", count: 30), String(repeating: "\u{1F600}", count: 25),
+            String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", count: 12), "",
+        ]
+        #expect(CodeLinesView.width(of: texts, font) == texts.map(width).max())
+        for text in texts { #expect(CodeLinesView.width(of: [text, "a"], font) == max(width(text), width("a"))) }
+        #expect(CodeLinesView.width(of: [], font) == 0)
+        // Only some of them are measured, and none is wider than what the others may take.
+        let many = (0..<40_000).map { String(repeating: "\u{1F600}", count: 20 + $0 % 7) }
+        #expect(CodeLinesView.width(of: many, font) >= width(many[6]))
+    }
+
     @Test func `single binary diff shows Ver arquivo in footer and falls back or disables when missing`() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "nexo-reveal-\(UUID().uuidString)")
         let assetsDir = tempDir.appending(path: "assets/icons")

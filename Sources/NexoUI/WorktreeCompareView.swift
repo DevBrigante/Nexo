@@ -123,6 +123,7 @@ final class WorktreeCompareView: CardModalView {
     }
 
     let model: Model
+    let code: CodeLinesView
     let revealButton: ActionButton
     let integrateButton: ActionButton
     private let bottomLine = LineView()
@@ -137,7 +138,8 @@ final class WorktreeCompareView: CardModalView {
         self.onAction = onAction
         let box = Model(state: state, theme: theme) { _ in }
         model = box
-        hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box))
+        code = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
+        hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box, code: code))
         revealButton = ActionButton("Ver arquivo", style: .normal, theme: theme)
         revealButton.label.font = Fonts.panelButton
         // With the wider of its two fonts, so that the name stays the same when the button becomes available.
@@ -167,6 +169,7 @@ final class WorktreeCompareView: CardModalView {
     func show(_ state: WorktreeCompareState) {
         let hadFiles = model.state.showsFileList
         model.state = state
+        code.show(changesOf: state.selectedFile)
         confirmButton.isHidden = !state.canRetry
         setConfirm(isEnabled: state.canRetry)
         let showsFooterReveal = state.isSingleBinary
@@ -195,6 +198,7 @@ final class WorktreeCompareView: CardModalView {
     override func apply(_ theme: Theme) {
         super.apply(theme)
         model.theme = theme
+        code.apply(theme)
         revealButton.apply(theme)
         integrateButton.apply(theme)
         showColors()
@@ -409,6 +413,7 @@ final class WorktreeCompareView: CardModalView {
 private struct WorktreeCompareBodyView: View {
     private typealias D = Metrics.Diff
     let model: WorktreeCompareView.Model
+    let code: CodeLinesView
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var state: WorktreeCompareState { model.state }
@@ -505,7 +510,7 @@ private struct WorktreeCompareBodyView: View {
             }
         } detail: {
             DiffPane(
-                file: diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil,
+                file: diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil, code: code,
                 note: DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch),
                 reveal: DiffPane.Reveal(
                     isAvailable: state.canRevealFile(at: selectedIndex),

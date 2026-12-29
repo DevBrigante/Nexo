@@ -301,6 +301,8 @@ struct DiffPane: View {
 
     private typealias D = Metrics.Diff
     let file: DiffFile?
+    /// Has the changes of `file`.
+    let code: CodeLinesView
     let note: DestinationNote
     /// `nil` for no button.
     let reveal: Reveal?
@@ -347,65 +349,33 @@ struct DiffPane: View {
                         .padding(.bottom, D.contentHeaderBottom)
                         .accessibilityLabel(file.path)
 
-                    GeometryReader { proxy in
-                        diffLinesView(for: file, width: max(0, proxy.size.width - D.contentLeading - D.contentTrailing))
+                    Group {
+                        if file.hunks.isEmpty { emptyFile(file) } else { CodeSpace(lines: code) }
                     }
+                    .padding(.leading, D.contentLeading)
+                    .padding(.trailing, D.contentTrailing)
                 }
             }
             noteLine
         }
     }
 
-    /// Every line is at least as wide as what is in view, which is `width`.
-    private func diffLinesView(for file: DiffFile, width: CGFloat) -> some View {
-        let rows = Self.rows(for: file)
-        return ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if rows.isEmpty {
-                    let emptyText: String = if file.isTruncated {
-                        "Conteúdo truncado por limite de tamanho."
-                    } else if file.change == .added {
-                        "Arquivo vazio adicionado."
-                    } else if file.change == .deleted {
-                        "Arquivo vazio removido."
-                    } else {
-                        "Alteração apenas de permissão ou metadados."
-                    }
-                    Text(emptyText)
-                        .font(Fonts.secondaryText.swiftUI)
-                        .foregroundStyle(tokens.secondary.swiftUI)
-                        .padding(.horizontal, D.codeTextInset)
-                        .padding(.top, D.truncationTop)
-                } else {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        Text(row.text)
-                            .font(Fonts.diffCode.swiftUI)
-                            .foregroundStyle(row.foreground(tokens).swiftUI)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .offset(y: D.codeTextOffset)
-                            .padding(.horizontal, D.codeTextInset)
-                            .frame(
-                                minWidth: width, maxWidth: .infinity,
-                                minHeight: D.codeLineHeight, maxHeight: D.codeLineHeight, alignment: .leading
-                            )
-                            .background(row.background(tokens).swiftUI)
-                    }
-                    if file.isTruncated {
-                        Text("Alterações truncadas por limite de tamanho.")
-                            .font(Fonts.rowSubtitle.swiftUI)
-                            .foregroundStyle(tokens.secondary.swiftUI)
-                            .padding(.horizontal, D.codeTextInset)
-                            .padding(.vertical, D.truncationTop)
-                    }
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    private func emptyFile(_ file: DiffFile) -> some View {
+        let text = if file.isTruncated {
+            "Conteúdo truncado por limite de tamanho."
+        } else if file.change == .added {
+            "Arquivo vazio adicionado."
+        } else if file.change == .deleted {
+            "Arquivo vazio removido."
+        } else {
+            "Alteração apenas de permissão ou metadados."
         }
-        // With two directions to scroll, a short file would be in the middle.
-        .defaultScrollAnchor(.topLeading, for: .alignment)
-        .padding(.leading, D.contentLeading)
-        .padding(.trailing, D.contentTrailing)
+        return Text(text)
+            .font(Fonts.secondaryText.swiftUI)
+            .foregroundStyle(tokens.secondary.swiftUI)
+            .padding(.horizontal, D.codeTextInset)
+            .padding(.top, D.truncationTop)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var noteLine: some View {
@@ -417,23 +387,36 @@ struct DiffPane: View {
             .padding(.bottom, D.noteToDivider - D.noteHeight / 2 - D.noteHeight)
             .accessibilityLabel(note.whole)
     }
+}
 
-    private static func rows(for file: DiffFile) -> [CodeRow] {
-        var result: [CodeRow] = []
-        for hunk in file.hunks {
-            result.append(CodeRow(style: .hunk, text: hunk.header))
-            for line in hunk.lines {
-                let style: CodeRow.Style = switch line.kind {
-                case .context: .context
-                case .added: .added
-                case .removed: .removed
-                case .note: .note
-                }
-                result.append(CodeRow(style: style, text: line.text))
+/// Where the lines of the card are. They belong to the card, and this only gives them their place.
+private struct CodeSpace: NSViewRepresentable {
+    let lines: CodeLinesView
+
+    final class Box: NSView {
+        func take(_ lines: CodeLinesView) {
+            if lines.superview !== self { addSubview(lines) }
+            needsLayout = true
+        }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            for case let lines as CodeLinesView in subviews {
+                lines.frame = bounds
+                lines.fit()
             }
         }
-        return result
     }
+
+    func makeNSView(context: Context) -> Box {
+        let box = Box(frame: .zero)
+        box.take(lines)
+        return box
+    }
+
+    func updateNSView(_ box: Box, context: Context) { box.take(lines) }
 }
 
 /// A line of code, and what it is to the person.
@@ -448,6 +431,25 @@ struct CodeRow {
 
     let style: Style
     let text: String
+
+    /// What changed in a file, as Git says it.
+    static func rows(of file: DiffFile) -> [CodeRow] {
+        var rows: [CodeRow] = []
+        for hunk in file.hunks {
+            rows.append(CodeRow(style: .hunk, text: hunk.header))
+            for line in hunk.lines {
+                let style: Style = switch line.kind {
+                case .context: .context
+                case .added: .added
+                case .removed: .removed
+                case .note: .note
+                }
+                rows.append(CodeRow(style: style, text: line.text))
+            }
+        }
+        if file.isTruncated, !rows.isEmpty { rows.append(CodeRow(style: .note, text: ConflictPage.cutNote)) }
+        return rows
+    }
 
     func foreground(_ tokens: Tokens) -> ColorValue {
         switch style {

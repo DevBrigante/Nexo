@@ -98,6 +98,8 @@ final class WorktreeConflictView: CardModalView {
     let model: Model
     let path: TextLabel
     let lines: CodeLinesView
+    /// Of a file that is not in conflict.
+    let changes: CodeLinesView
     let instruction: TextLabel
     let targetButton: ActionButton
     let sourceButton: ActionButton
@@ -116,12 +118,6 @@ final class WorktreeConflictView: CardModalView {
         let choice: ConflictChoice.Side?
     }
 
-    private static var versionsLook: CodeLinesView.Look {
-        typealias D = Metrics.Diff
-        return CodeLinesView.Look(
-            font: Fonts.diffCode, lineHeight: D.codeLineHeight, textInset: D.codeTextInset, textOffset: D.codeTextOffset
-        )
-    }
     private static var previewLook: CodeLinesView.Look {
         typealias C = Metrics.Conflict
         return CodeLinesView.Look(
@@ -136,9 +132,10 @@ final class WorktreeConflictView: CardModalView {
         self.onAction = onAction
         let tokens = Tokens.of(theme), model = Model(state: state, theme: theme)
         self.model = model
-        hosting = NSHostingView(rootView: WorktreeConflictBodyView(model: model))
+        changes = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
+        hosting = NSHostingView(rootView: WorktreeConflictBodyView(model: model, changes: changes))
         path = TextLabel(font: Fonts.diffCode, color: tokens.text.ns, truncation: .byTruncatingMiddle)
-        lines = CodeLinesView(look: Self.versionsLook, theme: theme)
+        lines = CodeLinesView(look: CodeLinesView.changesLook, theme: theme)
         instruction = TextLabel(
             "Escolha uma versão para revisar o resultado.", font: Fonts.secondaryText, color: tokens.secondary.ns
         )
@@ -184,6 +181,7 @@ final class WorktreeConflictView: CardModalView {
         }
         setConfirm(isEnabled: state.canProceed)
         path.text = state.selectedConflict?.path ?? ""
+        changes.show(changesOf: state.selectedFile?.diff)
         showPage()
         needsLayout = true
 
@@ -204,7 +202,7 @@ final class WorktreeConflictView: CardModalView {
     private func showPage() {
         guard let file = state.selectedConflict, let text = state.text else {
             page = nil
-            return lines.show([], columns: 0, look: Self.versionsLook)
+            return lines.show([], look: CodeLinesView.changesLook)
         }
         let next = Page(path: file.pathBytes, choice: state.selectedChoice)
         guard next != page else { return }
@@ -212,10 +210,10 @@ final class WorktreeConflictView: CardModalView {
         lines.table.setAccessibilityLabel(file.path)
         if let choice = next.choice {
             let result = ConflictPage(text, of: file.kind, choosing: choice)
-            lines.show(result.rows, columns: result.columns, look: Self.previewLook, firstRow: result.firstConflict)
+            lines.show(result.rows, look: Self.previewLook, firstRow: result.firstConflict)
         } else {
             let versions = ConflictPage(text, of: file.kind, target: state.targetBranch, source: state.sourceBranch)
-            lines.show(versions.rows, columns: versions.columns, look: Self.versionsLook)
+            lines.show(versions.rows, look: CodeLinesView.changesLook)
         }
     }
 
@@ -224,6 +222,7 @@ final class WorktreeConflictView: CardModalView {
         model.theme = theme
         choiceButtons.forEach { $0.apply(theme) }
         lines.apply(theme)
+        changes.apply(theme)
         showColors()
     }
 
@@ -369,6 +368,7 @@ final class WorktreeConflictView: CardModalView {
 /// The branches, the files, and what changed in one that is not in conflict. The rest of the card is over this.
 private struct WorktreeConflictBodyView: View {
     let model: WorktreeConflictView.Model
+    let changes: CodeLinesView
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var state: WorktreeConflictState { model.state }
@@ -390,7 +390,7 @@ private struct WorktreeConflictBodyView: View {
                 ) { model.onSelect($0) }
             } detail: {
                 if let diff = state.selectedFile?.diff {
-                    DiffPane(file: diff, note: state.note, reveal: nil, tokens: tokens)
+                    DiffPane(file: diff, code: changes, note: state.note, reveal: nil, tokens: tokens)
                 } else {
                     Spacer()
                 }

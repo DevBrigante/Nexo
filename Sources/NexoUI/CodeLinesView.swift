@@ -1,4 +1,5 @@
 import AppKit
+import NexoProtocol
 
 /// Lines of code that scroll both ways. Only the ones in view are made, so that a file with tens of thousands of them opens as
 /// fast as a small one.
@@ -11,11 +12,19 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         let textOffset: CGFloat
     }
 
+    /// Of what changed in a file, whichever card shows it.
+    static var changesLook: Look {
+        typealias D = Metrics.Diff
+        return Look(font: Fonts.diffCode, lineHeight: D.codeLineHeight, textInset: D.codeTextInset, textOffset: D.codeTextOffset)
+    }
+
     let table = CodeTable(frame: .zero)
     private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("line"))
     private(set) var rows: [CodeRow] = []
     private var look: Look
     private var textWidth: CGFloat = 0
+    /// Of the comparison, when that is what this shows.
+    private var file: DiffFile?
     /// Goes to the middle as soon as there is a size.
     private var firstRow: Int?
     private var tokens: Tokens
@@ -51,15 +60,47 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
     required init?(coder: NSCoder) { fatalError() }
 
     /// `fit` comes after it. Starts at the top, or with `firstRow` in the middle when it would not be in view.
-    func show(_ rows: [CodeRow], columns: Int, look: Look, firstRow: Int = 0) {
+    func show(_ rows: [CodeRow], look: Look, firstRow: Int = 0) {
+        file = nil
         self.rows = rows
         self.look = look
         self.firstRow = firstRow
-        let letter = ("0" as NSString).size(withAttributes: [.font: look.font]).width
         // As wide as the label says it needs, also when its measure goes a little over a whole point.
-        textWidth = (letter * CGFloat(columns) + Metrics.Text.slack).rounded(.up) + look.textInset * 2
+        textWidth = (Self.width(of: rows.map(\.text), look.font) + Metrics.Text.slack).rounded(.up) + look.textInset * 2
         table.rowHeight = look.lineHeight
         table.reloadData()
+        superview?.needsLayout = true
+    }
+
+    /// What changed in a file of the comparison. The same one again stays where the person left it.
+    func show(changesOf file: DiffFile?) {
+        guard file != self.file else { return }
+        table.setAccessibilityLabel(file?.path)
+        show(file.map(CodeRow.rows) ?? [], look: Self.changesLook)
+        self.file = file
+    }
+
+    /// Of the longest one. Measuring tens of thousands of lines would take seconds: only the ones that may be the longest are,
+    /// and of the rest it is enough that they are not wider than this.
+    static func width(of lines: [String], _ font: NSFont) -> CGFloat {
+        func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
+        let letter = width("0"), limits = lines.map { CGFloat(columns(of: $0)) * letter }
+        var longest: CGFloat = 0
+        for (place, index) in limits.indices.sorted(by: { limits[$0] > limits[$1] }).enumerated() {
+            guard limits[index] > longest else { break }
+            if place == measuredLines { return limits[index] }
+            longest = max(longest, width(lines[index]))
+        }
+        return longest
+    }
+
+    static let measuredLines = 32
+
+    /// At the most, in letters of the same width: a letter of the east takes up to two of them, and an emoji more than that.
+    private static func columns(of text: String) -> Int {
+        var count = 0
+        for byte in text.utf8 where byte & 0xC0 != 0x80 { count += byte < 0xE0 ? 1 : byte < 0xF0 ? 2 : 3 }
+        return count
     }
 
     func apply(_ theme: Theme) {

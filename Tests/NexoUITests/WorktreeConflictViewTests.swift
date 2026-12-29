@@ -189,7 +189,6 @@ struct WorktreeConflictViewTests {
         let versions = ConflictPage(text, of: .contents, target: "main", source: "feat/filtros")
         #expect(versions.rows[1].text == whole && versions.rows[4].text == whole + "…")
         #expect(versions.rows.last?.text == "Alterações truncadas por limite de tamanho." && versions.rows.last?.style == .note)
-        #expect(versions.columns >= limit + 1)
         #expect(ConflictPage(text, of: .contents, choosing: .target).rows.map(\.text) == [whole])
         #expect(ConflictPage(text, of: .contents, choosing: .source).rows.map(\.style) == [.chosen, .keptNote])
     }
