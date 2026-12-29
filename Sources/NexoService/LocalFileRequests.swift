@@ -49,10 +49,52 @@ final class LocalFileRequests {
     }
 }
 
-/// One reader and at most one waiting. A kernel call that outlives its deadline still occupies its slot.
+/// One worker. Cancelled requests stop counting immediately, even while a disk call is still returning.
 final class LocalInspections: Sendable {
-    private let queue = DispatchQueue(label: "nexo.local-files")
-    private let count = Mutex(0)
+    private let queue: DispatchQueue
+    private struct Job: Sendable {
+        let stop: GitCommand.Stop
+        let sender: AsyncStream<Answer>.Continuation
+        let run: @Sendable () -> Answer
+    }
+    private struct Line {
+        var jobs: [Job] = []
+        var running = false
+    }
+    private let line = Mutex(Line())
+
+    init(queue: DispatchQueue = DispatchQueue(label: "nexo.local-files")) { self.queue = queue }
+
+    var count: Int { line.withLock { $0.jobs.filter { !$0.stop.isAsked }.count } }
+
+    private func schedule(_ job: Job) -> Bool {
+        line.withLock { line in
+            line.jobs.removeAll { previous in
+                guard previous.stop.isAsked else { return false }
+                previous.sender.finish()
+                return true
+            }
+            guard line.jobs.count < 2 else { return false }
+            line.jobs.append(job)
+            if !line.running {
+                line.running = true
+                queue.async { [self] in drain() }
+            }
+            return true
+        }
+    }
+
+    private func drain() {
+        while let job = line.withLock({ line in
+            if line.jobs.isEmpty { line.running = false }
+            return line.jobs.first
+        }) {
+            let answer = job.run()
+            line.withLock { $0.jobs.removeAll { $0.stop === job.stop } }
+            job.sender.yield(answer)
+            job.sender.finish()
+        }
+    }
 
     struct Answer: Sendable {
         let frame: Frame?
@@ -74,24 +116,17 @@ final class LocalInspections: Sendable {
         _ plan: WorktreePlan, _ number: Int, _ stop: GitCommand.Stop, git: GitCommand?, limits: WorktreeCreation.Limits
     ) async -> Answer {
         guard let git else { return Answer(.git(.other), number) }
-        guard count.withLock({ value in
-            guard value < 2 else { return false }
-            value += 1
-            return true
-        }) else { return Answer(.git(.gitBusy), number) }
+        guard !stop.isAsked else { return Answer(.git(.interrupted), number) }
         let (answers, sender) = AsyncStream.makeStream(of: Answer.self)
+        let job = Job(stop: stop, sender: sender) { [self] in inspect(plan, number, stop, git, limits) }
+        guard schedule(job) else { return Answer(.git(.gitBusy), number) }
         let timer = Task {
             try? await Task.sleep(for: limits.check + limits.contents, clock: .suspending)
             if !Task.isCancelled { sender.finish() }
         }
         defer { timer.cancel() }
-        queue.async { [self] in
-            let answer = inspect(plan, number, stop, git, limits)
-            count.withLock { $0 -= 1 }
-            sender.yield(answer)
-            sender.finish()
-        }
         for await answer in answers { return answer }
+        if stop.isAsked { return Answer(.git(.interrupted), number) }
         stop.ask()
         return Answer(.git(.tooSlow), number)
     }

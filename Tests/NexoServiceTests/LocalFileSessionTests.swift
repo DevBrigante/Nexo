@@ -59,6 +59,34 @@ import Testing
         #expect(!isPresent(plan.folder))
     }
 
+    @Test func aCancelledInspectionFreesItsSlotBeforeTheWorkerReturns() async throws {
+        let site = try await LocalSite(), queue = DispatchQueue(label: "test.inspections")
+        let inspections = LocalInspections(queue: queue)
+        let first = GitCommand.Stop(), second = GitCommand.Stop()
+        @Sendable func inspect(_ number: Int, _ stop: GitCommand.Stop) async -> LocalInspections.Answer {
+            await inspections.read(site.plan, number, stop, git: site.disk.git, limits: patient)
+        }
+        queue.suspend()
+        var suspended = true
+        defer { if suspended { queue.resume() } }
+        let a = Task { await inspect(1, first) }, b = Task { await inspect(2, second) }
+        try #require(await waitUntil { inspections.count == 2 })
+        let denied = await inspect(3, GitCommand.Stop())
+        let frame = try #require(denied.frame)
+        #expect(try Message.readResponse(frame.body, as: LocalFilesReport.self) == .git(.gitBusy))
+        second.ask()
+        #expect(inspections.count == 1)
+        let replacement = Task { await inspect(4, GitCommand.Stop()) }
+        try #require(await waitUntil { inspections.count == 2 })
+        let cancelled = await b.value
+        let reply = try #require(cancelled.frame)
+        #expect(try Message.readResponse(reply.body, as: LocalFilesReport.self) == .git(.interrupted))
+        suspended = false
+        queue.resume()
+        #expect(await a.value.survey != nil)
+        #expect(await replacement.value.survey != nil)
+    }
+
     @Test func cancellingInspectionStopsGitWhileOtherRequestsAndShellTrafficContinue() async throws {
         let site = try await LocalSite(), flag = site.disk.base + "/started"
         let git = try site.disk.git(at: "ls-files -v", """
