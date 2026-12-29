@@ -752,11 +752,14 @@ final class TerminalEmulator {
     /// fewer rows drop the last ones, and the new end is after the last one left.
     private func followingRestoredEnd(_ resize: () -> Void) {
         guard let end = restoredEnd else { return resize() }
-        // Those above the screen always stay, so one is enough.
-        let before = (min(main.screenTop, end) - 1..<end).compactMap { main.getScrollInvariantLine(row: $0) }
+        func line(_ row: Int) -> BufferLine? { main.getScrollInvariantLine(row: row) }
+        // Those above the screen always stay, so one is enough. A wider window joins the rows of a wrapped line, and only the
+        // first one stays.
+        var start = min(main.screenTop, end) - 1
+        while start > main.buffer.totalLinesTrimmed, line(start)?.isWrapped == true { start -= 1 }
+        let before = (start..<end).compactMap(line)
         resize()
         guard !before.isEmpty else { return }
-        func line(_ row: Int) -> BufferLine? { main.getScrollInvariantLine(row: row) }
         let rows = main.buffer.totalLinesTrimmed..<(main.screenTop + main.rows)
         restoredEnd = rows.last { row in before.contains { $0 === line(row) } }.map { last in
             // The rest of a line that takes more rows than before.
