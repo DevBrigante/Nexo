@@ -154,4 +154,25 @@ struct PanelAccessibilityTests {
         #expect(close.accessibilityPerformPress())
         #expect(await waitUntil(.seconds(10)) { scene.canvas.mapPanel == nil })
     }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `each file is a box to check, and one that cannot go is off`() async throws {
+        let scene = Scene(), files = [("a.swift", 1), ("filme.mov", LocalFilesPreview.fileLimit + 1)].map {
+            LocalFile(id: UUID(), path: $0.0, size: $0.1)
+        }
+        let view = LocalFilesView(theme: .light) { _ in }
+        view.show(LocalFilesState(source: "main", target: "feat/a", content: .files(LocalFilesPreview(
+            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/a", files: files, hasProtected: false, hasIgnored: false
+        ))))
+        scene.canvas.show(dialog: view)
+        #expect(await waitUntil(.seconds(10)) {
+            scene.window.layoutIfNeeded()
+            /// AppKit tells the name of a box as its title, and SwiftUI may tell it as its label.
+            func row(_ name: String) -> (any NSAccessibilityProtocol)? {
+                elements(in: view).first { [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) }
+            }
+            guard let free = row("a.swift"), let large = row("filme.mov, Maior que 50 MiB") else { return false }
+            return free.isAccessibilityEnabled() && !large.isAccessibilityEnabled()
+        })
+    }
 }

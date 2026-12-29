@@ -55,6 +55,7 @@ struct ContrastTests {
             ("notice action", t.blue, t.toolbarBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
+            ("dialog warning", t.warning, t.dialogBackground),
             ("selected row title", t.text, t.selectedRowBackground),
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
@@ -109,6 +110,8 @@ struct ContrastTests {
             ("selected row", t.blue, t.selectedRowBackground),
             ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
+            ("check mark", t.primaryButtonText, t.primaryButtonBackground),
+            ("checked box", t.primaryButtonBackground, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")
