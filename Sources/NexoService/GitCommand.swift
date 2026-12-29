@@ -236,8 +236,10 @@ struct GitCommand: Sendable {
         "safe.bareRepository=explicit",
         // Every hook that is a file. `GitPrograms` has the ones that are settings.
         "core.hooksPath=/dev/null",
-        // A name that macOS takes for `.git` is no file of a branch.
-        "core.protectHFS=true",
+        // A name that macOS, or a disk of Windows, takes for `.git` is no file of a branch.
+        "core.protectHFS=true", "core.protectNTFS=true",
+        // With the file of the grafts named in the environment, Git talks about it before its own errors.
+        "advice.graftFileDeprecated=false",
         // Everything happens in the one process that can be ended, and in no other repository.
         "checkout.workers=1", "submodule.recurse=false",
         // Nothing beside the index it was told to write.
@@ -256,6 +258,9 @@ struct GitCommand: Sendable {
             "GIT_NO_LAZY_FETCH": "1",
             // An older Git does not know the line above. With no protocol allowed, it has nowhere to fetch from.
             "GIT_ALLOW_PROTOCOL": "none",
+            // The history as the commits themselves tell it, and not as the repository says that it should be seen.
+            "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_GRAFT_FILE": "/dev/null",
             "GIT_PAGER": "cat",
             "GIT_EDITOR": "false",
             "GIT_EXTERNAL_DIFF": "",
