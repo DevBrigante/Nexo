@@ -671,6 +671,13 @@ enum Metrics {
         static let slack: CGFloat = 60
     }
 
+    enum CheckBox {
+        static let side: CGFloat = 15
+        /// In a list.
+        static let rowSide: CGFloat = 16
+        static let radius: CGFloat = 4
+    }
+
     /// Of the branches that exist.
     enum BranchList {
         static let size = CGSize(width: 442, height: 424)

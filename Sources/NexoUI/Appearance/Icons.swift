@@ -3,7 +3,7 @@ import NexoProtocol
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch, find, map
+    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch, find, map, check
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
@@ -101,6 +101,8 @@ enum Icon: String, CaseIterable {
             drawing.closeSubpath()
             move(7, 2); line(7, 16)
             move(13, 4); line(13, 18)
+        case .check:
+            move(4, 10); line(8, 14); line(16, 5)
         }
         return drawing
     }

@@ -133,6 +133,28 @@ struct SwiftUIButton: View {
     }
 }
 
+/// The box of a row that may be checked, as `CheckBox` in a form. The row is the control.
+struct SwiftUICheckBox: View {
+    let isOn: Bool
+    var isEnabled = true
+    let tokens: Tokens
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.CheckBox.radius)
+        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
+        shape
+            .fill(background.swiftUI)
+            .overlay {
+                if isOn {
+                    SwiftUIIcon(icon: .check, size: Metrics.CheckBox.rowSide, color: tokens.primaryButtonText)
+                } else {
+                    shape.strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border)
+                }
+            }
+            .frame(width: Metrics.CheckBox.rowSide, height: Metrics.CheckBox.rowSide)
+    }
+}
+
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens

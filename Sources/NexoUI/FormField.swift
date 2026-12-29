@@ -202,6 +202,74 @@ final class ChoiceField: Clickable {
     }
 }
 
+/// A box to check. Its name is beside it, and is not part of it.
+final class CheckBox: Clickable {
+    var isOn = false {
+        didSet {
+            guard isOn != oldValue else { return }
+            setAccessibilityValue(NSNumber(value: isOn))
+            face.needsDisplay = true
+        }
+    }
+    private var tokens: Tokens
+    private let focusOutline: FocusOutline
+    private lazy var face = FaceView { [unowned self] in drawFace() }
+
+    init(label: String, theme: Theme) {
+        tokens = .of(theme)
+        // The gap keeps the ring apart from a box that is as blue as it is.
+        focusOutline = FocusOutline(color: tokens.blue.ns, radius: Metrics.CheckBox.radius, gap: Metrics.border)
+        super.init(label: label)
+        setAccessibilityRole(.checkBox)
+        setAccessibilityValue(NSNumber(value: false))
+        focusOutline.isHidden = true
+        for view in [focusOutline, face] { addSubview(view) }
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        focusOutline.color = tokens.blue.ns
+        face.needsDisplay = true
+    }
+
+    override func enabledChanged() { face.needsDisplay = true }
+
+    override func layout() {
+        super.layout()
+        let side = Metrics.CheckBox.side
+        face.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
+        focusOutline.surround(face.frame)
+    }
+
+    private func drawFace() {
+        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
+        let border = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.checkBoxBorder : tokens.fieldBorder
+        drawCard(face.bounds, radius: Metrics.CheckBox.radius, background: background.ns, border: border.ns)
+        if isOn { Icon.check.draw(in: face.bounds, color: tokens.primaryButtonText.ns) }
+    }
+
+    // MARK: Keyboard
+
+    override var acceptsFirstResponder: Bool { isEnabled }
+    override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
+
+    override func becomeFirstResponder() -> Bool {
+        focusOutline.isHidden = false
+        return super.becomeFirstResponder()
+    }
+
+    override func resignFirstResponder() -> Bool {
+        focusOutline.isHidden = true
+        return super.resignFirstResponder()
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard event.charactersIgnoringModifiers == " " else { return super.keyDown(with: event) }
+        // Held down, it would go on and off.
+        if !event.isARepeat, isEnabled { onClick?() }
+    }
+}
+
 extension NSTextView {
     /// The menu does not have these for a text, and its ⌘Z is of the layout. Returns whether the event was one of them.
     func edit(_ event: NSEvent, clipboard: any Clipboard) -> Bool {
