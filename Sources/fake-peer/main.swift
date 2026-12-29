@@ -9,6 +9,9 @@ import NexoProtocol
 // debugger, and exits with 3 when the system refuses one. `busy-window <hash>` does it with no shared thread left. `hold` never
 // uses the socket. `write <text>` waits for a signal, writes the text in the socket, and stays. `inherited <text>` is the same,
 // with the socket as whoever started it left it: all the others take it as one they opened.
+//
+// With no argument, as `ServiceLauncher` starts it, it is a service that is leaving: it writes when it started in `launches`, in
+// `NEXO_HOME`, takes one connection in the real socket, and ends it without an answer.
 
 let socket: Int32 = 3
 let arguments = CommandLine.arguments.dropFirst()
@@ -40,7 +43,28 @@ func confirmWithoutSharedThreads(_ check: PeerCheck, _ socket: Int32) async thro
     return try await check.confirmAsWindow(socket)
 }
 
+/// Without `NEXO_HOME` it would take the socket of the person's own service.
+func refuseOne() -> Never {
+    guard ProcessInfo.processInfo.environment["NEXO_HOME"]?.isEmpty == false else { exit(EX_USAGE) }
+    // Nobody may come.
+    alarm(10)
+    let address = ServiceAddress.standard()
+    let launches = open(address.base.appending(path: "launches").path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+    let line = Array("\(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))\n".utf8)
+    guard launches >= 0, write(launches, line, line.count) == line.count, let listener = try? address.startListening()
+    else { exit(EX_UNAVAILABLE) }
+    let window = accept(listener, nil, nil)
+    // Before the window knows, so that it finds nobody next.
+    unlink(address.socketFile.path)
+    // It speaks once it has looked at this process, which has to be here until then.
+    var byte: UInt8 = 0
+    _ = read(window, &byte, 1)
+    exit(0)
+}
+
 switch arguments.first {
+case nil:
+    refuseOne()
 case "window":
     await leave { try await check.confirmAsWindow(socket) }
 case "service":

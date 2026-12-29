@@ -94,6 +94,38 @@ struct BoundaryTests {
         #expect(result.output.contains("Sources/NexoService/Violation.swift:2:"), "\(result.output)")
     }
 
+    @Test("a rule with no file to look at passes")
+    func noFiles() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let module = folder.appending(path: "Sources/NexoService")
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        var result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+
+        // Now only the rules of the window have none.
+        try "import Foundation\n".write(to: module.appending(path: "Clean.swift"), atomically: true, encoding: .utf8)
+        result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+    }
+
+    /// The color goes through both lists of files, the one of the window and the one of those that use SwiftUI.
+    @Test("a file with spaces in its name is one file")
+    func spaces() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = "Sources/NexoUI/With two spaces.swift", target = folder.appending(path: file)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "import SwiftUI\n".write(to: target, atomically: true, encoding: .utf8)
+        var result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+
+        try "import SwiftUI\nlet tint = Color(white: half)\n".write(to: target, atomically: true, encoding: .utf8)
+        result = try await check(folder)
+        #expect(result.code != 0)
+        #expect(result.output == "\(file):2: SwiftUI color outside Appearance\n")
+    }
+
     @Test("a file that cannot be read fails the check")
     func unreadable() async throws {
         let folder = try copy(["scripts", "Package.swift"])

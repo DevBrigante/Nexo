@@ -20,6 +20,7 @@ search() {
 check() {
     local reason=$1 expression=$2 file number line
     shift 2
+    [ "$#" -gt 0 ] || return 0
     while IFS=: read -r file number line; do
         if [[ $line =~ $comment ]]; then continue; fi
         # There is no number when grep reports a binary file or fails.

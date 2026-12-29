@@ -216,9 +216,11 @@ struct RealServiceTests {
         let (service, first, second) = try service()
         let a = try await open(first), b = try await open(first)
         first.sendInput(a.id, "MARK=blue42; cd /private/tmp; for i in {1..6000}; do echo hist-$i; done\n")
-        let printedAll = await first.saw(a.id, "hist-6000\r\n")
-        let missing = whatIsMissing(in: await first.text(a.id)), snapshots = await first.inbox.snapshots[a.id] ?? 0
-        try #require(printedAll, "history-\(missing)-snapshots-\(snapshots)")
+        guard await first.saw(a.id, "hist-6000\r\n") else {
+            let missing = whatIsMissing(in: await first.text(a.id)), snapshots = await first.inbox.snapshots[a.id] ?? 0
+            Issue.record("history-\(missing)-snapshots-\(snapshots)")
+            return
+        }
         first.sendInput(b.id, "i=0; while true; do i=$((i+1)); echo count-$i; sleep 0.1; done\n")
         try #require(await first.saw(b.id, "count-5\r\n"))
         let counted = numbers(await first.text(b.id))
@@ -935,6 +937,48 @@ struct RealServiceTests {
             return told.map { URL(filePath: $0, directoryHint: .isDirectory).path } == base.path
         }
         check(isThere, "started-in-another-folder")
+    }
+
+    /// Between the two, the window looks for the service many times. The clock only has a lower limit, so a busy machine cannot
+    /// fail this.
+    @Test func `another service is launched only a second after the last one`() async throws {
+        let base = TestFolder.new()
+        defer { try? FileManager.default.removeItem(at: base) }
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // It never listens.
+        let program = base.appending(path: "service.sh")
+        try "#!/bin/sh\necho >> \"$0.launches\"\n".write(to: program, atomically: true, encoding: .utf8)
+        try #require(chmod(program.path, 0o700) == 0)
+
+        let launcher = ServiceLauncher(address: ServiceAddress(base: base), executable: program)
+        let start = ContinuousClock.now
+        let connecting = Task { try await launcher.connect() }
+        defer { connecting.cancel() }
+        let launchedAgain = await waitUntil {
+            (try? Data(contentsOf: URL(filePath: program.path + ".launches"))).map { $0.count >= 2 } ?? false
+        }
+        let elapsed = ContinuousClock.now - start
+        #expect(launchedAgain)
+        #expect(elapsed >= .seconds(1))
+    }
+
+    /// Without that, each launch would come at least a second after the last one. Five of them in less than two seconds only
+    /// have to happen once before the time is over, and a busy machine has many chances.
+    @Test(.enabled(if: isSupported, "the system refused the Unix socket"))
+    func `a service that ends the connection has another one launched at once`() async throws {
+        let base = TestFolder.newForSocket()
+        defer { try? FileManager.default.removeItem(at: base) }
+        let launcher = ServiceLauncher(
+            address: ServiceAddress(base: base), executable: try #require(builtProgram("fake-peer"))
+        )
+        let connecting = Task { try await launcher.connect() }
+        defer { connecting.cancel() }
+        let launchedAtOnce = await waitUntil {
+            let text = (try? String(contentsOf: base.appending(path: "launches"), encoding: .utf8)) ?? ""
+            let times = text.split(separator: "\n").compactMap { UInt64($0) }.sorted()
+            return zip(times, times.dropFirst(4)).contains { $1 - $0 < 2_000_000_000 }
+        }
+        #expect(launchedAtOnce)
     }
 
     @Test func `the detached service serves inherited channels and exits when all of them close`() async throws {
