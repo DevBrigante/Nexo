@@ -130,18 +130,19 @@ final class WorktreeMaker: Sendable {
         return await perform { [self] in
             let removal = removal(folder, claim, git, terminals)
             guard let key = WorktreeCreation.Repository(project: claim.project)?.records.common else { return .changed(removal.look()) }
-            let id = UUID()
+            // Where it waits is as closed as where it was.
+            let id = UUID(), places = [folder, Departure.room(of: folder, id)]
             guard state.withLock({ state in
                 guard !state.repositories.contains(key), state.mayReserve(folder) else { return false }
                 state.repositories.insert(key)
-                state.leaving.insert(folder)
+                state.leaving.formUnion(places)
                 state.departures.insert(id)
                 return true
             }) else { return .changed(.blocked(.git(.gitBusy), branch: confirmed.branch)) }
             defer {
                 state.withLock {
                     $0.repositories.remove(key)
-                    $0.leaving.remove(folder)
+                    $0.leaving.subtract(places)
                     $0.departures.remove(id)
                 }
             }

@@ -1,7 +1,8 @@
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
-import NexoStorage
+@testable import NexoStorage
+import NexoTestSupport
 import Synchronization
 import Testing
 
@@ -13,15 +14,18 @@ struct RemovalSite {
     let place: String
     let claim: WorktreeClaim
     /// Everything in it.
-    let files: [String: String]
+    let files: [String: Entry]
     let commit: String
+    /// The folder of the service.
+    var service: String
 
     var trash: String { disk.base + "/trash" }
     var trashed: String { trash + "/exportar" }
-    var journal: PrivateFolder { PrivateFolder(URL(filePath: disk.base + "/service")).subfolder("removals") }
+    var journal: PrivateFolder { PrivateFolder(URL(filePath: service)).subfolder("removals") }
 
     init() async throws {
         disk = try Disk()
+        service = disk.base + "/service"
         project = try await disk.project()
         place = disk.base + "/trees/exportar"
         try "*.log\n.env\nnode_modules/\n".write(toFile: project + "/.gitignore", atomically: true, encoding: .utf8)
@@ -34,8 +38,34 @@ struct RemovalSite {
             try text.write(toFile: place + "/" + name, atomically: true, encoding: .utf8)
         }
         claim = WorktreeClaim(project: project, identity: try await Self.identity(of: place, disk, project))
-        files = try disk.files(place)
+        files = try Self.entries(place)
         commit = try await disk.run(place, "rev-parse", "HEAD")
+    }
+
+    struct Entry: Equatable {
+        /// The kind and every permission.
+        var mode: mode_t
+        /// What is in the file, or where the link leads.
+        var data: Data
+    }
+
+    /// Everything in a folder, with its `.git`.
+    static func entries(_ folder: String) throws -> [String: Entry] {
+        try FileManager.default.subpathsOfDirectory(atPath: folder).reduce(into: [:]) { all, name in
+            var info = stat()
+            try #require(lstat(folder + "/" + name, &info) == 0)
+            let path = folder + "/" + name
+            all[name] = Entry(mode: info.st_mode, data: info.st_mode & S_IFMT == S_IFLNK
+                ? Data(try FileManager.default.destinationOfSymbolicLink(atPath: path).utf8)
+                : FileManager.default.contents(atPath: path) ?? Data())
+        }
+    }
+
+    /// The same, without what goes along to the Trash. There the `.git` has another name.
+    static func ownEntries(_ folder: String) throws -> [String: Entry] {
+        var all = try entries(folder)
+        if let pointer = all[RecordCopy.name + "/" + RecordCopy.pointer] { all[".git"] = pointer }
+        return all.filter { $0.key != RecordCopy.name && !$0.key.hasPrefix(RecordCopy.name + "/") }
     }
 
     static func identity(of place: String, _ disk: Disk, _ project: String) async throws -> String {
@@ -44,30 +74,54 @@ struct RemovalSite {
 
     /// The moves of the app, with the Trash of the test. `step` hears of each one before and after it.
     func moves(_ step: @escaping @Sendable (Step) -> Void = { _ in }, refusesTrash: Bool = false) -> FolderMoves {
-        let real = FolderMoves(), trash = trash, moved = Mutex(0)
+        Self.moves(to: trash, step, refusesTrash: refusesTrash)
+    }
+
+    static func moves(to trash: String, _ step: @escaping @Sendable (Step) -> Void, refusesTrash: Bool = false) -> FolderMoves {
+        let real = FolderMoves(), hasLeft = Mutex(false)
         return FolderMoves(
-            rename: { from, to, name in
-                let isFirst = moved.withLock { $0 += 1; return $0 == 1 }
-                step(isFirst ? .beforeLeaving : .beforeComingBack)
-                let answer = real.rename(from, to, name)
-                step(isFirst ? .afterLeaving : .afterComingBack)
+            rename: { from, name, to, newName in
+                let (before, after): (Step, Step) = switch newName {
+                case RecordCopy.name: (.beforeCopy, .afterCopy)
+                case RecordCopy.name + "/" + RecordCopy.pointer: (.beforePointer, .afterPointer)
+                case ".git": (.beforePointerBack, .afterPointerBack)
+                default: hasLeft.withLock { left in
+                    defer { left = true }
+                    return left ? (.beforeComingBack, .afterComingBack) : (.beforeLeaving, .afterLeaving)
+                }
+                }
+                step(before)
+                let answer = real.rename(from, name, to, newName)
+                step(after)
                 return answer
             },
             trash: { path in
                 step(.beforeTrash)
                 if refusesTrash { throw NexoError.storageFailed }
-                try FileManager.default.moveItem(atPath: path, toPath: trash + "/" + (path as NSString).lastPathComponent)
+                let place = trash + "/" + (path as NSString).lastPathComponent
+                try FileManager.default.moveItem(atPath: path, toPath: place)
                 step(.afterTrash)
+                return URL(filePath: place)
             }
         )
     }
 
-    enum Step: CaseIterable, Sendable {
-        case beforeLeaving, afterLeaving, beforeTrash, afterTrash, beforeGit, afterGit, beforeComingBack, afterComingBack
+    enum Step: String, CaseIterable, Sendable {
+        case beforeLeaving, afterLeaving, beforeCopy, afterCopy, beforePointer, afterPointer, beforeTrash, afterTrash, beforeGit, afterGit
+        case beforePointerBack, afterPointerBack, beforeComingBack, afterComingBack
     }
 
-    func maker(_ moves: FolderMoves? = nil, git: GitCommand? = nil) -> WorktreeMaker {
-        WorktreeMaker(git: git ?? disk.git, limits: patient, journal: journal, moves: moves ?? self.moves())
+    func maker(_ moves: FolderMoves? = nil, git: GitCommand? = nil, journal: PrivateFolder? = nil) -> WorktreeMaker {
+        WorktreeMaker(git: git ?? disk.git, limits: patient, journal: journal ?? self.journal, moves: moves ?? self.moves())
+    }
+
+    /// As a service leaves it that ends right after the folder left.
+    func leaveHalfway(_ phase: RemovalJournal.Phase = .leaving, _ then: (Departure) throws -> Void = { _ in }) throws {
+        var info = stat()
+        try #require(lstat(place, &info) == 0)
+        let departure = Departure(id: UUID(), folder: place, moves: FolderMoves()), number = UInt64(info.st_ino)
+        try #require(RemovalJournal(files: journal).write(departure, number, phase) && departure.leave(number))
+        try then(departure)
     }
 
     func look(_ claim: WorktreeClaim? = nil, at folder: String? = nil, _ maker: WorktreeMaker? = nil) async -> WorktreeRemoval.Look {
@@ -99,7 +153,9 @@ struct RemovalSite {
     func whole() throws -> [Place] {
         var places: [Place] = []
         for (place, path) in [(.home, place), (.waiting, try waiting()), (.trash, trashed)] as [(Place, String?)] {
-            if let path, isPresent(path), try disk.files(path) == files { places.append(place) }
+            guard let path, isPresent(path) else { continue }
+            // At home nothing of Nexo may be left.
+            if try (place == .home ? Self.entries(path) : Self.ownEntries(path)) == files { places.append(place) }
         }
         return places
     }
@@ -119,6 +175,17 @@ struct RemovalSite {
     }
 }
 
+extension Disk {
+    /// Git stops halfway, or does nothing, and says that it failed.
+    func stop(_ folder: String, _ arguments: String...) async throws {
+        let answer = try await runToEnd(
+            git.executable, ["-C", folder, "-c", "user.name=Test", "-c", "user.email=test"] + arguments,
+            environment: ["HOME": base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
+        )
+        try #require(answer.code != 0)
+    }
+}
+
 extension WorktreeRemoval.Look {
     var problem: RemovalProblem? { if case .blocked(let problem, _) = self { problem } else { nil } }
     var found: WorktreeRemoval.Found? { if case .found(let found) = self { found } else { nil } }
@@ -127,6 +194,28 @@ extension WorktreeRemoval.Look {
 extension WorktreeMaker.Removal {
     var outcome: RemovalOutcome? { if case .ended(let outcome) = self { outcome } else { nil } }
     var look: WorktreeRemoval.Look? { if case .changed(let look) = self { look } else { nil } }
+}
+
+/// Removes the worktree in a process of its own, which is killed at this point.
+func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
+    let names = ["BASE", "PROJECT", "PLACE", "SERVICE", "STEP"].map { "NEXO_TEST_" + $0 }
+    // The body of the other process gets nothing from this one but its environment.
+    for (name, value) in zip(names, [site.disk.base, site.project, site.place, site.service, step.rawValue]) { setenv(name, value, 1) }
+    defer { for name in names { unsetenv(name) } }
+    await #expect(processExitsWith: .signal(SIGKILL)) {
+        let environment = ProcessInfo.processInfo.environment
+        func value(_ name: String) throws -> String { try #require(environment["NEXO_TEST_" + name]) }
+        let base = try value("BASE"), project = try value("PROJECT"), place = try value("PLACE")
+        let step = try #require(RemovalSite.Step(rawValue: try value("STEP")))
+        guard case .linked(let identity)? = WorktreeRecords(top: project)?.owner(of: place) else { throw NexoError.invalidResponse }
+        let claim = WorktreeClaim(project: project, identity: identity)
+        let maker = WorktreeMaker(
+            git: GitCommand(home: base), limits: patient, journal: PrivateFolder(URL(filePath: try value("SERVICE"))).subfolder("removals"),
+            moves: RemovalSite.moves(to: base + "/trash", { if $0 == step { kill(getpid(), SIGKILL) } })
+        )
+        let found = try #require(await maker.inspect(place, claim) { _ in nil }.found)
+        _ = await maker.remove(found, place, claim) { _ in nil }
+    }
 }
 
 /// One at a time: the time limit of a test also counts its wait for the others.
@@ -156,13 +245,22 @@ extension WorktreeMaker.Removal {
         }
     }
 
-    @Test func `what a link inside it leads to stays, and so does a commit that only this worktree remembered`() async throws {
+    @Test func `what a link inside it leads to stays, and a commit that only this worktree remembered can still be found`() async throws {
         let site = try await RemovalSite(), disk = site.disk, outside = try disk.folder("outside")
         try "x".write(toFile: outside + "/file", atomically: true, encoding: .utf8)
         try FileManager.default.createSymbolicLink(atPath: site.place + "/node_modules/out", withDestinationPath: outside)
+        try await disk.run(site.place, "checkout", "--detach")
         try await disk.run(site.place, "commit", "--allow-empty", "-m", "lost")
-        try await disk.run(site.place, "reset", "--hard", "HEAD~1")
+        let lost = try await disk.run(site.place, "rev-parse", "HEAD")
+        try await disk.run(site.place, "checkout", "feat/exportar")
+        let record = try #require(WorktreeRecords.record(of: site.place)), kept = try RemovalSite.entries(record).mapValues(\.data)
         #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        // The record is not in the repository anymore, and all of it is with the folder.
+        #expect(!isPresent(record))
+        var copy = try RemovalSite.entries(site.trashed + "/" + RecordCopy.name).mapValues(\.data)
+        #expect(copy.removeValue(forKey: RecordCopy.pointer) == site.files[".git"]?.data)
+        #expect(copy == kept && String(decoding: copy["logs/HEAD"] ?? Data(), as: UTF8.self).contains(lost))
+        #expect(try await disk.run(site.project, "cat-file", "-t", lost) == "commit")
         #expect(try disk.files(outside).count == 1)
         #expect(try FileManager.default.destinationOfSymbolicLink(atPath: site.trashed + "/node_modules/out") == outside)
     }
@@ -177,6 +275,20 @@ extension WorktreeMaker.Removal {
         #expect(await site.look().found?.ignored.count == 1000)
         try Data().write(to: URL(filePath: site.place + "/last.log"))
         #expect(await site.look().problem == .tooManyIgnored)
+    }
+
+    /// Out of the Trash, it is a folder like any other: another worktree may have its name in the repository by then.
+    @Test func `a folder that the person takes back from the Trash changes nothing in the worktree that took its place`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, back = disk.base + "/exportar"
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        guard case .created = await disk.make(site.project, .existing(branch: "feat/exportar"), at: site.place) else {
+            throw NexoError.invalidResponse
+        }
+        try FileManager.default.moveItem(atPath: site.trashed, toPath: back)
+        let record = site.project + "/.git/worktrees/exportar", before = try RemovalSite.entries(record)
+        try await disk.stop(back, "add", "-A")
+        #expect(try RemovalSite.entries(record) == before)
+        #expect(try RemovalSite.ownEntries(back) == site.files)
     }
 
     // MARK: What is not
@@ -198,15 +310,8 @@ extension WorktreeMaker.Removal {
             try text.write(toFile: folder + "/a.txt", atomically: true, encoding: .utf8)
             try await disk.run(folder, "commit", "-am", text)
         }
-        /// Git stops halfway, and says that it failed.
-        func stop(_ arguments: String...) async throws {
-            let answer = try await runToEnd(
-                disk.git.executable, ["-C", place, "-c", "user.name=Test", "-c", "user.email=test"] + arguments,
-                environment: ["HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
-            )
-            try #require(answer.code != 0)
-        }
         var claim = site.claim, folder = place, expected: RemovalProblem
+        let record = try #require(WorktreeRecords.record(of: place))
         switch reason {
         case .staged:
             try write("new.txt")
@@ -237,7 +342,7 @@ extension WorktreeMaker.Removal {
             try write("a.txt")
             try await disk.run(place, "stash")
             try await commit(place, "theirs")
-            try await stop("stash", "pop")
+            try await disk.stop(place, "stash", "pop")
             expected = .changes(files: 1, untracked: 0)
         case .merge:
             try await disk.run(site.project, "commit", "--allow-empty", "-m", "other")
@@ -247,7 +352,7 @@ extension WorktreeMaker.Removal {
         case .mergeConflict, .rebase, .cherryPick:
             try await commit(site.project, "theirs")
             try await commit(place, "own")
-            try await stop(reason == .rebase ? "rebase" : reason == .cherryPick ? "cherry-pick" : "merge", "main")
+            try await disk.stop(place, reason == .rebase ? "rebase" : reason == .cherryPick ? "cherry-pick" : "merge", "main")
             expected = .operationUnderway
         case .bisect:
             try await disk.run(place, "bisect", "start")
@@ -288,7 +393,7 @@ extension WorktreeMaker.Removal {
             try await disk.run(place, "symbolic-ref", "HEAD", "refs/heads/none")
             expected = .git(.other)
         case .indexLock:
-            try Data().write(to: URL(filePath: try #require(WorktreeRecords.record(of: place)) + "/index.lock"))
+            try Data().write(to: URL(filePath: record + "/index.lock"))
             expected = .git(.gitBusy)
         case .repository:
             _ = try await disk.repository("trees/exportar/node_modules/inner")
@@ -373,7 +478,7 @@ extension WorktreeMaker.Removal {
         case .afterGit: try site.disk.git(at: "worktree remove", "git \"$@\"; " + hold)
         default: nil
         }
-        let isBack = [.beforeComingBack, .afterComingBack].contains(step)
+        let isBack = [.beforePointerBack, .afterPointerBack, .beforeComingBack, .afterComingBack].contains(step)
         let moves = site.moves({ if $0 == step { reached.set(); while true { sleep(1000) } } }, refusesTrash: isBack)
         let first = site.maker(moves, git: git), found = try #require(await site.look().found)
         let (place, claim) = (site.place, site.claim)
@@ -383,10 +488,15 @@ extension WorktreeMaker.Removal {
         let isGone = [.afterTrash, .beforeGit, .afterGit].contains(step)
         let expected: RemovalSite.Place = switch step {
         case .beforeLeaving, .afterComingBack: .home
-        case .afterLeaving, .beforeTrash, .beforeComingBack: .waiting
         case .afterTrash, .beforeGit, .afterGit: .trash
+        default: .waiting
         }
-        #expect(try site.whole() == [expected])
+        if step == .afterComingBack {
+            // What went along for nothing is still there.
+            #expect(try RemovalSite.ownEntries(place) == site.files && !isPresent(site.trashed) && site.waiting() == nil)
+        } else {
+            #expect(try site.whole() == [expected])
+        }
         #expect(site.journal.names().count == (expected == .trash && step != .afterTrash ? 0 : 1))
 
         let next = site.maker()
@@ -408,8 +518,9 @@ extension WorktreeMaker.Removal {
     @Test(arguments: [false, true])
     func `when macOS refuses, the worktree is where it was`(leaves: Bool) async throws {
         let site = try await RemovalSite(), trash = site.trash
-        let moves = leaves ? site.moves(refusesTrash: true) : FolderMoves(rename: { _, _, _ in EPERM }, trash: { _ in
+        let moves = leaves ? site.moves(refusesTrash: true) : FolderMoves(rename: { _, _, _, _ in EPERM }, trash: { _ in
             try Data().write(to: URL(filePath: trash + "/never"))
+            return nil
         })
         #expect(try await site.remove(site.maker(moves)).outcome == .refused)
         try await site.expectUntouched()
@@ -479,17 +590,28 @@ extension WorktreeMaker.Removal {
         if [.terminal, .end].contains(late) { try await site.expectUntouched() }
     }
 
-    @Test func `another folder that comes to the place in the last moment goes back too`() async throws {
-        let site = try await RemovalSite(), place = site.place, away = site.disk.base + "/away"
-        let removal = try await site.remove(site.maker(site.moves { step in
-            guard step == .beforeLeaving else { return }
+    /// Before the first move, or when it is too late to stop it.
+    @Test(arguments: [false, true])
+    func `another folder that comes to the place in the last moment goes back too, or never leaves`(isLate: Bool) async throws {
+        let site = try await RemovalSite(), place = site.place, away = site.disk.base + "/away", hasLeft = Flag()
+        @Sendable func swap() {
             rename(place, away)
             mkdir(place, 0o700)
             try? Data("theirs".utf8).write(to: URL(filePath: place + "/file"))
-        }))
-        #expect(removal.look?.problem == .gone)
+        }
+        var journal = site.journal
+        journal.disk.sync = {
+            if !isLate, !isPresent(away) { swap() }
+            return fsync($0)
+        }
+        let removal = try await site.remove(site.maker(site.moves { step in
+            if isLate, step == .beforeLeaving { swap() }
+            if step == .afterLeaving { hasLeft.set() }
+        }, journal: journal))
+        #expect(hasLeft.isSet == isLate)
+        #expect(isLate ? removal.look?.problem == .gone : removal.outcome == .refused)
         #expect(FileManager.default.contents(atPath: place + "/file") == Data("theirs".utf8))
-        #expect(try site.disk.files(away) == site.files)
+        #expect(try RemovalSite.entries(away) == site.files)
         #expect(try site.rooms().isEmpty && site.journal.names().isEmpty && !isPresent(site.trashed))
     }
 
@@ -500,23 +622,169 @@ extension WorktreeMaker.Removal {
             mkdir(place, 0o700)
             try? Data("theirs".utf8).write(to: URL(filePath: place + "/file"))
         }, refusesTrash: true))).outcome
-        let stranded = StrandedFolder(folder: place, place: try #require(try site.waiting()))
+        let stranded = StrandedFolder(folder: place, place: try #require(try site.waiting())), waiting = try #require(stranded.place)
         #expect(outcome == .stranded(stranded))
         for _ in 0..<2 { #expect(await site.maker().recover() == [stranded]) }
-        #expect(try site.disk.files(stranded.place) == site.files && site.disk.files(place).count == 1)
+        #expect(try RemovalSite.ownEntries(waiting) == site.files && RemovalSite.entries(place).count == 1)
 
         try FileManager.default.removeItem(atPath: place)
         #expect(await site.maker().recover().isEmpty)
         try await site.expectUntouched()
     }
 
-    @Test func `a worktree that the person takes from where it waits is no longer told`() async throws {
+    enum Telling: CaseIterable { case refused, changed, nextService }
+
+    @Test(arguments: Telling.allCases)
+    func `a worktree that the person takes from where it waits is no longer told`(who: Telling) async throws {
         let site = try await RemovalSite(), place = site.place
-        _ = try await site.remove(site.maker(site.moves({ if $0 == .beforeTrash { mkdir(place, 0o700) } }, refusesTrash: true)))
+        if who == .nextService {
+            try site.leaveHalfway()
+            mkdir(place, 0o700)
+            #expect(await site.maker().recover().first?.place == (try site.waiting()))
+        } else {
+            let outcome = try await site.remove(site.maker(site.moves({ step in
+                if step == (who == .changed ? .afterLeaving : .beforeTrash) { mkdir(place, 0o700) }
+            }, refusesTrash: true)), { who == .changed && $0 != place ? .terminals(1) : nil }).outcome
+            #expect(outcome == .stranded(StrandedFolder(folder: place, place: try site.waiting())))
+        }
         let waiting = try #require(try site.waiting()), taken = site.disk.base + "/taken"
         try FileManager.default.moveItem(atPath: waiting, toPath: taken)
         #expect(await site.maker().recover().isEmpty)
-        #expect(try site.disk.files(taken) == site.files && site.rooms().isEmpty && site.journal.names().isEmpty)
+        #expect(try RemovalSite.ownEntries(taken) == site.files && site.rooms().isEmpty && site.journal.names().isEmpty)
+    }
+
+    enum Lie: CaseIterable { case refusesAfterTaking, doesNotSayWhere, leavesItThere }
+
+    /// Without the folder and without the word of macOS, nobody knows where it is. Then Git keeps the worktree.
+    @Test(arguments: Lie.allCases)
+    func `only what macOS says that is in the Trash is taken from Git`(lie: Lie) async throws {
+        let site = try await RemovalSite(), away = site.disk.base + "/away", real = site.moves()
+        let maker = site.maker(FolderMoves(rename: real.rename, trash: { path in
+            if lie == .leavesItThere { return URL(filePath: path) }
+            try FileManager.default.moveItem(atPath: path, toPath: away)
+            if lie == .refusesAfterTaking { throw NexoError.storageFailed }
+            return nil
+        }))
+        let outcome = try await site.remove(maker).outcome
+        if lie == .leavesItThere {
+            #expect(outcome == .refused)
+            return try await site.expectUntouched()
+        }
+        let stranded = StrandedFolder(folder: site.place, place: nil)
+        #expect(outcome == .stranded(stranded))
+        #expect(try RemovalSite.ownEntries(away) == site.files)
+        #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
+        for _ in 0..<2 { #expect(await site.maker().recover() == [stranded]) }
+
+        // The person finds it, and puts it where the notice says that it was.
+        try FileManager.default.moveItem(atPath: away, toPath: site.place)
+        #expect(await site.maker().recover().isEmpty && site.journal.names().isEmpty)
+    }
+
+    @Test(arguments: [RemovalJournal.Phase.leaving, .trashing, .told])
+    func `a folder that is nowhere only counts as gone when macOS or the person may have it`(phase: RemovalJournal.Phase) async throws {
+        let site = try await RemovalSite(), away = site.disk.base + "/away"
+        try site.leaveHalfway(phase) { try FileManager.default.moveItem(atPath: $0.place, toPath: away) }
+        for _ in 0..<2 {
+            #expect(await site.maker().recover() == (phase == .leaving ? [StrandedFolder(folder: site.place, place: nil)] : []))
+        }
+        #expect(site.journal.names().isEmpty == (phase != .leaving))
+        #expect(try RemovalSite.entries(away) == site.files)
+    }
+
+    @Test(arguments: [RemovalJournal.Phase.leaving, .trashing])
+    func `while its disk is away the worktree is told, and it goes back with the disk`(phase: RemovalJournal.Phase) async throws {
+        let site = try await RemovalSite(), trees = site.disk.base + "/trees"
+        try site.leaveHalfway(phase)
+        try FileManager.default.moveItem(atPath: trees, toPath: trees + "-away")
+        for _ in 0..<2 { #expect(await site.maker().recover() == [StrandedFolder(folder: site.place, place: nil)]) }
+        try FileManager.default.moveItem(atPath: trees + "-away", toPath: trees)
+        #expect(await site.maker().recover().isEmpty)
+        try await site.expectUntouched()
+    }
+
+    @Test func `a folder above that changes its name on the way changes nothing`() async throws {
+        let site = try await RemovalSite(), trees = site.disk.base + "/trees"
+        let removal = try await site.remove(site.maker(site.moves({ step in
+            if step == .afterLeaving { rename(trees, trees + "-new") }
+        })))
+        #expect(removal.look?.problem == .gone)
+        try FileManager.default.moveItem(atPath: trees + "-new", toPath: trees)
+        #expect(try site.whole() == [.home] && !isPresent(site.trashed) && site.journal.names().isEmpty)
+    }
+
+    enum DiskError: CaseIterable { case full, partial, sync, rename }
+
+    /// In each of the two times that the journal is written before the folder may go.
+    @Test(arguments: DiskError.allCases, [1, 2])
+    func `a disk that refuses a record of the journal keeps the worktree`(error: DiskError, time: Int) async throws {
+        let site = try await RemovalSite(), writes = Mutex(0)
+        var journal = site.journal
+        @Sendable func fails(_ one: DiskError) -> Bool { one == error && writes.withLock { $0 } == time }
+        journal.disk.write = { file, data in
+            writes.withLock { $0 += 1 }
+            if fails(.full) { throw CocoaError(.fileWriteOutOfSpace) }
+            if fails(.partial) {
+                try file.write(contentsOf: data.prefix(5))
+                throw CocoaError(.fileWriteOutOfSpace)
+            }
+            try file.write(contentsOf: data)
+        }
+        journal.disk.sync = { fails(.sync) ? -1 : fsync($0) }
+        journal.disk.rename = { fails(.rename) ? -1 : rename($0, $1) }
+        #expect(try await site.remove(site.maker(journal: journal)).outcome == .refused)
+        try await site.expectUntouched()
+    }
+
+    @Test func `without a whole copy of its record the worktree stays`() async throws {
+        let site = try await RemovalSite(), record = try #require(WorktreeRecords.record(of: site.place))
+        // Git does not need it to answer.
+        try "text".write(toFile: record + "/COMMIT_EDITMSG", atomically: true, encoding: .utf8)
+        try #require(chmod(record + "/COMMIT_EDITMSG", 0) == 0)
+        #expect(try await site.remove(site.maker()).outcome == .refused)
+        try await site.expectUntouched()
+    }
+
+    enum Half: CaseIterable { case cut, whole, moved, pruned, strange }
+
+    /// Only a copy of what Git still has goes away.
+    @Test(arguments: Half.allCases)
+    func `a copy that a service left halfway goes away only when it has nothing more`(half: Half) async throws {
+        let site = try await RemovalSite(), record = try #require(WorktreeRecords.record(of: site.place))
+        let copy = site.place + "/" + RecordCopy.name, files = FileManager.default
+        try site.leaveHalfway { departure in
+            if half == .cut || half == .whole {
+                let room = (departure.place as NSString).deletingLastPathComponent + "/" + RecordCopy.name
+                try #require(RecordCopy.make(of: record, at: room))
+                if half == .cut { try #require(truncate(room + "/index", 7) == 0 && unlink(room + "/HEAD") == 0) }
+                return
+            }
+            try #require(departure.pack(record) && !isPresent(departure.place + "/.git"))
+            if half == .strange { try Data("x".utf8).write(to: URL(filePath: departure.place + "/" + RecordCopy.name + "/index")) }
+            if half == .pruned { try files.moveItem(atPath: record, toPath: site.disk.base + "/pruned") }
+        }
+        #expect(await site.maker().recover().isEmpty)
+        #expect(try RemovalSite.ownEntries(site.place) == site.files && site.rooms().isEmpty)
+        switch half {
+        case .cut, .whole, .moved: try await site.expectUntouched()
+        case .strange: #expect(try files.contentsOfDirectory(atPath: copy) == ["index"])
+        // It is the only one now.
+        case .pruned:
+            let pruned = try RemovalSite.entries(site.disk.base + "/pruned").mapValues(\.data)
+            #expect(try RemovalSite.entries(copy).mapValues(\.data) == pruned)
+        }
+    }
+
+    /// Nothing that Swift or macOS would do at the end of a process happens.
+    @Test(arguments: [RemovalSite.Step.afterLeaving, .afterCopy, .afterPointer, .beforeTrash, .afterTrash])
+    func `a service that is killed leaves the worktree whole, and the next one finishes`(step: RemovalSite.Step) async throws {
+        let site = try await RemovalSite()
+        try await killRemoval(of: site, at: step)
+        #expect(try site.whole() == [step == .afterTrash ? .trash : .waiting] && site.journal.names().count == 1)
+        #expect(await site.maker().recover().isEmpty)
+        if step != .afterTrash { return try await site.expectUntouched() }
+        #expect(try site.whole() == [.trash] && site.rooms().isEmpty && site.journal.names().isEmpty)
+        #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
     }
 
     /// The person may take it out of the Trash at any time. Without any care, Git would delete it with the ignored files.
@@ -525,7 +793,11 @@ extension WorktreeMaker.Removal {
         let site = try await RemovalSite(), real = site.disk.git.executable
         try await site.disk.run(site.project, "worktree", "add", "-b", "outra", site.disk.base + "/trees/outra")
         let step = switch what {
-        case "back": "/bin/mv '\(site.trashed)' '\(site.place)'"
+        case "back": """
+            /bin/mv '\(site.trashed)' '\(site.place)'
+            /bin/mv '\(site.place)/\(RecordCopy.name)/\(RecordCopy.pointer)' '\(site.place)/.git'
+            /bin/rm -r '\(site.place)/\(RecordCopy.name)'
+            """
         case "fails": "exit 1"
         case "nothing": "exit 0"
         case "another": "git \"$@\"; /bin/rm -r '\(site.project)/.git/worktrees/outra'; exit 0"
@@ -578,15 +850,19 @@ extension WorktreeMaker.Removal {
         case .noDisk: folder = "/Volumes/nexo-none/exportar"
         }
         try site.journal.write(name, Data((text ?? """
-        {"version":\(version),"folder":"\(folder)","number":\(number)}
+        {"version":\(version),"folder":"\(folder)","number":\(number),"phase":"leaving"}
         """).utf8))
         let before = try disk.contents(disk.base + "/trees"), stranded = await site.maker().recover()
         #expect(try disk.contents(disk.base + "/trees") == before && !isPresent(site.place))
-        // Only these two still say where it is.
-        let isStranded = [.otherNumber, .roomIsLink].contains(forgery)
-        #expect(stranded == (isStranded ? [StrandedFolder(folder: folder, place: room + "/exportar")] : []))
+        let expected: [StrandedFolder] = switch forgery {
+        case .otherNumber, .roomIsLink: [StrandedFolder(folder: folder, place: room + "/exportar")]
         // The disk may be back in another day.
-        #expect(site.journal.names().isEmpty == [.otherName, .noRoom].contains(forgery))
+        case .otherName, .linkAbove, .noRoom, .noDisk: [StrandedFolder(folder: folder, place: nil)]
+        case .relative, .dots, .notJSON, .large, .newer: []
+        }
+        #expect(stranded == expected)
+        let isBroken = [.relative, .dots, .notJSON, .large].contains(forgery)
+        #expect(site.journal.names() == [name + (isBroken ? ".corrupted" : "")])
     }
 
     @Test func `a record of a worktree on its way out is not one that was left`() async throws {

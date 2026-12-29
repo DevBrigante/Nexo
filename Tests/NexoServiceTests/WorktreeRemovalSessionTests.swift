@@ -358,14 +358,11 @@ import Testing
     // MARK: The next service
 
     @Test func `the list puts back what the last service left, and tells every time what it could not`() async throws {
-        let site = try await RemovalSite(), id = UUID(), room = site.disk.base + "/trees/.nexo-removing-" + id.uuidString.lowercased()
-        var info = stat()
-        try #require(lstat(site.place, &info) == 0)
-        #expect(site.journal.names().isEmpty)
-        let departure = Departure(id: id, folder: site.place, moves: site.moves())
-        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        let site = try await RemovalSite()
+        try site.leaveHalfway()
+        let place = try #require(try site.waiting())
         _ = try site.disk.folder("trees/exportar")
-        let life = try Life(site), stranded = [StrandedFolder(folder: site.place, place: room + "/exportar")]
+        let life = try Life(site), stranded = [StrandedFolder(folder: site.place, place: place)]
         for _ in 0..<2 { #expect(try await life.list().stranded == stranded) }
         try FileManager.default.removeItem(atPath: site.place)
         #expect(try await life.list().stranded.isEmpty)
@@ -376,10 +373,7 @@ import Testing
         let site = try await RemovalSite(), first = try Life(site, store: store.url)
         _ = try await first.open(site.place, site.claim)
         try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
-        let departure = Departure(id: UUID(), folder: site.place, moves: site.moves())
-        var info = stat()
-        try #require(lstat(site.place, &info) == 0)
-        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        try site.leaveHalfway()
         // A disk that takes its time.
         let second = try Life(site, store: store.url, step: { step, _ in if step == .beforeLeaving { usleep(300_000) } })
         #expect(try await second.list().terminals.map(\.situation) == [.live])
@@ -387,10 +381,8 @@ import Testing
     }
 
     @Test func `the service puts it back also without any window`() async throws {
-        let site = try await RemovalSite(), departure = Departure(id: UUID(), folder: site.place, moves: site.moves())
-        var info = stat()
-        try #require(lstat(site.place, &info) == 0)
-        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        let site = try await RemovalSite()
+        try site.leaveHalfway()
         let life = try Life(site)
         await life.core.start()
         #expect(await waitUntil { site.journal.names().isEmpty })

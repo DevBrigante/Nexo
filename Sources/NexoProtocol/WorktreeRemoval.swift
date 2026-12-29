@@ -30,16 +30,17 @@ public enum RemovalProblem: Error, Equatable, Sendable {
     case terminalsUnknown
     /// How many files Git has with something that is not in a commit, conflicts included, and how many it does not have.
     case changes(files: Int, untracked: Int)
-    /// In the middle of a merge, a rebase, a cherry-pick, a revert or a bisect.
+    /// In the middle of a merge, also of notes, a rebase, a cherry-pick, a revert or a bisect.
     case operationUnderway
-    /// Git was told not to look at some file, or to leave it out of the folder. It may have changed.
+    /// Git was told not to look at some file, or to leave it out of the folder, and it may have changed. Or there is one that
+    /// it does not tell from another, or says nothing about.
     case hiddenFiles
 
     // MARK: The worktree
 
     /// The one the repository was made with.
     case mainWorktree
-    /// The one that has the folder of the project.
+    /// The one that has the folder of the project, or of another one of the window.
     case projectWorktree
     case locked
     /// Without a branch, nothing would keep its commits.
@@ -49,7 +50,9 @@ public enum RemovalProblem: Error, Equatable, Sendable {
     /// Some folder on the way to it is a link.
     case linked
     case hasSubmodule
-    /// Another repository, or a worktree of one, is inside it.
+    /// Something only of this worktree besides the usual, as a reference of its own or the file of another program.
+    case extraRecord
+    /// Another repository, or a worktree of one, is inside it. The clones that SwiftPM and Xcode make again do not count.
     case hasRepository
     /// It is another disk, or has one inside.
     case hasDisk
@@ -67,14 +70,14 @@ public enum RemovalReport: Equatable, Sendable {
     case blocked(RemovalProblem, branch: String?)
 }
 
-/// A worktree whose folder left its place and could not go back, because something else is there now. It is whole.
+/// A worktree whose folder left its place and did not go back, as when something else is there now. Git still has it.
 public struct StrandedFolder: Codable, Equatable, Sendable {
     /// Where it was.
     public var folder: String
-    /// Where it is.
-    public var place: String
+    /// Where it is, whole. `nil` when nobody knows: its disk is not there, or macOS took it and did not say where.
+    public var place: String?
 
-    public init(folder: String, place: String) {
+    public init(folder: String, place: String?) {
         self.folder = folder
         self.place = place
     }
@@ -103,8 +106,8 @@ extension RemovalProblem: Codable {
     private static let plain: [(name: String, problem: RemovalProblem)] = [
         ("terminalsUnknown", .terminalsUnknown), ("operationUnderway", .operationUnderway), ("hiddenFiles", .hiddenFiles),
         ("mainWorktree", .mainWorktree), ("projectWorktree", .projectWorktree), ("locked", .locked), ("detached", .detached),
-        ("gone", .gone), ("linked", .linked), ("hasSubmodule", .hasSubmodule), ("hasRepository", .hasRepository),
-        ("hasDisk", .hasDisk), ("tooManyIgnored", .tooManyIgnored),
+        ("gone", .gone), ("linked", .linked), ("hasSubmodule", .hasSubmodule), ("extraRecord", .extraRecord),
+        ("hasRepository", .hasRepository), ("hasDisk", .hasDisk), ("tooManyIgnored", .tooManyIgnored),
     ]
 
     public init(from decoder: any Decoder) throws {

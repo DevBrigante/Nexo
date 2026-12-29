@@ -83,6 +83,8 @@ struct WorktreeRemoval: GitWorker {
 
         // What changes after this is found in the folder, on its way to the Trash.
         let deadline = GitCommand.Deadline(awakeFor: limits.contents), contents = try contents(folder, record, until: deadline)
+        // The name of what goes along to the Trash.
+        guard !Departure.isThere(folder + "/" + RecordCopy.name) else { throw .extraRecord }
         var info = stat(), above = stat()
         guard lstat(folder, &info) == 0, lstat(folder + "/..", &above) == 0 else { throw .gone }
         guard info.st_dev == above.st_dev else { throw .hasDisk }
@@ -259,21 +261,34 @@ struct WorktreeRemoval: GitWorker {
         guard !stop.isAsked, let repository = WorktreeCreation.Repository(project: claim.project),
               let record = WorktreeRecords.record(of: folder) else { return .changed }
         let departure = Departure(id: id, folder: folder, moves: moves)
-        guard journal.add(departure, found.number) else { return .refused }
-        guard departure.leave() else {
-            journal.remove(id)
-            return .refused
-        }
+        guard journal.write(departure, found.number, .leaving) else { return .refused }
         func comeBack(_ ending: Ending) -> Ending {
-            guard departure.comeBack() else { return .stranded(StrandedFolder(folder: folder, place: departure.place)) }
+            guard departure.comeBack() else {
+                _ = journal.write(departure, found.number, .told)
+                return .stranded(StrandedFolder(folder: folder, place: departure.place))
+            }
             journal.remove(id)
             return ending
         }
+        guard departure.leave(found.number) else {
+            // macOS said no, and it went.
+            if departure.isWaiting { return comeBack(.changed) }
+            departure.tidy()
+            journal.remove(id)
+            return .refused
+        }
+        // What Git gets for this worktree between the copy and the end is lost, and nothing else: its folder is not there
+        // anymore, and only a command that is told of the record by name would write in it.
         guard isStill(found, in: departure.place, record) else { return comeBack(.changed) }
-        try? moves.trash(departure.place)
-        // Where the folder is now says more than the answer.
-        guard !departure.isWaiting else { return comeBack(.refused) }
-        departure.clear()
+        guard departure.pack(record), journal.write(departure, found.number, .trashing) else { return comeBack(.refused) }
+        let trashed = (try? moves.trash(departure.place)) ?? nil
+        guard trashed != nil, !departure.isWaiting else {
+            if departure.isWaiting { return comeBack(.refused) }
+            // Git keeps the worktree, and the next service goes on telling that nobody knows where it is.
+            _ = journal.write(departure, found.number, .leaving)
+            return .stranded(StrandedFolder(folder: folder, place: nil))
+        }
+        departure.tidy()
         // From here on the next service has nothing to take back.
         journal.remove(id)
         return .trashed(isWhole: (try? forget(found, repository)) != nil)

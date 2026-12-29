@@ -179,6 +179,7 @@ import Testing
             (.changed(.blocked(.terminals(2), branch: "b")), #"{"changed":{"blocked":{"branch":"b","problem":{"terminals":2}}}}"#),
             (.refused, #"{"refused":{}}"#),
             (.stranded(StrandedFolder(folder: "/b", place: "/.b/b")), #"{"stranded":{"folder":"/b","place":"/.b/b"}}"#),
+            (.stranded(StrandedFolder(folder: "/b", place: nil)), #"{"stranded":{"folder":"/b"}}"#),
         ] as [(RemovalOutcome, String)] { try expect(outcome, json) }
     }
 
@@ -188,7 +189,8 @@ import Testing
         (.terminalsUnknown, #"{"terminalsUnknown":{}}"#), (.operationUnderway, #"{"operationUnderway":{}}"#),
         (.hiddenFiles, #"{"hiddenFiles":{}}"#), (.mainWorktree, #"{"mainWorktree":{}}"#), (.projectWorktree, #"{"projectWorktree":{}}"#),
         (.locked, #"{"locked":{}}"#), (.detached, #"{"detached":{}}"#), (.gone, #"{"gone":{}}"#), (.linked, #"{"linked":{}}"#),
-        (.hasSubmodule, #"{"hasSubmodule":{}}"#), (.hasRepository, #"{"hasRepository":{}}"#), (.hasDisk, #"{"hasDisk":{}}"#),
+        (.hasSubmodule, #"{"hasSubmodule":{}}"#), (.extraRecord, #"{"extraRecord":{}}"#),
+        (.hasRepository, #"{"hasRepository":{}}"#), (.hasDisk, #"{"hasDisk":{}}"#),
         (.tooManyIgnored, #"{"tooManyIgnored":{}}"#),
     ])
     func `every reason not to remove a worktree arrives as it left`(problem: RemovalProblem, json: String) throws {
