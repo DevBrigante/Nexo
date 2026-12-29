@@ -230,7 +230,7 @@ final class NoticeBoard {
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
-    /// Informational notices covered by progress get their first announcement when they actually appear.
+    /// A notice covered from the start gets its first announcement when it actually appears.
     private var waitingToAnnounce: [CanvasNotice] = []
     /// These leave by themselves. Only one at a time.
     private(set) var temporary: CanvasNotice?
@@ -279,6 +279,7 @@ final class NoticeBoard {
                 return
             }
             notices.remove(at: index)
+            waitingToAnnounce.removeAll { $0 == .update(previous) }
             if next == nil { show() }
         }
         if let next { notify(.update(next)) }
@@ -293,6 +294,17 @@ final class NoticeBoard {
         let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice }
+        // The update remains available from the menu while the project or service still needs attention.
+        if case .update(.available) = notice, let index = notices.firstIndex(where: {
+            switch $0 {
+            case .withoutTerminals, .noService: true
+            default: false
+            }
+        }) {
+            notices.insert(notice, at: index)
+            if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
+            return show()
+        }
         notices.append(notice)
         show()
         guard !wasShown else { return }

@@ -185,6 +185,38 @@ struct RepeatedCrashTests {
         _ = try await scene.dialog(title)
     }
 
+    @Test(arguments: [true, false])
+    func anAvailableUpdateWaitsBehindRecoveryAndRemainsInTheMenu(useMenu: Bool) async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = true
+        engine.pause = .search
+        defer { engine.clean() }
+        let (scene, _) = try await repeated(updates: engine.flow)
+        defer { scene.controller.shutDown() }
+        scene.esc()
+        _ = try await scene.notice(warning)
+        try #require(await waitUntil { engine.paused })
+        let notices = scene.controller.notices
+        if useMenu { notices.notify(.noService) }
+        engine.resume()
+        try #require(await waitUntil { engine.flow.menuTitle == "Atualizar para o Nexo 1.2…" })
+        let update = "O Nexo 1.2 está disponível."
+        #expect(!scene.announcements.contains(update))
+        if useMenu {
+            #expect(scene.notice == CanvasNotice.noService.text)
+            notices.dismiss(.noService)
+            #expect(scene.notice == warning && engine.flow.canRunMenu)
+            engine.flow.runMenu()
+            scene.click(try await scene.dialog("Nexo 1.2 disponível").cancelButton)
+            #expect(scene.notice == warning)
+        } else {
+            #expect(scene.notice == warning)
+            scene.window.performNoticeAction(nil)
+            _ = try await scene.notice(update)
+            #expect(scene.announcements.filter { $0 == update }.count == 1)
+        }
+    }
+
     @Test func switchingProjectsDoesNotChooseAndAnUpdateWaitsForTheAnswer() async throws {
         let engine = TestUpdater()
         engine.history.automatic = false
