@@ -1375,8 +1375,20 @@ final class CanvasController {
         }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
-        else { return }
+        else { return await reopenShells(backIn: folder) }
         await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
+    }
+
+    /// The person gave up showing where this folder is, and meanwhile it may have come back to its place. A shell only opens if the
+    /// service finds there what the terminal had, and not another worktree.
+    func reopenShells(backIn folder: String) async {
+        func waits(_ state: TerminalState) -> Bool {
+            state.situation == .folderMissing && (state.folder == folder || state.folder.hasPrefix(folder + "/"))
+        }
+        guard connection.terminals.contains(where: { $0.project == workspace.id && waits($0) }) else { return }
+        await reopenShells { waits($0) ? $0.folder : nil }
+        // The last reading of the worktrees is from when the folder was missing.
+        if isActive { worktrees.refresh() }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
