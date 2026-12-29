@@ -165,9 +165,16 @@ struct GitCommand: Sendable {
         process.standardError = errors
         process.terminationHandler = { _ in ended.signal() }
         do { try process.run() } catch { throw .notStarted }
-        let pid = process.processIdentifier
-        // With a group of its own, what it started ends with it.
-        let target = getpgid(pid) == pid ? -pid : pid
+        let pid = process.processIdentifier, hasGroup = getpgid(pid) == pid
+        var hasEnded = false
+        func wait(_ seconds: Double) { hasEnded = hasEnded || ended.wait(timeout: .now() + seconds) == .success }
+        /// With a group of its own, what it started hears it too, also after Git is gone. Without one, the number may already
+        /// be of another process then.
+        func signal(_ signal: Int32) {
+            if hasGroup { kill(-pid, signal) } else if !hasEnded { kill(pid, signal) }
+        }
+        // Nothing goes on after the answer. One stuck in the disk only ends when the disk lets go, and nobody waits for it.
+        defer { signal(SIGKILL) }
 
         let said: (output: Data, errors: Data)
         do throws(Failure) {
@@ -175,15 +182,24 @@ struct GitCommand: Sendable {
                 output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor,
                 until: deadline, limit: limit, options.stop
             )
-            guard ended.wait(timeout: .now() + max(0, deadline.remaining())) == .success else { throw .late }
+            // One that has nothing else to say may still take long to end.
+            while true {
+                wait(Self.pause(deadline, options.stop))
+                if hasEnded { break }
+                if options.stop?.isAsked == true { throw .stopped }
+                guard deadline.remaining() > 0 else { throw .late }
+            }
         } catch {
+            wait(0)
             if options.isWriting {
                 // Not `SIGTERM`: the service ignores it, and what it starts does too.
-                kill(target, SIGINT)
-                if ended.wait(timeout: .now() + Self.grace) == .success { throw error }
+                signal(SIGINT)
+                let end = ContinuousClock.now + Self.grace
+                while hasGroup ? kill(-pid, 0) == 0 : !hasEnded, ContinuousClock.now < end {
+                    usleep(20_000)
+                    wait(0)
+                }
             }
-            // One stuck in the disk only ends when the disk lets go. Nobody waits for it.
-            kill(target, SIGKILL)
             throw error
         }
         guard process.terminationReason == .exit else { throw .killed }
@@ -192,7 +208,13 @@ struct GitCommand: Sendable {
     }
 
     /// How long Git has to end by itself. The service waits a little more than this before it exits.
-    private static let grace = 1.5
+    private static let grace = Duration.seconds(1.5)
+
+    /// In seconds. While there is nothing to hear from Git, it still has to hear that it must stop.
+    private static func pause(_ deadline: Deadline, _ stop: Stop?) -> Double {
+        let remaining = max(0, deadline.remaining())
+        return stop == nil ? remaining : min(remaining, 0.1)
+    }
 
     /// Over what is written anywhere.
     private static let fixedSettings = [
@@ -238,11 +260,8 @@ struct GitCommand: Sendable {
         var sources = [output, errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
         while sources.contains(where: { $0.fd >= 0 }) {
             if stop?.isAsked == true { throw .stopped }
-            let remaining = deadline.remaining()
-            guard remaining > 0 else { throw .late }
-            // Without anything to read, it still has to hear that it must stop.
-            let wait = stop == nil ? remaining : min(remaining, 0.1)
-            let found = poll(&sources, nfds_t(sources.count), Int32(wait * 1000) + 1)
+            guard deadline.remaining() > 0 else { throw .late }
+            let found = poll(&sources, nfds_t(sources.count), Int32(pause(deadline, stop) * 1000) + 1)
             guard found >= 0 || errno == EINTR else { throw .killed }
             guard found > 0 else { continue }
             for i in sources.indices where sources[i].fd >= 0 && sources[i].revents != 0 {
