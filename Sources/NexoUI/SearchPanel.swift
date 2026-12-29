@@ -309,6 +309,8 @@ final class SearchPanelHostView: NSView {
                 self?.moveFocus(step: step)
             }
         )
+        // In a low window the card goes up to the title bar, which would push the rows down inside it.
+        hosting.safeAreaRegions = []
         addSubview(hosting)
         model.onFocusField = { [weak self] in self?.focusSearch() }
         model.onHeightChange = { [weak self] in
