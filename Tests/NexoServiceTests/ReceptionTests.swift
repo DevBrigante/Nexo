@@ -255,6 +255,40 @@ import Testing
         #expect(shell.terminated)
     }
 
+    @Test func `a failure to save goes only to who said hello`() async throws {
+        let core = core(), gate = StrangerGate(limit: .seconds(120))
+        let (asking, _) = try connect(gate, to: core), (silent, _) = try connect(gate, to: core)
+        defer { for channel in [asking, silent] { channel.close() } }
+        asking.send(try Message.encode(.hello(version: 8), n: 1))
+        #expect(try await asking.next() != nil)
+        // The service has the other one too.
+        silent.send(try Message.encode(.list, n: 1))
+        #expect(try await silent.next() != nil)
+
+        gate.endFailed()
+        #expect(try await asking.next()?.body == Message.encode(.storage(saved: false)).body)
+        // What was sent before comes first.
+        silent.send(try Message.encode(.hello(version: 8), n: 2))
+        let answer = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion, terminals: []))
+        #expect(try await silent.next()?.body == Message.encode(answer, n: 2).body)
+    }
+
+    /// The other side does not have to read anything, nor this one to wait.
+    @Test func `a connection closed at once is over for the other side right away`() async throws {
+        let (far, near) = try socketPair()
+        let window = Channel(descriptor: far, inputLimit: Frame.serviceToWindowLimit)
+        let service = Channel(descriptor: near, inputLimit: Frame.windowToServiceLimit)
+        defer { service.close() }
+        window.send(try Message.encode(.hello(version: 8), n: 1))
+        #expect(try await service.next() != nil)
+        #expect(service.peerIsConnected)
+        window.closeNow()
+        #expect(!service.peerIsConnected)
+        #expect(try await window.next() == nil)
+        // By now it may have let go of the descriptor.
+        window.closeNow()
+    }
+
     /// The channel reads ahead only so much. What comes after that waits in the system, with the end behind it.
     @Test func `who sent more than was read and closed is not there anymore`() async throws {
         let (far, near) = try socketPair()

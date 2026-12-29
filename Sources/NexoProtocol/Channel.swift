@@ -237,6 +237,17 @@ public final class Channel: @unchecked Sendable {
         }
     }
 
+    /// By the time this returns, the other side already finds the connection over. What is still in the queue is lost: for who
+    /// has nothing more to say, and cannot have the other side act for it later.
+    package func closeNow() {
+        lock.withLock {
+            // Until `closed`, which this lock guards, nobody lets go of the descriptor: the number is still of this socket.
+            if !closed { _ = Darwin.shutdown(descriptor, SHUT_RDWR) }
+        }
+        close()
+    }
+
+    /// What was sent before still goes out, as far as the other side has room for it.
     public func close() {
         queue.async {
             self.shutDown(.success(()))

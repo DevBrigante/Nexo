@@ -457,7 +457,8 @@ struct OtherBuildTests {
         scene.controller.shutDown()
     }
 
-    /// The signal stays with the service while it is stopped. By the time it is read, nobody is waiting for it.
+    /// What `race` does when the time is over is to cancel. The signal stays with the service while it is stopped, and by the
+    /// time it is read nobody is waiting for it.
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
     func `a service that comes back after the window gave up ends nothing`() async throws {
         let home = try home()
@@ -467,61 +468,161 @@ struct OtherBuildTests {
         let client = NexoClient(channel: old.confirmed) { _ in }
         try await openShell(client)
         shells.set([nil])
-        var limit = 2
-        let scene = await scene(mac, shells: shells, versionSwitchTimeout: .seconds(limit))
-        let start = Task { await scene.controller.start() }
-        while true {
-            let dialog = try await questionInShortTime(scene)
-            shells.isReading.withLock { $0 = false }
-            shells.isHeld.withLock { $0 = true }
-            scene.click(dialog.buttons[1])
-            try #require(await waitUntil { shells.isReading.withLock { $0 } || scene.canvas.notice != nil })
-            let isInTime = scene.canvas.notice == nil
-            if isInTime { old.process.signal(SIGSTOP) }
-            shells.isHeld.withLock { $0 = false }
-            try #require(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
-            // On a busy machine the time may be over before the service answered. The next try has more.
-            if isInTime || limit >= 32 { break }
-            limit *= 2
-            scene.controller.environment.versionSwitchTimeout = .seconds(limit)
-            scene.click(try #require(scene.canvas.notice?.button))
+        shells.isHeld.withLock { $0 = true }
+        let first = try await mac.connect(.both)
+        let service = ProtectedService(
+            try #require(first.otherProcess), version: protocolVersion, connect: { try await mac.connect(.both) },
+            runningShells: shells.read, onExit: {}
+        )
+        defer { service.close() }
+        first.close()
+        let isAsking = Mutex(false)
+        let ending = Task {
+            await service.end([.init(program: nil, folder: "/tmp/api")], before: .now + .seconds(600)) {
+                isAsking.withLock { $0 = true }
+                return true
+            }
         }
-        await start.value
-        #expect(scene.canvas.dialog == nil)
+        // The service has answered, and keeps what is open.
+        try #require(await waitUntil { shells.isReading.withLock { $0 } })
+        old.process.stop()
+        shells.isHeld.withLock { $0 = false }
+        // The signal goes out right after the window says that it is still there, before anything else runs here.
+        try #require(await waitUntil { isAsking.withLock { $0 } })
+        ending.cancel()
+        old.process.signal(SIGCONT)
+        #expect(await ending.value == .kept)
 
         // The person went on with the terminals.
-        let opening = Task { try await openShell(client) }
-        old.process.signal(SIGCONT)
-        try await opening.value
+        try await openShell(client)
         #expect(await !waitUntil(.seconds(1)) { !old.isRunning })
         #expect(try await client.hello().terminals.count == 2)
         #expect(await mac.started == 1)
         client.close()
-        scene.controller.shutDown()
     }
 
-    /// The service of the next build may say more than this window knows.
-    @Test(arguments: [
-        (.replacementRefused, .changed(nil)), (.storage(saved: false), .notSaved),
-    ] as [(Event, OtherServiceEnd)])
-    func `an event this window does not know is not an answer`(event: Event, result: OtherServiceEnd) async throws {
-        // Stopped, it keeps the signal, which would end it.
+    /// A service that is not there, and a process in its place that keeps the signals it gets, unless `isStopped` is false.
+    private func fakeService(
+        isStopped: Bool = true, _ runningShells: @escaping @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary]
+    ) throws -> (service: ProtectedService, program: ChildProcess, window: Channel, far: Channel) {
         let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"])
-        program.signal(SIGSTOP)
+        if isStopped { program.stop() }
         let process = ProcessToken(pid: program.pid, version: 0)
-        let (windowSide, serviceSide) = try TestService.pair(otherProcess: process)
+        let (window, far) = try TestService.pair(otherProcess: process)
         let service = ProtectedService(
-            process, version: protocolVersion, connect: { windowSide }, runningShells: { _ in [] }, onExit: {}
+            process, version: protocolVersion, connect: { window }, runningShells: runningShells, onExit: {}
         )
-        defer { service.close() }
-        let ending = Task { await service.end([], before: .now + .seconds(60)) { true } }
-        let hello = try #require(try await serviceSide.next())
+        return (service, program, window, far)
+    }
+
+    private func answerHello(_ far: Channel) async throws {
+        let hello = try #require(try await far.next())
         let answer = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion, terminals: []))
-        serviceSide.send(try Message.encode(answer, n: try Message.readNumber(hello.body)))
-        serviceSide.send(Frame(kind: .control, body: Data(#"{"body":{"event":{"somethingNewer":{}}},"n":0}"#.utf8)))
-        serviceSide.send(try Message.encode(event))
+        far.send(try Message.encode(answer, n: try Message.readNumber(hello.body)))
+    }
+
+    enum Moment: CaseIterable { case hello, reading, waiting }
+
+    /// The notice comes right after, and then the person counts on the terminals.
+    @Test(arguments: Moment.allCases)
+    func `when the time is over, the service finds the connection closed right away`(moment: Moment) async throws {
+        let shells = Shells(), isAsking = Mutex(false)
+        shells.isHeld.withLock { $0 = moment == .reading }
+        defer { shells.isHeld.withLock { $0 = false } }
+        let (service, program, _, far) = try fakeService(shells.read)
+        defer { service.close() }
+        let ending = Task {
+            await service.end([], before: .now + .seconds(600)) {
+                isAsking.withLock { $0 = true }
+                return true
+            }
+        }
+        switch moment {
+        case .hello: #expect(try await far.next() != nil)
+        case .reading:
+            try await answerHello(far)
+            try #require(await waitUntil { shells.isReading.withLock { $0 } })
+        case .waiting:
+            try await answerHello(far)
+            try #require(await waitUntil { isAsking.withLock { $0 } })
+        }
+        #expect(far.peerIsConnected)
+        ending.cancel()
+        #expect(!far.peerIsConnected)
+        shells.isHeld.withLock { $0 = false }
+        #expect(await ending.value == .kept)
+        let hasAsked = isAsking.withLock { $0 }
+        #expect(hasAsked == (moment == .waiting))
+        #expect(program.exitCode() == nil)
+    }
+
+    /// What came before was the answer to another window, and the service of the next build may say more than this one knows.
+    @Test(arguments: [
+        (.storage(saved: false), .replacementRefused, .changed(nil)), (.replacementRefused, .storage(saved: false), .notSaved),
+    ] as [(Event, Event, OtherServiceEnd)])
+    func `only what this window knows and comes after the request is an answer`(
+        early: Event, event: Event, result: OtherServiceEnd
+    ) async throws {
+        let isAsking = Mutex(false)
+        let (service, program, _, far) = try fakeService { _ in [] }
+        defer { service.close() }
+        let ending = Task {
+            await service.end([], before: .now + .seconds(600)) {
+                isAsking.withLock { $0 = true }
+                return true
+            }
+        }
+        // Everything is read in order, so by the answer to the hello the window has this.
+        far.send(try Message.encode(early))
+        try await answerHello(far)
+        try #require(await waitUntil { isAsking.withLock { $0 } })
+        far.send(Frame(kind: .control, body: Data(#"{"body":{"event":{"somethingNewer":{}}},"n":0}"#.utf8)))
+        far.send(try Message.encode(event))
         #expect(await ending.value == result)
         #expect(program.exitCode() == nil)
+    }
+
+    /// By then the number may be of another process.
+    @Test func `a service that let the connection go gets no signal`() async throws {
+        let shells = Shells(), isAsking = Mutex(false)
+        shells.isHeld.withLock { $0 = true }
+        defer { shells.isHeld.withLock { $0 = false } }
+        let (service, program, window, far) = try fakeService(isStopped: false, shells.read)
+        defer { service.close() }
+        let ending = Task {
+            await service.end([], before: .now + .seconds(600)) {
+                isAsking.withLock { $0 = true }
+                return true
+            }
+        }
+        try await answerHello(far)
+        try #require(await waitUntil { shells.isReading.withLock { $0 } })
+        far.close()
+        try #require(await waitUntil { !window.peerIsConnected })
+        shells.isHeld.withLock { $0 = false }
+        try #require(await waitUntil { isAsking.withLock { $0 } })
+        // The signal would end it.
+        #expect(await !waitUntil(.milliseconds(500)) { program.exitCode() != nil })
+        program.signal(SIGKILL)
+        #expect(await ending.value == .gone)
+    }
+
+    @Test func `a window that left while the list was being read asks nothing`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        shells.set(["sleep"])
+        shells.isHeld.withLock { $0 = true }
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = await scene(mac, shells: shells)
+        let start = Task { await scene.controller.start() }
+        try #require(await waitUntil { shells.isReading.withLock { $0 } })
+        scene.controller.shutDown()
+        shells.isHeld.withLock { $0 = false }
+        // With a question open, it would not return.
+        await start.value
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(old.isRunning)
     }
 
     @Test func `another process in the place of the service gets no signal`() async throws {

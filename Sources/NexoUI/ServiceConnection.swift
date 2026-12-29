@@ -172,7 +172,7 @@ final class ServiceConnection {
         let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
         let theme = theme()
 
-        let found = await Self.withTimeout(environment().timeout) {
+        let found = await Self.withTimeout(environment().timeout) { [weak self] in
             while true {
                 let client = NexoClient(channel: try await openChannel(), receive: receive)
                 do {
@@ -183,7 +183,9 @@ final class ServiceConnection {
                     }
                     return (client, greeting)
                 } catch NexoError.channelClosed {
-                    // The service was exiting for lack of use. The next one will answer.
+                    // The service was exiting for lack of use. The next one will answer, and may not even be of the same
+                    // version: what this one told does not count for it.
+                    await self?.forgetEarlyEvents(of: generation)
                     try await Task.sleep(for: .milliseconds(50))
                 }
             }
@@ -211,6 +213,10 @@ final class ServiceConnection {
             if theme != self.theme() { sendTheme() }
             return client
         }
+    }
+
+    private func forgetEarlyEvents(of sourceGeneration: Int) {
+        if sourceGeneration == generation { earlyEvents = [] }
     }
 
     private func begin(_ session: Session, _ client: NexoClient) {
@@ -296,7 +302,10 @@ final class ServiceConnection {
         // Nothing here repeats by itself: what sends it back to the start also takes the agreement away.
         while true {
             if known == nil {
-                switch await Self.race(limit, { await Self.list(service) }) {
+                let list = await Self.race(limit) { await Self.list(service) }
+                // The window left meanwhile, and nobody would answer a question.
+                guard generation == self.generation else { return nil }
+                switch list {
                 case .success(let answer): known = answer
                 case .failure(.channelClosed): return true
                 case .failure, nil: return false
@@ -319,6 +328,7 @@ final class ServiceConnection {
             let result = await Self.race(limit) {
                 await service.end(current.terminals, before: deadline) { self.generation == generation }
             }
+            guard generation == self.generation else { return nil }
             switch result {
             case .gone: return true
             case .changed(let latest):
@@ -357,15 +367,9 @@ final class ServiceConnection {
         guard sourceGeneration == generation else { return }
         // What a service of another version tells is of terminals this window does not have.
         if isOfOtherVersion, case .event = notice { return }
-        // It may come right behind the list, before the canvas has anything.
-        if case .event(.storage(let saved)) = notice {
-            return saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)
-        }
-        if case .event(.textRemoval(let done)) = notice {
-            return done ? notices.dismiss(.textNotRemoved) : notices.notify(.textNotRemoved)
-        }
         if case .disconnected = notice, isAskingAboutOtherVersion { return otherServiceLeft() }
         guard client != nil else {
+            // It may come before the version of the service is known, or right behind the list.
             if case .event(let event) = notice { earlyEvents.append(event) }
             return
         }
@@ -387,7 +391,9 @@ final class ServiceConnection {
             }
             onTerminalsChange?()
         case .ended(let id): forget(id)
-        case .storage, .textRemoval, .replacementRefused: break
+        case .storage(let saved): saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)
+        case .textRemoval(let done): done ? notices.dismiss(.textNotRemoved) : notices.notify(.textNotRemoved)
+        case .replacementRefused: break
         }
     }
 

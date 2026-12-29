@@ -47,6 +47,8 @@ private actor FakeOtherVersionService {
     private var heldRequest: Int?
     /// The answer to a `quit` that names everything.
     private var quitFailure: NexoError?
+    /// Goes out right before each answer to `hello`.
+    private var earlyEvent: Event?
     private var isMismatched = true
     var closeOnShutdown = true
     var holdShutdown = false
@@ -71,6 +73,7 @@ private actor FakeOtherVersionService {
 
     func setTerminals(_ updated: [HelloResponse.Summary], atRequest number: Int) { laterTerminals[number] = updated }
     func holdRequest(_ number: Int?) { heldRequest = number }
+    func sendBeforeHello(_ event: Event) { earlyEvent = event }
     func failQuit(_ failure: NexoError?) { quitFailure = failure }
 
     /// The ones with a program, as `busy` has them.
@@ -121,6 +124,7 @@ private actor FakeOtherVersionService {
                     switch request {
                     case .hello(let asked):
                         isMismatched = asked != version
+                        if let earlyEvent, let frame = try? Message.encode(earlyEvent) { serviceSide.send(frame) }
                         let response = Result<HelloResponse, NexoError>.success(
                             HelloResponse(version: version, terminals: terminals)
                         )
@@ -1035,7 +1039,8 @@ struct OtherVersionSwitchTests {
         })
         let running = await old.running.map(\.id)
         #expect(await old.requests.withoutDeadlines
-            == [.hello(version: protocolVersion), .hello(version: 8)] + requestsToEnd(8, running: running))
+            == [.hello(version: protocolVersion), .hello(version: 8), .hello(version: protocolVersion)]
+            + requestsToEnd(8, running: running))
     }
 
     @Test func `S11 extra emptying the list before confirm proceeds without a second click`() async throws {
@@ -1278,8 +1283,98 @@ struct OtherVersionSwitchTests {
         await old.holdRequest(nil)
         await starting.value
         let asked = await old.requests
-        // The clock alone ends nothing.
-        #expect(asked.count == max(request, 3) && asked.endings == (request == 4 ? 1 : 0))
+        #expect(asked.count == request && asked.endings == (request == 4 ? 1 : 0))
+    }
+
+    /// The service answers only after the window left: something else is open, or the text could not be saved.
+    @Test(arguments: [true, false])
+    func `a window that left does not ask about the answer of a previous version`(changed: Bool) async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        let request = changed ? 2 : 5
+        if changed { await old.setTerminals([.init(program: "vim", folder: "/tmp/api")], atRequest: request) }
+        await old.failQuit(.storageFailed)
+        await old.holdRequest(request)
+        let scene = Scene { try await old.connect() }
+        let starting = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).confirmButton)
+        try #require(await waitUntil { await old.requests.count == request })
+        scene.controller.shutDown()
+        await old.holdRequest(nil)
+        // With a question open, it would not return.
+        await starting.value
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(await old.requests.endings == (changed ? 0 : 2))
+    }
+
+    /// It may come before the window knows of which version the service is.
+    @Test func `what a previous version could not save is not told as of this one`() async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        await old.sendBeforeHello(.storage(saved: false))
+        let fresh = TestService()
+        let useOld = Mutex(true)
+        let scene = Scene(service: fresh) {
+            let oldNow = useOld.withLock { $0 }
+            return oldNow ? try await old.connect() : try fresh.connect()
+        }
+        let starting = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        #expect(scene.canvas.notice == nil)
+        useOld.withLock { $0 = false }
+        scene.click(dialog.confirmButton)
+        await starting.value
+        #expect(fresh.connections == 1 && scene.canvas.notice == nil)
+    }
+
+    /// The first one says it and closes before it tells its version, so the notice may only be of the second.
+    @Test(arguments: [true, false])
+    func `what this version could not save is told as soon as its list arrives`(isSecondFailing: Bool) async throws {
+        let connections = Mutex(0)
+        let scene = Scene {
+            let number = connections.withLock { value in
+                value += 1
+                return value
+            }
+            let (windowSide, serviceSide) = try TestService.pair()
+            Task {
+                let failure = try Message.encode(.storage(saved: false))
+                if number == 1 {
+                    _ = try await serviceSide.next()
+                    serviceSide.send(failure)
+                    return serviceSide.close()
+                }
+                while let frame = try await serviceSide.next() {
+                    let call = try Message.readCall(frame.body)
+                    switch call.request {
+                    case .hello:
+                        let hello = HelloResponse(version: protocolVersion, terminals: [])
+                        serviceSide.send(try Message.encode(Result<HelloResponse, NexoError>.success(hello), n: call.n))
+                    case .list:
+                        let session = Session(terminals: [])
+                        serviceSide.send(try Message.encode(Result<Session, NexoError>.success(session), n: call.n))
+                        if isSecondFailing { serviceSide.send(failure) }
+                    case .inspectFolder(let folder, _):
+                        let report = Result<FolderReport, NexoError>.success(.ready(path: folder, git: .none))
+                        serviceSide.send(try Message.encode(report, n: call.n))
+                    case .inspect:
+                        let info = Result<FolderInfo, NexoError>.success(FolderInfo(branch: nil))
+                        serviceSide.send(try Message.encode(info, n: call.n))
+                    default:
+                        serviceSide.send(try Message.encode(Result<Done, NexoError>.success(Done()), n: call.n))
+                    }
+                }
+            }
+            return windowSide
+        }
+        await scene.controller.start()
+        let count = connections.withLock { $0 }
+        #expect(count == 2)
+        let text = "Não foi possível salvar o texto dos terminais neste Mac."
+        if isSecondFailing {
+            #expect(await waitUntil { scene.canvas.notice?.text.text == text })
+        } else {
+            #expect(scene.canvas.notice == nil)
+        }
+        scene.controller.shutDown()
     }
 
     /// With nothing open there is no question, so the last look is the only one.
@@ -1297,7 +1392,8 @@ struct OtherVersionSwitchTests {
         await newer.setTerminals([npm], atRequest: 2)
         let other = Scene { try await newer.connect() }
         #expect(try await start(other).text.text == "Encerrar vai parar: npm em api.")
-        #expect(await newer.requests == [hello, .hello(version: 8)])
+        // During the question the service has nothing to tell this window.
+        #expect(await waitUntil { await newer.requests == [hello, .hello(version: 8), hello] })
         other.controller.shutDown()
     }
 }

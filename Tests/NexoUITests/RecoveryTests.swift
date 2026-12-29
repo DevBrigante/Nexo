@@ -601,13 +601,13 @@ struct OtherVersionTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
         dialog = try await scene.dialog(Self.title)
         #expect(dialog.text.text == "Nenhum programa está rodando.")
-        #expect(await other.requests == [Self.hello, .hello(version: version)])
+        #expect(await waitUntil { await other.requests == [Self.hello, .hello(version: version), Self.hello] })
 
         scene.click(dialog.buttons[1])
         await start.value
         // It waited for the old one to be gone.
         #expect(await other.requests.withoutDeadlines
-            == [Self.hello, .hello(version: version)] + requestsToEnd(version, running: []))
+            == [Self.hello, .hello(version: version), Self.hello] + requestsToEnd(version, running: []))
         #expect(other.next.connections == 1)
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
         scene.drawArea()
@@ -742,13 +742,13 @@ struct OtherVersionTests {
         scene.click(try await scene.dialog("Não foi possível salvar o texto dos terminais").buttons[0])
         let question = try await scene.dialog(Self.title)
         #expect(question.text.text == "Nenhum programa está rodando.")
-        #expect(await other.requests.withoutDeadlines == [Self.hello] + requestsToEnd(8, running: []))
+        let failed = [Self.hello] + requestsToEnd(8, running: []) + [Self.hello]
+        #expect(await waitUntil { await other.requests.withoutDeadlines == failed })
 
         await other.setFailsToSave(false)
         scene.click(question.buttons[1])
         await start.value
-        #expect(await other.requests.withoutDeadlines
-            == [Self.hello] + requestsToEnd(8, running: []) + requestsToEnd(8, running: []))
+        #expect(await other.requests.withoutDeadlines == failed + requestsToEnd(8, running: []))
         #expect(other.next.connections == 1)
     }
 

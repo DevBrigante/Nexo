@@ -53,8 +53,9 @@ struct LegacyService: OtherService {
     ) async -> OtherServiceEnd {
         // Asked again after each answer: it may come after the window has given up, or left.
         let mayAsk: @MainActor () -> Bool = { !Task.isCancelled && isWanted() && ContinuousClock.now < deadline }
+        let takesQuit = Self.versionsWithQuit.contains(version)
         do {
-            guard Self.versionsWithQuit.contains(version) else { return try await shutDown(while: mayAsk) }
+            guard takesQuit else { return try await shutDown(while: mayAsk) }
             return try await quit(accepted, before: deadline, while: mayAsk)
         } catch NexoError.channelClosed {
             return .gone
@@ -63,6 +64,7 @@ struct LegacyService: OtherService {
             await client.waitUntilClosed()
             return .gone
         } catch NexoError.storageFailed {
+            if takesQuit { sayOwnVersion() }
             return .notSaved
         } catch {
             return .kept
@@ -73,9 +75,13 @@ struct LegacyService: OtherService {
     private func quit(
         _ accepted: [HelloResponse.Summary], before deadline: ContinuousClock.Instant, while mayAsk: @MainActor () -> Bool
     ) async throws -> OtherServiceEnd {
-        // It takes `quit` only from a window of its own version. The next `hello` undoes it.
+        // It takes `quit` only from a window of its own version.
         let latest = try await client.hello(as: version)
-        guard latest.isCovered(by: accepted) else { return .changed(latest) }
+        guard latest.isCovered(by: accepted) else {
+            sayOwnVersion()
+            return .changed(latest)
+        }
+        guard mayAsk() else { return .kept }
         let until = try await client.serviceClock(at: deadline)
         // Without any terminal, it ends only if nothing is running, and otherwise tells where each program is.
         guard mayAsk() else { return .kept }
@@ -88,6 +94,10 @@ struct LegacyService: OtherService {
         await client.waitUntilClosed()
         return .gone
     }
+
+    /// A question comes next, for as long as the person takes. Meanwhile the service has nothing to tell this window. When the
+    /// list is asked for again, that already says it.
+    private func sayOwnVersion() { client.post(.hello(version: protocolVersion)) }
 
     /// The only request the others have ends whatever is open by the time they read it. So they get it only with nothing
     /// open, and the terminals stay until the person closes them. On their way out, the versions before 7 still take
@@ -159,6 +169,20 @@ final class ProtectedService: OtherService {
         while isWanted: @escaping @MainActor () -> Bool
     ) async -> OtherServiceEnd {
         guard !isGone, let channel = try? await connect() else { return isGone ? .gone : .kept }
+        // A service that was stopped may read the signal only after the time is over, and ends nothing if the window is not
+        // there anymore. So it has to find the connection closed before the person is told that nothing ended.
+        return await withTaskCancellationHandler {
+            await end(accepted, through: channel, before: deadline, while: isWanted)
+        } onCancel: {
+            channel.closeNow()
+        }
+    }
+
+    private func end(
+        _ accepted: [HelloResponse.Summary], through channel: Channel, before deadline: ContinuousClock.Instant,
+        while isWanted: @MainActor () -> Bool
+    ) async -> OtherServiceEnd {
+        defer { channel.closeNow() }
         let answer = Answer()
         let client = NexoClient(channel: channel) { notice in
             switch notice {
@@ -167,27 +191,24 @@ final class ProtectedService: OtherService {
             default: break
             }
         }
-        defer { client.close() }
         // Another one took its place, and that one was not in the question.
         guard channel.otherProcess == process else { return .gone }
         // At the hello, the service keeps what is open, and ends nothing that came later. Until the end of the request, this
         // connection is what says that this window is still there.
-        let answered = await withTaskCancellationHandler {
-            (try? await client.hello()) != nil
-        } onCancel: {
-            client.close()
-        }
-        guard answered else { return isGone ? .gone : .kept }
+        guard (try? await client.hello()) != nil else { return isGone ? .gone : .kept }
         // Only now: what started before the hello is in what the service keeps, and the person may not have seen it.
         let latest: HelloResponse
         do throws(NexoError) { latest = try await hello() } catch { return error == .channelClosed ? .gone : .kept }
         guard latest.isCovered(by: accepted) else { return .changed(latest) }
-        // Another window may have asked before this one.
-        if let refusal = answer.refusal.withLock({ $0 }) { return refusal }
-        // The system may answer after the window has given up, and by then the person went back to those terminals.
-        guard !Task.isCancelled, isWanted(), ContinuousClock.now < deadline, !isGone, kill(process.pid, SIGUSR1) == 0 else {
-            return isGone ? .gone : .kept
-        }
+
+        // From here to the signal nothing waits, so nothing changes in this window. The system may have answered after it gave
+        // up, and by then the person went back to those terminals.
+        guard !Task.isCancelled, isWanted(), ContinuousClock.now < deadline else { return isGone ? .gone : .kept }
+        // What the service said so far was to another window. If that is still on its way, it passes for the answer to this
+        // one, and the person is only asked again.
+        answer.refusal.withLock { $0 = nil }
+        // While the service holds its side of the connection, the number is of no other process. If it let go, it is leaving.
+        if !isGone, channel.peerIsConnected, kill(process.pid, SIGUSR1) != 0 { return errno == ESRCH ? .gone : .kept }
         while !Task.isCancelled {
             if isGone { return .gone }
             if let refusal = answer.refusal.withLock({ $0 }) { return refusal }

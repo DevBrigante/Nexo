@@ -81,16 +81,18 @@ final class StrangerGate: Sendable {
 
     /// A window of another build asked the service to end, and something could not be saved: nothing ended.
     func endFailed() {
-        tell(.storage(saved: false), channels.withLock { $0.values.map(\.channel) })
+        tell(.storage(saved: false))
     }
 
-    /// What is open is not what the window saw: nothing ended. Who has not said hello has asked for nothing.
+    /// What is open is not what the window saw: nothing ended.
     func endRefused() {
-        tell(.replacementRefused, channels.withLock { $0.values.filter { $0.snapshot != nil }.map(\.channel) })
+        tell(.replacementRefused)
     }
 
-    private func tell(_ event: Event, _ channels: [Channel]) {
+    /// Who has not said hello has asked for nothing. The others all hear it: the signal does not say who sent it.
+    private func tell(_ event: Event) {
         guard let frame = try? Message.encode(event) else { return }
-        for channel in channels { channel.send(frame) }
+        let asking = channels.withLock { $0.values.filter { $0.snapshot != nil }.map(\.channel) }
+        for channel in asking { channel.send(frame) }
     }
 }

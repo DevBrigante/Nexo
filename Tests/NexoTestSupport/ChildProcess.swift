@@ -39,9 +39,21 @@ public final class ChildProcess {
     public func exitCode() -> Int32? {
         var raw: Int32 = 0
         if status == nil, waitpid(pid, &raw, WNOHANG) == pid {
-            status = raw & 0x7F == 0 ? (raw >> 8) & 0xFF : -(raw & 0x7F)
+            status = Self.code(raw)
         }
         return status
+    }
+
+    private static func code(_ raw: Int32) -> Int32 { raw & 0x7F == 0 ? (raw >> 8) & 0xFF : -(raw & 0x7F) }
+
+    /// Returns once it has stopped. Until `SIGCONT`, it keeps every other signal without reading it.
+    public func stop() {
+        guard exitCode() == nil else { return }
+        kill(pid, SIGSTOP)
+        var raw: Int32 = 0
+        while waitpid(pid, &raw, WUNTRACED) < 0, errno == EINTR {}
+        // It may have ended before.
+        if raw & 0xFF != 0x7F { status = Self.code(raw) }
     }
 
     public func signal(_ number: Int32) {
