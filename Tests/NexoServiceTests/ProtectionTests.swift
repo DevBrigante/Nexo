@@ -187,6 +187,7 @@ import Testing
     }
 
     @Test func `the apps of two channels come from the same build`() async throws {
+        try replaceCsrutil(answer: Self.enabled)
         let result = try await build(channels: ["production", "staging"])
         #expect(result.code == 0, "\(result.output)")
         #expect(result.output.components(separatedBy: "protection: ok").count == 3, "\(result.output)")
@@ -221,6 +222,51 @@ import Testing
         """)
         #expect(result.code != 0 && result.output.contains("is not the one of production"), "\(result.output)")
         try expectPreviousApp()
+    }
+
+    @Test(arguments: [(["production", "production"], "channel asked for twice: production"), (["../x"], "unknown channel: ../x")])
+    func `a repeated channel, or one that is a path, writes nothing`(channels: [String], failure: String) async throws {
+        let result = try await build(channels: channels)
+        #expect(result.code != 0 && result.output.contains(failure), "\(result.output)")
+        #expect(!FileManager.default.fileExists(atPath: swiftRuns.path))
+        try expectPreviousApp()
+    }
+
+    enum SecondFailure: CaseIterable { case check, move }
+
+    /// The first one is good, and still does not take its place alone.
+    @Test(arguments: SecondFailure.allCases)
+    func `when the second channel fails, both previous apps stay`(failure: SecondFailure) async throws {
+        try replaceCsrutil(answer: Self.enabled)
+        let apps = dist.deletingLastPathComponent(), names = ["Nexo Homologação.app", "Nexo.app"]
+        try FileManager.default.copyItem(at: dist, to: apps.appending(path: names[0]))
+        let result: (code: Int32, output: String), reason: String
+        switch failure {
+        case .check:
+            reason = "is not the one of staging"
+            result = try await build(window: """
+            #include <stdio.h>
+            #include <string.h>
+            int main(int c, char *v[]) {
+                if (c == 2 && !strcmp(v[1], "--check-service")) puts("ok");
+                return c == 3 && !strcmp(v[1], "--check-channel") && !strcmp(v[2], "staging");
+            }
+            """, channels: ["production", "staging"])
+        case .move:
+            reason = "could not install the new apps; the previous ones were kept"
+            // By then the one of production is already in its place.
+            let move = folder.appending(path: "bin/mv")
+            try "#!/bin/sh\ncase \"$1\" in dist/.staging.*Homologa*) exit 1 ;; esac\nexec /bin/mv \"$@\"\n"
+                .write(to: move, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: move.path)
+            result = try await build(channels: ["production", "staging"])
+        }
+        #expect(result.code != 0 && result.output.contains(reason), "\(result.output)")
+        #expect(result.output.contains("protection: ok"), "\(result.output)")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: apps.path).sorted() == names)
+        for name in names {
+            #expect(try FileManager.default.contentsOfDirectory(atPath: apps.appending(path: name).path) == ["content"])
+        }
     }
 
     // MARK: The socket
