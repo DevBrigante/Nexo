@@ -756,7 +756,7 @@ struct DestinationNoticeCloseTests {
 
         // (c) Inspect has not answered yet on release -> preview shows only folder and terminal opens.
         let gate = DispatchSemaphore(value: 0)
-        let slowGit = LocalGit(timeout: .seconds(5)) { _ in
+        let slowGit = LocalGit(timeout: .seconds(1)) { _ in
             gate.wait()
             return "main"
         }
@@ -773,6 +773,33 @@ struct DestinationNoticeCloseTests {
         sceneC.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneC.canvas.frameViews.count == 1 })
         #expect(sceneC.canvas.notice == nil)
+    }
+
+    @Test func `a branch that changes during the stroke is noticed even when the first look answers after the release`() async throws {
+        let gate = DispatchSemaphore(value: 0), looks = Mutex(0)
+        defer { gate.signal() }
+        // The first look is of the tool, the second of the stroke, and the third of the service before it opens.
+        let git = LocalGit(timeout: .seconds(30)) { _ in
+            let look = looks.withLock { value in
+                value += 1
+                return value
+            }
+            if look == 2 { gate.wait() }
+            return look <= 2 ? "main" : "outra"
+        }
+        let service = TestService(git: git, inspectFolder: { folder, _ in .ready(path: folder, git: .notChecked) })
+        let scene = Scene(service: service)
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(await waitUntil { looks.withLock { $0 } == 1 })
+        scene.mouse(.leftMouseDown, 200, 200)
+        scene.mouse(.leftMouseDragged, 600, 500)
+        try #require(await waitUntil { looks.withLock { $0 } == 2 })
+        scene.mouse(.leftMouseUp, 600, 500)
+        gate.signal()
+        try #require(await waitUntil { scene.canvas.notice != nil || !scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.notice?.text.text == "A pasta de destino mudou. Desenhe a área novamente.")
+        #expect(service.shells.isEmpty && scene.canvas.frameViews.isEmpty)
     }
 
     @Test func `S9 notice buttons keep hand cursor and respond with tool active, while the rest of the notice draws`() async throws {

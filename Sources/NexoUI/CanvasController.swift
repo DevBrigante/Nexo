@@ -66,9 +66,10 @@ final class CanvasController {
     }
 
     private var loading: LoadingState?
-    /// Which look at the folder of the project counts, for the dashed preview and `expectedBranch`.
+    /// Which look at the folder of the project counts, for the dashed preview.
     private var inspectGeneration = 0
-    private var drawingBranch: String?
+    /// The branch when the stroke began, which may still be on its way when it ends.
+    private var strokeBranch: Task<String?, Never>?
     private var destinationBranch: String?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
     private var receivedChange: Set<TerminalID> = []
@@ -180,12 +181,12 @@ final class CanvasController {
         canvasView.onDrawArea = { [weak self] frame in
             guard let self else { return }
             let folder = self.workspace.folder
-            let expectedBranch = self.drawingBranch
-            self.drawingBranch = nil
+            let branch = self.strokeBranch
+            self.strokeBranch = nil
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
-            Task { await self.openTerminal(at: frame, folder: folder, expectedBranch: expectedBranch, choice: choice) }
+            Task { await self.openTerminal(at: frame, folder: folder, expecting: branch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing() }
@@ -344,36 +345,38 @@ final class CanvasController {
 
     private func toolChanged(_ active: Bool) {
         inspectGeneration += 1
-        drawingBranch = nil
+        strokeBranch = nil
         destinationBranch = nil
         showDestination()
         guard active else { return }
-        inspectDestination(forStroke: false)
+        inspectDestination()
         onToolActivate?()
     }
 
-    private func startDrawing() {
-        drawingBranch = nil
-        inspectDestination(forStroke: true)
-    }
+    private func startDrawing() { strokeBranch = inspectDestination() }
 
-    private func inspectDestination(forStroke: Bool) {
-        guard let client = connection.client else { return }
+    /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
+    @discardableResult
+    private func inspectDestination() -> Task<String?, Never>? {
+        guard let client = connection.client else { return nil }
         inspectGeneration += 1
         let current = inspectGeneration, folder = workspace.folder
-        Task {
-            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return }
-            guard current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive else { return }
-            if forStroke { drawingBranch = info.branch }
-            destinationBranch = info.branch
-            showDestination()
+        return Task {
+            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return nil }
+            if current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive {
+                destinationBranch = info.branch
+                showDestination()
+            }
+            return info.branch
         }
     }
 
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
-    private func openTerminal(at frame: CGRect, folder: String, expectedBranch: String?, choice: Int) async {
+    private func openTerminal(at frame: CGRect, folder: String, expecting branch: Task<String?, Never>?, choice: Int) async {
+        // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
+        let expectedBranch = await branch?.value
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect(), workspace.folder == folder else { return }
 
