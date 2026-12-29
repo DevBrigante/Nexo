@@ -122,6 +122,37 @@ struct WorktreeComparisonTests {
         #expect(unknownHeader.sourceStatus == .unknown)
     }
 
+    @Test func `what the Finder leaves in a folder is no change, until a commit has it`() async throws {
+        let disk = try Disk(), project = try await disk.project(), worktree = disk.base + "/wt"
+        try await disk.run(project, "worktree", "add", "-b", "feat/finder", worktree)
+        func status() async throws -> WorktreeDiffHeader.SourceStatus? {
+            let report = await compare(disk, project: project, sourcePath: worktree, sourceBranch: "feat/finder", targetBranch: "main")
+            // The worktree alone says the same.
+            let alone = await summary(
+                disk, project: project, sourcePath: worktree, sourceBranch: "feat/finder", targetBranch: "feat/finder"
+            )
+            guard case .identical(let header) = report else { return nil }
+            #expect((alone == .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0))) == (header.sourceStatus == .clean))
+            return header.sourceStatus
+        }
+        for name in Finder.itsOwn {
+            try Finder.write(name, in: worktree)
+            #expect(try await status() == .clean, "\(name)")
+        }
+        for name in Finder.others {
+            try Finder.write(name, in: worktree)
+            #expect(try await status() == .dirty, "\(name)")
+            try FileManager.default.removeItem(atPath: worktree + "/" + name)
+        }
+        try await disk.run(worktree, "add", "src/.DS_Store")
+        #expect(try await status() == .dirty)
+        try await disk.run(worktree, "commit", "-m", "finder")
+        try await disk.run(project, "merge", "-q", "feat/finder")
+        #expect(try await status() == .clean)
+        try "other".write(toFile: worktree + "/src/.DS_Store", atomically: true, encoding: .utf8)
+        #expect(try await status() == .dirty)
+    }
+
     @Test func `binary files report exact byte sizes without hunks`() async throws {
         let disk = try Disk()
         let project = try await disk.project()

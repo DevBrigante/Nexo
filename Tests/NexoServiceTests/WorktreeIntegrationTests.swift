@@ -54,6 +54,19 @@ extension Disk {
     }
 }
 
+/// The file that the Finder leaves in the folders it opens.
+enum Finder {
+    static let itsOwn = [".DS_Store", "src/.DS_Store", "only/deep/.DS_Store"]
+    /// Almost the same name, or something else below it.
+    static let others = ["x.DS_Store", ".DS_Store2", ".ds_store2", "._.DS_Store", "new/.DS_Store/mine", "only/mine"]
+
+    static func write(_ name: String, in folder: String) throws {
+        let path = folder + "/" + name
+        try FileManager.default.createDirectory(atPath: (path as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        try "finder".write(toFile: path, atomically: true, encoding: .utf8)
+    }
+}
+
 /// A project in `main`, and a worktree in `feat/a` that left it one commit ago.
 struct Pair {
     let disk: Disk
@@ -352,6 +365,56 @@ struct Pair {
             try await pair.commit("echo f > f.txt", in: pair.source)
             try await pair.shell(work, in: isSource ? pair.source : pair.project)
             try await pair.expectRefusal(isSource ? .sourceDirty : .targetDirty)
+        }
+    }
+
+    @Test func `what the Finder leaves in either worktree is in nobody's way, and stays`() async throws {
+        for isFast in [true, false] {
+            let pair = try await Pair()
+            try await pair.commit("echo f > f.txt; echo f > src/f.txt", in: pair.source)
+            if !isFast { try await pair.commit("echo m > m.txt", in: pair.project) }
+            for folder in [pair.source, pair.project] {
+                for name in Finder.itsOwn { try Finder.write(name, in: folder) }
+            }
+            let outcome = try await pair.integrate()
+            guard case .merged(let result) = outcome else {
+                Issue.record("\(outcome)")
+                continue
+            }
+            #expect(result.wasFastForward == isFast)
+            #expect(pair.text(pair.project + "/src/f.txt") == "f\n")
+            for name in Finder.itsOwn { #expect(pair.text(pair.project + "/" + name) == "finder") }
+        }
+    }
+
+    @Test(arguments: Finder.others)
+    func `only the exact name is of the Finder`(name: String) async throws {
+        for isSource in [true, false] {
+            let pair = try await Pair()
+            try await pair.commit("echo f > f.txt", in: pair.source)
+            try Finder.write(name, in: isSource ? pair.source : pair.project)
+            try await pair.expectRefusal(isSource ? .sourceDirty : .targetDirty)
+        }
+    }
+
+    @Test func `a file of the Finder that a commit has counts as any other`() async throws {
+        for isSource in [true, false] {
+            let pair = try await Pair()
+            try await pair.commit("echo one > .DS_Store", in: pair.project)
+            try await pair.shell("git merge -q main; echo f > f.txt; git add f.txt; git commit -qm f", in: pair.source)
+            try await pair.shell("echo two > .DS_Store", in: isSource ? pair.source : pair.project)
+            try await pair.expectRefusal(isSource ? .sourceDirty : .targetDirty)
+        }
+    }
+
+    @Test(arguments: [".DS_Store", "new/.DS_Store"])
+    func `the file of the Finder in the target is not written over by the one of the branch`(name: String) async throws {
+        for isFast in [true, false] {
+            let pair = try await Pair()
+            try await pair.commit("mkdir -p new; echo theirs > \(name)", in: pair.source)
+            if !isFast { try await pair.commit("echo m > m.txt", in: pair.project) }
+            try Finder.write(name, in: pair.project)
+            try await pair.expectRefusal(.wouldOverwrite)
         }
     }
 

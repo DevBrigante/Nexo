@@ -350,7 +350,7 @@ struct WorktreeIntegration {
     /// The files that are not as in the commit, also new ones that are not ignored. Of a submodule, only whether it is in
     /// another commit. `nil` when there are too many to tell.
     private func changedFiles(
-        of end: End, untracked: String = "normal", until deadline: GitCommand.Deadline
+        of end: End, untracked: String = "all", until deadline: GitCommand.Deadline
     ) throws(Refusal) -> [Data]? {
         let answer: GitCommand.Answer
         do throws(GitCommand.Failure) {
@@ -367,7 +367,7 @@ struct WorktreeIntegration {
         }
         guard answer.code == 0 else { throw Self.refusal(answer) }
         // Two letters and a space come before each one.
-        return answer.data.split(separator: 0).map { Data($0.dropFirst(3)) }
+        return GitCommand.changes(inStatus: answer.data).map { Data($0.dropFirst(3)) }
     }
 
     // MARK: The merge, only among the objects of Git
@@ -683,7 +683,7 @@ struct WorktreeIntegration {
     /// Whether the folder and its index are as they were.
     private func isUntouched(_ merge: Merge, _ target: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
         guard !Self.isThere(target.record + "/SQUASH_MSG") else { return false }
-        guard try changedFiles(of: target, untracked: "all", until: deadline) == [] else { return false }
+        guard try changedFiles(of: target, until: deadline) == [] else { return false }
         // A new file that is ignored is in no list.
         try confirmFree(target.place, merge.changes, until: deadline)
         return true

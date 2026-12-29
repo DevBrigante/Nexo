@@ -96,6 +96,16 @@ extension GitCommand {
         path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
     }
 
+    /// The entries of a `status -z` without renames and with every new file, but for the ones that the Finder leaves in any folder
+    /// it opens. Only while Git does not know them: one that somebody put in a commit is a file as any other.
+    static func changes(inStatus data: Data) -> [Data] { data.split(separator: 0).filter { !isOfFinder($0) } }
+
+    static func isOfFinder(_ change: Data) -> Bool {
+        let new = Data("?? ".utf8)
+        return change.starts(with: new)
+            && change.dropFirst(new.count).split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).last == Data(".DS_Store".utf8)
+    }
+
     /// Blocks its thread until it is done, and starts nothing after `deadline`.
     ///
     /// `worktree list` only reads: it runs no hook and no filter, and `run` turns off the rest that a repository may ask for.

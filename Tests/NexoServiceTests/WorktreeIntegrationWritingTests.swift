@@ -460,6 +460,13 @@ import Testing
         // It says no before the first file.
         let full = try pair.disk.git(at: Disk.merging, "echo 'fatal: No space left on device' >&2; exit 128")
         try await pair.expectRefusal(.noSpace, git: full)
+        // The Finder may come meanwhile, and that is nothing that Git wrote.
+        let seen = try pair.disk.git(at: Disk.merging, """
+        mkdir '\(project)/only'; echo finder > '\(project)/only/.DS_Store'
+        echo 'fatal: No space left on device' >&2; exit 128
+        """)
+        #expect(try await pair.integrate(git: seen) == .problem(.noSpace))
+        try FileManager.default.removeItem(atPath: project + "/only")
         try await pair.expectMerged(try await pair.integrate(), isFast: true)
     }
 

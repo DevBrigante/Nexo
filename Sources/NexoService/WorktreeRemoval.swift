@@ -121,8 +121,8 @@ struct WorktreeRemoval: GitWorker {
         } catch {
             throw .git(error)
         }
-        let ignored = try Self.judge(status: status)
-        try judge(contents, index: index, ignored: ignored)
+        let (ignored, finder) = try Self.judge(status: status)
+        try judge(contents, known: index + ignored + finder)
         return Found(
             branch: kept.name, commit: kept.commit, ignored: ignored, mark: mark, contents: contents.hash,
             others: others, off: told.off
@@ -257,10 +257,11 @@ struct WorktreeRemoval: GitWorker {
     }
 
     /// Git may not see a file that is there, or take two for the same one. The person sees every file of the folder in the
-    /// list, or it is in the commit. Swift compares the names as the disk of a Mac does, whatever way an accent is written.
-    private func judge(_ contents: Contents, index: [String], ignored: [String]) throws(RemovalProblem) {
+    /// list, or it is in the commit, but for what the Finder leaves there. Swift compares the names as the disk of a Mac does,
+    /// whatever way an accent is written.
+    private func judge(_ contents: Contents, known names: [String]) throws(RemovalProblem) {
         func written(_ name: String) -> String { tellsCase ? name : name.lowercased() }
-        let known = Set((index + ignored).map(written))
+        let known = Set(names.map(written))
         // By the bytes: a mark after a bar makes one character with it.
         func isInIgnoredFolder(_ path: String) -> Bool {
             path.utf8.indices.contains {
@@ -407,14 +408,17 @@ struct WorktreeRemoval: GitWorker {
         return names
     }
 
-    /// Two letters, a space and the name. Answers the ignored ones, when there is nothing else.
-    private static func judge(status: Data) throws(RemovalProblem) -> [String] {
-        var ignored: [String] = [], files = 0, untracked = 0
+    /// Two letters, a space and the name. Answers the ignored ones and the ones of the Finder, when there is nothing else.
+    private static func judge(status: Data) throws(RemovalProblem) -> (ignored: [String], finder: [String]) {
+        var ignored: [String] = [], finder: [String] = [], files = 0, untracked = 0
         for file in status.split(separator: 0) {
             switch String(decoding: file.prefix(3), as: UTF8.self) {
             case "!! ":
                 guard let name = String(validating: file.dropFirst(3), as: UTF8.self) else { throw .git(.other) }
                 ignored.append(name)
+            case "?? " where GitCommand.isOfFinder(file):
+                guard let name = String(validating: file.dropFirst(3), as: UTF8.self) else { throw .git(.other) }
+                finder.append(name)
             case "?? ": untracked += 1
             default: files += 1
             }
@@ -422,7 +426,7 @@ struct WorktreeRemoval: GitWorker {
         guard files + untracked == 0 else { throw .changes(files: files, untracked: untracked) }
         guard ignored.count <= RemovalPreview.ignoredLimit,
               ignored.reduce(0, { $0 + $1.utf8.count }) <= RemovalPreview.ignoredSize else { throw .tooManyIgnored }
-        return ignored
+        return (ignored, finder)
     }
 
     // MARK: Moving

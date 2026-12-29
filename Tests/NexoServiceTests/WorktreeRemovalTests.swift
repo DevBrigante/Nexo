@@ -525,7 +525,27 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         }
     }
 
+    @Test func `what the Finder left goes along to the Trash`() async throws {
+        let site = try await RemovalSite(), before = try #require(await site.look().found).ignored
+        for name in Finder.itsOwn { try Finder.write(name, in: site.place) }
+        #expect(await site.look().found?.ignored == before)
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        for name in Finder.itsOwn { #expect(try String(contentsOfFile: site.trashed + "/" + name, encoding: .utf8) == "finder") }
+    }
+
     // MARK: What is not
+
+    @Test func `with work that would be lost, only that is counted, and not what the Finder left`() async throws {
+        let site = try await RemovalSite()
+        for name in Finder.itsOwn { try Finder.write(name, in: site.place) }
+        for name in Finder.others {
+            try Finder.write(name, in: site.place)
+            #expect(await site.look().problem == .changes(files: 0, untracked: 1), "\(name)")
+            try FileManager.default.removeItem(atPath: site.place + "/" + name)
+        }
+        try await site.disk.run(site.place, "add", "src/.DS_Store")
+        #expect(await site.look().problem == .changes(files: 1, untracked: 0))
+    }
 
     /// As with a name that Git and the disk write in two ways.
     @Test func `a file that Git says nothing about holds the worktree`() async throws {

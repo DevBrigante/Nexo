@@ -398,14 +398,14 @@ struct WorktreeComparison {
         do throws(GitCommand.Failure) {
             let answer = try git.run(
                 context.prefix + [
-                    "--work-tree", context.sourcePath, "status", "--porcelain=v1", "-z",
-                    "--untracked-files=normal", "--ignore-submodules=dirty",
+                    "--work-tree", context.sourcePath, "status", "--porcelain=v1", "-z", "--no-renames",
+                    "--untracked-files=all", "--ignore-submodules=dirty",
                 ],
                 in: context.sourcePath, until: deadline, limit: limits.statusLimit,
                 GitCommand.Options(settings: context.off, stop: stop)
             )
             guard answer.code == 0 else { return .unknown }
-            return answer.data.isEmpty ? .clean : .dirty
+            return GitCommand.changes(inStatus: answer.data).isEmpty ? .clean : .dirty
         } catch {
             switch error {
             case .tooMuch:
