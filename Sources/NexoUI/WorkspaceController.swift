@@ -696,7 +696,7 @@ final class WorkspaceController {
     }
 
     private func pick(message: String, prompt: String, isLocation: Bool = false) async -> String? {
-        guard !isPicking, canvasView.dialog == nil, canvasView.openingView == nil else { return nil }
+        guard !isPicking, canvasView.modal == nil, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
         defer {
@@ -865,7 +865,7 @@ final class WorkspaceController {
               list.workspace(id)?.folder == workspace.folder
         else { return nil }
         // While another folder is being read, it waits for the next time.
-        if report == .denied, isShowing(id), !hasLiveTerminals(id), canvasView.dialog == nil, openingTask == nil,
+        if report == .denied, isShowing(id), !hasLiveTerminals(id), canvasView.modal == nil, openingTask == nil,
            saidDenied.insert(id).inserted { tell(.denied, about: workspace) }
         return report
     }
@@ -908,7 +908,7 @@ final class WorkspaceController {
         )
         guard report == .denied, isShowing(id) else { return report }
         guard isOfProject ? !saidDenied.contains(id) : !saidDeniedFolders.contains(folder) else { return report }
-        guard canvasView.dialog == nil, openingTask == nil else { return nil }
+        guard canvasView.modal == nil, openingTask == nil else { return nil }
         if isOfProject { saidDenied.insert(id) } else { saidDeniedFolders.insert(folder) }
         ask(.denied, project: workspace.name, folder: folder) { await $0.canvas(of: workspace).locate(folder) }
         return report

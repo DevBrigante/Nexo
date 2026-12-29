@@ -76,6 +76,14 @@ final class TextLabel: NSView {
 /// An area that responds to a click.
 class Clickable: NSView {
     var onClick: (() -> Void)?
+    /// Otherwise it is there, and does nothing.
+    var isEnabled = true {
+        didSet {
+            guard isEnabled != oldValue else { return }
+            setAccessibilityEnabled(isEnabled)
+            enabledChanged()
+        }
+    }
     /// Whether a click where the pointer is would come here.
     private(set) var isHovered = false {
         didSet {
@@ -98,6 +106,7 @@ class Clickable: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     func hoverChanged() {}
+    func enabledChanged() {}
 
     override var isFlipped: Bool { true }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -129,10 +138,11 @@ class Clickable: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
-        if bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        if isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     override func accessibilityPerformPress() -> Bool {
+        guard isEnabled else { return false }
         onClick?()
         return true
     }
@@ -188,12 +198,15 @@ final class ActionButton: Clickable {
 
     let label: TextLabel
     let style: Style
+    /// Only in what covers the canvas, whose buttons must not take the keyboard from the terminal.
+    var takesKeyboard: Bool
     private var tokens: Tokens
     private let focusOutline: FocusOutline
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     init(_ text: String, style: Style, theme: Theme) {
         self.style = style
+        takesKeyboard = [.normal, .primary, .destructive].contains(style)
         tokens = .of(theme)
         label = TextLabel(
             text, font: Self.font(style), color: Self.textColor(style, tokens), centered: true
@@ -225,8 +238,12 @@ final class ActionButton: Clickable {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        label.color = Self.textColor(style, tokens)
         focusOutline.color = tokens.blue.ns
+        enabledChanged()
+    }
+
+    override func enabledChanged() {
+        label.color = isEnabled ? Self.textColor(style, tokens) : tokens.secondary.ns
         face.needsDisplay = true
     }
 
@@ -239,8 +256,7 @@ final class ActionButton: Clickable {
 
     // MARK: Keyboard
 
-    /// Only in the dialog. The buttons of the canvas must not take the keyboard from the terminal.
-    override var acceptsFirstResponder: Bool { [.normal, .primary, .destructive].contains(style) }
+    override var acceptsFirstResponder: Bool { takesKeyboard && isEnabled }
 
     /// What the ring says, to VoiceOver.
     override func isAccessibilityFocused() -> Bool { window?.firstResponder === self }
@@ -256,7 +272,8 @@ final class ActionButton: Clickable {
     }
 
     override func keyDown(with event: NSEvent) {
-        if event.charactersIgnoringModifiers == " " { onClick?() } else { super.keyDown(with: event) }
+        guard event.charactersIgnoringModifiers == " " else { return super.keyDown(with: event) }
+        if isEnabled { onClick?() }
     }
 
     // MARK: Drawing
@@ -268,6 +285,7 @@ final class ActionButton: Clickable {
         case .destructive: tokens.destructiveButtonBackground.ns.setFill()
         case .link, .selection, .selectionUndo: return
         }
+        if !isEnabled { tokens.frameHeader.ns.setFill() }
         let radius = Metrics.Dialog.buttonRadius, inset = Metrics.border / 2
         let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: radius, yRadius: radius)
         outline.fill()

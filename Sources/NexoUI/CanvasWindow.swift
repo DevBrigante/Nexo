@@ -237,7 +237,7 @@ class CanvasWindow: NSWindow {
             canvasView.takesCommands
         case #selector(undoLayout): controller?.canUndoLayout == true
         case #selector(redoLayout): controller?.canRedoLayout == true
-        case #selector(openFolder): canvasView.dialog == nil && attachedSheet == nil && canvasView.openingView == nil
+        case #selector(openFolder): canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
         case #selector(switchProject): canvasView.canSwitchProject
         case #selector(closeTerminal): controller?.canCloseTerminal == true
         default: super.validateMenuItem(menuItem)

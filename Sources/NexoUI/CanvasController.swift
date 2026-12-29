@@ -423,7 +423,7 @@ final class CanvasController {
         }
         onWorktreesChange?()
         if changed || layoutPending { save() }
-        if canvasView.dialog == nil {
+        if canvasView.modal == nil {
             giveKeyboardBack()
         } else {
             // It waits for the end of the question.
@@ -765,7 +765,7 @@ final class CanvasController {
         save()
         guard isActive, choice == keyboardChoice, canvasView.enlarged == nil, !canvasView.isArranging,
               let frameView = canvasView.frameView(id) else { return }
-        if canvasView.dialog == nil {
+        if canvasView.modal == nil {
             giveKeyboard(frameView)
         } else if inUseBeforeDialog == nil, selectionBeforeDialog.isEmpty {
             // Nobody was waiting for the keyboard, and this is the last thing the person asked for.
@@ -1026,7 +1026,7 @@ final class CanvasController {
         let window = canvasView.window as? CanvasWindow
         let typing = canvasView.frameViews.first { $0.surface.screen === window?.firstResponder }
         secureInput.set(
-            connection.client != nil && window?.hasKeyboard == true && canvasView.dialog == nil
+            connection.client != nil && window?.hasKeyboard == true && canvasView.modal == nil
                 && typing?.state.hidesInput == true
         )
     }
@@ -1157,7 +1157,7 @@ final class CanvasController {
     }
 
     private func ask(_ id: TerminalID, _ program: String?, _ folder: String) {
-        guard isActive, canvasView.dialog == nil, let frameView = canvasView.frameView(id) else { return }
+        guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
         let content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }

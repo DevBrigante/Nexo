@@ -34,6 +34,9 @@ enum Fonts {
     static var secondaryText: NSFont { inter(14, weight: 400) }
     static var loadingTitle: NSFont { inter(19, weight: 600) }
     static var button: NSFont { inter(13, weight: 550) }
+    /// Of the ones in the panels, in the opening of a project and on the canvas.
+    static var panelButton: NSFont { inter(13, weight: 400) }
+    static var unavailableButton: NSFont { inter(13, weight: 500) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
     static var selectionCount: NSFont { inter(13, weight: 600) }
@@ -44,12 +47,19 @@ enum Fonts {
     static var workspaceBar: NSFont { inter(13, weight: 600) }
     static var worktreeBar: NSFont { inter(13, weight: 400) }
     static var areaLabel: NSFont { inter(14, weight: 600) }
+    /// After the name, while the area is empty.
+    static var areaOrigin: NSFont { inter(13, weight: 400) }
+    static var areaStatus: NSFont { inter(14, weight: 500) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreeTitle: NSFont { inter(14, weight: 400) }
     /// Of "Neste workspace", in the panel of the projects.
     static var worktreesHeader: NSFont { inter(13, weight: 400) }
     static var fieldLabel: NSFont { inter(13, weight: 550) }
     static var fieldText: NSFont { inter(14, weight: 450) }
+    /// The title of a card with a form, the names of its fields and what is wrong with them.
+    static var formTitle: NSFont { inter(18, weight: 400) }
+    static var formLabel: NSFont { inter(13, weight: 400) }
+    static var branchPath: NSFont { mono(13, weight: 400) }
     static var rowTitle: NSFont { inter(14, weight: 560) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }
