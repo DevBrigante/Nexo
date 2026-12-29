@@ -274,6 +274,7 @@ struct QuitFlowTests {
         (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (12, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (13, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (15, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         // Another build with the same number.
         (16, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (17, "Este Nexo é mais antigo, e os terminais podem não voltar."),

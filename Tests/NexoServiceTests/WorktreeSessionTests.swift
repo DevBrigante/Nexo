@@ -28,6 +28,7 @@ import Testing
 
     /// One life of the service.
     private struct Life {
+        let core: ServiceCore
         let client: NexoClient
         let inbox: Inbox
         let shells: Factory
@@ -72,7 +73,9 @@ import Testing
             checkWorktree: check ?? { await reader.isStill($0, $1) }, findPlace: { await reader.place(of: $0, in: $1) }
         )
         let (client, inbox) = try window(core)
-        return Life(client: client, inbox: inbox, shells: shells, refusal: refusal, inspectedGit: inspectedGit)
+        return Life(
+            core: core, client: client, inbox: inbox, shells: shells, refusal: refusal, inspectedGit: inspectedGit
+        )
     }
 
     /// What the window has of this worktree.
@@ -388,6 +391,47 @@ import Testing
         try await disk.run(folder, "worktree", "remove", moved)
         try await disk.run(folder, "worktree", "add", "-b", "feat/outra", moved)
         #expect(try await start().list().map(\.situation) == [.folderMissing])
+    }
+
+    enum Ending: CaseIterable { case close, quit, otherBuild }
+
+    @Test(arguments: Ending.allCases)
+    func `a terminal that waits for its worktree has nothing to ask about, and a job behind another shell does`(
+        ending: Ending
+    ) async throws {
+        let (folder, place, claim) = try await project(), first = try start()
+        let waiting = try await first.open(place, claim), busy = try await first.open(folder)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+
+        let second = try start(), client = second.client
+        #expect(try await second.list().map(\.situation) == [.folderMissing, .live])
+        let shell = try #require(second.shells.created.first)
+        shell.job = .program(name: "sleep", agent: nil)
+        shell.jobGroups = [700]
+        // A shell that is there stays, with what it has behind it.
+        let state = try await client.request(.reopen(busy, folder: folder), as: TerminalState.self)
+        #expect(state.situation == .live && state.pid == shell.pid)
+        #expect(second.shells.created.count == 1 && !shell.terminated)
+
+        switch ending {
+        case .close:
+            #expect(try await client.request(.close(waiting, evenIfRunning: false), as: CloseResult.self) == .closed)
+            let answer = try await client.request(.close(busy, evenIfRunning: false), as: CloseResult.self)
+            #expect(answer == .busy(program: "sleep", folder: folder))
+            return
+        case .quit:
+            let answer = try await client.request(.quit(confirmed: []), as: QuitResult.self)
+            #expect(answer == .busy([RunningProgram(id: busy, program: "sleep", folder: folder)]))
+            #expect(try await client.request(.quit(confirmed: [busy]), as: QuitResult.self) == .ended)
+        case .otherBuild:
+            let snapshot = await second.core.replacementSnapshot()
+            #expect(await second.core.endForReplacement(authorizedBy: { [snapshot] }) == .ended)
+        }
+        #expect(shell.terminated)
+        // It went to the disk still waiting for the same worktree.
+        #expect(try await start().list().map(\.situation) == [.folderMissing, .live])
     }
 
     /// The person showed only where the project is.
