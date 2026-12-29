@@ -1521,7 +1521,7 @@ final class CanvasController {
         let view = type.makeView(node, canvasView.theme)
         view.frame = node.frame
         view.onRemove = { [weak self] in
-            guard let self, !self.canvasView.isCovered else { return }
+            guard let self, !self.canvasView.isCovered, !self.questions.isLeaving else { return }
             self.removeElement(node.id)
         }
         listen(to: view)

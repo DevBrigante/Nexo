@@ -580,6 +580,24 @@ struct CanvasElementTests {
         #expect(scene.canvas.frameViews.first === terminal && !scene.service.shells[0].terminated)
     }
 
+    @Test func `while the app is leaving, its button does nothing`() async throws {
+        let service = RestartingService()
+        let scene = Scene(elementTypes: [CardView.type], connect: service.connect)
+        await scene.controller.start()
+        scene.draw(cardPlaces[0])
+        let card = try #require(scene.cards.first)
+        service.stall = .quit
+        let quitting = Task { await scene.controller.quit() }
+        // The layout is saved, and only the answer of the service is missing.
+        try #require(await waitUntil { service.requests.contains { if case .quit = $0 { true } else { false } } })
+        try #require(!scene.canvas.isCovered)
+        scene.click(card.removeButton)
+        #expect(scene.cards == [card] && scene.savedNodes.map(\.id) == [card.elementID])
+        service.stall = nil
+        #expect(await quitting.value)
+        #expect(scene.savedNodes.map(\.id) == [card.elementID])
+    }
+
     @Test(arguments: [true, false])
     func `when the service stops, it goes on as it was`(isEnlarged: Bool) async throws {
         let (scene, terminal, cards) = try await openCanvas(), card = cards[0]
