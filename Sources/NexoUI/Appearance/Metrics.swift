@@ -19,6 +19,9 @@ enum Metrics {
     enum Text {
         /// Of the box of a line in the design, for each point of the letter.
         static let lineHeight: CGFloat = 1.25
+        /// How much wider than its place a text may be without being cut. AppKit and Core Text may measure the same text with
+        /// a rounding error between them.
+        static let slack: CGFloat = 0.01
     }
 
     /// How much of a shadow size in the design is blur, and how much is drop.

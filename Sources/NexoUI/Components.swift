@@ -99,9 +99,7 @@ final class TextLabel: NSView {
             return CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes))
         }
         let whole = line(text)
-        // The two libraries may measure the same text with a rounding error between them.
-        let slack: CGFloat = 0.01
-        guard Self.width(of: whole) > bounds.width + slack else { return whole }
+        guard Self.width(of: whole) > bounds.width + Metrics.Text.slack else { return whole }
         let cut: CTLineTruncationType = truncation == .byTruncatingMiddle ? .middle : .end
         return CTLineCreateTruncatedLine(whole, Double(bounds.width), cut, line("…"))
     }
