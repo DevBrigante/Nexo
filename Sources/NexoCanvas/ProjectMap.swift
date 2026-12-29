@@ -5,7 +5,7 @@ import Foundation
 public struct MapAreaInput: Equatable, Sendable {
     /// `nil` is the area of the project.
     public var id: UUID?
-    /// Union of its terminals or, when empty, its own frame.
+    /// Union of what is in it or, when empty, its own frame.
     public var frame: CGRect
     public var isActive: Bool
     public var isEmpty: Bool
@@ -18,7 +18,7 @@ public struct MapAreaInput: Equatable, Sendable {
     }
 }
 
-/// One terminal on the canvas, in document coordinates, for the project minimap.
+/// One element on the canvas, a terminal or not, in document coordinates, for the project minimap.
 public struct MapTerminalInput: Equatable, Sendable {
     public var id: UUID
     /// `nil` is the area of the project.
@@ -47,7 +47,7 @@ public struct MapAreaLayout: Equatable, Sendable {
     }
 }
 
-/// Positioned terminal miniature in minimap coordinates.
+/// Positioned miniature of an element in minimap coordinates.
 public struct MapTerminalLayout: Equatable, Sendable {
     public var id: UUID
     public var areaID: UUID?
@@ -72,7 +72,7 @@ public struct MapHit: Equatable, Sendable {
     }
 }
 
-/// Pure proportional layout of canvas areas and terminals inside the minimap box.
+/// Pure proportional layout of canvas areas and elements inside the minimap box.
 public struct ProjectMapLayout: Equatable, Sendable {
     public var areas: [MapAreaLayout]
     public var terminals: [MapTerminalLayout]
@@ -87,7 +87,7 @@ public struct ProjectMapLayout: Equatable, Sendable {
 
     public var isEmpty: Bool { areas.isEmpty && terminals.isEmpty }
 
-    /// Computes minimap frames for all areas and terminals in a single pass per collection, keeping distant items visible and
+    /// Computes minimap frames for all areas and elements in a single pass per collection, keeping distant items visible and
     /// enclosed inside `canvasSize`.
     public static func compute(
         areas: [MapAreaInput],
@@ -177,7 +177,7 @@ public struct ProjectMapLayout: Equatable, Sendable {
         return ProjectMapLayout(areas: mappedAreas, terminals: mappedTerminals, worldBounds: world)
     }
 
-    /// Single source of truth for minimap clicks: frontmost terminal miniature first, then smallest containing area with a
+    /// Single source of truth for minimap clicks: frontmost miniature first, then smallest containing area with a
     /// deterministic tie-breaker (active first, then project area, then UUID order).
     public func hit(at point: CGPoint) -> MapHit? {
         if let terminal = terminals.last(where: { $0.frame.contains(point) }) {

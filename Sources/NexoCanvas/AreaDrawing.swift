@@ -1,16 +1,5 @@
 import CoreGraphics
 
-/// Each element type has a single minimum size. Creating and, later, resizing use this one.
-public enum CanvasElement: Sendable {
-    case terminal
-
-    public var minimumSize: CGSize {
-        switch self {
-        case .terminal: CGSize(width: 120, height: 110)
-        }
-    }
-}
-
 /// One press on the canvas that draws an area: from where it started to the pointer, in any direction. It does not know
 /// what the area is for. Everything here is in document points.
 public struct AreaDrawing: Sendable {

@@ -25,7 +25,7 @@ public enum ResizeHandle: CaseIterable, Sendable {
     }
 }
 
-/// One press that moves or resizes one or more terminals. It changes nothing by itself: whoever has it shows the result,
+/// One press that moves or resizes one or more elements. It changes nothing by itself: whoever has it shows the result,
 /// and only the release takes it to the document. Everything here is in document points.
 public struct ArrangeGesture: Sendable {
     public enum Kind: Equatable, Sendable { case move, resize(ResizeHandle) }
@@ -42,17 +42,19 @@ public struct ArrangeGesture: Sendable {
     /// `nil` while it is still a click.
     public private(set) var result: Result?
     private let start: CGPoint
-    private let minimum: CGSize
+    private let minimums: [UUID: CGSize]
     private let slack, snapDistance: CGFloat
 
-    /// Up to `slack`, a press that moves is still a click.
+    /// `minimums` has the smallest size of each of them, which is the one of its type. Up to `slack`, a press that moves is
+    /// still a click.
     public init(
-        _ kind: Kind, frames: [UUID: CGRect], from start: CGPoint, minimum: CGSize, slack: CGFloat, snapDistance: CGFloat
+        _ kind: Kind, frames: [UUID: CGRect], from start: CGPoint, minimums: [UUID: CGSize], slack: CGFloat,
+        snapDistance: CGFloat
     ) {
         self.kind = kind
         original = frames
         self.start = start
-        self.minimum = minimum
+        self.minimums = minimums
         self.slack = slack
         self.snapDistance = snapDistance
     }
@@ -61,21 +63,22 @@ public struct ArrangeGesture: Sendable {
     public mutating func move(to pointer: CGPoint, others: [CGRect], snapping: Bool) {
         let dx = pointer.x - start.x, dy = pointer.y - start.y
         if result == nil, hypot(dx, dy) <= slack + roundingError { return }
-        let terminals = Array(original.keys), frames = terminals.compactMap { original[$0] }
+        let elements = Array(original.keys), frames = elements.compactMap { original[$0] }
+        let sizes = elements.map { minimums[$0] ?? .zero }
         let handle: ResizeHandle? = if case .resize(let handle) = kind { handle } else { nil }
 
-        func step(_ axis: AlignmentGuide.Axis, by delta: CGFloat, edge: Int?, minimum: CGFloat) -> Step {
+        func step(_ axis: AlignmentGuide.Axis, by delta: CGFloat, edge: Int?, minimums: [CGFloat]) -> Step {
             let extents = frames.map { Extent.across(axis, $0) }
             let around = snapping ? others.map { Extent.across(axis, $0) } : []
             guard let edge else { return Self.moved(extents, by: delta, others: around, reach: snapDistance) }
-            return Self.resized(extents, edge: edge, by: delta, minimum: minimum, others: around, reach: snapDistance)
+            return Self.resized(extents, edge: edge, by: delta, minimums: minimums, others: around, reach: snapDistance)
         }
-        let x = step(.vertical, by: dx, edge: handle?.edges.x, minimum: minimum.width)
-        let y = step(.horizontal, by: dy, edge: handle?.edges.y, minimum: minimum.height)
+        let x = step(.vertical, by: dx, edge: handle?.edges.x, minimums: sizes.map(\.width))
+        let y = step(.horizontal, by: dy, edge: handle?.edges.y, minimums: sizes.map(\.height))
 
         let placed = zip(x.extents, y.extents).map { CGRect(x: $0.start, y: $1.start, width: $0.length, height: $1.length) }
         result = Result(
-            frames: Dictionary(uniqueKeysWithValues: zip(terminals, placed)),
+            frames: Dictionary(uniqueKeysWithValues: zip(elements, placed)),
             guides: [
                 x.alignedAt.map { Self.guide(.vertical, at: $0, placed, others) },
                 y.alignedAt.map { Self.guide(.horizontal, at: $0, placed, others) },
@@ -109,9 +112,9 @@ public struct ArrangeGesture: Sendable {
     }
 
     /// One edge of the box around them moves, the opposite one stays, and each of them follows in proportion. None gets
-    /// smaller than the minimum. One that already is, no smaller than it is.
+    /// smaller than its minimum. One that already is, no smaller than it is.
     private static func resized(
-        _ extents: [Extent], edge: Int, by delta: CGFloat, minimum: CGFloat, others: [Extent], reach: CGFloat
+        _ extents: [Extent], edge: Int, by delta: CGFloat, minimums: [CGFloat], others: [Extent], reach: CGFloat
     ) -> Step {
         guard edge != 0 else { return Step(extents: extents) }
         let box = Extent.around(extents), direction = CGFloat(edge), limit = CanvasMetrics.positionLimit
@@ -119,7 +122,7 @@ public struct ArrangeGesture: Sendable {
 
         // How long the box may be, from what each of them may be. `lowest` is what keeps their positions in the limits.
         var shortest: CGFloat = 0, lowest: CGFloat = 0, longest = CGFloat.infinity
-        for extent in extents {
+        for (extent, minimum) in zip(extents, minimums) {
             let ratio = box.length / extent.length, offset = extent.start - fixed
             shortest = max(shortest, min(extent.length, minimum) * ratio)
             longest = min(longest, CanvasMetrics.sizeLimit * ratio)
@@ -150,7 +153,7 @@ public struct ArrangeGesture: Sendable {
             if position == moving { return fixed + direction * updated }
             return (fixed + (position - fixed) * (updated / box.length)).rounded()
         }
-        step.extents = extents.map { extent in
+        step.extents = zip(extents, minimums).map { extent, minimum in
             let start = scaled(extent.start)
             // Two rounded edges may take a point from the length.
             let length = max(scaled(extent.end) - start, min(extent.length, minimum))

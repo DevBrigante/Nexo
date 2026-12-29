@@ -5,7 +5,9 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
     public enum Kind: Int, Equatable, Hashable, Sendable, Comparable {
         case worktree = 0
         case terminal = 1
-        case project = 2
+        /// Anything else on the canvas.
+        case element = 2
+        case project = 3
 
         public static func < (lhs: Kind, rhs: Kind) -> Bool { lhs.rawValue < rhs.rawValue }
     }
@@ -16,6 +18,7 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
         /// A canvas area (including a preserved area whose folder was reused), identified by its UUID.
         case area(UUID)
         case terminal(UUID)
+        case element(UUID)
         case project(UUID)
     }
 

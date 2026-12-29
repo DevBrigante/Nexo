@@ -526,7 +526,7 @@ final class CanvasController {
             isVisitSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
             // What is typed is for the area in use, and one without terminals takes no keys.
-            inUse = model.frontTerminal(in: model.activeArea).map { TerminalID($0) }
+            inUse = model.frontElement(in: model.activeArea).map { TerminalID($0) }
         }
         onWorktreesChange?()
         if changed || layoutPending { save() }
@@ -702,7 +702,7 @@ final class CanvasController {
             area = own
         }
         leaveEnlarged()
-        if let front = model.frontTerminal(in: area) {
+        if let front = model.frontElement(in: area) {
             focus(TerminalID(front))
         } else {
             keyboardChoice += 1
@@ -1127,7 +1127,7 @@ final class CanvasController {
         if areaID != nil, target == nil { return }
         leaveEnlarged()
         let before = model.document
-        if let front = model.frontTerminal(in: target) {
+        if let front = model.frontElement(in: target) {
             focus(TerminalID(front))
         } else {
             keyboardChoice += 1
