@@ -75,6 +75,12 @@ extension WorktreeIntegration {
         guard let found = MergeConflicts(answer.data), 1...ConflictLimits.files ~= found.files.count,
               found.files.allSatisfy({ $0.path.count <= ConflictLimits.pathBytes }) else { throw .problem(.unsupportedConflict) }
         guard knowsSides else { throw .problem(.gitTooOld) }
+        // Both versions of every file, as Git has them before the merge. What is read later is made only of them: the file with
+        // the marks, and what each side gives. One that a side took away counts nothing there, and the base never counts.
+        let versions = found.files.flatMap { $0.stages.dropFirst().compactMap { $0?.blob } }
+        let sizes = try sizes(of: versions, empty, until: deadline), known = versions.compactMap { sizes[$0] }
+        guard known.count == versions.count else { throw .problem(.failed) }
+        guard known.reduce(0, +) <= limits.conflictBytes else { throw .problem(.unsupportedConflict) }
 
         let sides = Mutex<[Result<GitCommand.Answer, GitCommand.Failure>?]>([nil, nil])
         let git = git, commits = [ends.target.commit, ends.source.commit]

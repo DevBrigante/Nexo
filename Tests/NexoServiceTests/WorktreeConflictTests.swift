@@ -309,6 +309,34 @@ extension Pair {
         }
     }
 
+    @Test func `all the files together have a limit, counted before any is read and the same for every request`() async throws {
+        // 3 and 2 bytes, 3 and 2 of the same ones again, and 5 that only one side has.
+        let pair = try await Pair(
+            base: "echo a > f; echo a > g; echo aaaaaaaaaa > h", source: "echo s > f; echo s > g; rm h",
+            target: "echo mm > f; echo mm > g; echo mmmm > h"
+        )
+        let plan = try await pair.plan(), note = pair.disk.base + "/sides", path = Data("f".utf8), before = try pair.everything()
+        let git = try pair.disk.git(at: " -X ", "touch '\(note)'")
+        let choices = ["f", "g", "h"].map { ConflictChoice(path: Data($0.utf8), side: .target) }
+        func integrator(_ bytes: Int) -> WorktreeIntegrator {
+            var limits = patientIntegration
+            limits.conflictBytes = bytes
+            return WorktreeIntegrator(git: git, maker: WorktreeMaker(git: git, limits: patient), limits: limits)
+        }
+        let below = integrator(14)
+        #expect(await below.integrate(plan) == .problem(.unsupportedConflict))
+        #expect(await below.readConflict(ConflictQuery(plan: plan, path: path)) == .problem(.unsupportedConflict))
+        #expect(await below.integrate(plan, choosing: choices) == .problem(.unsupportedConflict))
+        #expect(try !isPresent(note) && pair.everything() == before)
+
+        let exact = integrator(15)
+        guard case .conflicts(let files) = await exact.integrate(plan) else { throw NexoError.invalidResponse }
+        #expect(files.count == 3)
+        #expect(await exact.readConflict(ConflictQuery(plan: plan, path: path)) == .text(Self.conflict(["mm"], ["s"])))
+        try await pair.expectMerged(await exact.integrate(plan, choosing: choices), isFast: false)
+        #expect(WorktreeIntegration.Limits().conflictBytes == 40 << 20)
+    }
+
     // MARK: What Git answers
 
     @Test func `only a conflict needs a Git that chooses a side`() async throws {

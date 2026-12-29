@@ -20,6 +20,8 @@ struct WorktreeIntegration {
         var adding = Duration.seconds(30)
         /// While the target is held. As in `WorktreeCreation`: ending it halfway is worse than waiting.
         var files = Duration.seconds(600)
+        /// `ConflictLimits.totalBytes`.
+        var conflictBytes = ConflictLimits.totalBytes
     }
 
     enum Refusal: Error {

@@ -9,6 +9,9 @@ public enum ConflictLimits {
     /// Of one file, as each choice leaves it.
     public static let versionBytes = 1 << 20
     public static let versionLines = 20_000
+    /// Of the version of the target and the one of the source, in all the files in conflict of an integration. It is counted
+    /// before any is read, and in the same way for every request about it.
+    public static let totalBytes = 40 << 20
     /// Of a whole `ConflictText`. What is not in conflict comes from both versions.
     public static let textLines = 2 * versionLines
     public static let textBytes = 3 << 20
