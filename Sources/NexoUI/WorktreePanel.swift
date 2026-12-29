@@ -149,9 +149,13 @@ final class WorktreePanelModel {
         if case .checking(let checked) = removal { WorktreePresentation.isSame(checked, worktree) } else { false }
     }
 
-    /// The same worktree as the list has it now. `nil` when it is not there anymore, whatever took its folder.
+    /// The same worktree as the list has it now. `nil` when it is not there anymore, whatever took its folder, or when it is in
+    /// another branch: the menu said the one of before, or the commit when there was none.
     private func listed(_ worktree: Worktree) -> Worktree? {
-        worktrees.first { WorktreePresentation.isSame($0, worktree) }
+        worktrees.first {
+            WorktreePresentation.isSame($0, worktree) && $0.branch == worktree.branch
+                && (worktree.branch != nil || $0.commit == worktree.commit)
+        }
     }
 
     func canCompare(_ worktree: Worktree) -> Bool {

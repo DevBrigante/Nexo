@@ -147,6 +147,52 @@ struct WorktreeMenuTests {
         #expect(choices.made.isEmpty)
     }
 
+    struct Switch: CustomTestStringConvertible, Sendable {
+        var before: String?
+        var after: String?
+        /// Of the second one.
+        var isNewCommit = false
+        var isSame = false
+        var testDescription: String {
+            "\(before ?? "detached") to \(after ?? "detached")" + (isNewCommit ? ", another commit" : "")
+        }
+    }
+
+    /// The menu says the branch, or the commit when there is none. A new commit in the same branch is what the person sees there.
+    @Test(arguments: [
+        Switch(before: "feat/b", after: "feat/nova"),
+        Switch(before: "feat/b", after: nil),
+        Switch(before: nil, after: "feat/b"),
+        Switch(before: nil, after: nil, isNewCommit: true),
+        Switch(before: "feat/b", after: "feat/b", isNewCommit: true, isSame: true),
+        Switch(before: nil, after: nil, isSame: true),
+    ])
+    func `a menu does nothing to another branch that came to its worktree`(change: Switch) async throws {
+        func b(_ branch: String?, _ commit: String) -> Worktree {
+            Worktree(path: "/wt/b", branch: branch, commit: commit, identity: "b@1")
+        }
+        let model = show([worktree("a"), b(change.before, commit)])
+        let now = b(change.after, change.isNewCommit ? String(repeating: "1b", count: 20) : commit)
+        let menu = try await scene.openMenu(of: "/wt/b"), canCompare = change.isSame && change.before != nil
+        var expected: [Choice] = []
+        if canCompare { expected.append(.compare(now, "main")) }
+        if change.isSame { expected.append(.remove(now)) }
+        model.report = .repository([main, worktree("a"), now], .complete)
+        // Before the window hears of it, and after.
+        for hasHeard in [false, true] {
+            choices.made = []
+            if hasHeard {
+                scene.canvas.worktreePanel?.updateMenu()
+                #expect(menu.items[2].isEnabled == canCompare && menu.items[3].isEnabled == change.isSame)
+            }
+            for item in 2...3 { menu.performActionForItem(at: item) }
+            #expect(choices.made == expected)
+        }
+        // It is still the same worktree, and the service goes on looking at it.
+        model.removal = .checking(b(change.before, commit))
+        #expect(model.isChecking(now))
+    }
+
     @Test func `what stops being possible while the menu is open is not done`() async throws {
         let model = show([worktree("a")])
         let menu = try await scene.openMenu(of: "/wt/a")
