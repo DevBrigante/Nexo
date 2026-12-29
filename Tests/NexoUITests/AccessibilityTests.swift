@@ -786,6 +786,35 @@ struct KeyboardAccessibilityTests {
         #expect(!panel.isOpen())
     }
 
+    @Test(arguments: Panel.allCases)
+    func `Space opens the selected row, and held on a button that gives the field back it writes nothing`(
+        kind: Panel
+    ) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("\t", code: 48)
+        try #require(panel.isOnList())
+        scene.key(" ", code: 49)
+        for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+        #expect(panel.opened() == 1 && panel.query().isEmpty)
+
+        // The button that shows without results.
+        panel.write("zzz")
+        await settle(scene)
+        try #require(panel.isOnField())
+        scene.key("\t", code: 48)
+        await settle(scene)
+        scene.key(" ", code: 49)
+        #expect(panel.query().isEmpty && panel.hasKeyboard)
+        for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+        await settle(scene)
+        #expect(panel.query().isEmpty && panel.field()?.stringValue == "")
+
+        // Pressed again it is of the field, held or not.
+        scene.key(" ", code: 49)
+        scene.key(" ", code: 49, isRepeat: true)
+        #expect(panel.field()?.stringValue == "  " && panel.opened() == 1)
+    }
+
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
         let scene = Scene()
         await scene.controller.start()

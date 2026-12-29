@@ -1058,10 +1058,14 @@ final class CanvasView: NSView {
             // Return, Enter, or Esc outside a terminal never acts twice or crosses into the layer behind.
             if event.isARepeat {
                 if tookKey, isForTerminal { return true }
+                // A button may have given the keyboard to a field, where the same Space would write.
+                if tookSpace, event.charactersIgnoringModifiers == " " { return true }
                 if isAnswer, !isForTerminal, modal != nil || !isComposing {
                     tookKey = true
                     return true
                 }
+            } else {
+                tookSpace = false
             }
             if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
@@ -1103,6 +1107,8 @@ final class CanvasView: NSView {
     private var ignoresSecondClick = false
     /// Whether the last key was not for a terminal.
     private var tookKey = false
+    /// Whether the last key was a Space that the list or a button of a panel took.
+    private var tookSpace = false
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
@@ -1128,7 +1134,8 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         case " " where panel.model.focus != .filter && !panel.model.isFilterFocused:
-            if !event.isARepeat, panel.model.focus != .list { panel.activateFocused() }
+            tookSpace = true
+            if !event.isARepeat { panel.activateFocused() }
             return true
         default:
             if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
@@ -1202,6 +1209,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         case " " where panel.model.focus != .field && !panel.model.isFieldFocused:
+            tookSpace = true
             if !event.isARepeat { panel.activateFocused() }
             return true
         default:
