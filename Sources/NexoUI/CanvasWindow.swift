@@ -193,11 +193,7 @@ class CanvasWindow: NSWindow {
         }
         if canvasView.handleTool(event) || handleTitleBar(event) { return true }
         let canvasPoint = canvasView.convert(event.locationInWindow, from: nil)
-        if let gesture = PointerGesture(event, at: canvasPoint) {
-            if canvasView.dialog == nil, canvasView.keepsScrollInOverlay(at: canvasPoint) { return false }
-            canvasView.navigate(gesture)
-            return true
-        }
+        if let gesture = PointerGesture(event, at: canvasPoint) { return canvasView.navigate(gesture, event: event) }
         guard event.type == .keyDown else { return false }
         if isCanvasShortcut(event) {
             canvasView.shortcutUsed()

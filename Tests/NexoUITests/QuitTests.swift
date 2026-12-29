@@ -16,6 +16,8 @@ final class RestartingService: @unchecked Sendable {
     private var _isDown = false
     private var _isMute = false
     private var _stall: Stall?
+    private var _holdsLists = false
+    private var _requests: [Request] = []
 
     /// The service stops reading at this point, and goes on from there when it is `nil` again.
     enum Stall: CaseIterable { case everything, quit }
@@ -51,6 +53,20 @@ final class RestartingService: @unchecked Sendable {
         set { lock.withLock { _stall = newValue } }
     }
 
+    /// The list of terminals waits, and everything after it.
+    var holdsLists: Bool {
+        get { lock.withLock { _holdsLists } }
+        set { lock.withLock { _holdsLists = newValue } }
+    }
+    /// All that the windows asked for, in order.
+    var requests: [Request] { lock.withLock { _requests } }
+
+    private func note(_ frame: Frame) async {
+        guard frame.kind == .control, let request = try? Message.readCall(frame.body).request else { return }
+        lock.withLock { _requests.append(request) }
+        if case .list = request { while holdsLists { try? await Task.sleep(for: .milliseconds(10)) } }
+    }
+
     private func waitForStall(_ frame: Frame) async {
         if stall == .quit {
             guard frame.kind == .control, case .quit = try? Message.readCall(frame.body).request else { return }
@@ -75,6 +91,7 @@ final class RestartingService: @unchecked Sendable {
         let far = try current.connect()
         Task {
             while let frame = try? await near.next() {
+                await note(frame)
                 await waitForStall(frame)
                 if !isMute { far.send(frame) }
             }
