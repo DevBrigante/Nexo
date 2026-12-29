@@ -431,6 +431,7 @@ final class CanvasController {
     func deactivate() {
         keyboardChoice += 1
         questions.answer(nil)
+        comparer.leaveProject()
         finishLoading()
         restoreGrid()
         if isSettled { savePending() } else { cameraSave?.cancel() }
