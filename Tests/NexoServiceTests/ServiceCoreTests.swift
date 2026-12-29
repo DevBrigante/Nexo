@@ -29,6 +29,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
     private var _checks = 0
+    private var _jobChecks = 0
     private var _failsNextCheck = false
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
@@ -101,6 +102,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
 
     /// How many times the service looked at the foreground.
     var checks: Int { lock.withLock { _checks } }
+    /// How many times the service looked behind the shell, which it only does to answer a request.
+    var jobChecks: Int { lock.withLock { _jobChecks } }
     /// The next reading finds the shell, as between two programs of the same line.
     func failNextCheck() { lock.withLock { _failsNextCheck = true } }
 
@@ -147,7 +150,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         if !text.isEmpty { onOutput?(Data(text.utf8)) }
     }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell || _job != .shell } }
-    func background() -> Foreground { job }
+    func background() -> Foreground {
+        lock.withLock {
+            _jobChecks += 1
+            return _job
+        }
+    }
     func jobs() -> Set<pid_t>? { jobGroups }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
