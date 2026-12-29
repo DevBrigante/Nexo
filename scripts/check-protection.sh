@@ -1,6 +1,7 @@
 #!/bin/bash
 # Checks an assembled Nexo.app: no library of someone else loads in it, the service has no options, and only its own window
-# talks to it. Prints no path. Ends with 0 only when nothing failed; what this Mac could not prove is said, and is not a pass.
+# talks to it. Prints no path. Ends with 0 only when nothing failed and the socket was proved, and with 75 when nothing failed
+# but this Mac refuses the socket. With System Integrity Protection off the libraries cannot be proved: it says so, and goes on.
 set -euo pipefail
 export LC_ALL=C
 
@@ -114,7 +115,9 @@ for option in --store --plugged-in "--trust 00" "--shell /usr/bin/false"; do
     refuses --descriptors 3 --accept-from 3 $option
 done
 
-# 4. The socket: the window and the service confirm each other, and another program only gets the version.
+# 4. The socket: the window and the service confirm each other, and another program only gets the version. That program is
+# built first, because the service leaves by itself 5 seconds after the window does.
+xcrun clang -o "$work/stranger" "$probes/stranger.c"
 if [ "$short" = no ]; then
     code=75
 else
@@ -124,17 +127,17 @@ case "$code" in
     0) [ "$(cat "$work/output")" = ok ] || fail "Nexo: --check-service printed something else" ;;
     75)
         echo "check-protection: socket não provado aqui"
-        exit 0
+        exit 75
         ;;
     *) fail "Nexo: does not confirm its own service" ;;
 esac
-xcrun clang -o "$work/stranger" "$probes/stranger.c"
 run "$work/stranger" "$NEXO_HOME/service/nexo.sock"
 [ "$code" = 0 ] || fail "nexo-service: did not answer another program"
 expected='{"body":{"ok":{"terminals":[],"version":N}},"n":1}
 {"body":{"error":"versionMismatch"},"n":1}
 {"body":{"error":"versionMismatch"},"n":1}
-closed'
+closed
+{"body":{"ok":{"terminals":[],"version":N}},"n":1}'
 [ "$(sed -E 's/"version":[0-9]+/"version":N/' "$work/output")" = "$expected" ] ||
     fail "nexo-service: another program gets more than the version"
 if [ "$sip" != disabled ]; then echo "protection: ok"; fi

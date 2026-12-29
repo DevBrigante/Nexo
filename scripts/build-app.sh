@@ -41,7 +41,13 @@ codesign -s - --options runtime "$app"
 codesign --verify --strict "$app"
 
 "$app/Contents/MacOS/Nexo" --check-resources || fail "missing resources in the assembled app"
-bash scripts/check-protection.sh "$app" || fail "the assembled app is not protected; the previous one was kept"
+checked=0
+bash scripts/check-protection.sh "$app" || checked=$?
+case "$checked" in
+    0) ;;
+    75) fail "the socket of the assembled app could not be checked here; the previous one was kept" ;;
+    *) fail "the assembled app is not protected; the previous one was kept" ;;
+esac
 
 target="dist/Nexo.app"
 if [ -e "$target" ]; then
