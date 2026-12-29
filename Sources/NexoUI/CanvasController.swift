@@ -1249,7 +1249,12 @@ final class CanvasController {
     }
 
     /// The window, the app, the service, the question on the canvas or what has the keyboard in the window changed.
-    func keyboardMoved() { updateSecureInput() }
+    func keyboardMoved() {
+        updateSecureInput()
+        if canvasView.window?.firstResponder is TerminalScreenView {
+            canvasView.mapPanel?.model.clearSelection()
+        }
+    }
 
     /// Always from the whole state, and never from what has just changed: a way out that was forgotten would leave the
     /// protection on for the other apps.

@@ -158,6 +158,10 @@ final class MapPanelModel {
         if let id { rowsOutOfView.remove(id) }
     }
 
+    func clearSelection() {
+        selectedID = nil
+    }
+
     private func syncSelection() {
         guard let selectedID else { return }
         if !enabledBranches.contains(where: { $0.id == selectedID }) {

@@ -976,8 +976,8 @@ final class CanvasView: NSView {
                 tookKey = true
                 return true
             }
-            if let panel = mapPanel, dialog == nil, !(window?.firstResponder is TerminalScreenView),
-               takesMapPanelKey(event, in: panel) {
+            if let panel = mapPanel, dialog == nil, !isArranging, !isDrawing,
+               !(window?.firstResponder is TerminalScreenView), takesMapPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
@@ -1035,7 +1035,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
-            return false
+            return panel.takeEarlyText(event)
         }
     }
 
@@ -1053,7 +1053,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
-            return false
+            return panel.takeEarlyText(event)
         }
     }
 
@@ -1070,7 +1070,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
-            return false
+            return panel.takeEarlyText(event)
         }
     }
 
@@ -1083,12 +1083,17 @@ final class CanvasView: NSView {
             if isEsc, case .resize? = cancelArranging() { onCancelResize?() }
             return true
         }
+        if isDrawing, dialog == nil {
+            if isEsc { deactivateTool() }
+            return true
+        }
         guard isEsc, dialog == nil else { return false }
         if openingView != nil {
             onCancelReading?()
             return true
         }
         if searchPanel != nil {
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
             onDismissSearch?()
             return true
         }
@@ -1100,12 +1105,12 @@ final class CanvasView: NSView {
             onDismissWorktreePanel?()
             return true
         }
-        if mapPanel != nil {
-            onDismissMap?()
-            return true
-        }
         if isToolActive {
             deactivateTool()
+            return true
+        }
+        if mapPanel != nil, !(window?.firstResponder is TerminalScreenView) {
+            onDismissMap?()
             return true
         }
         guard let enlarged, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
@@ -1124,6 +1129,10 @@ final class CanvasView: NSView {
         case .arranging, .arrangingCancelled: true
         case .none, .forwarded, .drawing, .cancelled: false
         }
+    }
+
+    private var isDrawing: Bool {
+        if case .drawing = press { true } else { false }
     }
 
     /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.

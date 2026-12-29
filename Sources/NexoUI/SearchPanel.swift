@@ -152,7 +152,8 @@ final class SearchPanelModel {
             return
         }
         if let selectedTarget, shown.contains(where: { $0.target == selectedTarget }) { return }
-        selectedTarget = shown.first?.target
+        // No other row takes the place of one that vanished: a Return already on its way must not open it.
+        selectedTarget = nil
     }
 }
 
@@ -175,7 +176,7 @@ final class SearchPanelHostView: NSView {
                 self.searchField = field
                 if self.pendingFocus {
                     self.pendingFocus = false
-                    self.window?.makeFirstResponder(field)
+                    self.activateField(field)
                 }
             },
             onClearFocus: { [weak self] in
@@ -199,10 +200,37 @@ final class SearchPanelHostView: NSView {
         layoutSubtreeIfNeeded()
         if let searchField {
             pendingFocus = false
-            window?.makeFirstResponder(searchField)
+            activateField(searchField)
         } else {
             pendingFocus = true
         }
+    }
+
+    private func activateField(_ field: NSTextField) {
+        window?.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView, !model.query.isEmpty {
+            editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
+        }
+    }
+
+    /// Captures a first typed character before SwiftUI finishes mounting the AppKit field editor.
+    func takeEarlyText(_ event: NSEvent) -> Bool {
+        guard searchField?.currentEditor() == nil else { return false }
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        guard let chars = event.characters, !chars.isEmpty else { return false }
+        if chars == "\u{7F}" {
+            if !model.query.isEmpty { model.query.removeLast() }
+            return true
+        }
+        let printable = chars.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse: false
+            default: true
+            }
+        }
+        guard printable else { return false }
+        model.query += chars
+        return true
     }
 
     /// Standard text shortcuts stay inside the search field instead of triggering canvas commands.
@@ -514,6 +542,7 @@ private struct SearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else { return false }
             switch commandSelector {
             case #selector(NSResponder.moveDown(_:)):
                 parent.onMove(1)
