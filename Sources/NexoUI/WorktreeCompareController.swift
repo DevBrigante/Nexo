@@ -59,6 +59,7 @@ final class WorktreeCompareController {
     }
 
     private func stop() {
+        // The shared connection cancels only the wait. Git stops on replacement, disconnect or its own deadline.
         reading?.cancel()
         reading = nil
     }
@@ -91,11 +92,12 @@ final class WorktreeCompareController {
         stop()
         reading = Task { [weak self, weak modal] in
             guard let self else { return }
-            guard let client = await connection.connect(), !Task.isCancelled else {
-                guard let modal, self.view === modal else { return }
+            guard let client = await connection.connect() else {
+                guard !Task.isCancelled, let modal, self.view === modal else { return }
                 self.present(.problem(.failed), in: modal)
                 return
             }
+            guard !Task.isCancelled else { return }
             let report: WorktreeCompareReport
             do {
                 report = try await client.request(
@@ -146,20 +148,28 @@ final class WorktreeCompareController {
               case .diff(let diff, _) = view.state.content,
               diff.files.indices.contains(index),
               view.state.canRevealFile(at: index) else { return }
-        let file = diff.files[index]
-        if let target = Self.safeRevealPath(relativePath: file.path, in: request.sourcePath) {
-            environment().revealFolder(target)
-            return
+        let path = diff.files[index].path, root = request.sourcePath
+        Task { [weak self, weak modal = view] in
+            let target: String? = await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: Self.safeRevealPath(relativePath: path, in: root))
+                }
+            }
+            guard let self, let modal, self.view === modal else { return }
+            if let target {
+                environment().revealFolder(target)
+                return
+            }
+            var updated = modal.state
+            updated.unavailableRevealIndices.insert(index)
+            modal.show(updated)
+            environment().announce("O arquivo não está mais disponível nesta worktree.")
         }
-        var updated = view.state
-        updated.unavailableRevealIndices.insert(index)
-        view.show(updated)
-        environment().announce("O arquivo não está mais disponível nesta worktree.")
     }
 
     /// Resolves `relativePath` inside `root` without allowing path traversal or symlinks escaping the worktree.
     /// If the file no longer exists on disk, falls back to the closest existing ancestor directory inside `root`.
-    static func safeRevealPath(relativePath: String, in root: String) -> String? {
+    nonisolated static func safeRevealPath(relativePath: String, in root: String) -> String? {
         guard WorktreeCompareState.isSafeRelativePath(relativePath) else { return nil }
         var rootInfo = stat()
         guard stat(root, &rootInfo) == 0, rootInfo.st_mode & S_IFMT == S_IFDIR else { return nil }
