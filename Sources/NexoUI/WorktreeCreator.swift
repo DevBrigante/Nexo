@@ -12,6 +12,8 @@ final class WorktreeCreator {
     private(set) var files: LocalFilesView?
     /// What `files` shows, and for which plan.
     private var shownFiles: LocalFilesChoice.List?
+    /// The list the service keeps for this form, also when nothing of it was chosen.
+    private var keptFiles: UUID?
     private var branches: BranchReport?
     /// What the service said last of what is filled in.
     private var problem: WorktreeProblem?
@@ -79,7 +81,7 @@ final class WorktreeCreator {
         questions.show(view) { [weak self, weak view] in
             guard let self, form === view else { return }
             form = nil
-            stop()
+            leave()
         }
         guard form === view else { return }
         readBranches()
@@ -94,7 +96,7 @@ final class WorktreeCreator {
         questions.show(view) { [weak self, weak view] in
             guard let self, list === view else { return }
             list = nil
-            stop()
+            leave()
         }
         guard list === view else { return }
         problem = nil
@@ -119,7 +121,7 @@ final class WorktreeCreator {
             guard let self, files === view else { return }
             files = nil
             shownFiles = nil
-            stop()
+            leave()
         }
         guard files === view else { return }
         if let notice { environment().announce(notice) }
@@ -127,12 +129,34 @@ final class WorktreeCreator {
         readFiles(plan)
     }
 
-    /// Nothing that is still to be answered matters any more.
-    private func stop() {
+    /// Nothing that is still to be answered matters any more. Without another of the three in its place, neither do the files.
+    private func leave() {
         lookup?.cancel()
         isStarting = false
         readingOfBranches?.cancel()
         readingOfFiles?.cancel()
+        if form == nil, list == nil, files == nil { giveUpFiles() }
+    }
+
+    /// The service keeps few lists, for all windows. What was chosen of this one has to be chosen again.
+    private func giveUpFiles() {
+        guard let ticket = keptFiles else { return }
+        keptFiles = nil
+        draft?.files?.forget()
+        release(ticket)
+    }
+
+    private func release(_ ticket: UUID) {
+        guard let client = connection.client else { return }
+        Task { await client.releaseLocalFiles(ticket) }
+    }
+
+    /// The form leaves with the worktree already asked for: its files may go with it, or be there if the person comes back.
+    private func closeKeepingFiles() {
+        let ticket = keptFiles
+        keptFiles = nil
+        questions.answer(nil)
+        keptFiles = ticket
     }
 
     // MARK: What the person does
@@ -150,6 +174,7 @@ final class WorktreeCreator {
         case .chooseFiles: chooseFiles()
         case .leaveFiles:
             draft?.files = nil
+            giveUpFiles()
             sync()
         case .start(let base):
             draft?.base = base
@@ -303,7 +328,11 @@ final class WorktreeCreator {
             if reconnecting { await connection.retry() }
             guard !Task.isCancelled else { return }
             let answer = try? await connection.client?.inspectLocalFiles(plan)
-            guard !Task.isCancelled, view === files else { return }
+            guard !Task.isCancelled, view === files else {
+                // It came when there was no longer anybody to stop it for.
+                if case .ready(let preview)? = answer { release(preview.ticket) }
+                return
+            }
             settle(answer, plan, notice: notice)
         }
     }
@@ -311,7 +340,9 @@ final class WorktreeCreator {
     private func settle(_ answer: LocalFilesReport?, _ plan: WorktreePlan, notice: String?) {
         let content: LocalFilesState.Content
         switch answer {
-        case .ready(let preview): return show(.init(plan: plan, preview: preview), notice: notice)
+        case .ready(let preview):
+            keptFiles = preview.ticket
+            return show(.init(plan: plan, preview: preview), notice: notice)
         case .blocked(let problem): content = .init(problem)
         case .git(let problem):
             if avoidFolder(of: plan, after: problem), let plan = draft?.newPlan { return readFiles(plan) }
@@ -397,13 +428,13 @@ final class WorktreeCreator {
             if avoidFolder(of: plan, after: answer.problem) { return create() }
             guard let problem = answer.problem else { return start(plan, draft) }
             if FieldProblem(problem) != nil, !needsQuestion(problem, plan) { return settle(problem, plan) }
-            questions.answer(nil)
+            closeKeepingFiles()
             fail(Failure(problem: problem, plan: plan, draft: draft))
         }
     }
 
     private func start(_ plan: WorktreePlan, _ draft: WorktreeDraft) {
-        questions.answer(nil)
+        closeKeepingFiles()
         guard !isMaking, let client = connection.client else {
             return fail(Failure(problem: isMaking ? .gitBusy : .interrupted, plan: plan, draft: draft))
         }
@@ -411,9 +442,10 @@ final class WorktreeCreator {
         self.draft = nil
         canvas?.startMaking(plan)
         let chosen = plan.isNew ? draft.files : nil
-        // The service takes the list only once, however it goes.
+        // The service takes the list only once, however it goes. A worktree without files has no use for it.
+        if chosen != nil { keptFiles = nil } else { giveUpFiles() }
         var rest = draft
-        if chosen != nil { rest.files?.forget() }
+        rest.files?.forget()
         Task { [rest] in
             let outcome: WorktreeOutcome
             var copy: CopyFailure?
@@ -469,12 +501,14 @@ final class WorktreeCreator {
             guard let self else { return }
             guard let answer else {
                 // Leaving took it away, and the person may still stay.
-                if questions.isLeaving { self.failure = failure }
+                if questions.isLeaving { self.failure = failure } else { giveUpFiles() }
                 return
             }
             guard answer == 1, let remedy = WorktreeRemedy(failure.problem) else { return goBack(to: failure) }
             switch remedy {
-            case .reveal: environment().revealFolder(failure.plan.folder)
+            case .reveal:
+                giveUpFiles()
+                environment().revealFolder(failure.plan.folder)
             case .review: reviewFolder(of: failure)
             case .chooseFolder:
                 if failure.plan.isNew { reviewFolder(of: failure) } else { goBack(to: failure) }

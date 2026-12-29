@@ -49,10 +49,11 @@ private final class FakeRepository: Sendable {
         var holdsLocal = false
         /// How the making with files ends. `nil` is well.
         var copyAnswer: LocalFilesOutcome?
-        /// The lists that nobody used yet.
-        fileprivate var offers: [UUID: (plan: WorktreePlan, files: [LocalFile])] = [:]
+        /// The list that nobody used yet, if any. As the service, it keeps one for the window.
+        fileprivate var offers: [UUID: (number: Int, plan: WorktreePlan, files: [LocalFile])] = [:]
         fileprivate(set) var listed: [WorktreePlan] = []
-        fileprivate(set) var cancelledLists = 0
+        /// By the number of the request.
+        fileprivate(set) var cancelledLists: [Int] = []
         /// What went with each worktree that was asked for with files.
         fileprivate(set) var copied: [[String]] = []
         fileprivate(set) var checked: [WorktreePlan] = []
@@ -67,7 +68,8 @@ private final class FakeRepository: Sendable {
     var made: [WorktreePlan] { state.withLock { $0.made } }
     var readings: Int { state.withLock { $0.readings } }
     var listed: [WorktreePlan] { state.withLock { $0.listed } }
-    var cancelledLists: Int { state.withLock { $0.cancelledLists } }
+    var cancelledLists: Int { state.withLock { $0.cancelledLists.count } }
+    var keepsList: Bool { state.withLock { !$0.offers.isEmpty } }
     var copied: [[String]] { state.withLock { $0.copied } }
     func change(_ change: (inout State) -> Void) { state.withLock { change(&$0) } }
 
@@ -139,12 +141,21 @@ private final class FakeRepository: Sendable {
                 send(finish(plan), call.n, channel)
             }
         case .inspectLocalFiles(let plan):
-            change { $0.listed.append(plan) }
+            change {
+                $0.listed.append(plan)
+                $0.offers = [:]
+            }
             Task {
                 await wait(while: \.holdsLocal)
-                send(localFiles(for: plan), call.n, channel)
+                send(localFiles(for: plan, call.n), call.n, channel)
             }
-        case .cancelLocalFiles: change { $0.cancelledLists += 1 }
+        case .cancelLocalFiles(let number):
+            change { state in
+                state.cancelledLists.append(number)
+                state.offers = state.offers.filter { $0.value.number != number }
+            }
+            // Nobody hears of it.
+            send(Result<Done, NexoError>.failure(.serviceUnavailable), call.n, channel)
         case .createWorktreeWithFiles(let plan, let ticket, let ids):
             change { $0.made.append(plan) }
             Task {
@@ -156,13 +167,14 @@ private final class FakeRepository: Sendable {
         return true
     }
 
-    private func localFiles(for plan: WorktreePlan) -> LocalFilesReport {
+    private func localFiles(for plan: WorktreePlan, _ number: Int) -> LocalFilesReport {
         state.withLock { state in
+            if state.cancelledLists.contains(number) { return .git(.interrupted) }
             if let answer = state.localAnswer { return answer }
             if let problem = state.problems[plan.branch] { return .git(problem) }
             if state.taken.contains(plan.folder) { return .git(state.problemOfTaken) }
             let ticket = UUID(), files = state.local.map { LocalFile(id: UUID(), path: $0.0, size: $0.1) }
-            state.offers[ticket] = (plan, files)
+            state.offers[ticket] = (number, plan, files)
             return .ready(LocalFilesPreview(
                 ticket: ticket, sourceBranch: "main", targetBranch: plan.branch, files: files, hasProtected: true, hasIgnored: true
             ))
@@ -1154,6 +1166,145 @@ struct WorktreeFormTests {
         try await scene.settle()
         #expect(scene.canvas.modal == nil && scene.announcements.count == announced)
         #expect(try await scene.openForm().state.files.choice == .off)
+    }
+
+    @Test(arguments: ["X", "Esc", "Cancelar", "project", "area"])
+    func `closing the form without a worktree lets go of the list`(way: String) async throws {
+        repository.change { $0.worktrees.append(worktree("aberta")) }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        let form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        // Only the files closed, and the form still needs them.
+        #expect(repository.keepsList && repository.cancelledLists == 0)
+        switch way {
+        case "X": form.closeButton.onClick?()
+        case "Esc": scene.esc()
+        case "Cancelar": scene.click(form.backButton)
+        case "project": await scene.controller.enter(other.id)
+        default:
+            scene.click(form.existingButton)
+            let list = try #require(scene.list)
+            try await scene.settle()
+            #expect(repository.cancelledLists == 0)
+            scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad])
+            #expect(list.state.selected == "feat/aberta")
+            scene.click(list.confirmButton)
+        }
+        #expect(scene.canvas.modal == nil)
+        #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && repository.cancelledLists == 1 && repository.made.isEmpty)
+        guard way == "project" else { return }
+        // What was chosen went with the list, and the form says so.
+        await scene.controller.enter(Scene.project)
+        try await scene.settle()
+        let again = try await scene.openForm()
+        #expect(again.branch.text == "feat/nova" && again.state.files.choice == .review && !again.confirmButton.isEnabled)
+    }
+
+    @Test func `closing only the files keeps the list, and the form lets go of it without anything chosen`() async throws {
+        let scene = try await start(), files = try await scene.openFiles()
+        scene.esc()
+        try await scene.settle()
+        #expect(scene.form != nil && files.state.picked.isEmpty && repository.keepsList && repository.cancelledLists == 0)
+        scene.esc()
+        #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList } && scene.canvas.modal == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `giving up the files lets go of the list, also of one for another name`(renamed: Bool) async throws {
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        if renamed {
+            try scene.write("feat/outra", in: form.branch)
+            try await scene.settle()
+            // They still serve if the name comes back.
+            #expect(form.state.files.choice == .review && repository.cancelledLists == 0)
+        }
+        scene.click(form.filesBox)
+        #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList })
+        #expect(scene.form === form && form.state.files.choice == .off)
+        scene.click(form.backButton)
+        try await scene.settle()
+        #expect(repository.cancelledLists == 1)
+    }
+
+    /// The answer is already in the window when the person leaves, and there is no wait to cancel.
+    @Test func `a list that comes after the form closed is let go of`() async throws {
+        repository.change { $0.holdsLocal = true }
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        scene.click(form.filesBox)
+        try #require(await waitUntil { repository.listed.count == 1 })
+        /// Nothing else runs in the main thread meanwhile.
+        func leaveWithTheAnswerOnItsWay() {
+            repository.change { $0.holdsLocal = false }
+            for _ in 0..<1000 where !repository.keepsList { usleep(5000) }
+            usleep(200_000)
+            scene.esc()
+            scene.esc()
+        }
+        leaveWithTheAnswerOnItsWay()
+        #expect(scene.canvas.modal == nil)
+        #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && repository.cancelledLists == 1)
+    }
+
+    @Test func `a worktree that is being made with files does not lose them`() async throws {
+        repository.change { $0.holdsMaking = true }
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        scene.click(form.confirmButton)
+        try #require(await waitUntil { repository.made.count == 1 && scene.canvas.modal == nil })
+        // Neither does the form of another one, which has no list, take it away.
+        scene.click(try await scene.openForm().backButton)
+        try await scene.settle()
+        #expect(repository.keepsList && repository.cancelledLists == 0)
+        repository.change { $0.holdsMaking = false }
+        try #require(await waitUntil { !scene.folders.isEmpty })
+        #expect(repository.copied == [["README.md"]] && repository.cancelledLists == 0)
+    }
+
+    @Test func `a worktree made without the files that were listed lets go of them`() async throws {
+        let scene = try await start(), form = try await scene.choose([], in: try await scene.openFiles())
+        #expect(repository.keepsList && repository.cancelledLists == 0)
+        scene.click(form.confirmButton)
+        try #require(await waitUntil { !scene.folders.isEmpty })
+        #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList } && repository.copied.isEmpty)
+    }
+
+    /// Nothing was made yet, and the question leads back to the form.
+    @Test(arguments: [true, false])
+    func `a question before anything is made keeps the list while the person may come back`(comesBack: Bool) async throws {
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        let form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        repository.change { $0.problems["feat/nova"] = .gitBusy }
+        scene.click(form.confirmButton)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        try await scene.settle()
+        #expect(repository.keepsList && repository.cancelledLists == 0 && repository.made.isEmpty)
+        guard comesBack else {
+            await scene.controller.enter(other.id)
+            #expect(await waitUntil { repository.cancelledLists == 1 && !repository.keepsList })
+            return
+        }
+        repository.change { $0.problems = [:] }
+        scene.click(try #require(scene.canvas.dialog).cancelButton)
+        let again = try #require(scene.form)
+        try await scene.settle()
+        #expect(again.state.files.choice == .on(count: 1) && again.confirmButton.isEnabled)
+        scene.click(again.confirmButton)
+        try #require(await waitUntil { !scene.folders.isEmpty })
+        #expect(repository.copied == [["README.md"]] && repository.cancelledLists == 0)
+    }
+
+    @Test func `without the service nobody hears that the list could not be let go of`() async throws {
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        try await scene.loseService(repository)
+        let announced = scene.announcements.count
+        scene.click(form.backButton)
+        #expect(scene.canvas.modal == nil && scene.announcements.count == announced && repository.cancelledLists == 0)
     }
 
     @Test func `files that cannot be listed say why, and are asked for again when it may help`() async throws {
