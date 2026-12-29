@@ -465,7 +465,7 @@ final class CanvasController {
         inspected = nil
         showDestination()
         showAreas()
-        guard active else { return placeWorktrees() }
+        guard active else { return }
         inspectDestination(forStroke: false)
         worktrees.refresh()
         onToolActivate?()
@@ -502,19 +502,17 @@ final class CanvasController {
 
     // MARK: Worktrees
 
-    /// The person chose this one: its area is the active one from here on, and comes into view. Nothing is asked of Git.
+    /// The person chose this one: its area is the active one from here on, and comes into view. This is the only way for a
+    /// worktree to get an area: a repository may have many, and they would fill the canvas. Nothing is asked of Git.
     func choose(_ worktree: Worktree) {
         guard isActive, isSettled else { return }
         let before = model.document, area: UUID?
         if worktree.isCurrent {
             area = nil
-        } else if let known = model.area(of: worktree.path) {
-            area = known.id
         } else {
-            // It was not on the canvas yet, as while the tool was on. One without its folder has nowhere to open a terminal.
-            model.addAreas([listed(worktree)], visibleArea: canvasView.visibleArea)
-            guard let added = model.area(of: worktree.path) else { return }
-            area = added.id
+            // One without its folder has nowhere to open a terminal, and only an area it already has can be shown.
+            guard let own = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea) else { return }
+            area = own
         }
         leaveEnlarged()
         if let front = model.frontTerminal(in: area) {
@@ -547,7 +545,6 @@ final class CanvasController {
             save()
             showDestination()
         }
-        placeWorktrees()
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
@@ -555,18 +552,6 @@ final class CanvasController {
             folder: worktree.path, title: worktree.title, isDetached: worktree.branch == nil, isCurrent: worktree.isCurrent,
             isReady: worktree.folder == .ready
         )
-    }
-
-    /// Every worktree has its area on the canvas. The new ones wait for a drawing and for the terminal it opens: an area that
-    /// appears under the pointer would take a drawing that was not for it, and one under that terminal would be hidden.
-    private func placeWorktrees() {
-        guard isActive, isSettled, !canvasView.isToolActive, opening.isEmpty,
-              case .repository(let worktrees, _)? = worktrees.report,
-              model.addAreas(WorktreePresentation.sorted(worktrees).map(listed), visibleArea: canvasView.visibleArea)
-        else { return }
-        save()
-        showAreas()
-        onWorktreesChange?()
     }
 
     private func worktreesChanged() {
@@ -646,10 +631,7 @@ final class CanvasController {
     private func openTerminal(
         _ id: TerminalID, at frame: CGRect, in destination: Destination, expectedBranch: String?, choice: Int
     ) async {
-        defer {
-            opening[id] = nil
-            placeWorktrees()
-        }
+        defer { opening[id] = nil }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect(), isStillThere(destination) else { return }
 

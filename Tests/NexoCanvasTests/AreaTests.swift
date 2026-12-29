@@ -37,42 +37,32 @@ private func model(
             ([(rect(100, 80, 600, 400), nil)], [area("/busca", rect(840, 200))], CGPoint(x: 1540, y: 80)),
         ] as [([(CGRect, UUID?)], [CanvasArea], CGPoint)] {
             let (m, _) = model(nodes, areas), before = m.document
-            let new = [ListedWorktree(folder: "/exportar", title: "feat/exportar")]
-            let isAdded = m.addAreas(new, visibleArea: screen)
-            #expect(isAdded && m.document.areas.dropLast() == areas[...] && m.document.nodes == before.nodes)
+            let new = ListedWorktree(folder: "/exportar", title: "feat/exportar"), id = m.addArea(for: new, visibleArea: screen)
+            #expect(id != nil && m.document.areas.dropLast() == areas[...] && m.document.nodes == before.nodes)
             let added = m.area(of: "/exportar")
-            #expect(added?.frame == rect(origin.x, origin.y) && added?.branch == "feat/exportar")
+            #expect(added?.id == id && added?.frame == rect(origin.x, origin.y) && added?.branch == "feat/exportar")
             #expect(m.camera == before.camera?.camera && m.activeArea == nil)
-            // The same worktree has one place.
-            let isAddedAgain = m.addAreas(new, visibleArea: screen)
-            #expect(!isAddedAgain && m.document.areas.count == areas.count + 1 && !m.canUndo)
+            // The same worktree has one place, also after its folder is gone.
+            let gone = ListedWorktree(folder: "/exportar", title: "feat/exportar", isReady: false)
+            #expect(m.addArea(for: new, visibleArea: screen) == id && m.addArea(for: gone, visibleArea: screen) == id)
+            #expect(m.document.areas.count == areas.count + 1 && !m.canUndo)
         }
-    }
-
-    @Test func `several that arrive together are close to a square, and none covers another`() {
-        let (m, _) = model([(rect(100, 80, 600, 400), nil)])
-        m.addAreas((0..<5).map { ListedWorktree(folder: "/\($0)", title: "\($0)") }, visibleArea: screen)
-        #expect(m.document.areas.map(\.frame) == [
-            rect(840, 80), rect(1540, 80), rect(2240, 80), rect(840, 554), rect(1540, 554),
-        ])
-        #expect(m.document.areas.map(\.folder) == ["/0", "/1", "/2", "/3", "/4"])
-        // The next one does not go over these.
-        m.addAreas([ListedWorktree(folder: "/5", title: "5")], visibleArea: screen)
-        #expect(m.area(of: "/5")?.frame == rect(2940, 80))
     }
 
     @Test func `the one of the project and one without its folder get no place`() {
         let (m, _) = model()
-        let isAdded = m.addAreas([
+        for worktree in [
             ListedWorktree(folder: "/app", title: "main", isCurrent: true), ListedWorktree(folder: "/gone", title: "gone", isReady: false),
             ListedWorktree(folder: "relative", title: "relative"),
-        ], visibleArea: screen)
-        #expect(!isAdded && m.document.areas.isEmpty)
+        ] {
+            #expect(m.addArea(for: worktree, visibleArea: screen) == nil)
+        }
+        #expect(m.document.areas.isEmpty)
     }
 
     @Test func `it never goes where the file would refuse it`() {
         let (m, _) = model([(rect(999_900, -1_000_000, 50_000), nil)])
-        m.addAreas([ListedWorktree(folder: "/far", title: "far")], visibleArea: screen)
+        #expect(m.addArea(for: ListedWorktree(folder: "/far", title: "far"), visibleArea: screen) != nil)
         #expect(m.document.areas.map(\.frame) == [rect(1_000_000, -1_000_000)])
     }
 
@@ -240,8 +230,7 @@ private func model(
         #expect(m.document.areas.map(\.folder) == ["/novo", "/outro"] && m.document.areas.map(\.id) == [export.id, search.id])
         #expect(m.document.areas.map(\.frame) == before.areas.map(\.frame) && m.document.nodes == before.nodes)
         #expect(m.activeArea == export.id)
-        let isAdded = m.addAreas(list, visibleArea: screen)
-        #expect(!isAdded)
+        #expect(list.map { m.addArea(for: $0, visibleArea: screen) } == [export.id, search.id])
     }
 
     @Test func `a commit without a branch, the project and a folder that cannot be used do not pass for one that moved`() {

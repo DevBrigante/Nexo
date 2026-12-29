@@ -14,7 +14,7 @@ public enum CanvasMetrics {
     public static let snapDistance: CGFloat = 6
     /// Of an area without terminals.
     public static let emptyArea = CGSize(width: 560, height: 334)
-    /// From all there is on the canvas to an area that arrives.
+    /// From all there is on the canvas to a new area.
     public static let areaGap: CGFloat = 140
     /// Of the strip above an area, with its name.
     public static let areaLabel: CGFloat = 32
@@ -215,33 +215,23 @@ public final class CanvasModel {
         return document.activeArea != before
     }
 
-    /// Places the worktrees that are not on the canvas yet, without terminals: to the right of all there is, from its top, or
-    /// from the middle of the visible area of an empty canvas. Several that arrive together are close to a square, so that all
-    /// of them fit in view. One whose folder cannot be used now waits for another reading.
-    /// Returns `true` if something changed.
-    @discardableResult
-    public func addAreas(_ worktrees: [ListedWorktree], visibleArea: CGRect) -> Bool {
-        var folders = Set(document.areas.map(\.folder))
-        let new = worktrees.filter { $0.isReady && !$0.isCurrent && folders.insert($0.folder).inserted }
-        guard !new.isEmpty else { return false }
-        let before = document.areas.count
+    /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: to the right of all
+    /// there is, from its top, or in the middle of the visible area of an empty canvas. `nil` for the one of the project, and
+    /// for one whose folder cannot be used now.
+    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect) -> UUID? {
+        if let known = area(of: worktree.folder) { return known.id }
+        guard worktree.isReady, !worktree.isCurrent else { return nil }
         let size = CanvasMetrics.emptyArea, limit = CanvasMetrics.positionLimit
-        var start = CGPoint(
+        var origin = CGPoint(
             x: (visibleArea.midX - size.width / 2).rounded(), y: (visibleArea.midY - size.height / 2).rounded()
         )
-        if let content = contentBounds() { start = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
-        let columns = Int(Double(new.count).squareRoot().rounded(.up))
-        for (i, worktree) in new.enumerated() {
-            let x = start.x + CGFloat(i % columns) * (size.width + CanvasMetrics.areaGap)
-            let y = start.y + CGFloat(i / columns) * (size.height + CanvasMetrics.areaGap)
-            let origin = CGPoint(x: min(max(x, -limit), limit), y: min(max(y, -limit), limit))
-            let area = CanvasArea(
-                folder: worktree.folder, branch: worktree.title, frame: CGRect(origin: origin, size: size)
-            )
-            // What the file would refuse would stop everything else from being saved.
-            if area.isValid { document.areas.append(area) }
-        }
-        return document.areas.count > before
+        if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
+        origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
+        let new = CanvasArea(folder: worktree.folder, branch: worktree.title, frame: CGRect(origin: origin, size: size))
+        // What the file would refuse would stop everything else from being saved.
+        guard new.isValid else { return nil }
+        document.areas.append(new)
+        return new.id
     }
 
     /// What Git said of the worktrees. The place of one that went to another folder goes along with it. An empty area whose
