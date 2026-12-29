@@ -303,6 +303,18 @@ private extension Scene {
         editor.insertText(text, replacementRange: editor.selectedRange())
     }
 
+    /// The key of before, still down: as the window gets it, and straight to whoever has the keyboard. The window keeps some of
+    /// them for itself.
+    func hold(_ key: String, code: UInt16) throws {
+        for _ in 0..<3 {
+            self.key(key, code: code, isRepeat: true)
+            window.firstResponder?.keyDown(with: try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: true, keyCode: code
+            )))
+        }
+    }
+
     /// Fills the form in and asks for the worktree.
     func ask(for branch: String) async throws {
         let form = try await openForm()
@@ -1091,6 +1103,30 @@ struct WorktreeFormTests {
         }
         #expect(await waitUntil { form.showsWarning })
         #expect(way == "button" || (form.hasKeyboard(form.folder.field) && form.isInSight(form.folder)))
+    }
+
+    @Test(arguments: [("\r", 36), ("\u{03}", 76), (" ", 49)] as [(String, UInt16)])
+    func `a key that is still down does nothing in what comes next`(key: String, code: UInt16) async throws {
+        let scene = try await start(), files = try await scene.openFiles()
+        files.model.onToggle(files.state.files[0].id)
+        for button in [files.confirmButton, files.backButton] {
+            scene.window.makeFirstResponder(button)
+            try scene.hold(key, code: code)
+            #expect(scene.files === files)
+        }
+        scene.window.makeFirstResponder(files.confirmButton)
+        scene.key(key, code: code)
+        let form = try #require(scene.form)
+        #expect(form.hasKeyboard(form.filesBox))
+        try scene.hold(key, code: code)
+        #expect(scene.form === form && form.state.files.choice == .on(count: 1))
+        try await scene.settle()
+        for button in [form.existingButton, form.filesButton, form.backButton, form.confirmButton] {
+            try #require(scene.window.makeFirstResponder(button))
+            try scene.hold(key, code: code)
+        }
+        try await scene.settle()
+        #expect(scene.form === form && form.state.files.choice == .on(count: 1) && repository.made.isEmpty)
     }
 
     @Test func `only a branch that a worktree has gives files`() async throws {

@@ -395,6 +395,8 @@ final class WorktreeFormView: CardModalView {
     /// Return is for whatever has the keyboard. In a text field it comes to `onConfirm`, and not here.
     override func keyDown(with event: NSEvent) {
         guard ["\r", "\u{03}"].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        // Held down, it may be the one that brought the form back, and would take away what was chosen.
+        if event.isARepeat { return }
         if let control = stops.first(where: hasKeyboard) as? Clickable, control.isEnabled { control.onClick?() }
     }
 

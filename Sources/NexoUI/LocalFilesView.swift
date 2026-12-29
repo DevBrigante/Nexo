@@ -292,6 +292,7 @@ final class LocalFilesView: CardModalView {
             if event.isARepeat { break }
             if state.canRetry { onAction(.retry) } else if let focused = model.focused { toggle(focused) }
         case "\r", "\u{03}":
+            if event.isARepeat { break }
             if isInList, state.canRetry { return onAction(.retry) }
             if let button = stops.first(where: hasKeyboard) as? ActionButton, button.isEnabled { button.onClick?() }
         default: super.keyDown(with: event)

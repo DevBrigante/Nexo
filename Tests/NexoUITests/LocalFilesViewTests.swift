@@ -208,6 +208,30 @@ struct LocalFilesViewTests {
         #expect(view.state.picked == [files[0].id])
     }
 
+    @Test func `held down, the arrows and Tab go on, and Return asks only once`() throws {
+        let scene = Scene(), files = [file("a"), file("b"), file("c")]
+        var (view, heard) = show(state(files), in: scene)
+        for _ in 0..<2 {
+            scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], isRepeat: true)
+        }
+        #expect(view.model.focused == files[2].id)
+        for next in [view.backButton, view.confirmButton, view] as [NSView] {
+            scene.key("\t", code: 48, isRepeat: true)
+            #expect(scene.window.firstResponder === next)
+        }
+        let failed = LocalFilesState(source: "main", target: "a", content: .failed("a", canRetry: true))
+        (view, heard) = show(failed, in: scene)
+        for key in ["\r", "\u{03}", " "] {
+            for isRepeat in [true, false] {
+                view.keyDown(with: try #require(NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: scene.window.windowNumber,
+                    context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: isRepeat, keyCode: 0
+                )))
+            }
+        }
+        #expect(heard.actions == [.retry, .retry, .retry])
+    }
+
     @Test func `a folder that is gone opens nothing in its place`() async throws {
         let folder = TestFolder.new()
         var opened: [URL] = []
