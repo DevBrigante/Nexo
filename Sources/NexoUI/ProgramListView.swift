@@ -193,6 +193,8 @@ private final class FadeEdgeView: NSView {
         super.init(frame: .zero)
         setAccessibilityElement(false)
         isHidden = true
+        // A gradient between two points paints all of the strip across them, also out of the view.
+        clipsToBounds = true
     }
 
     @available(*, unavailable)
