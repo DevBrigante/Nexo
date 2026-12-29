@@ -584,6 +584,86 @@ import Testing
         #expect(try site.whole() == [.home])
     }
 
+    /// The first one takes long, and the others are as halfway as it is.
+    @Test func `everything that was left is closed until its own turn`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, other = disk.base + "/trees/outra"
+        let second = try await disk.project("second"), last = UUID(uuid: (255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        try await disk.run(site.project, "worktree", "add", "-b", "outra", other)
+        try site.leaveHalfway(isPacked: true, as: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)))
+        try site.leaveHalfway(at: other, as: last)
+        let life = try Life(site), room = disk.base + "/trees/.nexo-removing-" + last.uuidString.lowercased()
+        life.pointer.close()
+        // Before anybody asks for the list.
+        _ = try disk.folder("trees/outra/src")
+        for folder in [other, other + "/src", room + "/outra"] {
+            await #expect(throws: NexoError.invalidFolder) { try await life.open(folder) }
+        }
+        let listing = Task { try await life.list() }
+        try #require(await waitUntil { life.pointer.arrivals == 1 })
+        for folder in [other, other + "/src", room + "/outra"] {
+            await #expect(throws: NexoError.invalidFolder) { try await life.open(folder) }
+        }
+        let plan = WorktreePlan(project: second, start: .new(branch: "nova", from: .branch("main")), folder: other + "/nova")
+        #expect(try await life.client.request(.createWorktree(plan), as: WorktreeOutcome.self) == .failed(.folderOccupied, leavesWorktree: false))
+        await #expect(throws: NexoError.storageFailed) { try await life.client.request(.dismissStranded(last), as: Done.self) }
+        #expect(try await listing.value.stranded.isEmpty && life.shells.created.isEmpty)
+
+        try FileManager.default.removeItem(atPath: other)
+        life.pointer.open()
+        #expect(try await life.list().stranded.isEmpty)
+        for folder in [other, site.place] { _ = try await life.open(folder) }
+        try await site.expectUntouched()
+    }
+
+    enum Way: CaseIterable { case open, reopen, list }
+
+    /// Its place was free when the shell was asked for.
+    @Test(arguments: Way.allCases)
+    func `a shell on its way does not start in a worktree that is coming back`(way: Way) async throws {
+        let site = try await RemovalSite(), disk = site.disk, first = try Life(site, store: store.url), outside = try disk.folder("fora")
+        let id = try await first.open(way == .list ? site.place : outside)
+        try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        if way == .reopen { try FileManager.default.removeItem(atPath: outside) }
+        // The person put it back, and Git takes it for a worktree only the second time.
+        try site.leaveHalfway(isPacked: true)
+        try FileManager.default.moveItem(atPath: try #require(try site.waiting()), toPath: site.place)
+        let (no, asked) = (disk.base + "/no", disk.base + "/asked")
+        let life = try Life(site, store: way == .open ? nil : store.url, git: disk.git(at: "status --porcelain", """
+            if /bin/mkdir '\(no)' 2>/dev/null; then exit 1; fi
+            if /bin/mkdir '\(asked)' 2>/dev/null; then while [ ! -e '\(asked)/release' ]; do /bin/sleep 0.05; done; fi; git "$@"; exit $?
+            """))
+        if way == .list { life.folders.close() }
+        let listing = Task { try await life.list() }
+        if way != .list {
+            #expect(try await listing.value.stranded == site.stranded(at: site.place))
+            life.folders.close()
+        }
+        let opening = Task { () -> NexoError? in
+            do {
+                switch way {
+                case .open: _ = try await life.open(site.place)
+                case .reopen:
+                    _ = try await life.client.request(.reopen(id, folder: site.place, isChosen: true), as: TerminalState.self)
+                case .list: _ = try await listing.value
+                }
+                return nil
+            } catch { return error as? NexoError }
+        }
+        try #require(await waitUntil { life.folders.arrivals == 1 })
+        let next = Task { try await life.list() }
+        try #require(await waitUntil { isPresent(asked) })
+        life.folders.open()
+        #expect(await opening.value == (way == .list ? nil : .invalidFolder))
+        #expect(life.shells.created.isEmpty)
+
+        try Data().write(to: URL(filePath: asked + "/release"))
+        _ = try await next.value
+        #expect(try await life.list().stranded.isEmpty)
+        if way == .open { _ = try await life.open(site.place) }
+        if way == .reopen { _ = try await life.client.request(.reopen(id, folder: site.place, isChosen: true), as: TerminalState.self) }
+        #expect(life.shells.created.map(\.folder) == [site.place])
+    }
+
     @Test func `the service puts it back also without any window`() async throws {
         let site = try await RemovalSite()
         try site.leaveHalfway()

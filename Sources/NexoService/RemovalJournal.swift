@@ -217,7 +217,7 @@ final class Departure {
         return true
     }
 
-    private var isValid: Bool {
+    var isValid: Bool {
         marks != nil && [folder, record].allSatisfy(GitCommand.isPath) && !name.isEmpty
             && folder == (parent == "/" ? "" : parent) + "/" + name
             && !GitCommand.parts(folder).contains { [".", ".."].contains($0) }

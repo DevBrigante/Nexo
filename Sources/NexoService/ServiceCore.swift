@@ -597,9 +597,13 @@ public actor ServiceCore {
 
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
     /// A worktree on its way to the Trash is as good as gone.
-    private func isPresent(_ folder: String) async -> Bool {
-        guard await !maker.isLeaving(folder), await !maker.isUnfinished(folder) else { return false }
-        return if case .ready = await inspectFolder(folder, .presence) { true } else { false }
+    private func isPresent(_ folder: String) async -> Bool { await presence(of: folder) != nil }
+
+    /// `nil` when it is not there. A shell only starts after `isStillFree`, with nothing to wait for in between.
+    private func presence(of folder: String) async -> WorktreeMaker.FreePlace? {
+        guard let place = await maker.freePlace(of: folder), await !maker.isUnfinished(folder),
+              case .ready = await inspectFolder(folder, .presence) else { return nil }
+        return place
     }
 
     /// What is in the folder of a terminal that was opened in a worktree.
@@ -655,7 +659,7 @@ public actor ServiceCore {
         restoreSession()
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
-        guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         // Another repository may have come to the place of the worktree, on a branch with the same name.
         var isSame = true
         if let worktree { isSame = await checkWorktree(folder, worktree) }
@@ -665,6 +669,7 @@ public actor ServiceCore {
         // The same id may have opened meanwhile, and then there is nothing left to check.
         if let existing = terminals[id] { return .success(existing.state) }
         guard isSame, current == branch else { return .failure(.destinationChanged) }
+        guard maker.isStillFree(place) else { return .failure(.invalidFolder) }
         // Without its identity, nothing would tell it from the next one in the same folder.
         let origin = worktree.flatMap { $0.identity == nil ? nil : TerminalStore.Origin(folder: folder, claim: $0) }
         return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid, origin: origin))
@@ -739,9 +744,9 @@ public actor ServiceCore {
     }
 
     /// `nil` without the folder.
-    private func occupant(of place: Place) async -> Occupant? {
-        guard await isPresent(place.folder) else { return nil }
-        return await occupant(of: place.folder, place.origin)
+    private func occupant(of place: Place) async -> (Occupant, WorktreeMaker.FreePlace)? {
+        guard let free = await presence(of: place.folder) else { return nil }
+        return (await occupant(of: place.folder, place.origin), free)
     }
 
     /// The text stays alone, and the window hears why.
@@ -755,12 +760,12 @@ public actor ServiceCore {
     /// that answers late still gets its shells.
     private func startWaitingShells() async {
         let waiting = inOrder.filter { $0.state.situation == .folderMissing }
-        await withTaskGroup(of: (Place, Occupant?).self) { group in
+        await withTaskGroup(of: (Place, (Occupant, WorktreeMaker.FreePlace)?).self) { group in
             for place in Set(waiting.map { Place(folder: $0.state.folder, origin: $0.origin) }) {
                 group.addTask { (place, await self.occupant(of: place)) }
             }
-            for await (place, occupant) in group where phase != .ending {
-                guard let occupant, occupant != .other else { continue }
+            for await (place, found) in group where phase != .ending {
+                guard let (occupant, free) = found, occupant != .other, maker.isStillFree(free) else { continue }
                 // Meanwhile one may have been closed, or got its shell in another way.
                 for terminal in inOrder where terminal.state.situation == .folderMissing
                     && terminal.state.folder == place.folder && terminal.origin == place.origin {
@@ -852,7 +857,7 @@ public actor ServiceCore {
         guard let known = terminals[id] else { return .failure(.unknownTerminal) }
         // The panel of macOS may leave a slash at the end.
         let folder = FolderPlace.normal(folder), before = known.state.folder, previous = known.origin
-        guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         let origin = await moved(previous, from: before, to: folder)
         let occupant = await self.occupant(of: folder, origin)
         guard phase != .ending else { return .failure(.serviceUnavailable) }
@@ -860,6 +865,7 @@ public actor ServiceCore {
         guard terminal.process == nil else { return .success(terminal.state) }
         // Another request took it somewhere else meanwhile, and what was found is not of that place.
         guard terminal.state.folder == before, terminal.origin == previous else { return .failure(.shellFailedToOpen) }
+        guard maker.isStillFree(place) else { return .failure(.invalidFolder) }
         switch occupant {
         case .same: startShell(terminal, at: Place(folder: folder, origin: origin))
         // From here on the terminal is of the folder the person chose, whatever that is.

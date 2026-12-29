@@ -119,9 +119,12 @@ struct RemovalSite {
     }
 
     /// As a service leaves it that ends right after the folder left, or after its `.git` went to the copy.
-    func leaveHalfway(isPacked: Bool = false, _ then: (Departure) throws -> Void = { _ in }) throws {
+    func leaveHalfway(
+        isPacked: Bool = false, at place: String? = nil, as id: UUID = UUID(), _ then: (Departure) throws -> Void = { _ in }
+    ) throws {
+        let place = place ?? self.place
         let record = try #require(WorktreeRecords.record(of: place)), mark = try #require(FileMark(place))
-        let departure = Departure(id: UUID(), folder: place, record: record, moves: FolderMoves())
+        let departure = Departure(id: id, folder: place, record: record, moves: FolderMoves())
         try #require(departure.prepare(mark) && RemovalJournal(files: journal).write(departure) && departure.leave())
         if isPacked { try #require(departure.pack(.none) && !isPresent(departure.place + "/.git")) }
         try then(departure)
@@ -980,7 +983,13 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         }, refusesTrash: true))).outcome
         let waiting = try #require(try site.waiting()), stranded = try site.stranded(at: waiting)[0]
         #expect(outcome == .stranded(stranded))
-        for _ in 0..<2 { #expect(await site.maker().recover() == [stranded]) }
+        for _ in 0..<2 {
+            let maker = site.maker()
+            // Closed only until it is known that it cannot go back.
+            #expect(await maker.freePlace(of: place) == nil)
+            #expect(await maker.recover() == [stranded])
+            #expect(await maker.freePlace(of: place) != nil)
+        }
         #expect(try RemovalSite.ownEntries(waiting) == site.files && RemovalSite.entries(place).count == 1)
 
         try FileManager.default.removeItem(atPath: place)
@@ -1160,10 +1169,56 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try #require(await waitUntil { isPresent(note) })
         #expect(await busy.recover().isEmpty)
         #expect(try site.waiting() == waiting && waiting != nil)
+        // It waits closed for its turn, and is not forgotten either.
+        for folder in [site.place, site.place + "/src", try #require(waiting)] { #expect(await busy.freePlace(of: folder) == nil) }
+        #expect(try await !busy.dismiss(site.journaled()))
         try Data().write(to: URL(filePath: release))
         guard case .created = await making.value else { throw NexoError.invalidResponse }
         #expect(await busy.recover().isEmpty)
+        #expect(await busy.freePlace(of: site.place) != nil)
         try await site.expectUntouched()
+    }
+
+    /// The person made another one where the first was, and that one did not get to the Trash either.
+    @Test func `two that were left in the same place do not wait for each other`() async throws {
+        let site = try await RemovalSite(), first = UUID(), second = UUID(), trees = site.disk.base + "/trees/"
+        try site.leaveHalfway(as: first)
+        try await site.disk.run(site.project, "worktree", "prune")
+        try await site.disk.run(site.project, "worktree", "add", site.place, "feat/exportar")
+        try site.leaveHalfway(as: second)
+        let maker = site.maker(), room = trees + ".nexo-removing-" + first.uuidString.lowercased()
+        #expect(await maker.recover() == [StrandedFolder(id: first, folder: site.place, place: room + "/exportar")])
+        #expect(site.journal.names() == [first.uuidString.lowercased() + ".json"] && isPresent(site.place + "/a.txt"))
+        #expect(await maker.freePlace(of: site.place) != nil)
+    }
+
+    /// The one that takes long is of another repository, and the journal was read before the removal ended.
+    @Test func `a removal that ends while another one comes back is not told as one that was left`() async throws {
+        let slow = try await RemovalSite(), pointer = Flag(), trash = Flag(), isBack = Flag(), isGone = Flag()
+        var site = try await RemovalSite()
+        site.service = slow.service
+        try slow.leaveHalfway(isPacked: true, as: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)))
+        let maker = site.maker(site.moves { step in
+            if step == .beforeTrash {
+                trash.set()
+                while !isGone.isSet { usleep(5000) }
+            }
+            if step == .beforePointerBack {
+                pointer.set()
+                while !isBack.isSet { usleep(5000) }
+            }
+        })
+        let removing = Task { [site] in try await site.remove(maker) }
+        try #require(await waitUntil { trash.isSet })
+        let recovering = Task { await maker.recover() }
+        try #require(await waitUntil { pointer.isSet })
+        isGone.set()
+        #expect(try await removing.value.outcome == .removed(branch: "feat/exportar"))
+        isBack.set()
+        #expect(await recovering.value.isEmpty)
+        #expect(await maker.recover().isEmpty)
+        #expect(await maker.freePlace(of: site.place) != nil)
+        try await slow.expectUntouched()
     }
 
     @Test func `one is only forgotten while nothing else changes its repository`() async throws {
@@ -1424,9 +1479,12 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let site = try await RemovalSite()
         try await killRemoval(of: site, at: step)
         #expect(try site.whole() == [step == .afterTrash ? .trash : .waiting] && site.journal.names().count == 1)
-        #expect(try await site.maker().recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
+        let maker = site.maker()
+        // Nobody knows yet how it ended.
+        #expect(try await !maker.dismiss(site.journaled()))
+        #expect(try await maker.recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
         if step != .afterTrash { return try await site.expectUntouched() }
-        #expect(try await site.maker().dismiss(site.journaled()))
+        #expect(try await maker.dismiss(site.journaled()))
         #expect(try site.whole() == [.trash] && site.rooms().isEmpty && site.journal.names().isEmpty)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
     }
