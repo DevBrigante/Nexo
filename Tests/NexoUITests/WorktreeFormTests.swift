@@ -223,7 +223,7 @@ private extension Scene {
         click(form.confirmButton)
     }
 
-    func shortcut(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) throws -> Bool {
+    func sendShortcut(_ key: String, _ modifiers: NSEvent.ModifierFlags = .command) throws -> Bool {
         window.performKeyEquivalent(with: try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: 0
@@ -519,7 +519,7 @@ struct WorktreeFormTests {
             for key in ["v", "z", "w"] {
                 // As the window gets it, and as a view does before the menu.
                 scene.key(key, .command)
-                _ = try scene.shortcut(key)
+                _ = try scene.sendShortcut(key)
             }
         }
         #expect(!scene.project.canCloseTerminal && !scene.project.canUndoLayout)
@@ -606,18 +606,18 @@ struct WorktreeFormTests {
         let scene = try await start(), form = try await scene.openForm()
         try scene.write("feat/nova", in: form.branch)
         let editor = try scene.editor(form.branch)
-        #expect(try scene.shortcut("a"))
+        #expect(try scene.sendShortcut("a"))
         #expect(editor.selectedRange().length == 9)
         try await scene.nextTurn(editor)
-        #expect(try scene.shortcut("x"))
+        #expect(try scene.sendShortcut("x"))
         #expect(scene.clipboard.text == "feat/nova" && form.branch.text.isEmpty)
         #expect(form.state.name.isEmpty && form.state.problem?.field == .branch)
         // The form knows, though the field does not tell.
         try await scene.nextTurn(editor)
-        #expect(try scene.shortcut("z"))
+        #expect(try scene.sendShortcut("z"))
         #expect(form.state.name == "feat/nova" && form.state.problem == nil)
         try await scene.nextTurn(editor)
-        #expect(try scene.shortcut("z", [.command, .shift]))
+        #expect(try scene.sendShortcut("z", [.command, .shift]))
         #expect(form.state.name.isEmpty)
     }
 

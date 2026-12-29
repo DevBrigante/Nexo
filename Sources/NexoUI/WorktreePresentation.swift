@@ -70,9 +70,13 @@ enum WorktreePresentation {
 
     /// Without its folder there is nowhere to open a terminal, and all that is left to show is the area it already has.
     /// One that is not whole gets no terminal, and no area either.
-    static func isEnabled(_ worktree: Worktree, onCanvas: Set<String>) -> Bool {
+    static func isEnabled(_ worktree: Worktree, hasArea: Bool) -> Bool {
         guard worktree.creation == .done else { return false }
-        return worktree.folder == .ready || worktree.isCurrent || onCanvas.contains(worktree.path)
+        return worktree.folder == .ready || worktree.isCurrent || hasArea
+    }
+
+    static func isEnabled(_ worktree: Worktree, onCanvas: Set<String>) -> Bool {
+        isEnabled(worktree, hasArea: onCanvas.contains(worktree.path))
     }
 
     static func matches(_ worktree: Worktree, activeFolder: String?) -> Bool {

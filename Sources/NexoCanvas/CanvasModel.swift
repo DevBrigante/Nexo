@@ -214,6 +214,23 @@ public final class CanvasModel {
         return Self.union(waiting.map(\.node).filter { $0.area == area }.map(\.frame)) ?? known.frame
     }
 
+    /// Bounds of every area (project and worktree areas) computed in a single pass over nodes and waiting terminals.
+    public func boundsByArea() -> [UUID?: CGRect] {
+        var result: [UUID?: CGRect] = [:]
+        for node in document.nodes {
+            result[node.area] = result[node.area].map { $0.union(node.frame) } ?? node.frame
+        }
+        var waitingBounds: [UUID?: CGRect] = [:]
+        for place in waiting where result[place.node.area] == nil {
+            waitingBounds[place.node.area] = waitingBounds[place.node.area]
+                .map { $0.union(place.node.frame) } ?? place.node.frame
+        }
+        for area in document.areas where result[area.id] == nil {
+            result[area.id] = waitingBounds[area.id] ?? area.frame
+        }
+        return result
+    }
+
     /// The same, with the strip of its name.
     public func labelledBounds(of area: UUID?) -> CGRect? { bounds(of: area).map(Self.labelled) }
 
@@ -387,7 +404,19 @@ public final class CanvasModel {
 
     /// For an area with this place, even if it is still to come.
     public func cameraShowing(areaIn place: CGRect, in viewport: CGSize) -> Camera {
-        let content = Self.labelled(place)
+        cameraShowing(Self.labelled(place), in: viewport)
+    }
+
+    /// The same camera while this terminal is whole in view. Otherwise it moves only as far as it takes, and gets farther
+    /// only when it does not fit.
+    public func cameraShowing(terminal id: UUID, in viewport: CGSize) -> Camera {
+        guard let frame = document.nodes.first(where: { $0.id == id && $0.isTerminal })?.frame else { return camera }
+        return cameraShowing(frame, in: viewport)
+    }
+
+    /// The same camera while `content` is whole in view. Otherwise it moves only as far as it takes, and gets farther
+    /// only when `content` does not fit.
+    public func cameraShowing(_ content: CGRect, in viewport: CGSize) -> Camera {
         let top = CanvasMetrics.topInset
         // Half a point is more than any rounding error, and too little for anyone to see.
         let visible = CGRect(x: 0, y: top, width: viewport.width, height: viewport.height - top).insetBy(dx: -0.5, dy: -0.5)

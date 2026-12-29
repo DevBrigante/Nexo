@@ -41,7 +41,9 @@ struct Tokens: Sendable {
     let tipBackground, tipText: ColorValue
     let cursorOutline, cursorLines, cursorMiddle: ColorValue
     let emptyAreaBorder: ColorValue
-    let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, shadow: AlphaColor
+    /// Minimap background and terminal miniatures.
+    let mapSurface, mapTerminal, mapInactiveTerminal: ColorValue
+    let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, mapActiveFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
     let previousPlace, previousPlaceFill: AlphaColor
     /// Inside the box around the group, and inside the lasso.
@@ -99,10 +101,14 @@ struct Tokens: Sendable {
             cursorLines: color(0x202124, 0x202124),
             cursorMiddle: color(0x076DD7, 0x076DD7),
             emptyAreaBorder: color(0xADB6C2, 0x4E525A),
+            mapSurface: color(0xF0F1F3, 0x1A1B1E),
+            mapTerminal: color(0x1C1D20, 0xE5E7EB),
+            mapInactiveTerminal: color(0x65696F, 0x8B8F97),
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
             previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
             emptyAreaFill: AlphaColor(color: color(0xFFFFFF, 0x1C1D20), alpha: 0.5),
+            mapActiveFill: AlphaColor(color: areaFill, alpha: theme == .light ? 0.063 : 0.12),
             shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
             previousPlace: AlphaColor(color: blue, alpha: 0.4),
             previousPlaceFill: AlphaColor(color: areaFill, alpha: 0.02),

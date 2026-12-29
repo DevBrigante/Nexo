@@ -469,16 +469,36 @@ struct CloseTests {
     func `the button in focus has a ring around it`(theme: Theme) async throws {
         let (scene, _, dialog) = try await withDialog()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
-        func ringed() throws -> [Bool] {
-            let image = try scene.screenshot()
-            return [dialog.cancelButton, dialog.confirmButton].map {
+        let tokens = Tokens.of(theme)
+        func ringed(_ image: NSBitmapImageRep) -> [Bool] {
+            [dialog.cancelButton, dialog.confirmButton].map {
                 let frame = scene.canvas.convert($0.bounds, from: $0)
-                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(Tokens.of(theme).blue)
+                return image.color(Int(frame.midX), Int(frame.minY) - 2).isClose(tokens.blue)
             }
         }
-        #expect(try ringed() == [true, false])
+        func checkCancelEdge(_ image: NSBitmapImageRep, focused: Bool) {
+            let cancelFrame = scene.canvas.convert(dialog.cancelButton.bounds, from: dialog.cancelButton)
+            let expectedEdge = focused ? tokens.buttonBackground : tokens.buttonBorder
+            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY)).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.maxY) - 1).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.minX), Int(cancelFrame.midY)).isClose(expectedEdge))
+            #expect(image.color(Int(cancelFrame.maxX) - 1, Int(cancelFrame.midY)).isClose(expectedEdge))
+            if focused {
+                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 1).isClose(tokens.blue))
+                #expect(image.color(Int(cancelFrame.midX), Int(cancelFrame.minY) - 2).isClose(tokens.blue))
+            }
+        }
+        let focused = try scene.screenshot()
+        #expect(ringed(focused) == [true, false])
+        checkCancelEdge(focused, focused: true)
         scene.key("\t", code: 48)
-        #expect(try ringed() == [false, true])
+        let unfocused = try scene.screenshot()
+        #expect(ringed(unfocused) == [false, true])
+        checkCancelEdge(unfocused, focused: false)
+        scene.key("\t", code: 48)
+        let focusedAgain = try scene.screenshot()
+        #expect(ringed(focusedAgain) == [true, false])
+        checkCancelEdge(focusedAgain, focused: true)
     }
 
     @Test func `VoiceOver finds a modal dialog with its two buttons`() async throws {
@@ -1212,6 +1232,17 @@ struct PointerTests {
         return NSCursor.current
     }
 
+    /// Sends a mouse event through the window path (`keeps` and `pointerMoved`).
+    private func mouse(
+        _ scene: Scene, _ kind: NSEvent.EventType, _ point: CGPoint, modifiers: NSEvent.ModifierFlags = []
+    ) {
+        scene.window.layoutIfNeeded()
+        scene.window.sendEvent(NSEvent.mouseEvent(
+            with: kind, location: scene.canvas.convert(point, to: nil), modifierFlags: modifiers, timestamp: 0,
+            windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+        )!)
+    }
+
     private func dialog(_ frameView: TerminalFrameView) -> DialogView {
         DialogView(.closing(frameView.id, program: "npm", folder: "/", home: "/"), theme: .light, onAnswer: { _ in })
     }
@@ -1324,6 +1355,222 @@ struct PointerTests {
         scene.mouse(.leftMouseDragged, 1300, 500)
         scene.mouse(.leftMouseUp, 1300, 500)
         #expect(!scene.canvas.isToolActive && NSCursor.current == .arrow)
+    }
+
+    @Test func `a drag that ends out of the window re-applies cursors on return for every canvas gesture`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 150)
+        let tracking = try #require(scene.canvas.trackingAreas.first)
+        #expect(!tracking.options.contains(.enabledDuringMouseDrag))
+
+        var applied: [NSCursor] = []
+        scene.canvas.applyCursor = {
+            applied.append($0)
+            $0.set()
+        }
+        let empty = CGPoint(x: 900, y: 300), outside = CGPoint(x: 1300, y: 500)
+
+        // Lasso released outside invalidates the applied cursor so returning re-applies even matching cursors.
+        #expect(cursor(scene, empty) == .arrow)
+        mouse(scene, .leftMouseDown, empty)
+        mouse(scene, .leftMouseDragged, outside)
+        #expect(scene.canvas.arrange.overlay.lasso != nil)
+        mouse(scene, .leftMouseUp, outside)
+        #expect(scene.canvas.arrange.overlay.lasso == nil)
+        NSCursor.arrow.set()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, empty))
+        #expect(applied == [.arrow])
+
+        mouse(scene, .leftMouseDown, empty)
+        mouse(scene, .leftMouseDragged, outside)
+        mouse(scene, .leftMouseUp, outside)
+        NSCursor.pointingHand.set()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+
+        // A drawing press within click slack keeps the tool active; a drawing drag cancelled with Esc outside resets and
+        // re-applies both hover and drawing cursors on return.
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        mouse(scene, .leftMouseDown, empty)
+        mouse(scene, .leftMouseDragged, CGPoint(x: empty.x + 1, y: empty.y))
+        mouse(scene, .leftMouseUp, CGPoint(x: empty.x + 1, y: empty.y))
+        #expect(scene.canvas.isToolActive && scene.canvas.frameViews.count == 1 && NSCursor.current == Cursors.drawing)
+
+        mouse(scene, .leftMouseDown, empty)
+        mouse(scene, .leftMouseDragged, outside)
+        #expect(NSCursor.current == Cursors.drawing)
+        applied.removeAll()
+        scene.esc()
+        #expect(!scene.canvas.isToolActive && applied == [.arrow] && NSCursor.current == .arrow)
+        mouse(scene, .leftMouseUp, outside)
+        applied.removeAll()
+        scene.canvas.toolbar.terminalButton.onClick?()
+        #expect(scene.canvas.isToolActive && applied.isEmpty)
+        Cursors.drawing.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, empty))
+        #expect(applied == [Cursors.drawing])
+        scene.esc()
+
+        // Resizing a terminal out of the window keeps the resize cursor, resets on release, and re-applies on return.
+        let frame = scene.shownFrame(frameView)
+        let rightEdge = CGPoint(x: frame.maxX, y: frame.midY)
+        let resizeCursor = try #require(ArrangeInteraction.cursors[.right])
+        #expect(cursor(scene, rightEdge) == resizeCursor)
+        mouse(scene, .leftMouseDown, rightEdge)
+        mouse(scene, .leftMouseDragged, outside)
+        #expect(NSCursor.current == resizeCursor)
+        applied.removeAll()
+        mouse(scene, .leftMouseUp, outside)
+        #expect(applied == [.arrow] && NSCursor.current == .arrow)
+        NSCursor.pointingHand.set()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+
+        // Moving a terminal out of the window keeps the closed hand, resets on release, and re-applies on return.
+        let header = CGPoint(x: frame.minX + 80, y: frame.minY + 15)
+        #expect(cursor(scene, header) == .arrow)
+        mouse(scene, .leftMouseDown, header)
+        mouse(scene, .leftMouseDragged, outside)
+        #expect(NSCursor.current == .closedHand)
+        applied.removeAll()
+        mouse(scene, .leftMouseUp, outside)
+        #expect(applied == [.arrow] && NSCursor.current == .arrow)
+        NSCursor.pointingHand.set()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+
+        // Completing a drawing drag out of the window resets to arrow on release and re-applies on return.
+        let lowerEmpty = CGPoint(x: 50, y: 700)
+        scene.pickTool()
+        #expect(cursor(scene, lowerEmpty) == Cursors.drawing)
+        mouse(scene, .leftMouseDown, lowerEmpty)
+        mouse(scene, .leftMouseDragged, outside)
+        #expect(NSCursor.current == Cursors.drawing)
+        applied.removeAll()
+        mouse(scene, .leftMouseUp, outside)
+        #expect(!scene.canvas.isToolActive && applied == [.arrow] && NSCursor.current == .arrow)
+        NSCursor.pointingHand.set()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+        // Turning the tool on while the pointer is still outside also re-applies its cursor on return.
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+        applied.removeAll()
+        scene.canvas.toolbar.terminalButton.onClick?()
+        #expect(scene.canvas.isToolActive && applied.isEmpty)
+        Cursors.drawing.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, lowerEmpty))
+        #expect(applied == [Cursors.drawing])
+    }
+
+    @Test func `the canvas only changes the cursor while it owns the pointer`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 150)
+        var applied: [NSCursor] = []
+        scene.canvas.applyCursor = {
+            applied.append($0)
+            $0.set()
+        }
+        let empty = CGPoint(x: 900, y: 300)
+
+        // Losing activation invalidates pointer and appliedCursor without calling set().
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        mouse(scene, .leftMouseDown, empty)
+        mouse(scene, .leftMouseDragged, CGPoint(x: 960, y: 360))
+        applied.removeAll()
+        scene.leaveFront()
+        #expect(applied.isEmpty && !scene.canvas.isToolActive)
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        scene.canvas.show(notice: .shellFailedToOpen)
+        #expect(applied.isEmpty)
+        scene.comeToFront()
+        scene.canvas.show(notice: nil)
+        #expect(applied.isEmpty)
+        NSCursor.pointingHand.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+
+        // An attached system sheet also keeps the canvas from changing the cursor.
+        #expect(cursor(scene, empty) == .arrow)
+        scene.window.folderPanel = NSWindow()
+        applied.removeAll()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, Scene.icon))
+        scene.canvas.cursorUpdate(with: scene.pointer(.cursorUpdate, Scene.icon))
+        scene.canvas.show(notice: .shellFailedToOpen)
+        #expect(applied.isEmpty)
+        scene.window.folderPanel = nil
+        scene.canvas.show(notice: nil)
+        #expect(applied.isEmpty)
+        NSCursor.pointingHand.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+
+        // Content updates while pointer is nil do not force the cursor back to arrow.
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, CGPoint(x: -5, y: 300)))
+        NSCursor.iBeam.set()
+        applied.removeAll()
+        scene.canvas.show(notice: .shellFailedToOpen)
+        scene.canvas.show(selection: [frameView.id], canUndo: false)
+        scene.canvas.show(notice: nil)
+        #expect(applied.isEmpty && NSCursor.current == .iBeam)
+    }
+
+    @Test func `a drag that starts inside a terminal leaves the cursor to the terminal until release`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 150)
+        let screen = frameView.surface.screen, text = scene.center(frameView.surface)
+        let outside = CGPoint(x: 1300, y: 500)
+        var applied: [NSCursor] = []
+        scene.canvas.applyCursor = {
+            applied.append($0)
+            $0.set()
+        }
+
+        // Text selection drag: leaving and re-entering the window cannot overwrite the terminal cursor.
+        #expect(cursor(scene, text) == .iBeam)
+        applied.removeAll()
+        mouse(scene, .leftMouseDown, text)
+        mouse(scene, .leftMouseDragged, outside)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, Scene.icon))
+        scene.canvas.cursorUpdate(with: scene.pointer(.cursorUpdate, Scene.icon))
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        scene.canvas.show(notice: .shellFailedToOpen)
+        #expect(applied.isEmpty && NSCursor.current == .iBeam)
+        #expect(screen.pointerCursor(modifiers: []) == .iBeam)
+        mouse(scene, .leftMouseUp, outside)
+        #expect(applied.isEmpty && NSCursor.current == .iBeam)
+        NSCursor.pointingHand.set()
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied == [.pointingHand])
+        scene.canvas.show(notice: nil)
+
+        // Program with mouse reporting: its cursor also stays untouched across exits until release.
+        let shell = scene.service.shells[0]
+        shell.emit("\u{1B}[?1002h\u{1B}[?1006hready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        #expect(cursor(scene, text) == .arrow)
+        applied.removeAll()
+        mouse(scene, .leftMouseDown, text)
+        mouse(scene, .leftMouseDragged, outside)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, Scene.icon))
+        scene.canvas.cursorUpdate(with: scene.pointer(.cursorUpdate, Scene.icon))
+        scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
+        #expect(applied.isEmpty && NSCursor.current == .arrow)
+        #expect(screen.pointerCursor(modifiers: []) == .arrow)
+        mouse(scene, .leftMouseUp, Scene.icon)
+        #expect(applied == [.pointingHand] && NSCursor.current == .pointingHand)
     }
 
     @Test func `the cursor of a drawing is the one of the design, with its point in the middle`() throws {

@@ -281,7 +281,7 @@ struct ScaledContentTests {
 struct ZoomControlsTests {
     private func press(_ scene: Scene, _ button: NSView) { scene.click(button) }
 
-    @Test(arguments: [(Metrics.window, CGPoint(x: 942, y: 726)), (Metrics.minWindow, CGPoint(x: 462, y: 426))])
+    @Test(arguments: [(Metrics.window, CGPoint(x: 904, y: 726)), (Metrics.minWindow, CGPoint(x: 424, y: 426))])
     func `each control works, whole, around the middle of the canvas`(window: CGSize, corner: CGPoint) async throws {
         let scene = Scene()
         await scene.controller.start()
@@ -289,7 +289,7 @@ struct ZoomControlsTests {
         scene.window.setContentSize(window)
         scene.window.layoutIfNeeded()
         let zoom = scene.canvas.zoomControls, middle = CGPoint(x: window.width / 2, y: window.height / 2)
-        #expect(zoom.frame == CGRect(origin: corner, size: CGSize(width: 162, height: 38)))
+        #expect(zoom.frame == CGRect(origin: corner, size: CGSize(width: 200, height: 38)))
         #expect(scene.canvas.bounds.contains(zoom.frame))
         #expect(zoom.percentage.text == "100%")
         for (button, text) in [
@@ -314,12 +314,12 @@ struct ZoomControlsTests {
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 
-    @Test func `VoiceOver finds the four controls, and the scale`() {
+    @Test func `VoiceOver finds the five controls, and the scale`() {
         let scene = Scene()
         let zoom = scene.canvas.zoomControls
-        let buttons = [zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
+        let buttons = [zoom.mapButton, zoom.zoomOut, zoom.percentage, zoom.zoomIn, zoom.fitAll]
         #expect(buttons.allSatisfy { $0.isAccessibilityElement() && $0.accessibilityRole() == .button })
-        #expect(buttons.map { $0.accessibilityLabel() } == ["Afastar", "Tamanho real", "Aproximar", "Enquadrar tudo"])
+        #expect(buttons.map { $0.accessibilityLabel() } == ["Mapa do projeto", "Afastar", "Tamanho real", "Aproximar", "Enquadrar tudo"])
         #expect(zoom.percentage.accessibilityValue() as? String == "100%")
         #expect(zoom.zoomOut.accessibilityPerformPress())
         #expect(zoom.percentage.accessibilityValue() as? String == "80%")
@@ -337,8 +337,8 @@ struct ZoomControlsTests {
             let frame = scene.canvas.convert(button.bounds, from: button)
             return image.has(color, in: CGRect(x: frame.minX * 2, y: frame.minY * 2, width: frame.width * 2, height: frame.height * 2))
         }
-        #expect(image.color(1884 + 20, 1452 + 10).isClose(tokens.toolbarBackground))
-        for button in [zoom.zoomOut, zoom.zoomIn, zoom.fitAll] { #expect(has(tokens.secondary, button)) }
+        #expect(image.color(1808 + 20, 1452 + 10).isClose(tokens.toolbarBackground))
+        for button in [zoom.mapButton, zoom.zoomOut, zoom.zoomIn, zoom.fitAll] { #expect(has(tokens.secondary, button)) }
         #expect(has(tokens.text, zoom.percentage))
     }
 
