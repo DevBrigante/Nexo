@@ -519,6 +519,11 @@ final class Scene {
         switch kind {
         case .leftMouseDown:
             pressed = canvas.hitTest(canvas.convert(CGPoint(x: x, y: y), to: canvas.superview))
+            // AppKit does not come back from a press in a text before the release, which here only comes after it.
+            if let text = pressed as? NSTextView {
+                window.makeFirstResponder(text)
+                pressed = nil
+            }
             pressed?.mouseDown(with: event)
         case .leftMouseDragged: pressed?.mouseDragged(with: event)
         default:
