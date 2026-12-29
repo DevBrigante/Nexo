@@ -310,3 +310,42 @@ private final class Service {
         #expect(second.savedText == first.savedText + "\n\n── Sessão restaurada  ·  10:00 ────────────")
     }
 }
+
+/// A new shell whose configuration clears the screen while it opens, below the text of the one that ended.
+@Suite struct ClearingShellTests {
+    static let clears = [
+        "\(esc)[2J", "\(esc)[2J\(esc)[H", "\(esc)[H\(esc)[J", "\(esc)[H\(esc)[0J", "\(esc)[?2J", "\(esc)[1J", "\(esc)[3J",
+        // As `clear` does on macOS, and with a terminfo that also erases the history.
+        "\(esc)[H\(esc)[2J", "\(esc)[H\(esc)[2J\(esc)[3J", "\(esc)[3J\(esc)[H\(esc)[2J",
+        "\(esc)c", "\(esc)c\(esc)[H\(esc)[2J\(esc)[3J",
+        "welcome\r\nto the shell\(esc)[H\(esc)[2J", "welcome\(esc)[H\(esc)[J", "welcome\(esc)c",
+        // The alternate screen, left as it should be or by a reset.
+        "\(esc)[?1049h\(esc)[2J\(esc)[Hinside\(esc)[?1049l", "\(esc)[?47h\(esc)[Hinside\(esc)c",
+    ]
+
+    /// The service and a window that saw it all, after a restart over this many lines.
+    private func restored(_ lines: Int) -> (service: Service, window: Service) {
+        let service = Service(), window = Service()
+        let previous = (1...lines).map { "line-\($0)" }.joined(separator: "\n")
+        _ = window.emulator.feed(service.emulator.showPrevious(Data(previous.utf8)))
+        _ = window.emulator.feed(service.emulator.markRestored(at: "09:18"))
+        return (service, window)
+    }
+
+    /// 3 lines fit the screen, and 40 also fill the history.
+    @Test(arguments: clears, [3, 40])
+    func `the previous text and the mark stay, once and without more blank lines`(clear: String, lines: Int) {
+        let plain = restored(lines).service
+        plain.feed("% ")
+        let (service, window) = restored(lines)
+        window.feed(service.feed(clear + "% "))
+        #expect(service.savedText == plain.savedText)
+        #expect(window.savedText == plain.savedText)
+        #expect(window.snapshot == service.snapshot)
+        #expect(service.reopened().snapshot == service.snapshot)
+
+        let (slow, slowWindow) = restored(lines)
+        for byte in (clear + "% ").utf8 { _ = slowWindow.emulator.feed(slow.emulator.feed(Data([byte]))) }
+        #expect(slow.snapshot == service.snapshot && slowWindow.snapshot == service.snapshot)
+    }
+}

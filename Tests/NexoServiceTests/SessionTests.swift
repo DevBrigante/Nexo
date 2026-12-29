@@ -1030,6 +1030,34 @@ import Testing
         #expect(try await list(try Service(folder).window().client).terminals.map(\.situation) == [.live, .live, .live])
     }
 
+    @Test func `restarts with a shell that clears the screen keep the text once, in every window and on the disk`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        var expected = ["one", "two"]
+        for opening in 1...3 {
+            let service = Service(folder)
+            let (window, shown) = try service.window()
+            _ = try await list(window)
+            try await attach(window, [id])
+            service.shells.created[0].emit("\u{1B}[H\u{1B}[2J\u{1B}[3Jready \(opening)")
+            try #require(await waitUntil { await shown.text[id]?.contains("ready \(opening)") == true })
+            expected += ["", mark, "", "ready \(opening)"]
+            #expect(await lines(shown, id) == expected)
+
+            let (late, seen) = try service.window()
+            try await attach(late, [id])
+            try #require(await waitUntil { await seen.snapshots[id] == 1 })
+            #expect(await lines(seen, id) == expected)
+            #expect(try await quit(window) == .ended)
+            #expect(folder.text(id) == expected.joined(separator: "\n"))
+        }
+    }
+
     @Test func `what a shell leaves on when it exits by itself does not reach the next one`() async throws {
         let first = Service(folder)
         let (client, _) = try first.window()
