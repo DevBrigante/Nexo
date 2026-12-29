@@ -824,13 +824,31 @@ struct RealServiceTests {
         shell.options = ["-f", "-c", """
             (cd /usr; exec /bin/sleep 60) &
             (cd /sbin; /bin/sleep 60 &)
-            (cd /bin; exec /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); sleep 30') &
+            (cd /bin; exec /usr/bin/perl -MPOSIX -e '$| = 1; POSIX::setsid() > 0 or exit 1; print "own-session"; sleep 30') &
             wait
             """]
         let queue = DispatchQueue(label: "folders"), process = try PTYProcess(shell: shell, folder: "/", grid: defaultGrid, queue: queue)
         defer { queue.sync { process.terminate() } }
-        queue.sync { process.monitor(onOutput: { _ in }, onFinish: {}) }
+        let output = Mutex(Data())
+        queue.sync { process.monitor(onOutput: { bytes in output.withLock { $0 += bytes } }, onFinish: {}) }
         #expect(await waitUntil { queue.sync { process.folders() } == ["/", "/usr", "/sbin", "/bin"] })
+        // Otherwise it would be found as any other child, and prove nothing.
+        #expect(await waitUntil { output.withLock { String(decoding: $0, as: UTF8.self) }.contains("own-session") })
+    }
+
+    /// The Trash of this process is a folder of the test, and the real service only finds what it left.
+    @Test(arguments: [RemovalSite.Step.afterLeaving, .afterPointer, .beforeTrash])
+    func `a real service puts back the worktree that a killed one was removing`(step: RemovalSite.Step) async throws {
+        let base = TestFolder.newForSocket()
+        defer { try? FileManager.default.removeItem(at: base) }
+        var site = try await RemovalSite()
+        site.service = base.path + "/service"
+        try await killRemoval(of: site, at: step)
+        #expect(try site.whole() == [.waiting])
+        let service = try RealService(store: base)
+        #expect(await waitUntil { site.journal.names().isEmpty })
+        #expect(!service.hasExited())
+        try await site.expectUntouched()
     }
 
     /// As `sudo` and `ssh` do: the terminal goes on giving whole lines, without showing them.
