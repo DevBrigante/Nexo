@@ -71,11 +71,19 @@ final class CanvasController {
         }
     }
 
+    /// What the service said when the stroke began.
+    private enum StrokeBranch {
+        /// `nil` outside Git, and also when the folder has a problem: opening in it tells which.
+        case known(String?)
+        /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
+        case lost
+    }
+
     private var loading: LoadingState?
     /// Which look at the folder of the project counts, for the dashed preview.
     private var inspectGeneration = 0
     /// The branch when the stroke began, which may still be on its way when it ends.
-    private var strokeBranch: Task<String?, Never>?
+    private var strokeBranch: Task<StrokeBranch, Never>?
     private var destinationBranch: String?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
     private var receivedChange: Set<TerminalID> = []
@@ -365,26 +373,41 @@ final class CanvasController {
 
     /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
     @discardableResult
-    private func inspectDestination() -> Task<String?, Never>? {
+    private func inspectDestination() -> Task<StrokeBranch, Never>? {
         guard let client = connection.client else { return nil }
         inspectGeneration += 1
         let current = inspectGeneration, folder = workspace.folder
         return Task {
-            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return nil }
+            let info: FolderInfo
+            do {
+                info = try await client.request(.inspect(folder: folder), as: FolderInfo.self)
+            } catch NexoError.channelClosed {
+                return .lost
+            } catch {
+                return .known(nil)
+            }
             if current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive {
                 destinationBranch = info.branch
                 showDestination()
             }
-            return info.branch
+            return .known(info.branch)
         }
     }
 
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
-    private func openTerminal(at frame: CGRect, folder: String, expecting branch: Task<String?, Never>?, choice: Int) async {
+    private func openTerminal(
+        at frame: CGRect, folder: String, expecting branch: Task<StrokeBranch, Never>?, choice: Int
+    ) async {
         // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
-        let expectedBranch = await branch?.value
+        var expectedBranch: String?
+        switch await branch?.value {
+        case .known(let known): expectedBranch = known
+        // The canvas already says that the service is gone, and the person draws again.
+        case .lost: return
+        case nil: break
+        }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect(), workspace.folder == folder else { return }
 
