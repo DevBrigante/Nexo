@@ -79,7 +79,7 @@ import Testing
             .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"),
             .inspectFolder("/private/tmp", .git(knownCommit: nil)), .resize(id, Grid(columns: 40, rows: 5)),
             .reopen(id, folder: "/private/tmp"),
-            .removeWorktree(ticket: UUID()),
+            .removeWorktree(ticket: UUID()), .dismissStranded(UUID()),
             .inspectRemoval(folder: "/private/tmp", worktree: WorktreeClaim(project: "/private/tmp", identity: ""), projects: []),
             .compareWorktree(WorktreeCompareRequest(
                 project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"

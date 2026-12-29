@@ -151,7 +151,8 @@ private struct Traps {
             #expect(try traps.fired().isEmpty)
             // Without all this care, the one of the app would run them too.
             await traps.careless(
-                "-c", "core.fsmonitor=false", "-C", site.place, "status", "--ignore-submodules=none", environment: ["GIT_OPTIONAL_LOCKS": "0"]
+                "-c", "core.fsmonitor=false", "-C", site.place, "status", "--ignore-submodules=none",
+                environment: ["GIT_OPTIONAL_LOCKS": "0"]
             )
             try #require(try traps.fired().isSuperset(of: [hasProcess ? "process" : "clean"]))
             try traps.clear()

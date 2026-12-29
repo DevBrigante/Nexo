@@ -336,11 +336,17 @@ public actor ServiceCore {
                 let request = confirmed.request
                 let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
                 let outcome: RemovalOutcome = switch removal {
+                case .ended(.stranded(let folder)): .stranded(Self.shown(folder))
                 case .ended(let outcome): outcome
                 case .changed(let look): .changed(report(look, request, number, window))
                 }
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
+            }
+        case .dismissStranded(let id):
+            Task {
+                await maker.dismiss(id)
+                send(.success(Done()), call.n, window)
             }
         case .reopen(let id, let folder, let isChosen):
             let opening = startOpening()
@@ -374,7 +380,7 @@ public actor ServiceCore {
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
         send(.success(Session(
-            terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost, stranded: stranded
+            terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost, stranded: stranded.map(Self.shown)
         )), n, window)
         // Of terminals that are still not here, every window hears: it must not take their places away.
         if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
@@ -808,8 +814,18 @@ public actor ServiceCore {
             if number == window.lastInspection {
                 window.removal = Window.Removal(ticket: ticket, request: request, found: found, end: .now + timing.ticketLimit)
             }
-            return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored))
+            return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored.map(Self.shown)))
         }
+    }
+
+    /// A name with something that hides or turns the letters around could pass for another.
+    private static func shown(_ name: String) -> String {
+        let clean = CleanName.withoutControls(name)
+        return clean.isEmpty ? "\u{FFFD}" : clean
+    }
+
+    private static func shown(_ folder: StrandedFolder) -> StrandedFolder {
+        StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown))
     }
 
     private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {
@@ -859,7 +875,14 @@ public actor ServiceCore {
         for (isOfWorktree, folders) in left where !isUnknown {
             isUnknown = isOfWorktree ? true : await isAnywhere(folders, in: folder) != false
         }
-        return count > 0 ? .terminals(count) : isUnknown ? .terminalsUnknown : nil
+        if count > 0 { return .terminals(count) }
+        if isUnknown { return .terminalsUnknown }
+        // One that lost its terminal, also in an earlier service, or that never had one.
+        return switch await maker.isInUse(folder) {
+        case true?: .inUse
+        case false?: nil
+        case nil: .terminalsUnknown
+        }
     }
 
     /// Whether any of the paths is in the folder. `nil` when nobody can tell.

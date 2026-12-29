@@ -359,6 +359,30 @@ int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity) {
     return found;
 }
 
+static int is_ours(pid_t pid) {
+    // A number may be used again while this looks, and the way up would have no end.
+    for (int i = 0; i < 64 && pid > 1; i++) {
+        if (pid == getpid()) return 1;
+        pid = nexo_parent(pid);
+    }
+    return 0;
+}
+
+int nexo_other_programs(pid_t *programs, int capacity) {
+    int total, found = 0;
+    pid_t *all = all_processes(&total);
+    if (!all) return -1;
+    if (total <= 0) found = -1;
+    for (int i = 0; i < total && found >= 0; i++) {
+        struct proc_bsdshortinfo info;
+        // One that has just exited, or that is not to be known.
+        if (all[i] <= 1 || proc_pidinfo(all[i], PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) continue;
+        if (info.pbsi_uid == getuid() && !is_ours(all[i])) found = add_process(programs, found, capacity, all[i]);
+    }
+    free(all);
+    return found;
+}
+
 void nexo_signal_session(pid_t session, int number) {
     int count;
     pid_t *all = all_processes(&count);

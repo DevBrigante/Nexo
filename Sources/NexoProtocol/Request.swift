@@ -42,6 +42,9 @@ public enum Request: Equatable, Sendable {
     /// Looks at everything again, and takes the folder to the Trash only if it is still what `inspectRemoval` told. The branch
     /// stays. The answer is a `RemovalOutcome`, and everything else goes on meanwhile, as with `createWorktree`.
     case removeWorktree(ticket: UUID)
+    /// The person was told of the `StrandedFolder` with this `id` and does not want to hear of it again, also from the next
+    /// service. Does nothing to one that still waits where Nexo put it. Answers `Done`.
+    case dismissStranded(UUID)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -176,6 +179,8 @@ extension Request: Codable {
             )
         case "removeWorktree":
             self = .removeWorktree(ticket: try payload().decode(UUID.self, forKey: Key("ticket")))
+        case "dismissStranded":
+            self = .dismissStranded(try payload().decode(UUID.self, forKey: Key("id")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -270,6 +275,9 @@ extension Request: Codable {
         case .removeWorktree(let ticket):
             var payload = payload("removeWorktree")
             try payload.encode(ticket, forKey: Key("ticket"))
+        case .dismissStranded(let id):
+            var payload = payload("dismissStranded")
+            try payload.encode(id, forKey: Key("id"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))
