@@ -72,4 +72,56 @@ struct PanelAccessibilityTests {
         #expect(close.accessibilityPerformPress())
         #expect(await waitUntil(.seconds(10)) { scene.canvas.worktreePanel == nil })
     }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `search panel reports only the selected row and closes via X`() async throws {
+        let scene = Scene()
+        let first = SearchItem(
+            target: .worktree(path: "/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
+            subtitleLeading: "Worktree", subtitleTrailing: "1 terminal", searchableContext: "filtros",
+            action: .area(UUID())
+        )
+        let second = SearchItem(
+            target: .terminal(UUID()), kind: .terminal, icon: .codex, title: "Codex",
+            subtitleLeading: "feat/filtros", subtitleTrailing: "~/filtros", searchableContext: "feat/filtros",
+            action: .terminal(TerminalID())
+        )
+        let panel = SearchPanelHostView(model: SearchPanelModel(
+            theme: .light, projectName: "app-pedidos", items: [first, second], recentItems: [first, second],
+            onOpen: { _ in }, onClose: { scene.canvas.show(searchPanel: nil) }
+        ))
+        scene.canvas.show(searchPanel: panel)
+        func selected() -> Set<String> {
+            scene.window.layoutIfNeeded()
+            return Set(elements(in: panel).filter { $0.isAccessibilitySelected() }.compactMap { $0.accessibilityLabel() })
+        }
+        #expect(await waitUntil(.seconds(10)) { selected() == [first.spokenName] })
+        panel.model.moveSelection(delta: 1)
+        #expect(await waitUntil(.seconds(10)) { selected() == [second.spokenName] })
+        let close = try #require(elements(in: panel).first { $0.accessibilityLabel() == "Fechar" })
+        #expect(close.accessibilityPerformPress())
+        #expect(await waitUntil(.seconds(10)) { scene.canvas.searchPanel == nil })
+    }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `map panel reports only the active or selected branch and closes via X`() async throws {
+        let scene = Scene()
+        let a = MapBranchItem(id: "/wt/a", title: "feat/a", isActive: true, isDetached: false, isEnabled: true, action: .area(nil))
+        let b = MapBranchItem(id: "/wt/b", title: "feat/b", isActive: false, isDetached: false, isEnabled: true, action: .area(nil))
+        let panel = MapPanelHostView(model: MapPanelModel(
+            theme: .light, areas: [], terminals: [], branchContent: .list([a, b], truncated: false),
+            onSelectArea: { _ in }, onSelectBranch: { _ in }, onRetry: {}, onClose: { scene.canvas.show(mapPanel: nil) }
+        ))
+        scene.canvas.show(mapPanel: panel)
+        func selected() -> Set<String> {
+            scene.window.layoutIfNeeded()
+            return Set(elements(in: panel).filter { $0.isAccessibilitySelected() }.compactMap { $0.accessibilityLabel() })
+        }
+        #expect(await waitUntil(.seconds(10)) { selected() == [a.spokenName] })
+        panel.model.moveSelection(delta: 1)
+        #expect(await waitUntil(.seconds(10)) { selected() == [b.spokenName] })
+        let close = try #require(elements(in: panel).first { $0.accessibilityLabel() == "Fechar" })
+        #expect(close.accessibilityPerformPress())
+        #expect(await waitUntil(.seconds(10)) { scene.canvas.mapPanel == nil })
+    }
 }
