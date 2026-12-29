@@ -42,6 +42,11 @@ private func makePlan(source: String, target: String) -> WorktreeIntegrationPlan
     )
 }
 
+private func changes(_ status: WorktreeDiffHeader.SourceStatus) -> WorktreeDiff {
+    var changed = diff
+    changed.header.sourceStatus = status
+    return changed
+}
 private let merged = IntegrationOutcome.merged(MergeResult(
     sourceBranch: "feat/filtros", targetBranch: "main", commit: sourceCommit, wasFastForward: true
 ))
@@ -181,6 +186,8 @@ struct WorktreeIntegrationViewTests {
             // Its place is of another button.
             (.problem(.timedOut), false, false), (.diff(single, selectedIndex: 0), false, false),
             (.diff(diff, selectedIndex: 0), true, true),
+            // The comparison does not have those changes. When it could not tell, the service looks again.
+            (.diff(changes(.dirty), selectedIndex: 0), true, false), (.diff(changes(.unknown), selectedIndex: 0), true, true),
         ] as [(WorktreeCompareState.Content, Bool, Bool)] {
             let modal = WorktreeCompareView(
                 state: WorktreeCompareState(sourceBranch: "feat/filtros", targetBranch: "main", content: content), theme: .light
@@ -268,6 +275,36 @@ struct WorktreeIntegrationViewTests {
         #expect(modal.hasKeyboard(modal))
         try #require(await waitUntil { await stage.relay.plans.count == 1 })
         _ = try await stage.question(after: .problem(.sourceDirty))
+    }
+
+    @Test func `an arrow takes the keyboard from the button to the list, with the only outline there is`() async throws {
+        let stage = try await Stage(), scene = stage.scene, modal = stage.modal!
+        func outlines() -> Int {
+            let buttons = [modal.backButton, modal.integrateButton].count(where: modal.hasKeyboard)
+            return buttons + [modal.model.isFilesFocused, modal.model.isInlineRevealFocused].count {
+                $0 && modal.model.showsFocusRing
+            }
+        }
+        // Up from the first file goes nowhere, and still is about the list.
+        for (key, code) in [(NSUpArrowFunctionKey, 126), (NSDownArrowFunctionKey, 125)] as [(Int, UInt16)] {
+            while !modal.hasKeyboard(modal.integrateButton) { scene.key("\t", code: 48) }
+            #expect(outlines() == 1)
+            scene.key(String(UnicodeScalar(key)!), [.function, .numericPad], code: code)
+            #expect(modal.hasKeyboard(modal) && modal.model.isFilesFocused && outlines() == 1)
+            scene.key(" ", code: 49)
+            #expect(!modal.state.isIntegrating)
+        }
+        #expect(modal.state.selectedIndex == 1)
+
+        // The same after a refusal, which leaves the keyboard on the button.
+        try await stage.integrate()
+        scene.click(try await stage.question(after: .problem(.targetDirty)).cancelButton)
+        #expect(modal.hasKeyboard(modal.integrateButton) && outlines() == 1)
+        scene.key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126)
+        scene.key(" ", code: 49)
+        #expect(modal.state.selectedIndex == 0 && !modal.state.isIntegrating && outlines() == 1)
+        try await stage.settle()
+        #expect(await stage.relay.plans.count == 1)
     }
 
     @Test func `the terminals and the areas stay where they are`() async throws {

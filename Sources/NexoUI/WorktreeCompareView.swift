@@ -61,8 +61,9 @@ struct WorktreeCompareState: Equatable {
     }
 
     /// The commits to integrate are the ones of the diff. A single binary file has "Ver arquivo" in the place of the button.
+    /// When nobody could tell whether there are changes without a commit, the service looks again.
     var canIntegrate: Bool {
-        guard let diff, diff.totalFiles > 0 else { return false }
+        guard let diff, diff.totalFiles > 0, diff.header.sourceStatus != .dirty else { return false }
         return !isSingleBinary && !isIntegrating && !isUnanswered
     }
 
@@ -274,7 +275,10 @@ final class WorktreeCompareView: CardModalView {
 
     /// Back from the question about an integration, to the button that asked for it.
     func returnToIntegrate() {
-        if integrateButton.acceptsFirstResponder { window?.makeFirstResponder(integrateButton) }
+        guard integrateButton.acceptsFirstResponder else { return }
+        model.isFilesFocused = false
+        model.isInlineRevealFocused = false
+        window?.makeFirstResponder(integrateButton)
     }
 
     override func leaveConfirm() { takeKeyboard() }
@@ -351,12 +355,21 @@ final class WorktreeCompareView: CardModalView {
         }
     }
 
+    /// The arrows are for the list, whatever had the keyboard. The outline goes there with it.
+    private func focusFiles() {
+        if !hasKeyboard(self) {
+            window?.makeFirstResponder(self)
+            model.showsFocusRing = true
+        }
+        model.isInlineRevealFocused = false
+        model.isFilesFocused = model.showsFocusRing
+    }
+
     private func moveSelection(by delta: Int) {
         guard case .diff(let diff, let index) = state.content, state.showsFileList, !diff.files.isEmpty else { return }
+        focusFiles()
         let next = min(max(index + delta, 0), diff.files.count - 1)
         guard next != index else { return }
-        model.isInlineRevealFocused = false
-        if model.showsFocusRing { model.isFilesFocused = true }
         model.scrollCount += 1
         onAction(.selectFile(next))
         onAnnounce(WorktreePresentation.spokenFile(diff.files[next]))
