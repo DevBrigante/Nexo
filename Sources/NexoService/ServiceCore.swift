@@ -305,6 +305,8 @@ public actor ServiceCore {
         var isUntouched = false
         /// The folder whose branch is being read now.
         var readingBranchOf: String?
+        /// Counts these readings. The person may leave a folder and come back before the first one ends.
+        var branchReading = 0
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -693,9 +695,11 @@ public actor ServiceCore {
         let id = terminal.state.id, folder = terminal.state.folder
         guard terminal.readingBranchOf != folder else { return }
         terminal.readingBranchOf = folder
+        terminal.branchReading += 1
+        let reading = terminal.branchReading
         Task {
             let answer = await git.look(at: folder)
-            guard let terminal = terminals[id], terminal.readingBranchOf == folder else { return }
+            guard let terminal = terminals[id], terminal.branchReading == reading else { return }
             terminal.readingBranchOf = nil
             // A disk that took too long says nothing against what is known of this same folder.
             guard case .branch(let branch) = answer else { return }

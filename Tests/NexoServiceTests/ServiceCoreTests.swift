@@ -570,6 +570,29 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         }
     }
 
+    @Test func `leaving a folder and coming back leaves behind what was being read of it`() async throws {
+        let readings = Atomic(0), gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let git = LocalGit(timeout: .seconds(60)) { folder in
+            guard folder == "/private/etc" else { return "main" }
+            guard readings.add(1, ordering: .relaxed).newValue == 1 else { return "new" }
+            gate.wait()
+            return "old"
+        }
+        let (client, inbox) = try window(core(git: git))
+        let id = try await open(client).id
+        for folder in ["/private/etc", "/private/tmp", "/private/etc"] {
+            factory.created[0].folder = folder
+            try #require(await waitUntil { await inbox.states(id).last?.folder == folder })
+            try #require(await waitUntil { readings.load(ordering: .relaxed) == 1 })
+        }
+        // The service does one thing at a time, and noticing the folder and asking for its branch is one of them.
+        _ = try await client.request(.list, as: Session.self)
+        gate.signal()
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "new" })
+        #expect(await !inbox.states(id).contains { $0.branch == "old" })
+    }
+
     @Test func `a stuck reading does not hold the other terminals`() async throws {
         let branches = FakeBranches(["/private/var": "main"], stuck: ["/private/tmp"])
         let (client, inbox) = try window(core(git: branches.git()))
@@ -615,8 +638,10 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         try #require(await waitUntil { await inbox.states(id).last?.branch == "main" })
         isStuck.set()
         try #require(await waitUntil { wasAsked.isSet })
-        // Well past the time of the reading.
-        try? await Task.sleep(for: .seconds(1))
+        // Each of these waits for the same disk, for as long as the reading of the terminal, and starts after it.
+        for _ in 0..<2 {
+            #expect(try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) == FolderInfo(branch: nil))
+        }
         #expect(try await client.request(.list, as: Session.self).terminals.first?.branch == "main")
         #expect(await inbox.states(id).allSatisfy { $0.branch == "main" })
     }
