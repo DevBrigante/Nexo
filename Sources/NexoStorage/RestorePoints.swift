@@ -96,16 +96,26 @@ struct RestorePoints {
         try checkRoot()
         let point = root.appending(path: name, directoryHint: .isDirectory)
         let receipt = try verified(point, named: name)
-        guard try capture(current, includingEmpty: true) != nil else { throw Problem.other }
+        let hasCurrent = try capture(current, includingEmpty: true) != nil
         let stage = root.appending(path: ".restore-\(UUID())", directoryHint: .isDirectory)
         let copy = try Directory(stage, create: true)
+        var installed = false
+        defer {
+            // Even after a reported error the stage could hold the former data. Only discard our own copy.
+            if !installed, copy.isStillAt(stage) { try? FileManager.default.removeItem(at: stage) }
+        }
         let original = try Directory(Self.data, in: Directory(point))
         guard try original.inventory(copyingTo: copy, disk: disk) == receipt.contents,
               try copy.inventory() == receipt.contents else { throw Problem.other }
         if receipt.contents["service/"] != nil {
             try exclude(stage.appending(path: "service", directoryHint: .isDirectory))
         }
-        guard disk.swap(stage.path, base.path) == 0 else { throw Problem.system() }
+        if hasCurrent {
+            guard disk.swap(stage.path, base.path) == 0 else { throw Problem.system() }
+        } else {
+            guard renamex_np(stage.path, base.path, UInt32(RENAME_EXCL)) == 0 else { throw Problem.system() }
+        }
+        installed = true
     }
 
     private static func isPointName(_ name: String) -> Bool {
@@ -180,6 +190,12 @@ private final class Directory {
     }
 
     deinit { close(fd) }
+
+    func isStillAt(_ url: URL) -> Bool {
+        var held = stat(), found = stat()
+        return fstat(fd, &held) == 0 && lstat(url.path, &found) == 0
+            && held.st_dev == found.st_dev && held.st_ino == found.st_ino
+    }
 
     func inode() throws -> UInt64 {
         var info = stat()

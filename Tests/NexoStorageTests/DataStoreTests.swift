@@ -316,6 +316,51 @@ private struct DataFixture {
         #expect(!FileManager.default.fileExists(atPath: f.marker.path))
     }
 
+    @Test(arguments: [true, false])
+    func restoreStageIdentity(swapped: Bool) throws {
+        let f = DataFixture()
+        try f.seed()
+        var store = f.store(2)
+        try store.openWindow().close()
+        let name = try #require(f.names.first)
+        try f.folder.write("current", Data([9]))
+        let swap = store.disk.swap
+        store.disk.swap = { from, to in
+            if swapped, swap(from, to) != 0 { return -1 }
+            errno = EIO
+            return -1
+        }
+        #expect(throws: DataStore.Problem.other) { try store.restore(name) }
+        let backups = PrivateFolder(f.backups)
+        let stages = backups.names().filter { $0.hasPrefix(".restore-") }
+        #expect(stages.count == (swapped ? 1 : 0))
+        let previous = try swapped ? backups.subfolder(#require(stages.first)) : f.folder
+        #expect(previous.read("current", limit: 1) == .data(Data([9])))
+    }
+
+    @Test(arguments: [true, false])
+    func restoreWithoutCurrentSet(folderAppears: Bool) throws {
+        let f = DataFixture()
+        try f.seed()
+        var store = f.store(2)
+        try store.openWindow().close()
+        let name = try #require(f.names.first)
+        try FileManager.default.removeItem(at: f.base)
+        if folderAppears {
+            store.disk.write = { file, bytes in
+                try f.folder.prepare()
+                try file.write(contentsOf: bytes)
+            }
+            #expect(throws: DataStore.Problem.self) { try store.restore(name) }
+            #expect(f.folder.readNames() == [])
+        } else {
+            try store.restore(name)
+            #expect(f.folder.read("workspaces.json", limit: 3) == .data(Data([0, 1, 2])))
+            #expect(f.folder.subfolder("service").subfolder("text").read("a.txt", limit: 4) == .data(Data("demo".utf8)))
+        }
+        #expect(PrivateFolder(f.backups).names() == [name])
+    }
+
     @Test func retentionAcrossClockChanges() throws {
         let f = DataFixture()
         try f.seed()
