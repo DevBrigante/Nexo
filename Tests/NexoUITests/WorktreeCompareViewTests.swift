@@ -17,6 +17,8 @@ private final class CompareStub: Sendable {
         var compareReport: WorktreeCompareReport = .problem(.failed)
         var summaries: [String: WorktreeDiffSummaryReport] = [:]
         var compareRequests: [WorktreeCompareRequest] = []
+        /// What there is in every folder. `nil` for a repository.
+        var folder: FolderReport?
     }
 
     private let state = Mutex(State())
@@ -29,6 +31,10 @@ private final class CompareStub: Sendable {
         state.withLock { $0.compareReport = report }
     }
 
+    func setFolder(_ report: FolderReport) {
+        state.withLock { $0.folder = report }
+    }
+
     func setSummary(_ report: WorktreeDiffSummaryReport, for sourcePath: String) {
         state.withLock { $0.summaries[sourcePath] = report }
     }
@@ -37,8 +43,9 @@ private final class CompareStub: Sendable {
 
     func service() -> TestService {
         TestService(
-            inspectFolder: { folder, _ in
-                .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
+            inspectFolder: { [self] folder, _ in
+                state.withLock { $0.folder }
+                    ?? .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
             },
             readWorktrees: { [self] folder in
                 state.withLock { $0.worktrees[folder] ?? .noRepository }
@@ -623,6 +630,30 @@ struct WorktreeCompareViewTests {
             await reply.release()
             try #require(await waitUntil { scene.project.worktreeSummaries[source.path] == summary })
         }
+    }
+
+    @Test(arguments: [
+        (.volumeMissing, .sourceMissing), (.missing, .sourceMissing), (.notResponding, .sourceMissing), (.denied, .noAccess),
+        (.ready(path: homePath, git: .none), .notRepository),
+    ] as [(FolderReport, WorktreeCompareProblem)])
+    func `only a folder that is there is said to have no repository`(
+        folder: FolderReport, expected: WorktreeCompareProblem
+    ) async throws {
+        let stub = CompareStub()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
+        let linked = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: commitA)
+        stub.setWorktrees(.repository([main, linked], .complete), for: homePath)
+        stub.setCompare(.problem(.notRepository))
+        let scene = Scene(service: stub.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+        stub.setFolder(folder)
+        scene.project.comparer.open(for: linked, targetBranch: "main")
+        let modal = try #require(scene.compareModal)
+        #expect(await waitUntil { modal.state.content == .problem(expected) })
+        let copy = WorktreeCompareView.problemCopy(for: expected)
+        #expect(scene.project.comparer.lastReport == .problem(expected))
+        #expect((copy.title == "Repositório indisponível") == (expected == .notRepository))
     }
 
     @Test func `treesSingle height is 288 with clean subtitle and treesDetached drops folder only when unique`() async throws {

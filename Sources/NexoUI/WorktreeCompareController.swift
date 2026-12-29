@@ -155,11 +155,14 @@ final class WorktreeCompareController {
                 return
             }
             guard !Task.isCancelled else { return }
-            let report: WorktreeCompareReport
+            var report: WorktreeCompareReport
             do {
                 report = try await client.request(
                     .compareWorktree(request), as: WorktreeCompareReport.self, isCancellable: true
                 )
+                if report == .problem(.notRepository) {
+                    report = .problem(try await self.whyNoRepository(in: request.project, client))
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -167,6 +170,15 @@ final class WorktreeCompareController {
             }
             guard !Task.isCancelled, let modal, self.view === modal else { return }
             self.present(report, in: modal)
+        }
+    }
+
+    /// Without its folder there is no repository to find either, as when its disk is not connected.
+    private func whyNoRepository(in folder: String, _ client: NexoClient) async throws -> WorktreeCompareProblem {
+        switch try await client.request(.inspectFolder(folder, .presence), as: FolderReport.self, isCancellable: true) {
+        case .ready: .notRepository
+        case .missing, .volumeMissing, .notResponding: .sourceMissing
+        case .denied: .noAccess
         }
     }
 
