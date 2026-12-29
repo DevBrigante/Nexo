@@ -58,8 +58,9 @@ public enum IntegrationProblem: String, Error, Codable, Equatable, Sendable, Cas
 
     // MARK: The files
 
-    /// Both sides changed the same thing.
-    case hasConflicts
+    /// Both sides changed the same thing, and not in a way that a choice between two texts resolves. Also when there is more
+    /// than `ConflictLimits`.
+    case unsupportedConflict
     /// Something that Git does not keep, such as an ignored file, is where a file of the source would go. Also when two of the
     /// new files would have the same name on this disk.
     case wouldOverwrite
@@ -116,10 +117,13 @@ public enum IntegrationProblem: String, Error, Codable, Equatable, Sendable, Cas
     case unconfirmed
 }
 
-/// Response to `startIntegration`.
+/// Response to `startIntegration` and to `finishIntegration`.
 public enum IntegrationOutcome: Equatable, Sendable {
     /// Only after the branch and its folder were read again.
     case merged(MergeResult)
+    /// Both sides changed these files in the same place, and nothing else is in the way of the integration. Nothing changed, and
+    /// the service keeps nothing of it. `readConflict` tells what is in each one, and `finishIntegration` ends it.
+    case conflicts([ConflictFile])
     /// The target is not in the commit that the person saw. Nothing changed.
     case headChanged(branch: String, currentCommit: String)
     /// The same, of the source.
@@ -140,18 +144,18 @@ extension IntegrationOutcome: Codable {
     public init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: Key.self)
         let name = try container.onlyName()
-        func moved() throws -> (branch: String, commit: String) {
-            let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
-            return (try payload.decode(String.self, forKey: Key("branch")), try payload.decode(String.self, forKey: Key("currentCommit")))
-        }
         switch name {
         case "merged": self = .merged(try container.decode(MergeResult.self, forKey: Key(name)))
+        case "conflicts":
+            let files = try container.decode([ConflictFile].self, forKey: Key(name))
+            guard ConflictFile.isList(files) else { throw NexoError.invalidResponse }
+            self = .conflicts(files)
         case "headChanged":
-            let (branch, commit) = try moved()
-            self = .headChanged(branch: branch, currentCommit: commit)
+            let moved = try container.decode(MovedBranch.self, forKey: Key(name))
+            self = .headChanged(branch: moved.branch, currentCommit: moved.currentCommit)
         case "sourceChanged":
-            let (branch, commit) = try moved()
-            self = .sourceChanged(branch: branch, currentCommit: commit)
+            let moved = try container.decode(MovedBranch.self, forKey: Key(name))
+            self = .sourceChanged(branch: moved.branch, currentCommit: moved.currentCommit)
         case "problem": self = .problem(try container.decode(IntegrationProblem.self, forKey: Key(name)))
         default: throw NexoError.invalidResponse
         }
@@ -159,15 +163,15 @@ extension IntegrationOutcome: Codable {
 
     public func encode(to encoder: any Encoder) throws {
         var container = encoder.container(keyedBy: Key.self)
-        func encode(_ name: String, _ branch: String, _ commit: String) throws {
-            var payload = container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
-            try payload.encode(branch, forKey: Key("branch"))
-            try payload.encode(commit, forKey: Key("currentCommit"))
-        }
         switch self {
         case .merged(let result): try container.encode(result, forKey: Key("merged"))
-        case .headChanged(let branch, let commit): try encode("headChanged", branch, commit)
-        case .sourceChanged(let branch, let commit): try encode("sourceChanged", branch, commit)
+        case .conflicts(let files):
+            guard ConflictFile.isList(files) else { throw NexoError.invalidResponse }
+            try container.encode(files, forKey: Key("conflicts"))
+        case .headChanged(let branch, let commit):
+            try container.encode(MovedBranch(branch: branch, currentCommit: commit), forKey: Key("headChanged"))
+        case .sourceChanged(let branch, let commit):
+            try container.encode(MovedBranch(branch: branch, currentCommit: commit), forKey: Key("sourceChanged"))
         case .problem(let problem): try container.encode(problem, forKey: Key("problem"))
         }
     }

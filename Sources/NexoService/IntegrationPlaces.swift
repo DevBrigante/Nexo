@@ -6,8 +6,11 @@ struct TreeChange: Equatable {
     var oldMode: String
     var newMode: String
     var path: Data
+    /// What each side has there. Zeros where there is no file.
+    var oldObject = ""
+    var newObject = ""
 
-    private static let nothing = "000000"
+    static let nothing = "000000"
     static let submodule = "160000"
     /// A file, a link or a submodule. Whether it can be run makes no other kind.
     private var isOtherKind: Bool { oldMode.prefix(3) != newMode.prefix(3) }
@@ -26,7 +29,10 @@ struct TreeChange: Equatable {
             let parts = String(decoding: fields[i], as: UTF8.self).split(separator: " ")
             guard parts.count == 5, parts[0].count == 7, parts[0].first == ":", parts[1].count == 6, !fields[i + 1].isEmpty
             else { return nil }
-            changes.append(TreeChange(oldMode: String(parts[0].dropFirst()), newMode: String(parts[1]), path: Data(fields[i + 1])))
+            changes.append(TreeChange(
+                oldMode: String(parts[0].dropFirst()), newMode: String(parts[1]), path: Data(fields[i + 1]),
+                oldObject: String(parts[2]), newObject: String(parts[3])
+            ))
         }
         return changes
     }

@@ -151,6 +151,8 @@ struct GitCommand: Sendable {
         var settings: [(name: String, value: String)] = []
         /// In the place of the index of the worktree.
         var index: String?
+        /// The file that Git reads. Without one it has nothing to read.
+        var input: String?
         var stop: Stop?
         /// Git gets a moment to take its locks away before it is killed.
         var isWriting = false
@@ -203,7 +205,13 @@ struct GitCommand: Sendable {
             process.executableURL = URL(filePath: git.executable)
             process.arguments = ["-C", folder] + GitCommand.fixedSettings.flatMap { ["-c", $0] } + arguments
             process.environment = git.environment(options)
-            if let input { process.standardInput = input } else { process.standardInput = FileHandle.nullDevice }
+            var file: FileHandle?
+            if let path = options.input {
+                file = FileHandle(forReadingAtPath: path)
+                guard file != nil else { throw .notStarted }
+            }
+            defer { try? file?.close() }
+            process.standardInput = input ?? file ?? FileHandle.nullDevice
             process.standardOutput = output
             process.standardError = errors
             process.terminationHandler = { [ended] _ in ended.signal() }
@@ -415,7 +423,7 @@ struct GitCommand: Sendable {
         mutating func listen(
             until deadline: Deadline, limit: Int, _ stop: Stop?, _ isEnough: (Data) -> Bool
         ) throws(Failure) {
-            var chunk = [UInt8](repeating: 0, count: 4096)
+            var chunk = [UInt8](repeating: 0, count: 64 << 10)
             while sources.contains(where: { $0.fd >= 0 }), !isEnough(said) {
                 if stop?.isAsked == true { throw .stopped }
                 guard deadline.remaining() > 0 else { throw .late }

@@ -28,7 +28,9 @@ import Foundation
 /// 19: `inspectRemoval`, `removeWorktree` and `dismissStranded`, and `list` tells of a worktree whose folder could not go back to
 /// its place.
 /// 21: `startIntegration`, which takes the branch of a worktree into another one when there is no conflict.
-public let protocolVersion = 21
+/// 22: `startIntegration` tells which files are in conflict, `readConflict` what is in each one, and `finishIntegration` ends it
+/// with what the person chose.
+public let protocolVersion = 22
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

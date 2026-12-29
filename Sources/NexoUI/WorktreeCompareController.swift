@@ -2,7 +2,8 @@ import Foundation
 import NexoProtocol
 
 /// Coordinates the comparison modal for one project, cancelling in-flight reads when closed, and the integration of what it
-/// shows, at the captured commits (`sourceCommit`, `targetCommit`). Nothing cancels an integration from here.
+/// shows, at the captured commits (`sourceCommit`, `targetCommit`), up to the resolution of its conflicts. Nothing cancels an
+/// integration from here.
 @MainActor
 final class WorktreeCompareController {
     weak var canvas: CanvasController?
@@ -10,6 +11,8 @@ final class WorktreeCompareController {
     /// Last response received for the currently open comparison, including the SHAs to integrate.
     private(set) var lastReport: WorktreeCompareReport?
     private(set) var currentRequest: WorktreeCompareRequest?
+    /// The conflicts that the person is resolving. They take the place of the comparison, and end with this.
+    private(set) var resolver: ConflictResolver?
     private var reading: Task<Void, Never>?
     /// The integration the service has of this project. Until it answers or the connection closes, there is no other.
     private var unanswered: Unanswered?
@@ -24,13 +27,22 @@ final class WorktreeCompareController {
     }
 
     private struct Outcome {
+        enum News {
+            case merged
+            /// With where to go back to, unless something took it away before the answer.
+            case refused(DialogContent, from: Screen?)
+            case conflicts(ConflictResolver)
+        }
+
         let request: WorktreeCompareRequest
-        /// `nil` when it was integrated.
-        let refusal: DialogContent?
-        /// The comparison to go back to, unless something took it away before the answer.
-        let modal: WorktreeCompareView?
+        let news: News
     }
 
+    /// Where an integration was asked for.
+    private enum Screen {
+        case comparison(WorktreeCompareView)
+        case resolution(ConflictResolver)
+    }
 
     /// The disk may take forever to tell where a file is, and more clicks would only hold more threads.
     private var isRevealing = false
@@ -185,96 +197,195 @@ final class WorktreeCompareController {
     var isUnanswered: Bool { unanswered != nil }
 
     private func integrate(in modal: WorktreeCompareView) {
-        guard modal.state.canIntegrate, !isUnanswered, let request = currentRequest,
-              let header = modal.state.diff?.header else { return }
+        guard modal.state.canIntegrate, !isUnanswered, let request = currentRequest, let diff = modal.state.diff else { return }
         let plan = WorktreeIntegrationPlan(
             project: request.project, sourcePath: request.sourcePath,
             sourceBranch: request.sourceBranch, targetBranch: request.targetBranch,
-            expectedSourceCommit: header.sourceCommit, expectedTargetCommit: header.targetCommit
+            expectedSourceCommit: diff.header.sourceCommit, expectedTargetCommit: diff.header.targetCommit
         )
-        unanswered = .waiting
         var state = modal.state
         state.isIntegrating = true
         state.isUnanswered = true
         modal.show(state)
-        environment().announce("Integrando em \(state.targetBranch)…")
-        Task { [weak modal] in
+        send(ComparedIntegration(request: request, plan: plan, diff: diff), from: .comparison(modal)) {
+            try await $0.integrate(plan)
+        }
+    }
+
+    private func finish(_ resolved: ResolvedIntegration, of resolver: ConflictResolver) {
+        guard !isUnanswered else { return resolver.appear() }
+        resolver.show(isIntegrating: true, isUnanswered: true)
+        resolver.appear()
+        send(resolver.integration, from: .resolution(resolver)) { try await $0.finishIntegration(resolved) }
+    }
+
+    /// The screen already says that it waits.
+    private func send(
+        _ integration: ComparedIntegration, from screen: Screen,
+        _ ask: @escaping @Sendable (NexoClient) async throws -> IntegrationOutcome
+    ) {
+        unanswered = .waiting
+        environment().announce("Integrando em \(WorktreePresentation.cleanBranch(integration.request.targetBranch))…")
+        Task {
             let client = await connection.connect()
-            // Something else took the comparison away, and nothing was asked yet.
-            guard modal != nil, view === modal else { return answered() }
+            // Something else took the screen away, and nothing was asked yet.
+            guard isOpen(screen) else { return answered() }
             guard let client else {
                 answered()
-                return finish(.problem(.failed), of: request, in: modal)
+                return finish(.problem(.failed), of: integration, in: screen)
             }
-            let patience = giveUpLater(on: request, in: modal)
+            let patience = giveUpLater(on: integration, in: screen)
             let outcome: IntegrationOutcome
             // Without an answer nobody knows how far it went.
-            do { outcome = try await client.integrate(plan) } catch { outcome = .problem(.unconfirmed) }
+            do { outcome = try await ask(client) } catch { outcome = .problem(.unconfirmed) }
             patience.cancel()
             let isLate = unanswered == .givenUp
             answered()
-            if isLate { canvas?.worktrees.readAnew() } else { finish(outcome, of: request, in: modal) }
+            if isLate { canvas?.worktrees.readAnew() } else { finish(outcome, of: integration, in: screen) }
         }
     }
 
     /// The service goes on with it: only the wait of the person ends. It stops while the Mac sleeps, as the service does.
-    private func giveUpLater(on request: WorktreeCompareRequest, in modal: WorktreeCompareView?) -> Task<Void, Never> {
-        Task { [weak self, weak modal, limit = environment().integrationLimit] in
+    private func giveUpLater(on integration: ComparedIntegration, in screen: Screen) -> Task<Void, Never> {
+        Task { [weak self, limit = environment().integrationLimit] in
             try? await Task.sleep(for: limit, clock: .suspending)
             guard !Task.isCancelled, let self else { return }
             unanswered = .givenUp
-            finish(.problem(.unconfirmed), of: request, in: modal)
+            finish(.problem(.unconfirmed), of: integration, in: screen)
+        }
+    }
+
+    /// Nothing took it away. The question about leaving only hides a resolution.
+    private func isOpen(_ screen: Screen) -> Bool {
+        switch screen {
+        case .comparison(let modal): view === modal
+        case .resolution(let resolver): self.resolver === resolver
+        }
+    }
+
+    private func isShown(_ screen: Screen) -> Bool {
+        switch screen {
+        case .comparison(let modal): view === modal
+        case .resolution(let resolver): self.resolver === resolver && resolver.isShown
         }
     }
 
     /// Another one may be asked for, also in a comparison that was opened meanwhile.
     private func answered() {
         unanswered = nil
+        if let resolver, !resolver.view.state.isIntegrating { resolver.show(isIntegrating: false, isUnanswered: false) }
         guard let view, !view.state.isIntegrating, view.state.isUnanswered else { return }
         var state = view.state
         state.isUnanswered = false
         view.show(state)
     }
 
-    /// `modal` is only still there when nothing took the comparison away meanwhile.
-    private func finish(_ outcome: IntegrationOutcome, of request: WorktreeCompareRequest, in modal: WorktreeCompareView?) {
+    private func finish(_ outcome: IntegrationOutcome, of integration: ComparedIntegration, in screen: Screen) {
         // Also after a refusal: something changed since the last list.
         canvas?.worktrees.readAnew()
-        let shown = view === modal ? modal : nil
-        let refusal: DialogContent? = switch outcome {
-        case .merged: nil
-        case .headChanged(let branch, _), .sourceChanged(let branch, _): .branchChanged(branch)
-        case .problem(let problem): .integrationProblem(problem, target: request.targetBranch)
+        let request = integration.request, wasShown = isShown(screen), origin = isOpen(screen) ? screen : nil
+        func refused(_ content: DialogContent) -> Outcome.News { .refused(content, from: origin) }
+        let news: Outcome.News
+        switch (outcome, screen) {
+        case (.merged, _): news = .merged
+        case (.headChanged(let branch, _), _), (.sourceChanged(let branch, _), _): news = refused(.branchChanged(branch))
+        case (.problem(let problem), _): news = refused(.integrationProblem(problem, target: request.targetBranch))
+        case (.conflicts(let files), .comparison):
+            let found = ConflictResolver(
+                integration, files: files, canvasView: canvasView, connection: connection, questions: questions,
+                environment: environment
+            )
+            // It takes the place of the comparison, and whatever came before goes on waiting for the canvas.
+            if wasShown { return resolve(found) }
+            news = .conflicts(found)
+        // There was a choice for each of them.
+        case (.conflicts, .resolution): news = refused(.integrationProblem(.failed, target: request.targetBranch))
         }
-        // The person is looking at the comparison, and with nothing before it a refusal takes its place at once.
-        let isExpected = untold.isEmpty && shown != nil && refusal != nil
-        untold.append(Outcome(request: request, refusal: refusal, modal: refusal == nil ? nil : shown))
-        // What came before is told first, and the comparison comes back after its own.
-        if shown != nil { questions.answer(nil) }
+        // The person is looking at it, and with nothing before it a refusal takes its place at once.
+        let isExpected = if case .refused = news { untold.isEmpty && wasShown } else { false }
+        untold.append(Outcome(request: request, news: news))
+        // What came before is told first, and the screen comes back after its own.
+        switch origin {
+        case .comparison?: questions.answer(nil)
+        case .resolution(let resolver)?:
+            resolver.stepAside()
+            if case .merged = news { self.resolver = nil }
+        case nil: break
+        }
         tellOutcome(overNotice: isExpected)
+    }
+
+    private func resolve(_ found: ConflictResolver) {
+        resolver = found
+        found.onGone = { [weak self, weak found] in
+            guard let self, resolver === found else { return }
+            resolver = nil
+        }
+        found.onFinish = { [weak self, weak found] resolved in
+            guard let self, let found, resolver === found else { return }
+            finish(resolved, of: found)
+        }
+        found.onProblem = { [weak self, weak found] outcome in
+            guard let self, let found, resolver === found else { return }
+            finish(outcome, of: found.integration, in: .resolution(found))
+        }
+        // When it had to wait, another integration may be on its way.
+        found.show(isIntegrating: false, isUnanswered: isUnanswered)
+        found.appear()
+        found.announce()
     }
 
     /// One at a time. Whoever takes away what is over the canvas, ends what the person was doing, or brings the project to the
     /// screen, calls this.
     func tellOutcome(overNotice: Bool = false) {
-        guard let outcome = untold.first, questions.canAsk, canvas?.isOnScreen == true, !canvasView.isCovered,
-              !canvasView.isBusy else { return }
+        guard questions.canAsk, canvas?.isOnScreen == true, !canvasView.isCovered, !canvasView.isBusy else { return }
+        // The person was going to leave, and stayed.
+        if let resolver, !untold.contains(where: { isAbout(resolver, $0) }) { return resolver.appear() }
         // A notice that leaves by itself has its time on the canvas, and this is called again when it does.
-        guard overNotice || notices.temporary == nil else { return }
-        guard let refusal = outcome.refusal else {
+        guard let outcome = untold.first, overNotice || notices.temporary == nil else { return }
+        switch outcome.news {
+        case .merged:
             untold.removeFirst()
-            return notices.notifyForAMoment(.merged(outcome.request))
+            notices.notifyForAMoment(.merged(outcome.request))
+        case .conflicts(let found):
+            untold.removeFirst()
+            resolve(found)
+        case .refused(let content, let screen): tell(content, of: outcome.request, from: screen)
         }
+    }
+
+    private func isAbout(_ resolver: ConflictResolver, _ outcome: Outcome) -> Bool {
+        if case .refused(_, .resolution(let other)?) = outcome.news { other === resolver } else { false }
+    }
+
+    private func tell(_ refusal: DialogContent, of request: WorktreeCompareRequest, from screen: Screen?) {
         questions.show(refusal) { [weak self] answer in
-            // Without an answer something took it away, such as leaving. The person may still stay, and then it comes back.
-            guard let self, let answer else { return }
+            guard let self else { return }
+            // Something took it away, such as leaving. The person may still stay, and then it comes back. What was chosen for
+            // the conflicts only waits for that.
+            guard let answer else {
+                if !questions.isLeaving { forget(screen) }
+                return
+            }
             untold.removeFirst()
-            if let modal = outcome.modal {
-                goBack(to: modal, of: outcome.request, comparingAgain: answer == 1)
-            } else if answer == 1 {
-                open(outcome.request)
+            switch screen {
+            case .comparison(let modal)?: goBack(to: modal, of: request, comparingAgain: answer == 1)
+            case .resolution(let origin)? where answer == 0 && resolver === origin:
+                origin.show(isIntegrating: false, isUnanswered: isUnanswered)
+                origin.appear()
+            case .resolution?, nil:
+                // The commits are others, and so are the conflicts.
+                forget(screen)
+                if answer == 1 { open(request) }
             }
         }
+    }
+
+    /// What was chosen for the conflicts is gone, also when it was not on the screen and only waited to come back.
+    func leaveProject() { resolver = nil }
+
+    private func forget(_ screen: Screen?) {
+        if case .resolution(let origin)? = screen, resolver === origin { resolver = nil }
     }
 
     /// The comparison as it was.

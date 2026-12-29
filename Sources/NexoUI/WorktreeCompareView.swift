@@ -406,101 +406,6 @@ final class WorktreeCompareView: CardModalView {
     }
 }
 
-/// SwiftUI supplies the available width. TextLabel places the baseline inside the design's line box.
-private struct DiffLabel: NSViewRepresentable {
-    let text: String
-    let font: NSFont
-    let color: ColorValue
-    let height: CGFloat
-    var centered = false
-    var truncation: NSLineBreakMode = .byTruncatingMiddle
-
-    final class Box: NSView {
-        let label: TextLabel
-
-        init(_ label: TextLabel) {
-            self.label = label
-            super.init(frame: .zero)
-            addSubview(label)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override var isFlipped: Bool { true }
-
-        override func layout() {
-            super.layout()
-            label.place(x: 0, midY: bounds.midY, width: bounds.width, isExact: true)
-        }
-    }
-
-    func makeNSView(context: Context) -> Box {
-        Box(TextLabel(text, font: font, color: color.ns, centered: centered, truncation: truncation))
-    }
-
-    func updateNSView(_ box: Box, context: Context) {
-        box.label.text = text
-        box.label.color = color.ns
-        box.needsLayout = true
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
-        let width = box.label.naturalWidth
-        return CGSize(width: min(width, proposal.width ?? width), height: height)
-    }
-}
-
-/// `DestinationNote` in the width there is, in one line or two.
-private struct DestinationNoteLabel: NSViewRepresentable {
-    let note: DestinationNote
-    let color: ColorValue
-
-    final class Box: NSView {
-        var note: DestinationNote { didSet { needsLayout = true } }
-        let lines: [TextLabel]
-
-        init(_ note: DestinationNote, color: NSColor) {
-            self.note = note
-            lines = (0..<2).map { _ in TextLabel(font: Fonts.secondaryText, color: color) }
-            super.init(frame: .zero)
-            lines.forEach(addSubview)
-            // The first one says it all.
-            lines[1].setAccessibilityElement(false)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) { fatalError() }
-
-        override var isFlipped: Bool { true }
-
-        override func layout() {
-            super.layout()
-            let height = Metrics.Diff.noteHeight, texts = note.lines(width: bounds.width, font: Fonts.secondaryText)
-            lines[0].accessibleText = note.whole
-            for (index, label) in lines.enumerated() {
-                label.isHidden = index >= texts.count
-                label.text = index < texts.count ? texts[index] : ""
-                label.place(x: 0, midY: height / 2 + height * CGFloat(index), width: bounds.width, isExact: true)
-            }
-        }
-    }
-
-    func makeNSView(context: Context) -> Box { Box(note, color: color.ns) }
-
-    func updateNSView(_ box: Box, context: Context) {
-        box.note = note
-        box.lines.forEach { $0.color = color.ns }
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
-        // Without a width to fit in, all of it in one line.
-        let whole = TextLabel(note.whole, font: Fonts.secondaryText, color: color.ns).naturalWidth
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? whole
-        return CGSize(width: width, height: Metrics.Diff.noteHeight * CGFloat(box.lines.count))
-    }
-}
-
 private struct WorktreeCompareBodyView: View {
     private typealias D = Metrics.Diff
     let model: WorktreeCompareView.Model
@@ -509,81 +414,51 @@ private struct WorktreeCompareBodyView: View {
     private var state: WorktreeCompareState { model.state }
 
     var body: some View {
-        VStack(spacing: 0) {
-            branchHeader
-            PanelDivider(color: tokens.frameBorder)
-                .padding(.leading, D.sectionLineX)
-                .padding(.trailing, D.sectionLineRight)
-            contentArea
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(tokens.dialogBackground.swiftUI)
+        ComparisonBody(
+            source: state.sourceBranch, target: state.targetBranch,
+            summary: state.showsFileList ? state.diff.map { summary(of: $0) } : nil, tokens: tokens
+        ) { contentArea }
     }
 
-    private var branchHeader: some View {
-        HStack(spacing: 0) {
-            HStack(spacing: 0) {
-                DiffLabel(text: state.sourceBranch, font: Fonts.diffBranches, color: tokens.text, height: D.branchArrow)
-                SwiftUIIcon(icon: .arrow, size: D.branchArrow, color: tokens.secondary)
-                    .padding(.leading, D.branchArrowGap)
-                    .padding(.trailing, D.targetGap)
-                DiffLabel(text: state.targetBranch, font: Fonts.diffBranches, color: tokens.text, height: D.branchArrow)
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("\(state.sourceBranch) para \(state.targetBranch)")
-
-            Spacer(minLength: D.summaryGap)
-
-            if state.showsFileList, let diff = state.diff {
-                DiffLabel(
-                    text: WorktreePresentation.modalSummary(
-                        added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
-                    ),
-                    font: Fonts.diffSummary, color: tokens.success, height: D.branchArrow
-                )
-                .frame(minWidth: D.summaryWidth, alignment: .leading)
-                .fixedSize()
-                .accessibilityLabel(WorktreePresentation.spokenModalSummary(
-                    added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
-                ))
-            }
-        }
-        .padding(.leading, D.branchX)
-        .padding(.trailing, D.summaryRight)
-        .padding(.top, D.branchMidY - Metrics.Dialog.header - Metrics.border - D.branchArrow / 2)
-        .frame(height: D.branchBarHeight, alignment: .top)
+    private func summary(of diff: WorktreeDiff) -> ComparisonSummary {
+        ComparisonSummary(
+            text: WorktreePresentation.modalSummary(added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles),
+            spoken: WorktreePresentation.spokenModalSummary(
+                added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
+            ),
+            color: tokens.success
+        )
     }
 
     @ViewBuilder
     private var contentArea: some View {
         switch state.content {
         case .loading:
-            centeredState(
+            CenteredState(
                 icon: .clock,
                 title: "Comparando com \(state.targetBranch)…",
-                subtitle: "Lendo as alterações da worktree."
+                subtitle: "Lendo as alterações da worktree.", tokens: tokens
             ) {
                 IndeterminateBar(tokens: tokens, maxWidth: D.progressWidth)
                     .offset(x: D.progressOffset)
                     .padding(.top, D.stateSubtitleToBar)
             }
         case .identical(let header):
-            centeredState(
+            CenteredState(
                 icon: .check,
                 title: "A mesma versão nas duas branches",
-                subtitle: "Não há alterações para integrar."
+                subtitle: "Não há alterações para integrar.", tokens: tokens
             ) {
                 sourceStatusNote(header.sourceStatus)
             }
         case .diff(let diff, let selectedIndex):
             if state.isSingleBinary, let file = diff.files.first {
-                centeredState(
+                CenteredState(
                     icon: .folder,
                     title: WorktreePresentation.binaryTitle(
                         path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
                     ),
-                    subtitle: "A comparação em texto não está disponível."
+                    subtitle: "A comparação em texto não está disponível.", tokens: tokens
                 ) {
                     sourceStatusNote(diff.header.sourceStatus)
                 }
@@ -592,7 +467,7 @@ private struct WorktreeCompareBodyView: View {
             }
         case .problem(let problem):
             let copy = WorktreeCompareView.problemCopy(for: problem)
-            centeredState(icon: .folder, title: copy.title, subtitle: copy.subtitle) {
+            CenteredState(icon: .folder, title: copy.title, subtitle: copy.subtitle, tokens: tokens) {
                 EmptyView()
             }
         }
@@ -618,266 +493,29 @@ private struct WorktreeCompareBodyView: View {
             .padding(.top, D.stateSubtitleToNote)
     }
 
-    private func centeredState<Extra: View>(
-        icon: Icon, title: String, subtitle: String, @ViewBuilder extra: @escaping () -> Extra
-    ) -> some View {
-        GeometryReader { proxy in
-            let fullHeight = D.size.height - D.bottomDividerFromBottom - D.topDividerY - Metrics.border
-            let top = max(0, D.stateTop - (fullHeight - proxy.size.height) / 2)
-            VStack(spacing: 0) {
-                SwiftUIIcon(icon: icon, size: D.stateIcon, color: tokens.secondary)
-                    .offset(x: D.stateIconOffset)
-                DiffLabel(
-                    text: title, font: Fonts.diffStateTitle, color: tokens.text,
-                    height: D.stateTitleHeight, centered: true
-                )
-                .padding(.top, D.stateIconToTitle)
-                DiffLabel(
-                    text: subtitle, font: Fonts.secondaryText, color: tokens.secondary,
-                    height: D.stateSubtitleHeight, centered: true
-                )
-                .padding(.top, D.stateTitleToSubtitle)
-                extra()
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.leading, D.sectionLineX)
-            .padding(.trailing, D.sectionLineRight)
-            .padding(.top, top)
-        }
-    }
-
     private func splitDiff(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
-        GeometryReader { proxy in
-            let sidebarWidth = min(D.sidebarWidth, max(D.minSidebarWidth, proxy.size.width * D.sidebarMaxRatio))
-            HStack(spacing: 0) {
-                fileSidebar(diff, selectedIndex: selectedIndex)
-                    .frame(width: sidebarWidth)
-                PanelDivider(color: tokens.frameBorder, vertical: true)
-                    .padding(.bottom, D.sidebarLineBottom)
-                fileDetail(diff, selectedIndex: selectedIndex)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ComparisonColumns(tokens: tokens) {
+            FileColumn(
+                rows: diff.files.map { FileColumn.Row(path: $0.path, spoken: WorktreePresentation.spokenFile($0)) },
+                total: diff.totalFiles, selectedIndex: selectedIndex,
+                showsFocus: model.showsFocusRing && model.isFilesFocused, scrollCount: model.scrollCount, tokens: tokens
+            ) { index in
+                model.hideFocusRing()
+                model.onAction(.selectFile(index))
             }
+        } detail: {
+            DiffPane(
+                file: diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil,
+                note: DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch),
+                reveal: DiffPane.Reveal(
+                    isAvailable: state.canRevealFile(at: selectedIndex),
+                    showsFocus: model.showsFocusRing && model.isInlineRevealFocused
+                ) {
+                    model.hideFocusRing()
+                    model.onAction(.revealFile(selectedIndex))
+                },
+                tokens: tokens
+            )
         }
-    }
-
-    private func fileSidebar(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Arquivos")
-                .font(Fonts.sectionHeader.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .padding(.leading, D.filesTitleLeading)
-                .padding(.top, D.filesTitleTop)
-                .padding(.bottom, D.filesTitleBottom)
-                .accessibilityAddTraits(.isHeader)
-
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: D.fileRowSpacing) {
-                        ForEach(Array(diff.files.enumerated()), id: \.offset) { index, file in
-                            let isSelected = index == selectedIndex
-                            Button {
-                                model.hideFocusRing()
-                                model.onAction(.selectFile(index))
-                            } label: {
-                                Text(file.path)
-                                    .font(Fonts.diffFile.swiftUI)
-                                    .foregroundStyle((isSelected ? tokens.blue : tokens.text).swiftUI)
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .padding(.horizontal, D.fileRowTextInset)
-                                    .frame(maxWidth: .infinity, minHeight: D.fileRowHeight, maxHeight: D.fileRowHeight, alignment: .leading)
-                                    .background(
-                                        RoundedRectangle(cornerRadius: D.fileRowRadius)
-                                            .fill((isSelected ? tokens.diffActiveRow : tokens.dialogBackground).swiftUI)
-                                    )
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.clickable)
-                            .focusOutline(
-                                isSelected && model.showsFocusRing && model.isFilesFocused,
-                                radius: D.fileRowRadius, tokens: tokens
-                            )
-                            .accessibilityLabel(WorktreePresentation.spokenFile(file))
-                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                            .id(index)
-                        }
-                        if diff.files.count < diff.totalFiles {
-                            Text("Mostrando \(diff.files.count) de \(diff.totalFiles) arquivos.")
-                                .font(Fonts.rowSubtitle.swiftUI)
-                                .foregroundStyle(tokens.secondary.swiftUI)
-                                .padding(.horizontal, D.fileRowTextInset)
-                                .padding(.top, D.truncationTop)
-                        }
-                    }
-                    .padding(.leading, D.fileRowLeading)
-                    .padding(.trailing, D.fileRowTrailing)
-                    .padding(.bottom, D.filesBottomPadding)
-                }
-                .scrollIndicators(.automatic)
-                .onChange(of: model.scrollCount) { _, _ in
-                    proxy.scrollTo(selectedIndex)
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
-        .frame(maxHeight: .infinity, alignment: .topLeading)
-    }
-
-    private func fileDetail(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
-        let file = diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil
-        return VStack(alignment: .leading, spacing: 0) {
-            if let file {
-                if file.kind == .binary || file.kind == .tooLarge {
-                    let subtitle = file.kind == .binary
-                        ? "A comparação em texto não está disponível."
-                        : "Arquivo grande demais para exibir na tela."
-                    centeredState(
-                        icon: .folder,
-                        title: WorktreePresentation.binaryTitle(
-                            path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
-                        ),
-                        subtitle: subtitle
-                    ) {
-                        if file.change != .deleted {
-                            let canReveal = state.canRevealFile(at: selectedIndex)
-                            SwiftUIButton(
-                                title: "Ver arquivo",
-                                style: canReveal ? .normal : .unavailable,
-                                tokens: tokens,
-                                width: D.actionWidth
-                            ) {
-                                model.hideFocusRing()
-                                model.onAction(.revealFile(selectedIndex))
-                            }
-                            .focusOutline(
-                                canReveal && model.showsFocusRing && model.isInlineRevealFocused,
-                                radius: Metrics.Dialog.buttonRadius, tokens: tokens
-                            )
-                            .padding(.top, D.stateSubtitleToAction)
-                        }
-                    }
-                } else {
-                    Text(file.path)
-                        .font(Fonts.diffCode.swiftUI)
-                        .foregroundStyle(tokens.text.swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(height: D.contentHeaderHeight)
-                        .padding(.leading, D.contentLeading + D.contentHeaderLeading)
-                        .padding(.trailing, D.contentTrailing)
-                        .padding(.top, D.contentHeaderTop)
-                        .padding(.bottom, D.contentHeaderBottom)
-                        .accessibilityLabel(file.path)
-
-                    GeometryReader { proxy in
-                        diffLinesView(for: file, width: max(0, proxy.size.width - D.contentLeading - D.contentTrailing))
-                    }
-                }
-            }
-            noteLine(for: diff)
-        }
-    }
-
-    /// Every line is at least as wide as what is in view, which is `width`.
-    private func diffLinesView(for file: DiffFile, width: CGFloat) -> some View {
-        let rows = Self.rows(for: file)
-        return ScrollView([.vertical, .horizontal]) {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if rows.isEmpty {
-                    let emptyText: String = if file.isTruncated {
-                        "Conteúdo truncado por limite de tamanho."
-                    } else if file.change == .added {
-                        "Arquivo vazio adicionado."
-                    } else if file.change == .deleted {
-                        "Arquivo vazio removido."
-                    } else {
-                        "Alteração apenas de permissão ou metadados."
-                    }
-                    Text(emptyText)
-                        .font(Fonts.secondaryText.swiftUI)
-                        .foregroundStyle(tokens.secondary.swiftUI)
-                        .padding(.horizontal, D.codeTextInset)
-                        .padding(.top, D.truncationTop)
-                } else {
-                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                        Text(row.text)
-                            .font(Fonts.diffCode.swiftUI)
-                            .foregroundStyle(row.foreground(tokens).swiftUI)
-                            .lineLimit(1)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .offset(y: D.codeTextOffset)
-                            .padding(.horizontal, D.codeTextInset)
-                            .frame(
-                                minWidth: width, maxWidth: .infinity,
-                                minHeight: D.codeLineHeight, maxHeight: D.codeLineHeight, alignment: .leading
-                            )
-                            .background(row.background(tokens).swiftUI)
-                    }
-                    if file.isTruncated {
-                        Text("Alterações truncadas por limite de tamanho.")
-                            .font(Fonts.rowSubtitle.swiftUI)
-                            .foregroundStyle(tokens.secondary.swiftUI)
-                            .padding(.horizontal, D.codeTextInset)
-                            .padding(.vertical, D.truncationTop)
-                    }
-                }
-            }
-            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-        }
-        // With two directions to scroll, a short file would be in the middle.
-        .defaultScrollAnchor(.topLeading, for: .alignment)
-        .padding(.leading, D.contentLeading)
-        .padding(.trailing, D.contentTrailing)
-    }
-
-    private func noteLine(for diff: WorktreeDiff) -> some View {
-        let note = DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch)
-        // The second line has its place below the first, which never moves.
-        return DestinationNoteLabel(note: note, color: tokens.secondary)
-            .padding(.leading, D.contentLeading + D.contentHeaderLeading)
-            .padding(.trailing, D.contentTrailing)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.bottom, D.noteToDivider - D.noteHeight / 2 - D.noteHeight)
-            .accessibilityLabel(note.whole)
-    }
-
-    private struct LineRow {
-        enum Style { case hunk, context, added, removed, note }
-        let style: Style
-        let text: String
-
-        func foreground(_ tokens: Tokens) -> ColorValue {
-            switch style {
-            case .hunk, .context: tokens.text
-            case .added: tokens.success
-            case .removed: tokens.error
-            case .note: tokens.secondary
-            }
-        }
-
-        func background(_ tokens: Tokens) -> ColorValue {
-            switch style {
-            case .hunk, .context, .note: tokens.diffContextBackground
-            case .added: tokens.diffAddedBackground
-            case .removed: tokens.diffRemovedBackground
-            }
-        }
-    }
-
-    private static func rows(for file: DiffFile) -> [LineRow] {
-        var result: [LineRow] = []
-        for hunk in file.hunks {
-            result.append(LineRow(style: .hunk, text: hunk.header))
-            for line in hunk.lines {
-                let style: LineRow.Style = switch line.kind {
-                case .context: .context
-                case .added: .added
-                case .removed: .removed
-                case .note: .note
-                }
-                result.append(LineRow(style: style, text: line.text))
-            }
-        }
-        return result
     }
 }

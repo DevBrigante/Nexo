@@ -296,19 +296,6 @@ struct Pair {
 
     // MARK: What is refused, with nothing changed
 
-    @Test(arguments: [
-        ("echo f > a.txt", "echo m > a.txt"), ("rm a.txt", "echo m > a.txt"), ("echo f > a.txt", "rm a.txt"),
-        ("ln -sf other link", "ln -sf another link"), ("rm a.txt; mkdir a.txt; echo f > a.txt/f", "echo m > a.txt"),
-        ("printf '\\0f' > n.bin", "printf '\\0m' > n.bin"),
-        ("echo f > n.dat; echo '*.dat -merge' > .gitattributes", "echo m > n.dat; echo '*.dat -merge' > .gitattributes"),
-    ])
-    func `any conflict is refused`(source: String, target: String) async throws {
-        let pair = try await Pair()
-        try await pair.commit(source, in: pair.source)
-        try await pair.commit(target, in: pair.project)
-        try await pair.expectRefusal(.hasConflicts)
-    }
-
     /// `git merge` in the folder of the target would go by these too.
     @Test func `the ways of merging that Git itself has come from the target`() async throws {
         let pair = try await Pair(), disk = pair.disk

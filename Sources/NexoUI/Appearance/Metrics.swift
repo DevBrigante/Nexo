@@ -829,6 +829,30 @@ enum Metrics {
         static let retryWidth: CGFloat = 140
     }
 
+    /// Of a file in conflict, in the same card as `Diff`.
+    enum Conflict {
+        /// From the middle of the instruction to the footer divider, and from the top of the buttons to it.
+        static let instructionToDivider: CGFloat = 130.25
+        static let choiceToDivider: CGFloat = 98
+        static let reviewToDivider: CGFloat = 90
+        /// At the least. A longer name makes them wider.
+        static let targetWidth: CGFloat = 132
+        static let sourceWidth: CGFloat = 171
+        static let choiceSpacing: CGFloat = 11
+        static let reviewWidth: CGFloat = 173
+        /// "Rever as versões" starts this much before the buttons it takes the place of.
+        static let reviewOutset: CGFloat = 1
+        /// From the end of the lines to what is below them, at the least.
+        static let codeGap: CGFloat = 12
+        /// What a choice gives starts below the two versions, and is this much narrower on each side.
+        static let previewDrop: CGFloat = 5
+        static let previewInset: CGFloat = 1
+        static let previewLineHeight: CGFloat = 31
+        static let previewTextInset: CGFloat = 17
+        /// As in `Diff.codeTextOffset`.
+        static let previewTextOffset: CGFloat = -0.75
+    }
+
     /// Comparison modal for committed worktree changes.
     enum Diff {
         static let size = CGSize(width: 884, height: 565)
@@ -853,6 +877,9 @@ enum Metrics {
         static let sidebarWidth: CGFloat = 237
         static let minSidebarWidth: CGFloat = 168
         static let sidebarMaxRatio: CGFloat = 0.34
+        static func sidebarWidth(in width: CGFloat) -> CGFloat {
+            min(sidebarWidth, max(minSidebarWidth, width * sidebarMaxRatio))
+        }
         /// From the end of the line beside the files to the footer divider.
         static let sidebarLineBottom: CGFloat = 2
         static let filesTitleLeading: CGFloat = 25

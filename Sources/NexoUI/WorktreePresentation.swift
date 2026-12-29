@@ -198,6 +198,20 @@ enum WorktreePresentation {
         }
     }
 
+    // MARK: Conflicts
+
+    static func pendingConflicts(_ count: Int) -> String {
+        count == 1 ? "1 conflito pendente" : "\(count) conflitos pendentes"
+    }
+
+    static func resolvedConflicts(_ count: Int, of total: Int) -> String {
+        "\(count) de \(total) " + (total == 1 ? "resolvido" : "resolvidos")
+    }
+
+    static func spokenConflict(_ path: String, isResolved: Bool) -> String {
+        "\(path), \(isResolved ? "resolvido" : "conflito pendente")"
+    }
+
     // MARK: Branches
 
     static func truncatedBranchesNotice(count: Int) -> String {

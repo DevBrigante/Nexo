@@ -69,9 +69,13 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, protocolVersion] {
+        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
+        let plan = WorktreeIntegrationPlan(
+            project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main",
+            expectedSourceCommit: "", expectedTargetCommit: ""
+        )
         let requests: [Request] = [
             .list, .attach(id), .detach(id),
             .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
@@ -87,10 +91,9 @@ import Testing
             .worktreeDiffSummary(WorktreeCompareRequest(
                 project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
             )),
-            .startIntegration(WorktreeIntegrationPlan(
-                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main",
-                expectedSourceCommit: "", expectedTargetCommit: ""
-            )),
+            .startIntegration(plan),
+            .readConflict(ConflictQuery(plan: plan, path: Data("a.txt".utf8))),
+            .finishIntegration(ResolvedIntegration(plan: plan, choices: [ConflictChoice(path: Data("a.txt".utf8), side: .target)])),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

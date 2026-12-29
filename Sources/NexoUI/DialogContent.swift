@@ -54,9 +54,10 @@ struct DialogContent {
 
     var layout = Layout.alert
     var title: String
-    /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the secondary text.
+    /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the other texts.
     var spokenTitle: String?
     var text: String
+    var spokenText: String?
     var textLines = Metrics.Dialog.textLines
     var secondary: String
     var spokenSecondary: String?

@@ -53,24 +53,43 @@ private let merged = IntegrationOutcome.merged(MergeResult(
 
 /// Stands between a window and the service, and answers the integrations only when the test says so. To whoever asks to
 /// quit, it says that a program is running.
-private actor IntegrationRelay {
+actor IntegrationRelay {
     private(set) var plans: [WorktreeIntegrationPlan] = []
+    /// The files in conflict that were read, and the integrations that ended with a choice for each.
+    private(set) var queries: [ConflictQuery] = []
+    private(set) var resolved: [ResolvedIntegration] = []
     private var waiting: [(n: Int, channel: Channel)] = []
+    private var reports: [Data: ConflictReport] = [:]
+    /// `nil` while the files are answered at once.
+    private var unread: [(n: Int, channel: Channel, path: Data)]?
 
     func connect(to service: TestService) throws -> Channel {
         let (windowSide, near) = try TestService.pair()
         let far = try service.connect()
         Task {
             while let frame = try? await near.next() {
-                if frame.kind == .control, let call = try? Message.readCall(frame.body),
-                   case .startIntegration(let plan)? = call.request {
+                guard frame.kind == .control, let call = try? Message.readCall(frame.body) else {
+                    far.send(frame)
+                    continue
+                }
+                switch call.request {
+                case .startIntegration(let plan)?:
                     plans.append(plan)
                     waiting.append((n: call.n, channel: near))
-                } else if frame.kind == .control, let call = try? Message.readCall(frame.body), case .quit? = call.request {
+                case .finishIntegration(let integration)?:
+                    resolved.append(integration)
+                    waiting.append((n: call.n, channel: near))
+                case .readConflict(let query)?:
+                    queries.append(query)
+                    if unread == nil {
+                        send(query.path, n: call.n, to: near)
+                    } else {
+                        unread?.append((n: call.n, channel: near, path: query.path))
+                    }
+                case .quit?:
                     let busy = QuitResult.busy([RunningProgram(id: TerminalID(), program: "npm", folder: home)])
                     if let answer = try? Message.encode(Result<QuitResult, NexoError>.success(busy), n: call.n) { near.send(answer) }
-                } else {
-                    far.send(frame)
+                default: far.send(frame)
                 }
             }
             far.close()
@@ -85,6 +104,24 @@ private actor IntegrationRelay {
     func answer(_ outcome: IntegrationOutcome) throws {
         let (n, channel) = waiting.removeFirst()
         channel.send(try Message.encode(Result<IntegrationOutcome, NexoError>.success(outcome), n: n))
+    }
+
+    private func send(_ path: Data, n: Int, to channel: Channel) {
+        let report = reports[path] ?? .problem(.failed)
+        if let answer = try? Message.encode(Result<ConflictReport, NexoError>.success(report), n: n) { channel.send(answer) }
+    }
+
+    /// What each file in conflict answers from now on.
+    func set(_ reports: [Data: ConflictReport]) { self.reports = reports }
+
+    /// The files wait for `answerFiles`.
+    func holdFiles() { unread = [] }
+
+    /// Every one that waits, with what it has now. The next ones wait too, unless `isLast`.
+    func answerFiles(isLast: Bool = false) {
+        let ready = unread ?? []
+        unread = isLast ? nil : []
+        for file in ready { send(file.path, n: file.n, to: file.channel) }
     }
 
     /// The service dies with the integration halfway.
@@ -102,7 +139,7 @@ private extension Scene {
 
 /// A window with the comparison of `feat/filtros` open.
 @MainActor
-private final class Stage {
+final class IntegrationStage {
     let relay = IntegrationRelay()
     /// The folders whose worktrees were read, and the comparisons that were made.
     let readings = Record<String>(), comparisons = Record<WorktreeCompareRequest>()
@@ -186,6 +223,8 @@ private final class Stage {
         return try #require(scene.canvas.dialog)
     }
 }
+
+private typealias Stage = IntegrationStage
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
@@ -710,7 +749,7 @@ struct WorktreeIntegrationViewTests {
             .detachedHead: ("Esta worktree não está mais na branch comparada.", nothing),
             .nothingToMerge: ("O destino já tem todas estas alterações.", nothing),
             .unrelatedHistories: ("As duas branches não têm um histórico em comum.", nothing),
-            .hasConflicts: ("As duas branches mudaram os mesmos trechos.", "Nada foi alterado. Resolva o conflito pelo terminal."),
+            .unsupportedConflict: ("Este conflito não pode ser resolvido aqui.", "Nada foi alterado. Resolva pelo terminal."),
             .wouldOverwrite: ("Um arquivo da pasta de destino seria substituído.", "Mova o arquivo e tente de novo."),
             .sourceDirty: ("Esta worktree tem alterações sem commit.", commit),
             .targetDirty: ("O destino tem alterações sem commit.", commit),
