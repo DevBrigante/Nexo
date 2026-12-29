@@ -105,22 +105,37 @@ private func draft(_ name: String = "", project: String = "/casa/dev/nexo") -> W
 
     @MainActor
     @Test(arguments: [
-        (.gitBusy, "Git ocupado", ["Voltar", "Rever destino"]),
-        (.noSpace, "Espaço insuficiente", ["Voltar", "Rever arquivos"]),
-        (.folderOccupied, "Pasta de destino ocupada", ["Voltar", "Escolher pasta…"]),
-        (.needsPrograms, "A worktree não foi criada", ["Voltar"]),
-        (.conditionalSettings, "A worktree não foi criada", ["Voltar"]),
-        (.filesMissing, "A worktree não foi criada", ["Voltar"]),
-        (.denied, "A worktree não foi criada", ["Voltar", "Rever destino"]),
-        (.tooSlow, "A worktree não foi criada", ["Voltar", "Rever destino"]),
-        (.interrupted, "A worktree não foi criada", ["Voltar", "Rever destino"]),
-        (.other, "A worktree não foi criada", ["Voltar", "Rever destino"]),
-    ] as [(WorktreeProblem, String, [String])])
-    func `a question tells of what no field can put right`(problem: WorktreeProblem, title: String, buttons: [String]) {
-        #expect(problem == .folderOccupied || FieldProblem(problem) == nil)
+        (.gitBusy, "Git ocupado", "Outra operação está usando este repositório.",
+         "Aguarde a conclusão antes de tentar novamente.", ["Voltar", "Rever destino"]),
+        (.noSpace, "Espaço insuficiente", "A cópia não terminou. A origem foi preservada.",
+         "Confira a pasta parcial antes de tentar novamente.", ["Voltar", "Rever arquivos"]),
+        (.folderOccupied, "Pasta de destino ocupada", "~/a",
+         "A pasta já contém arquivos. Escolha outro caminho para continuar sem sobrescrevê-los.", ["Voltar", "Escolher pasta…"]),
+        (.folderInvalid, "A worktree não foi criada", "Escolha uma pasta vazia ou um caminho novo.", "",
+         ["Voltar", "Escolher pasta…"]),
+        (.folderDenied, "A worktree não foi criada", "Selecione uma pasta a que você tenha acesso.", "",
+         ["Voltar", "Escolher pasta…"]),
+        (.needsPrograms, "A worktree não foi criada",
+         "Este projeto usa programas do Git, como o LFS. Crie a worktree pelo terminal.", "", ["Voltar"]),
+        (.conditionalSettings, "A worktree não foi criada",
+         "A configuração do repositório muda conforme a pasta. Crie a worktree pelo terminal.", "", ["Voltar"]),
+        (.filesMissing, "A worktree não foi criada",
+         "Faltam arquivos do repositório neste Mac. Crie a worktree pelo terminal.", "", ["Voltar"]),
+        (.denied, "A worktree não foi criada", "O macOS recusou a alteração da pasta de destino.", "",
+         ["Voltar", "Rever destino"]),
+        (.tooSlow, "A worktree não foi criada", "Confira a pasta de destino antes de tentar novamente.", "",
+         ["Voltar", "Rever destino"]),
+        (.interrupted, "A worktree não foi criada", "Confira a pasta de destino antes de tentar novamente.", "",
+         ["Voltar", "Rever destino"]),
+        (.other, "A worktree não foi criada", "Confira a pasta de destino antes de tentar novamente.", "",
+         ["Voltar", "Rever destino"]),
+    ] as [(WorktreeProblem, String, String, String, [String])])
+    func `a question tells of what no field can put right`(
+        problem: WorktreeProblem, title: String, text: String, secondary: String, buttons: [String]
+    ) {
         let content = DialogContent.notCreated(problem, folder: "/casa/a", home: "/casa")
-        #expect(content.title == title && content.buttons.map(\.title) == buttons)
-        #expect(content.text == (problem == .folderOccupied ? "~/a" : content.text) && !content.text.isEmpty)
+        #expect(content.title == title && content.text == text && content.secondary == secondary)
+        #expect(content.buttons.map(\.title) == buttons)
     }
 
     // MARK: Where a branch is
