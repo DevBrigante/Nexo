@@ -694,6 +694,56 @@ struct WorkspaceScreensTests {
         #expect(model.subtitle(of: api) == "Sem Git  ·  1 terminal" && scene.canvas.dialog == nil)
     }
 
+    /// With `isVisited`, a complete reading from before the failure said that the folder was good.
+    @Test(arguments: [true, false])
+    func `a shell that fails with the panel open makes its row wait for a single complete reading`(isVisited: Bool) async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        let last = TestService(folder: store, inspectFolder: disk.inspect)
+        let client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(
+            .open(
+                id: TerminalID(), project: site.id, folder: site.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)
+            ), as: TerminalState.self
+        )
+        client.close()
+        last.crash()
+
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect)
+        let scene = Scene(service: service, projects: [app, site])
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+        if isVisited {
+            await scene.controller.enter(site.id)
+            try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil)) })
+            try await waitForAnswers(about: site.folder, .git(knownCommit: nil), in: scene)
+            await scene.controller.enter(app.id)
+        }
+        let before = disk.checks(of: site.folder).count
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        // The panel chose the quick look, and got its answer.
+        try #require(await waitUntil { disk.checks(of: site.folder).count > before })
+        try await waitForAnswers(about: site.folder, .presence, in: scene)
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+
+        try disk.close(site.folder)
+        disk.hold(site.folder, onlyComplete: true)
+        let asked = disk.checks(of: site.folder).count
+        service.shells[0].exit()
+        #expect(await waitUntil { model.subtitle(of: site) == "1 terminal" })
+        disk.release(site.folder)
+        #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  1 terminal" })
+        #expect(Array(disk.checks(of: site.folder).dropFirst(asked)) == [.git(knownCommit: nil)])
+        #expect(scene.canvas.dialog == nil && scene.controller.document.id == app.id)
+    }
+
     // MARK: Return, and what VoiceOver hears
 
     @Test(arguments: [("\r", 36), ("\u{03}", 76)] as [(String, UInt16)])

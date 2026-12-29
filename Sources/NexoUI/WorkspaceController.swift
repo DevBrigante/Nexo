@@ -59,7 +59,11 @@ final class WorkspaceController {
     private var lastReading = 0
     /// Of each project, the last complete reading that answered.
     private var newestReadings: [UUID: (number: Int, report: FolderReport)] = [:]
-    private var panelModel: WorkspacePanelModel?
+    /// The terminals whose shell did not open, and the last reading asked for before one of a project failed.
+    private var failedShells: Set<TerminalID> = []
+    private var lastFailures: [UUID: Int] = [:]
+    /// Not `nil` while the panel is open.
+    private var panelReading: PanelReading?
     private var panelTask: Task<Void, Never>?
     /// Not `nil` while a folder is being read and the person waits for it.
     private var openingTask: Task<Void, Never>?
@@ -76,7 +80,7 @@ final class WorkspaceController {
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
-        connection.onTerminalsChange = { [weak self] in self?.syncWorkspaceUI() }
+        connection.onTerminalsChange = { [weak self] in self?.terminalsChanged() }
         connection.onNotice = { [weak self] in self?.receive($0) }
         connection.onLost = { [weak self] in
             // Before the notice that says why.
@@ -100,6 +104,17 @@ final class WorkspaceController {
     private final class Shared {
         var environment: WindowEnvironment
         init(_ environment: WindowEnvironment) { self.environment = environment }
+    }
+
+    /// What the open panel is finding out. Whatever arrives for a panel that closed is not for the next one.
+    @MainActor
+    private final class PanelReading {
+        let model: WorkspacePanelModel
+        /// The first look at the folders was asked for. What happens from here on is not in it.
+        var hasAsked = false
+        /// Projects whose folder is being read all the way.
+        var confirming: Set<UUID> = []
+        init(_ model: WorkspacePanelModel) { self.model = model }
     }
 
     private func receive(_ notice: ServiceNotice) {
@@ -336,8 +351,9 @@ final class WorkspaceController {
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
-        model.unconfirmed = projectsWithoutShell.filter { !isKnownToOpen($0) }
-        panelModel = model
+        model.unconfirmed = projectsWithoutShell().filter { !isKnownToOpen($0) }
+        let reading = PanelReading(model)
+        panelReading = reading
         syncPanelState()
         let panel = WorkspacePanelHostView(model: model)
         panel.clipboard = environment.clipboard
@@ -350,41 +366,73 @@ final class WorkspaceController {
             guard let self else { return }
             if !self.isLocating { await self.connection.refreshTerminals { !self.isLocating } }
             guard !Task.isCancelled else { return }
-            let suspects = self.projectsWithoutShell
+            let suspects = self.projectsWithoutShell()
             model.unconfirmed = suspects.filter { !self.isKnownToOpen($0) }
             let complete = self.deniedProjects.union(suspects).union(activeID.map { [$0] } ?? [])
-            await withTaskGroup(of: (UUID, FolderReport?).self) { group in
+            reading.hasAsked = true
+            await withTaskGroup(of: Void.self) { group in
                 for workspace in workspaces {
                     let isComplete = complete.contains(workspace.id)
                     group.addTask { [weak self] in
-                        guard isComplete else { return (workspace.id, await self?.inspect(workspace, .presence)) }
-                        return (workspace.id, await self?.readGit(of: workspace.id))
+                        if isComplete {
+                            await self?.confirm(workspace.id, for: reading)
+                        } else {
+                            await self?.glance(at: workspace, for: reading)
+                        }
                     }
-                }
-                for await (id, report) in group {
-                    guard !Task.isCancelled, self.panelModel === model else { return }
-                    guard let report else { continue }
-                    model.folderBadges[id] = self.badge(report, of: id)
-                    model.unconfirmed.remove(id)
                 }
             }
         }
         return true
     }
 
-    /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
-    /// show. The other folders are not read all the way: that alone could make macOS ask the person about each of them.
-    private var projectsWithoutShell: Set<UUID> {
-        Set(list.workspaces.filter { workspace in
-            connection.terminals.contains {
-                $0.project == workspace.id && $0.situation == .shellFailed
-                    && ($0.folder == workspace.folder || $0.folder.hasPrefix(workspace.folder + "/"))
-            }
-        }.map(\.id))
+    private func glance(at workspace: Workspace, for reading: PanelReading) async {
+        guard let report = await inspect(workspace, .presence), panelReading === reading else { return }
+        show(report, of: workspace.id, in: reading.model)
     }
 
+    /// Reads the folder all the way, and once more if a shell failed after that reading began.
+    private func confirm(_ id: UUID, for reading: PanelReading) async {
+        guard reading.confirming.insert(id).inserted else { return }
+        defer { reading.confirming.remove(id) }
+        while let report = await readGit(of: id), panelReading === reading {
+            show(report, of: id, in: reading.model)
+            guard case .ready = report, !isKnownToOpen(id) else { return }
+        }
+    }
+
+    private func show(_ report: FolderReport, of id: UUID, in model: WorkspacePanelModel) {
+        model.folderBadges[id] = badge(report, of: id)
+        // A quick look does not tell why a shell did not open.
+        if isKnownToOpen(id) || !projectsWithoutShell().contains(id) { model.unconfirmed.remove(id) }
+    }
+
+    /// A folder that opened before says nothing about a shell that failed later. With the panel open, the row of the project
+    /// waits for another reading.
+    private func terminalsChanged() {
+        let failed = Set(connection.terminals.filter { $0.situation == .shellFailed }.map(\.id))
+        let new = failed.subtracting(failedShells)
+        failedShells = failed
+        for id in projectsWithoutShell(among: new) {
+            lastFailures[id] = lastReading
+            guard let reading = panelReading else { continue }
+            reading.model.unconfirmed.insert(id)
+            if reading.hasAsked { Task { await self.confirm(id, for: reading) } }
+        }
+        syncWorkspaceUI()
+    }
+
+    /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
+    /// show. The other folders are not read all the way: that alone could make macOS ask the person about each of them.
+    private func projectsWithoutShell(among terminals: Set<TerminalID>? = nil) -> Set<UUID> {
+        let failed = connection.terminals.filter { $0.situation == .shellFailed && terminals?.contains($0.id) != false }
+        return Set(list.workspaces.filter { workspace in failed.contains { $0.isInFolder(of: workspace) } }.map(\.id))
+    }
+
+    /// Since the last time a shell of the project failed.
     private func isKnownToOpen(_ id: UUID) -> Bool {
-        if case .ready = newestReadings[id]?.report { true } else { false }
+        guard let newest = newestReadings[id], case .ready = newest.report else { return false }
+        return newest.number > lastFailures[id, default: 0]
     }
 
     /// What is wrong now or, when nothing seems to be, that macOS did not let Nexo in.
@@ -395,7 +443,7 @@ final class WorkspaceController {
     func closePanel() {
         panelTask?.cancel()
         panelTask = nil
-        panelModel = nil
+        panelReading = nil
         canvasView.show(panel: nil)
     }
 
@@ -427,7 +475,7 @@ final class WorkspaceController {
     }
 
     private func syncPanelState() {
-        guard let panelModel else { return }
+        guard let panelModel = panelReading?.model else { return }
         panelModel.list = list
         panelModel.activeID = activeWorkspaceID
         var counts: [UUID: Int] = [:]
