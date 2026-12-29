@@ -198,6 +198,8 @@ final class AreaView: NSView {
             bar = nil
         } else if bar == nil {
             let bar = NSHostingView(rootView: IndeterminateBar(tokens: tokens))
+            // It moves with the canvas, also below the title bar.
+            bar.safeAreaRegions = []
             addSubview(bar)
             self.bar = bar
         }
