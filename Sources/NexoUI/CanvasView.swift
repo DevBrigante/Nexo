@@ -1595,8 +1595,7 @@ final class CanvasView: NSView {
             }
         }
         guard let shown else {
-            // The hand of a button or the cross of a drawing does not stay over what sets its own.
-            if let appliedCursor, NSCursor.current == appliedCursor, pointer.map(setsOwnCursor) == true { applyCursor(.arrow) }
+            // The last one of the canvas stays until what is inside an element sets its own. To be seen with the first real one.
             appliedCursor = nil
             return
         }
@@ -1609,12 +1608,6 @@ final class CanvasView: NSView {
     private var cursorInUse: NSCursor? {
         if case .drawing = press { return Cursors.drawing }
         return arrange.cursorInUse
-    }
-
-    /// Whether what is inside an element shows its own cursor here.
-    private func setsOwnCursor(at point: CGPoint) -> Bool {
-        guard let element = element(withContent: view(at: point)) else { return false }
-        return element.contentCursor(at: element.convert(point, from: self)) == nil
     }
 
     /// `nil` at the edges, where macOS shows how the window resizes, and over what is inside an element that sets its own.

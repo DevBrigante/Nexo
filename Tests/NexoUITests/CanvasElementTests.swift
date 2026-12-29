@@ -521,18 +521,14 @@ struct CanvasElementTests {
         card.link = CGRect(x: 60, y: CardView.bar, width: 60, height: 50)
         move(30, 45)
         #expect(applied == [.iBeam])
-        // The one of the canvas does not stay behind, and the canvas says nothing after that.
+        // From here on the canvas says nothing, also when what is inside wants the same one.
         move(80, 45)
-        #expect(applied == [.arrow])
+        #expect(applied.isEmpty && NSCursor.current == .iBeam)
         NSCursor.pointingHand.set()
         move(85, 45)
         #expect(applied.isEmpty && NSCursor.current == .pointingHand)
         move(30, 45)
         #expect(applied == [.iBeam])
-        // What is inside may be faster than the canvas.
-        NSCursor.pointingHand.set()
-        move(80, 45)
-        #expect(applied.isEmpty && NSCursor.current == .pointingHand)
         move(40, CardView.bar / 2)
         #expect(applied == [.arrow])
     }
