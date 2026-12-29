@@ -12,6 +12,8 @@ struct DialogContent {
         case folder, locate
         /// A worktree that was not made, and its folder that has something in it. In the same places as the two above.
         case worktree, occupied
+        /// Before a worktree leaves.
+        case removal
 
         var shape: Metrics.Dialog.Shape {
             switch self {
@@ -22,11 +24,12 @@ struct DialogContent {
             case .folder, .worktree: .folder
             case .locate: .locate
             case .occupied: .occupied
+            case .removal: .removal
             }
         }
 
         /// Those of a worktree are lighter.
-        private var isLight: Bool { self == .worktree || self == .occupied }
+        private var isLight: Bool { [.worktree, .occupied, .removal].contains(self) }
         var titleFont: NSFont { isLight ? Fonts.formTitle : Fonts.dialogTitle }
         var buttonFont: NSFont { isLight ? Fonts.panelButton : Fonts.button }
 
@@ -37,7 +40,7 @@ struct DialogContent {
             case .alert, .quit, .save: Fonts.alertText
             case .folder, .worktree: Fonts.folderText
             case .locate: Fonts.locateText
-            case .occupied: Fonts.secondaryText
+            case .occupied, .removal: Fonts.secondaryText
             }
         }
     }
@@ -51,6 +54,8 @@ struct DialogContent {
 
     var layout = Layout.alert
     var title: String
+    /// To VoiceOver, when the title does not have the whole name.
+    var spokenTitle: String?
     var text: String
     var textLines = Metrics.Dialog.textLines
     var secondary: String

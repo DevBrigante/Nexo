@@ -9,6 +9,8 @@ final class WorktreeCreator {
     /// Never both.
     private(set) var form: WorktreeFormView?
     private(set) var list: BranchListView?
+    /// The list came by itself, and giving it up does not go to the form.
+    private var isListAlone = false
     private var branches: BranchReport?
     /// What the service said last of what is filled in.
     private var problem: WorktreeProblem?
@@ -52,16 +54,28 @@ final class WorktreeCreator {
     /// With what was there before, if the person left it halfway.
     func open() {
         guard let canvas, canvas.canCreateWorktree, let base = canvas.baseOfNewWorktree else { return }
-        let project = canvas.workspace.folder
-        if draft?.project != project {
-            draft = WorktreeDraft(project: project, home: environment().home, base: base)
-            branches = nil
-        }
+        prepareDraft(for: canvas.workspace.folder, base)
         showForm()
+    }
+
+    /// The branches, with this one selected: a worktree that left keeps it. Nothing is made unless the person asks.
+    func openList(selecting branch: String) {
+        guard let canvas, canvas.canCreateWorktree, let base = canvas.baseOfNewWorktree else { return }
+        prepareDraft(for: canvas.workspace.folder, base)
+        draft?.existing = branch
+        isListAlone = true
+        showList()
+    }
+
+    private func prepareDraft(for project: String, _ base: WorktreePlan.Base) {
+        guard draft?.project != project else { return }
+        draft = WorktreeDraft(project: project, home: environment().home, base: base)
+        branches = nil
     }
 
     private func showForm(startingAt field: WorktreeField = .branch) {
         guard draft != nil else { return }
+        isListAlone = false
         let view = WorktreeFormView(theme: canvasView.theme, clipboard: environment().clipboard) { [weak self] in self?.act($0) }
         view.firstField = field
         form = view
@@ -133,7 +147,7 @@ final class WorktreeCreator {
     private func act(_ action: BranchListView.Action) {
         guard let list, !isStarting || action == .back else { return }
         switch action {
-        case .back: showForm()
+        case .back: if isListAlone { questions.answer(nil) } else { showForm() }
         case .retry: readBranches(reconnecting: true)
         case .select(let branch):
             draft?.existing = branch
@@ -314,8 +328,7 @@ final class WorktreeCreator {
 
     /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
     func tellFailure() {
-        guard let failure, !questions.isLeaving, canvas?.isOnScreen == true, canvasView.modal == nil, canvasView.openingView == nil,
-              canvasView.loading == nil else { return }
+        guard let failure, canvas?.canTellFailure == true else { return }
         self.failure = nil
         // What a field can put right goes there. An occupied folder has a question of its own.
         if FieldProblem(failure.problem) != nil, !needsQuestion(failure.problem, failure.plan) { return goBack(to: failure) }

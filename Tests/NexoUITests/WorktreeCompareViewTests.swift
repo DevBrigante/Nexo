@@ -125,6 +125,8 @@ struct WorktreeCompareViewTests {
         scene.key("\t", code: 48)
         #expect(panel.model.focus == .create && panel.model.canCompareSelected && panel.model.showsFocusRing)
         scene.key("\t", code: 48)
+        #expect(panel.model.focus == .remove && panel.model.canRemoveSelected && panel.model.selectedPath == linked.path)
+        scene.key("\t", code: 48)
         #expect(panel.model.focus == .compare && panel.model.showsFocusRing)
         #expect(panel.model.selectedPath == linked.path && panel.model.comparedWorktree?.path == linked.path)
 

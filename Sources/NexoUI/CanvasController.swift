@@ -22,6 +22,10 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
+    /// The person asked for the panel of the worktrees.
+    var onShowWorktrees: (() -> Void)?
+    /// The folders of all the projects of the window, which a worktree may not take along.
+    var projectFolders: () -> [String] = { [] }
     /// True while the person is locating a project folder, so automatic shell recovery waits.
     var isProjectLocating: (() -> Bool)?
     /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
@@ -62,6 +66,14 @@ final class CanvasController {
         )
         comparer.canvas = self
         return comparer
+    }()
+
+    private(set) lazy var remover: WorktreeRemover = {
+        let remover = WorktreeRemover(
+            canvasView: canvasView, connection: connection, notices: notices, questions: questions, environment: environment
+        )
+        remover.canvas = self
+        return remover
     }()
 
     /// Whether this project is the one on the screen.
@@ -387,6 +399,7 @@ final class CanvasController {
             self?.giveKeyboardBack()
             self?.tellFailureLater()
         }
+        canvasView.onWorktreePanelGone = { [weak self] in self?.remover.cancel() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
@@ -450,7 +463,8 @@ final class CanvasController {
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
             switch $0 {
-            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged: true
+            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
+                 .areaRemoved: true
             default: false
             }
         }
@@ -923,9 +937,46 @@ final class CanvasController {
         onWorktreesChange?()
     }
 
+    // MARK: Removing a worktree
+
+    /// Whether there is anything to ask the service about. It says why one cannot leave.
+    func canRemove(_ worktree: Worktree) -> Bool {
+        isOnScreen && connection.client != nil && !worktree.isMain && worktree.creation == .done && !remover.isRemoving
+    }
+
+    /// Its folder is not there anymore, and its area leaves with the terminals that had ended. The camera stays.
+    func worktreeRemoved(_ worktree: Worktree) {
+        guard let area = model.area(of: worktree.path, identity: worktree.identity)?.id else { return }
+        let before = Set(model.savedDocument.nodes.map(\.id))
+        model.removeArea(area, alive: Set(connection.terminals.map(\.id.value)))
+        for id in before.subtracting(model.savedDocument.nodes.map(\.id)) {
+            notices.dropMessage(about: id)
+            lastBranches[TerminalID(id)] = nil
+        }
+        origins[area] = nil
+        save()
+        guard isActive else { return }
+        showAreas()
+        showDestination()
+        showSelection()
+        onWorktreesChange?()
+    }
+
+    // MARK: What went wrong
+
+    /// With the project on the screen, and nothing over it.
+    var canTellFailure: Bool {
+        !questions.isLeaving && isOnScreen && canvasView.modal == nil && canvasView.openingView == nil && canvasView.loading == nil
+    }
+
+    func tellFailure() {
+        creator.tellFailure()
+        remover.tellOutcome()
+    }
+
     /// Not now: whatever was over the canvas is still leaving.
     private func tellFailureLater() {
-        Task { [weak self] in self?.creator.tellFailure() }
+        Task { [weak self] in self?.tellFailure() }
     }
 
     // MARK: Areas

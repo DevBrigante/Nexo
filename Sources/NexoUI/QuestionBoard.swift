@@ -22,8 +22,11 @@ final class QuestionBoard {
 
     /// Covers the canvas with this until `answer`. `onGone` comes when it leaves, whatever took it away, and also when it could
     /// not come.
-    func show(_ view: ModalView, onGone: @escaping () -> Void) {
-        if isLeaving { onGone() } else { present(view, over: nil) { _ in onGone() } }
+    func show(_ view: ModalView, onGone: @escaping () -> Void) { ask(view) { _ in onGone() } }
+
+    /// A question with a view of its own, which gives its answers to `answer`.
+    func ask(_ view: ModalView, onAnswer: @escaping (Int?) -> Void) {
+        if isLeaving { onAnswer(nil) } else { present(view, over: nil, onAnswer: onAnswer) }
     }
 
     func ask(_ content: DialogContent) async -> Int? {

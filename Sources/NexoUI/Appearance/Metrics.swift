@@ -192,6 +192,11 @@ enum Metrics {
                 shape.secondaryWidth = 321
                 return shape
             }()
+            static let removal = {
+                var shape = locate
+                shape.secondaryPitch = 24
+                return shape
+            }()
         }
 
         static let radius: CGFloat = 17
@@ -607,6 +612,7 @@ enum Metrics {
         static let footerLeading: CGFloat = 22
         static let footerTrailing: CGFloat = 25
         static let footerSpacing: CGFloat = 13
+        static let removeWidth: CGFloat = 170
         static let compareWidth: CGFloat = 166
         static func footerHeight(single: Bool) -> CGFloat {
             (single ? singleFooterTop : footerTop) + Dialog.buttonHeight + footerBottom
@@ -639,6 +645,26 @@ enum Metrics {
         static let statusPadding: CGFloat = 12
         static let barTop: CGFloat = 271
         static let barWidth: CGFloat = 340
+    }
+
+    /// The question before a worktree leaves with files that Git ignores. In the same places as the one without them, which has
+    /// `Dialog.Shape.removal`, and with the list before the buttons.
+    enum RemovalList {
+        /// From the last line of the text to the title of the list, and from it to the list.
+        static let headingTop: CGFloat = 12
+        static let listTop: CGFloat = 8
+        /// The smallest window has room for all of it.
+        static let listHeight: CGFloat = 126
+        static let listBottom: CGFloat = 22
+        static let listRadius: CGFloat = 8
+        static let textInset = CGSize(width: 12, height: 8)
+        /// Of a path that takes more than one line, after the first.
+        static let hanging: CGFloat = 14
+        static let nameSpacing: CGFloat = 3
+        /// Of one press of an arrow.
+        static let step: CGFloat = 20
+        /// What stays in view from one page to the next.
+        static let pageOverlap: CGFloat = 20
     }
 
     /// Of a new worktree. The Y of each thing counts from the top of the card.

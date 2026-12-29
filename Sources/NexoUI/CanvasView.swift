@@ -42,6 +42,8 @@ final class CanvasView: NSView {
     var onDismissMap: (() -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
+    /// The same, of the one of the worktrees.
+    var onWorktreePanelGone: (() -> Void)?
     /// The person pressed Esc while a slow folder was being read.
     var onCancelReading: (() -> Void)?
     /// Nothing is over the terminals any more.
@@ -628,7 +630,10 @@ final class CanvasView: NSView {
             worktreePanel?.removeFromSuperview()
             worktreePanel = replacement
             worktreeBar.isOpen = replacement != nil
-            guard let replacement else { return placePanelAndNotice() }
+            guard let replacement else {
+                onWorktreePanelGone?()
+                return placePanelAndNotice()
+            }
             cancelArranging()
             deactivateTool()
             show(searchPanel: nil)

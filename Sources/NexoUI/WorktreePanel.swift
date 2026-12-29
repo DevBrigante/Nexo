@@ -18,8 +18,17 @@ final class WorktreePanelModel {
         case list
         case retry
         case create
+        case remove
         case compare
         case close
+    }
+
+    /// Of a worktree of this project.
+    enum Removal: Equatable {
+        case none
+        /// The service is looking at the one in this folder.
+        case checking(String)
+        case underway
     }
 
     var theme: Theme
@@ -43,8 +52,16 @@ final class WorktreePanelModel {
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
     /// Resolves whether a given worktree can be compared right now.
     @ObservationIgnored var canCompareWorktree: (Worktree) -> Bool = { _ in false }
+    /// The same, to take it away.
+    @ObservationIgnored var canRemoveWorktree: (Worktree) -> Bool = { _ in false }
+    var removal = Removal.none { didSet { if removal != oldValue { syncSelection() } } }
     /// Of the selected row, or `createRow`.
-    private(set) var selectedPath: String?
+    private(set) var selectedPath: String? {
+        didSet {
+            // What the service answers now would be about a row that the person left.
+            if case .checking(let path) = removal, comparedWorktree?.path != path { onLeaveRemoval() }
+        }
+    }
     var focus: Focus = .list
     /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
     var showsFocusRing = false
@@ -70,6 +87,8 @@ final class WorktreePanelModel {
     let onSelect: (Worktree) -> Void
     @ObservationIgnored var onCreate: () -> Void = {}
     @ObservationIgnored var onCompare: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onRemove: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onLeaveRemoval: () -> Void = {}
     let onRetry: () -> Void
     let onClose: () -> Void
 
@@ -120,7 +139,7 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
-    /// The worktree targeted by the footer `Comparar` button. Keeps the last worktree row while Tab visits `Nova worktree`.
+    /// The worktree targeted by the footer buttons. Keeps the last worktree row while Tab visits `Nova worktree`.
     var comparedWorktree: Worktree? {
         let candidate = (selectedPath == Self.createRow ? lastWorktreePath : selectedPath) ?? activePath
         return candidate.flatMap { path in worktrees.first { $0.path == path } }
@@ -130,6 +149,11 @@ final class WorktreePanelModel {
         comparedWorktree.map(canCompareWorktree) ?? false
     }
 
+    var canRemoveSelected: Bool {
+        removal != .underway && comparedWorktree.map(canRemoveWorktree) ?? false
+    }
+    var isChecking: Bool { if case .checking = removal { true } else { false } }
+
     var focusOrder: [Focus] {
         var stops: [Focus] = []
         if content == .unreadable {
@@ -138,6 +162,8 @@ final class WorktreePanelModel {
             stops.append(.list)
         }
         if showsCreate { stops.append(.create) }
+        // Also while the service looks, or the keyboard would lose its place.
+        if case .list = content, canRemoveSelected { stops.append(.remove) }
         if case .list = content, canCompareSelected { stops.append(.compare) }
         stops.append(.close)
         return stops
@@ -159,7 +185,7 @@ final class WorktreePanelModel {
             isChosen = true
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
-        case .list, .compare:
+        case .list, .remove, .compare:
             let enabled = enabledWorktrees.map(\.path)
             let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
                 ?? enabled.first
@@ -178,6 +204,11 @@ final class WorktreePanelModel {
     func compareSelected() {
         guard let worktree = comparedWorktree, canCompareWorktree(worktree) else { return }
         onCompare(worktree)
+    }
+
+    func removeSelected() {
+        guard let worktree = comparedWorktree, canRemoveSelected, !isChecking else { return }
+        onRemove(worktree)
     }
 
     func rowMoved(_ path: String, isInView: Bool) {
@@ -220,6 +251,8 @@ final class WorktreePanelModel {
             if isFocusChosen { onClose() }
         case .compare:
             if isFocusChosen { compareSelected() }
+        case .remove:
+            if isFocusChosen { removeSelected() }
         case .create:
             guard showsCreate else { return }
             if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
@@ -345,7 +378,7 @@ private struct WorktreePanelView: View {
         }
         .onChange(of: model.focus) { _, focus in
             switch focus {
-            case .close, .retry, .create, .compare: focusedControl = focus
+            case .close, .retry, .create, .remove, .compare: focusedControl = focus
             case .list: focusedControl = nil
             }
         }
@@ -458,10 +491,23 @@ private struct WorktreePanelView: View {
         }
     }
 
-    /// Prepared for two side-by-side footer buttons; currently only `Comparar` sits in the right slot.
+    /// What can be done with the selected worktree.
     private func footer(isSingle: Bool) -> some View {
         let isEnabled = model.canCompareSelected
         return HStack(spacing: P.footerSpacing) {
+            SwiftUIButton(
+                title: model.isChecking ? "Conferindo…" : "Remover…",
+                style: model.canRemoveSelected && !model.isChecking ? .normal : .unavailable,
+                tokens: tokens,
+                width: P.removeWidth
+            ) {
+                model.removeSelected()
+            }
+            .focused($focusedControl, equals: .remove)
+            .focusOutline(
+                model.canRemoveSelected && model.showsFocusRing && model.focus == .remove,
+                radius: Metrics.Dialog.buttonRadius, tokens: tokens
+            )
             Spacer(minLength: 0)
             SwiftUIButton(
                 title: "Comparar",
