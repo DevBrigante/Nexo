@@ -65,6 +65,8 @@ final class WorkspaceController {
         canvasView.onThemeChange = { [weak self] _ in self?.connection.sendTheme() }
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
+        canvasView.onToggleWorktreePanel = { [weak self] in self?.toggleWorktreePanel() }
+        canvasView.onDismissWorktreePanel = { [weak self] in self?.closeWorktreePanel() }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
@@ -190,6 +192,7 @@ final class WorkspaceController {
             canvas.showTerminals()
         }
         syncWorkspaceUI()
+        canvas.worktrees.refresh()
         Task { await readGit(of: workspace.id) }
     }
 
@@ -197,6 +200,7 @@ final class WorkspaceController {
     func shutDown() {
         startChoice()
         closePanel()
+        closeWorktreePanel()
         active.restoreGrid()
         // Without the service nobody knows yet whether the files may change, and `quit` already saved what it could.
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
@@ -238,6 +242,7 @@ final class WorkspaceController {
     private func show(_ id: UUID, git: GitState? = nil) {
         guard let workspace = list.workspace(id) else { return }
         closePanel()
+        closeWorktreePanel()
         notices.dismissTemporary()
         canvasView.show(welcome: nil)
         isShowingProject = true
@@ -246,6 +251,7 @@ final class WorkspaceController {
         active = canvas(of: workspace)
         active.activate()
         active.showTerminals()
+        active.worktrees.refresh()
         change { $0.touch(id) }
         if let git { note(git, of: id) }
         syncWorkspaceUI()
@@ -271,6 +277,8 @@ final class WorkspaceController {
 
     private func showRecentOnly() {
         isShowingProject = false
+        closePanel()
+        closeWorktreePanel()
         active.deactivate()
         showWelcome(.recentOnly(list.workspaces))
     }
@@ -298,6 +306,7 @@ final class WorkspaceController {
     @discardableResult
     func openPanel() -> Bool {
         guard canvasView.canSwitchProject else { return false }
+        closeWorktreePanel()
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
@@ -314,6 +323,10 @@ final class WorkspaceController {
             },
             onClose: { [weak self] in
                 self?.closePanel()
+            },
+            onSelectWorktree: { [weak self] worktree in
+                self?.closePanel()
+                self?.active.choose(worktree)
             }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
@@ -324,6 +337,7 @@ final class WorkspaceController {
         panel.clipboard = environment.clipboard
         canvasView.show(panel: panel)
 
+        if isShowingProject { active.worktrees.refresh() }
         panelTask?.cancel()
         let workspaces = list.workspaces
         let activeID = activeWorkspaceID
@@ -361,11 +375,48 @@ final class WorkspaceController {
         canvasView.show(panel: nil)
     }
 
+    func toggleWorktreePanel() {
+        if canvasView.worktreePanel != nil { closeWorktreePanel() } else { openWorktreePanel() }
+    }
+
+    /// Returns whether it opened.
+    @discardableResult
+    func openWorktreePanel() -> Bool {
+        guard isShowingProject, canvasView.canOpenWorktreePanel else { return false }
+        closePanel()
+        let model = WorktreePanelModel(
+            theme: canvasView.theme,
+            report: active.worktrees.report,
+            isReading: active.worktrees.isReading,
+            activeFolder: active.activeAreaFolder,
+            onCanvasFolders: active.onCanvasAreaFolders,
+            onSelect: { [weak self] worktree in
+                self?.closeWorktreePanel()
+                self?.active.choose(worktree)
+            },
+            onRetry: { [weak self] in
+                self?.active.worktrees.refresh()
+            },
+            onClose: { [weak self] in
+                self?.closeWorktreePanel()
+            }
+        )
+        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
+        active.worktrees.refresh()
+        return true
+    }
+
+    func closeWorktreePanel() {
+        canvasView.show(worktreePanel: nil)
+    }
+
     private func syncWorkspaceUI() {
         canvasView.hasProjects = !list.workspaces.isEmpty
         let activeID = activeWorkspaceID
         if let activeID, let workspace = list.workspace(activeID) {
             canvasView.workspaceBar.projectName = workspace.name
+            active.syncWorkspace(workspace)
             active.gitLabel = WorkspacePanelModel.branchLabel(of: workspace)
             let gitHint: EmptyCanvasView.GitHint
             if workspace.usesGit == false {
@@ -385,6 +436,21 @@ final class WorkspaceController {
         if let welcome = canvasView.welcomeView, case .recentOnly = welcome.model.mode {
             welcome.model.mode = .recentOnly(list.workspaces)
         }
+        syncWorktreeUI()
+    }
+
+    private func syncWorktreeUI() {
+        if isShowingProject {
+            canvasView.worktreeBar.label = active.worktreeBarLabel
+            if let panel = canvasView.worktreePanel {
+                panel.model.report = active.worktrees.report
+                panel.model.isReading = active.worktrees.isReading
+                panel.model.activeFolder = active.activeAreaFolder
+                panel.model.onCanvasFolders = active.onCanvasAreaFolders
+                // It is as tall as its list.
+                canvasView.placePanelAndNotice()
+            }
+        }
         syncPanelState()
     }
 
@@ -400,6 +466,14 @@ final class WorkspaceController {
         }
         panelModel.terminalCounts = counts
         panelModel.runningProjects = running
+        if isShowingProject, case .repository(let items, let truncated)? = active.worktrees.report {
+            panelModel.worktrees = WorktreePresentation.sorted(items)
+            panelModel.worktreesTruncated = truncated
+        } else {
+            panelModel.worktrees = []
+            panelModel.worktreesTruncated = false
+        }
+        panelModel.onCanvasFolders = isShowingProject ? active.onCanvasAreaFolders : []
         canvasView.placePanelAndNotice()
     }
 
@@ -485,13 +559,14 @@ final class WorkspaceController {
         // Before anything changes: the person may give up when the layout is damaged.
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         change { $0.relocate(id, to: path) }
-        canvases[id]?.move(to: path)
+        canvases[id]?.move(to: path, takingAreas: true)
         saidDenied.remove(id)
         deniedProjects.remove(id)
         if isShowing(id) {
             note(git, of: id)
             syncWorkspaceUI()
             saveList()
+            active.worktrees.refresh()
         } else {
             show(id, git: git)
         }
@@ -665,6 +740,10 @@ final class WorkspaceController {
             guard let self, isShowingProject else { return }
             Task { await self.readGit(of: workspace.id) }
         }
+        canvas.onWorktreesChange = { [weak self] in
+            guard let self, active === canvas else { return }
+            syncWorktreeUI()
+        }
         canvases[workspace.id] = canvas
         return canvas
     }
@@ -742,7 +821,12 @@ final class WorkspaceController {
         }
         saveList()
         // Otherwise the folder comes first. See `settle`.
-        if isShowingProject, active.isSettled || hasLiveTerminals(active.workspace.id) { active.showTerminals() }
+        if isShowingProject, active.isSettled || hasLiveTerminals(active.workspace.id) {
+            let isBack = active.isSettled
+            active.showTerminals()
+            // On the way in it is `settle` that asks.
+            if isBack { active.worktrees.refresh() }
+        }
         syncWorkspaceUI()
     }
 
