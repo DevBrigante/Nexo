@@ -521,7 +521,7 @@ private struct WorktreeCompareBodyView: View {
     }
 
     private func centeredState<Extra: View>(
-        icon: Icon, title: String, subtitle: String, @ViewBuilder extra: () -> Extra
+        icon: Icon, title: String, subtitle: String, @ViewBuilder extra: @escaping () -> Extra
     ) -> some View {
         GeometryReader { proxy in
             let fullHeight = D.size.height - D.bottomDividerFromBottom - D.topDividerY - Metrics.border
