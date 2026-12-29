@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 @testable import NexoUI
@@ -128,6 +129,179 @@ struct ScrollTests {
         #expect(scene.canvas.dialog == nil)
         scene.fingers(0, 190, at: point, [], inertia: .changed)
         #expect(a.lastLine == 200)
+    }
+
+    // MARK: Cards
+
+    enum Card: CaseIterable { case panel, welcome, reading }
+
+    /// `Scene.project` on the screen, and 20 more, which are not there.
+    private static let projects = [Workspace(id: Scene.project, folder: Scene.home)]
+        + (0..<20).map { Workspace(id: UUID(), folder: "/tmp/nexo-absent/projeto-\($0)") }
+
+    /// A terminal with the keyboard, and a program that takes the whole screen of it. The cards leave its right side in view.
+    private func fullScreenProgram() async throws -> (Scene, TerminalFrameView, FakeProcess) {
+        let scene = Scene(projects: Self.projects)
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 500, 100), shell = scene.service.shells[0]
+        shell.emit(useFullScreen + "ready")
+        try #require(await waitUntil { frameView.text.contains("ready") })
+        return (scene, frameView, shell)
+    }
+
+    private let terminal = CGPoint(x: 960, y: 300), grid = CGPoint(x: 600, y: 700)
+
+    private func show(_ card: Card, in scene: Scene) throws -> NSView {
+        switch card {
+        case .panel: scene.window.switchProject(nil)
+        case .welcome:
+            scene.canvas.show(welcome: WelcomeHostView(model: WelcomeModel(
+                mode: .recentOnly(Self.projects), theme: .light, home: "/", onOpenFolder: {}, onSelectProject: { _ in }
+            )))
+        case .reading: scene.canvas.show(opening: OpeningHostView(model: OpeningModel(projectName: "loja", theme: .light) {}))
+        }
+        scene.window.layoutIfNeeded()
+        return try #require(scene.canvas.openingView ?? scene.canvas.workspacePanel ?? scene.canvas.welcomeView)
+    }
+
+    private func firstList(in view: NSView) -> NSScrollView? {
+        if let found = view as? NSScrollView { return found }
+        for child in view.subviews {
+            if let found = firstList(in: child) { return found }
+        }
+        return nil
+    }
+
+    /// Everything typed before this has arrived.
+    private func arrive(_ scene: Scene) async throws {
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+    }
+
+    /// One event of two fingers, as macOS gives it to the window: 1 starts, 2 goes on, and the end is 4, or 3 in the inertia.
+    private func fingers(_ scene: Scene, _ y: Int32, at point: CGPoint, phase: Int64 = 0, inertia: Int64 = 0) throws -> NSEvent {
+        let source = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: y, wheel2: 0, wheel3: 0
+        ))
+        source.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        source.setIntegerValueField(.scrollWheelEventMomentumPhase, value: inertia)
+        // The event counts from the top of the screen, and out of a window AppKit counts from the bottom.
+        source.location = .zero
+        let zero = try #require(NSEvent(cgEvent: source)).locationInWindow, place = scene.canvas.convert(point, to: nil)
+        source.location = CGPoint(x: place.x - zero.x, y: zero.y - place.y)
+        let event = try #require(NSEvent(cgEvent: source)), found = scene.canvas.convert(event.locationInWindow, from: nil)
+        try #require(abs(found.x - point.x) <= 1 && abs(found.y - point.y) <= 1)
+        try #require(event.phase.isEmpty == (phase == 0) && event.momentumPhase.isEmpty == (inertia == 0))
+        return event
+    }
+
+    @Test(arguments: Card.allCases, [-40, 40] as [Int32])
+    func `a gesture that started on a card never gets out of it`(card: Card, points: Int32) async throws {
+        let (scene, frameView, shell) = try await fullScreenProgram()
+        scene.fingers(0, 0, at: terminal, .began)
+        scene.fingers(0, 57, at: terminal)
+        scene.fingers(0, 0, at: terminal, .ended)
+        try #require(await waitUntil { shell.typed == "\u{1B}[A\u{1B}[A\u{1B}[A" })
+        let typed = shell.typed, camera = scene.canvas.camera
+
+        let view = try show(card, in: scene), list = firstList(in: view)
+        #expect((list == nil) == (card == .reading))
+        let start = card == .panel ? CGPoint(x: 170, y: 400) : CGPoint(x: 700, y: 400)
+        for phase in [1, 2, 2] as [Int64] {
+            let event = try fingers(scene, points, at: start, phase: phase)
+            #expect(!scene.window.keeps(event))
+            // AppKit takes it to the list, but not in a window that never appeared.
+            list?.scrollWheel(with: event)
+        }
+        for phase in [2, 2, 2, 4] as [Int64] {
+            #expect(scene.window.keeps(try fingers(scene, phase == 4 ? 0 : points, at: terminal, phase: phase)))
+        }
+        for inertia in [1, 2, 2, 3] as [Int64] {
+            #expect(scene.window.keeps(try fingers(scene, inertia == 3 ? 0 : points, at: grid, inertia: inertia)))
+        }
+        if let list, let content = list.documentView {
+            let shown = list.documentVisibleRect
+            #expect(shown.minY >= content.bounds.minY - 0.5 && shown.maxY <= content.bounds.maxY + 0.5)
+        }
+        func pinch(_ point: CGPoint, _ phase: NSEvent.Phase) -> Bool {
+            scene.canvas.navigate(PointerGesture(kind: .magnify(1.5), point: point, phase: phase, time: 0))
+        }
+        #expect(!pinch(start, .began) && pinch(terminal, .changed) && pinch(grid, .ended))
+        try await arrive(scene)
+        #expect(shell.typed == typed && scene.canvas.camera == camera)
+
+        switch card {
+        case .panel: scene.esc()
+        case .welcome: scene.canvas.show(welcome: nil)
+        case .reading: scene.canvas.show(opening: nil)
+        }
+        try #require(frameView.isFocused)
+        try await expectFreeGestures(scene, shell)
+    }
+
+    /// The next gestures are of whoever is under the pointer.
+    private func expectFreeGestures(_ scene: Scene, _ shell: FakeProcess) async throws {
+        let typed = shell.typed, camera = scene.canvas.camera
+        scene.fingers(0, 0, at: terminal, .began)
+        scene.fingers(0, 19, at: terminal)
+        #expect(await waitUntil { shell.typed == typed + "\u{1B}[A" })
+        #expect(scene.canvas.camera == camera)
+        scene.fingers(0, 0, at: grid, .began)
+        scene.fingers(5, 10, at: grid)
+        #expect(scene.canvas.camera == camera.panned(by: CGSize(width: 5, height: 10)))
+    }
+
+    enum Meanwhile: CaseIterable { case panelCloses, questionComes, startedOnTerminal, startedOnGrid }
+
+    @Test(arguments: Meanwhile.allCases)
+    func `a card that comes or goes in the middle of a gesture does not change whose it is`(meanwhile: Meanwhile) async throws {
+        let (scene, frameView, shell) = try await fullScreenProgram(), camera = scene.canvas.camera
+        let panel = CGPoint(x: 170, y: 400)
+        switch meanwhile {
+        case .panelCloses, .questionComes:
+            _ = try show(.panel, in: scene)
+            scene.fingers(0, 0, at: panel, .began)
+            scene.fingers(0, 19, at: terminal)
+            if meanwhile == .panelCloses {
+                scene.esc()
+            } else {
+                await scene.controller.enter(Self.projects[1].id)
+                try #require(scene.canvas.dialog != nil && scene.canvas.workspacePanel == nil)
+                scene.fingers(0, 19, at: terminal)
+                scene.esc()
+            }
+            try #require(!scene.canvas.hasCard && frameView.isFocused)
+            for _ in 0..<3 { scene.fingers(0, 19, at: terminal) }
+            scene.fingers(0, 190, at: grid, [], inertia: .changed)
+            try await arrive(scene)
+            #expect(shell.typed.isEmpty && scene.canvas.camera == camera)
+        case .startedOnTerminal, .startedOnGrid:
+            scene.fingers(0, 0, at: meanwhile == .startedOnGrid ? grid : terminal, .began)
+            _ = try show(.panel, in: scene)
+            // Whatever ends here does not get to the list.
+            let step = PointerGesture(kind: .scroll(CGSize(width: 0, height: 19)), point: panel, phase: .changed, time: 0)
+            for _ in 0..<2 { #expect(scene.canvas.navigate(step)) }
+            let typed = meanwhile == .startedOnGrid ? "" : "\u{1B}[A\u{1B}[A"
+            #expect(await waitUntil { shell.typed == typed })
+            #expect(scene.canvas.camera == (meanwhile == .startedOnGrid ? camera.panned(by: CGSize(width: 0, height: 38)) : camera))
+            scene.esc()
+        }
+        try await expectFreeGestures(scene, shell)
+    }
+
+    @Test func `the steps of a wheel that started on the panel are of the panel until a pause`() async throws {
+        let (scene, _, shell) = try await fullScreenProgram(), camera = scene.canvas.camera
+        func step(_ time: TimeInterval, _ point: CGPoint) -> Bool {
+            scene.canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: 0, height: 19)), point: point, time: time))
+        }
+        _ = try show(.panel, in: scene)
+        #expect(!step(10, CGPoint(x: 170, y: 400)))
+        #expect(step(10.2, terminal) && step(10.4, grid))
+        scene.esc()
+        #expect(step(10.6, terminal))
+        try await arrive(scene)
+        #expect(shell.typed.isEmpty && scene.canvas.camera == camera)
+        #expect(step(11, terminal))
+        #expect(await waitUntil { shell.typed == "\u{1B}[A" })
     }
 
     // MARK: What the program gets

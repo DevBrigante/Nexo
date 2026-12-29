@@ -287,10 +287,14 @@ final class CanvasView: NSView {
         hasProjects && dialog == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
 
-    /// Scroll and pinch gestures over a SwiftUI card belong to it and never move the canvas.
-    func keepsScrollInOverlay(at point: CGPoint) -> Bool {
-        [workspacePanel, welcomeView, openingView].contains { $0?.frame.contains(point) == true }
+    /// The SwiftUI cards on the canvas, the one on top first.
+    private var cards: [NSView] {
+        let cards: [NSView?] = [openingView, workspacePanel, welcomeView]
+        return cards.compactMap { $0 }
     }
+
+    /// The one that shows here.
+    func card(at point: CGPoint) -> NSView? { cards.first { $0.frame.contains(point) } }
 
     func request(_ change: CameraChange) {
         if canMoveCamera { onCamera?(change) }
@@ -298,11 +302,12 @@ final class CanvasView: NSView {
 
     private var scrolling = ScrollGesture()
     private var pinching = ScrollGesture()
+    /// Of the card that has the scroll, when it started over one.
+    private weak var scrolledList: NSScrollView?
 
-    func navigate(_ gesture: PointerGesture) {
-        if dialog == nil, keepsScrollInOverlay(at: gesture.point) {
-            return
-        }
+    /// Returns whether the gesture ends here. Otherwise it is for the card under the pointer, and AppKit takes it there.
+    @discardableResult
+    func navigate(_ gesture: PointerGesture, event: NSEvent? = nil) -> Bool {
         switch gesture.kind {
         case .scroll(let delta):
             switch scrolling.target(for: gesture, pick: { startScroll(at: gesture.point) }) {
@@ -310,16 +315,63 @@ final class CanvasView: NSView {
             case .terminal(let id):
                 guard takesGestures, let surface = frameView(id)?.surface else { break }
                 surface.scroll(by: delta.height / shownCamera.scale, at: surface.convert(gesture.point, from: self))
+            case .card(let card): return keep(gesture, event, in: card)
             case nil: break
             }
         case .magnify(let factor):
-            if pinching.target(for: gesture, pick: { .canvas }) != nil { request(.zoom(factor, at: gesture.point)) }
+            switch pinching.target(for: gesture, pick: { startOnCard(at: gesture.point) ?? .canvas }) {
+            case .card(let card): return keep(gesture, event, in: card)
+            case .canvas, .terminal: request(.zoom(factor, at: gesture.point))
+            case nil: break
+            }
         }
         // What is left of a gesture that found the camera held does not move it later.
         if !takesGestures { cancelGestures() }
+        return true
+    }
+
+    /// A gesture that started on a card is of that card until the inertia ends. Out of it, only its list goes on hearing of
+    /// the movement: neither a terminal nor the camera gets any of it.
+    private func keep(_ gesture: PointerGesture, _ event: NSEvent?, in card: NSView) -> Bool {
+        guard dialog == nil else {
+            settleList()
+            cancelGestures()
+            return true
+        }
+        if self.card(at: gesture.point) === card { return false }
+        guard case .scroll = gesture.kind, let event else { return true }
+        scrolledList?.scrollWheel(with: event)
+        if !gesture.momentum.isDisjoint(with: [.ended, .cancelled]) { settleList() }
+        return true
+    }
+
+    /// Nobody else brings the list back if it was past its start or its end when the gesture finished out of it.
+    private func settleList() {
+        guard let scrolledList else { return }
+        let content = scrolledList.contentView, inside = content.constrainBoundsRect(content.bounds)
+        guard inside.origin != content.bounds.origin else { return }
+        content.scroll(to: inside.origin)
+        scrolledList.reflectScrolledClipView(content)
+    }
+
+    /// `nil` when there is no card here, or a question is over all of them.
+    private func startOnCard(at point: CGPoint) -> ScrollTarget? {
+        dialog == nil ? card(at: point).map(ScrollTarget.card) : nil
+    }
+
+    private func list(in view: NSView, at point: CGPoint) -> NSScrollView? {
+        if let list = view as? NSScrollView { return convert(list.bounds, from: list).contains(point) ? list : nil }
+        for child in view.subviews {
+            if let found = list(in: child, at: point) { return found }
+        }
+        return nil
     }
 
     private func startScroll(at point: CGPoint) -> ScrollTarget? {
+        if let target = startOnCard(at: point) {
+            scrolledList = card(at: point).flatMap { list(in: $0, at: point) }
+            return target
+        }
         let found = view(at: point), under = frameViews.first { found?.isDescendant(of: $0) == true }
         let takesScroll = enlarged == nil ? under?.isFocused == true : under === enlarged
         guard let under, takesScroll else { return enlarged == nil ? .canvas : nil }
@@ -330,6 +382,16 @@ final class CanvasView: NSView {
     private func cancelGestures() {
         scrolling.cancel()
         pinching.cancel()
+    }
+
+    /// What is left of a gesture that started on a card goes to nobody once the card leaves, even if another like it comes.
+    private func cancelGesturesOfGoneCards() {
+        let cards = cards
+        func isGone(_ target: ScrollTarget?) -> Bool {
+            if case .card(let card)? = target { !cards.contains(card) } else { false }
+        }
+        if isGone(scrolling.target) { scrolling.cancel() }
+        if isGone(pinching.target) { pinching.cancel() }
     }
 
     /// The part of the document in view, without the strip at the top.
@@ -394,6 +456,7 @@ final class CanvasView: NSView {
         let hadCard = hasCard
         if hadCard { ignoresSecondClick = true }
         change()
+        cancelGesturesOfGoneCards()
         if hasCard, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
         takeLostKeyboard()
         contentChanged()
@@ -405,11 +468,11 @@ final class CanvasView: NSView {
         changeCards {
             workspacePanel?.removeFromSuperview()
             workspacePanel = replacement
-            guard let replacement else { return }
+            guard let replacement else { return placePanelAndNotice() }
             cancelArranging()
             deactivateTool()
             panelLayer.addSubview(replacement)
-            replacement.place(in: bounds)
+            placePanelAndNotice()
             // The field may take a moment to come, and what is typed until then is not for the terminal either.
             window?.makeFirstResponder(self)
             replacement.focusFilter()
@@ -427,8 +490,8 @@ final class CanvasView: NSView {
                 welcomeLayer.addSubview(replacement)
                 replacement.place(in: bounds)
             }
-            placeNotice()
             updateChromeVisibility()
+            placePanelAndNotice()
             updateShowItems()
         }
     }
@@ -473,20 +536,31 @@ final class CanvasView: NSView {
                 onAction()
             }
         }
-        if let notice {
-            noticeLayer.addSubview(notice)
-            placeNotice()
-        }
+        if let notice { noticeLayer.addSubview(notice) }
+        placePanelAndNotice()
         contentChanged()
     }
 
-    /// Lower than usual where it would cover the buttons of the welcome card. The zoom controls are not there then.
-    private func placeNotice() {
+    /// The notice goes lower than usual where it would cover the buttons of the welcome card, or be under the panel. The zoom
+    /// controls are not there with the first. With the second it goes beside them or, without room for all of it, right above
+    /// them. A panel that still gets to it, as in a small window, ends sooner.
+    func placePanelAndNotice() {
+        var panelArea = bounds
+        defer { workspacePanel?.place(in: panelArea) }
         guard let notice else { return }
         notice.place(in: bounds)
         if let welcomeView, notice.frame.intersects(welcomeView.frame) {
             notice.place(in: bounds, bottomInset: Metrics.Welcome.margin)
         }
+        guard let panel = workspacePanel?.frame(fitting: bounds), notice.frame.intersects(panel) else { return }
+        var free = bounds
+        if !zoomControls.isHidden { free.size.width = zoomControls.frame.minX }
+        if free.width - Metrics.Notice.margin * 2 >= notice.frame.width {
+            notice.place(in: free, bottomInset: Metrics.WorkspacePanel.margin)
+        } else {
+            notice.place(in: bounds, bottomInset: bounds.maxY - zoomControls.frame.minY + Metrics.Notice.aboveZoomControls)
+        }
+        if notice.frame.intersects(panel) { panelArea.size.height = notice.frame.minY }
     }
 
     func show(dialog replacement: DialogView?) {
@@ -523,6 +597,10 @@ final class CanvasView: NSView {
     private var press = Press.none
     private var previewFolder = "~"
     private(set) var previewBranch: String?
+    /// A stroke belongs to the canvas on screen. Wait for the destination before accepting another stroke.
+    var isChangingWorkspace = false {
+        didSet { if isChangingWorkspace { deactivateTool() } }
+    }
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
         didSet {
@@ -540,7 +618,7 @@ final class CanvasView: NSView {
     }
 
     private func toggleTool() {
-        if isToolActive { deactivateTool() } else if takesCommands { isToolActive = true }
+        if isToolActive { deactivateTool() } else if takesCommands, !isChangingWorkspace { isToolActive = true }
     }
 
     /// The release may never arrive, and what waits for it would be stuck.
@@ -683,7 +761,8 @@ final class CanvasView: NSView {
             panel.model.moveSelection(delta: -1)
             return true
         case "\r", "\u{03}":
-            panel.model.confirmSelection()
+            // Held down after it brought the selected row into view, it would open the project before the person looks.
+            if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
             return false
@@ -937,10 +1016,9 @@ final class CanvasView: NSView {
         emptyCanvasView.frame = bounds
         zoomControls.place(in: bounds)
         placeShowItems()
-        workspacePanel?.place(in: bounds)
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
-        placeNotice()
+        placePanelAndNotice()
         arrange.bar.place(in: bounds)
     }
 

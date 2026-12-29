@@ -39,7 +39,7 @@ final class WorkspacePanelModel {
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
     let home: String
-    var terminalCounts: [UUID: Int] = [:]
+    var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
     var query = "" {
@@ -57,6 +57,10 @@ final class WorkspacePanelModel {
         fileprivate(set) var project: UUID?
     }
     private(set) var scroll = Scroll()
+    /// The rows whose middle is out of the list. One that nobody measured yet is not here.
+    @ObservationIgnored private(set) var rowsOutOfView: Set<UUID> = []
+    /// To VoiceOver.
+    @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
 
     let onSelect: (UUID) -> Void
     let onOpenFolder: () -> Void
@@ -121,9 +125,13 @@ final class WorkspacePanelModel {
         let countText = count == 0 ? "Vazio" : count == 1 ? "1 terminal" : "\(count) terminais"
         if let badge = folderBadges[workspace.id] { return (badge.text, count > 0 ? countText : nil) }
         if isFiltering || isDuplicateName(workspace) {
-            return (CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home)), countText)
+            return (path(of: workspace), countText)
         }
         return (Self.branchLabel(of: workspace), countText)
+    }
+
+    private func path(of workspace: Workspace) -> String {
+        CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
     }
 
     static let subtitleSeparator = "  ·  "
@@ -137,26 +145,38 @@ final class WorkspacePanelModel {
     private func scroll(to project: UUID?) {
         scroll.count += 1
         scroll.project = project
+        // The list is about to bring the selected row, and what the person does next already counts on it.
+        if let selectedID { rowsOutOfView.remove(selectedID) }
+    }
+
+    func rowMoved(_ project: UUID, isInView: Bool) {
+        if isInView { rowsOutOfView.remove(project) } else { rowsOutOfView.insert(project) }
     }
 
     func moveSelection(delta: Int) {
-        defer { scroll(to: selectedID) }
         let items = visibleProjects
         guard !items.isEmpty else {
             selectedID = nil
             return
         }
-        guard let current = selectedID, let index = items.firstIndex(where: { $0.id == current }) else {
-            selectedID = items.first?.id
-            return
-        }
-        let next = min(max(index + delta, 0), items.count - 1)
-        selectedID = items[next].id
+        let index = items.firstIndex { $0.id == selectedID }
+        let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
+        let isAnother = chosen.id != selectedID
+        selectedID = chosen.id
+        scroll(to: chosen.id)
+        if isAnother { onAnnounce(spokenName(of: chosen)) }
     }
 
+    /// With the path, when the name alone does not tell which one it is.
+    private func spokenName(of workspace: Workspace) -> String {
+        let name = displayName(of: workspace)
+        return isDuplicateName(workspace) ? "\(name), \(path(of: workspace))" : name
+    }
+
+    /// Opens only what the person sees selected. A selected row out of view just comes back into it.
     func confirmSelection() {
-        guard let target = selectedID ?? visibleProjects.first?.id else { return }
-        onSelect(target)
+        guard let selectedID, visibleProjects.contains(where: { $0.id == selectedID }) else { return }
+        if rowsOutOfView.contains(selectedID) { scroll(to: selectedID) } else { onSelect(selectedID) }
     }
 
     func clearFilter() {
@@ -167,11 +187,13 @@ final class WorkspacePanelModel {
     private func syncSelection(reset: Bool = false) {
         let items = visibleProjects
         if reset {
-            selectedID = isFiltering ? items.first?.id : (activeID ?? items.first?.id)
+            // Only the arrows get to the projects in the background.
+            selectedID = isFiltering ? results.first?.id : (activeID ?? items.first?.id)
             return
         }
         if let selectedID, items.contains(where: { $0.id == selectedID }) { return }
-        selectedID = (!isFiltering ? activeID : nil) ?? items.first?.id
+        // No other takes the place of a row that left the filter: a Return already on its way would open it.
+        selectedID = isFiltering ? nil : (activeID ?? items.first?.id)
     }
 }
 
@@ -244,13 +266,17 @@ final class WorkspacePanelHostView: NSView {
         return true
     }
 
-    /// Places the panel below the workspace bar, shrinking to fit inside narrow or short windows.
-    func place(in area: CGRect) {
+    /// Below the workspace bar, smaller where the window is narrow or short.
+    func frame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.WorkspacePanel
         let desired = model.shape.frame
         let width = min(desired.width, max(0, area.width - desired.minX * 2))
         let height = min(desired.height, max(0, area.height - desired.minY - P.margin))
-        frame = CGRect(origin: desired.origin, size: CGSize(width: width, height: height))
+        return CGRect(origin: desired.origin, size: CGSize(width: width, height: height))
+    }
+
+    func place(in area: CGRect) {
+        frame = frame(fitting: area)
         hosting.frame = bounds
     }
 
@@ -444,6 +470,14 @@ private struct WorkspacePanelView: View {
         }
         .buttonStyle(.clickable)
         .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onGeometryChange(for: Bool.self) { row in
+            let middle = row.frame(in: .scrollView).midY
+            guard let list = row.bounds(of: .scrollView) else { return true }
+            return middle >= 0 && middle <= list.height
+        } action: { isInView in
+            model.rowMoved(workspace.id, isInView: isInView)
+        }
     }
 
     private var footer: some View {

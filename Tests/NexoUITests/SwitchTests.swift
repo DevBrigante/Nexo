@@ -890,10 +890,15 @@ struct WorkspaceStorageTests {
         let a = try folders.project("a"), b = try folders.project("b"), new = try folders.project("new")
         let others = (3...1000).map { Workspace(id: UUID(), folder: "/tmp/nexo-absent/\($0)") }
         let scene = await start([a, b] + others)
+        // What Git says of the project on the screen arrives on its own time, and goes to the list.
+        try #require(await waitUntil { scene.controller.list.workspace(a.id)?.usesGit == false })
+        var read = a
+        read.usesGit = false
         scene.picker.answers = [new.folder, b.folder]
         await scene.controller.chooseFolder()
         #expect(scene.canvas.notice?.text.text == "A pasta não foi aberta. O limite é de mil projetos.")
-        #expect(scene.controller.document.id == a.id && scene.controller.list.workspaces == [a, b] + others)
+        #expect(scene.controller.document.id == a.id)
+        #expect(scene.controller.list.workspaces == [read, b] + others)
         #expect(list(scene) == ([a, b] + others).map(\.id))
         #expect(scene.canvas.notice?.button?.label.text == "Voltar")
         try retry(scene)

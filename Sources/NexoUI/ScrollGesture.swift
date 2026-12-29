@@ -5,11 +5,13 @@ import NexoProtocol
 enum ScrollTarget: Equatable {
     case canvas
     case terminal(TerminalID)
+    /// The panel, the welcome screen or the reading of a folder.
+    case card(NSView)
 }
 
 /// Keeps one gesture with whoever had it at the start, up to the end of the inertia, wherever the pointer goes.
 struct ScrollGesture {
-    private var target: ScrollTarget?
+    private(set) var target: ScrollTarget?
     /// A common wheel does not tell where a gesture starts, only when each step came. `nil` after an event with phases.
     private var lastStep: TimeInterval?
 
@@ -20,7 +22,8 @@ struct ScrollGesture {
             starts = lastStep.map { gesture.time - $0 >= Metrics.wheelPause } ?? true
             lastStep = gesture.time
         } else {
-            starts = gesture.phase.contains(.began)
+            // Two fingers that only rest already belong to the next gesture, and a list wants to know of them.
+            starts = !gesture.phase.isDisjoint(with: [.began, .mayBegin])
             lastStep = nil
         }
         if starts { target = pick() }

@@ -36,6 +36,9 @@ final class ServiceConnection {
     /// The service was asked to end, so the connection is going to close.
     private var isEnding = false
     private var isAskingAboutOtherVersion = false
+    /// How many calls of `reopen` have not ended, and who waits for all of them.
+    private var reopenings = 0
+    private var waitingForShells: [CheckedContinuation<Void, Never>] = []
 
     /// `terminals` is ready, and `connect` has not returned yet.
     var onConnect: (() -> Void)?
@@ -101,10 +104,35 @@ final class ServiceConnection {
     }
 
     /// Fetches the current list of terminals from the service, if connected. A terminal whose folder came back gets a shell.
-    func refreshTerminals() async {
-        guard let client, let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
-        terminals = session.terminals
-        onTerminalsChange?()
+    /// One that is getting it in another folder goes first, or it could open in what came to the place of the old one.
+    func refreshTerminals(while shouldRefresh: () -> Bool) async {
+        guard let client else { return }
+        while !Task.isCancelled, shouldRefresh(), self.client === client {
+            if reopenings > 0 {
+                await withCheckedContinuation { waitingForShells.append($0) }
+                continue
+            }
+            guard let session = try? await client.request(.list, as: Session.self), self.client === client else { return }
+            terminals = session.terminals
+            onTerminalsChange?()
+            return
+        }
+    }
+
+    /// A new shell for each of these terminals, in this folder or not at all. The ones that fail stay as they are. The new
+    /// state comes as an event, in order: the response may be read after the shell has exited again.
+    func reopen(_ shells: [(id: TerminalID, folder: String)]) async {
+        guard let client else { return }
+        reopenings += 1
+        defer {
+            reopenings -= 1
+            if reopenings == 0 {
+                let waiting = waitingForShells
+                waitingForShells = []
+                waiting.forEach { $0.resume() }
+            }
+        }
+        for shell in shells { _ = try? await client.request(.reopen(shell.id, folder: shell.folder), as: TerminalState.self) }
     }
 
     /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the
