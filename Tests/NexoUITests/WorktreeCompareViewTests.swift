@@ -306,9 +306,11 @@ struct WorktreeCompareViewTests {
         // 2. If file and its parent subfolder disappear later, falls back to closest existing folder inside worktree.
         try FileManager.default.removeItem(at: assetsDir)
         modal.revealButton.onClick?()
-        let assetsResolved = tempDir.appending(path: "assets").resolvingSymlinksInPath().standardized.path(percentEncoded: false)
         try #require(await waitUntil { revealed.count == 2 })
-        #expect(revealed.last == assetsResolved && modal.revealButton.isEnabled)
+        // The path of a folder may end with a slash.
+        let folder = try #require(revealed.last)
+        #expect((folder.hasSuffix("/") ? String(folder.dropLast()) : folder) == String(revealed[0].dropLast("/icons/logo.png".count)))
+        #expect(modal.revealButton.isEnabled)
 
         // 3. If the entire worktree folder disappears, announces to VoiceOver and disables the button.
         try FileManager.default.removeItem(at: tempDir)

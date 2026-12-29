@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 import NexoCanvas
 import NexoProtocol
 import Testing
