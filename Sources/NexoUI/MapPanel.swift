@@ -41,6 +41,8 @@ final class MapPanelModel {
     var areas: [MapAreaInput]
     var terminals: [MapTerminalInput]
     var branchContent: BranchContent { didSet { syncSelection() } }
+    /// True when the latest Git worktree reading failed even if existing areas or a prior list remain navigable.
+    var readFailed: Bool
     /// Row highlighted by keyboard navigation. `nil` until arrow keys are used.
     private(set) var selectedID: String?
 
@@ -64,6 +66,7 @@ final class MapPanelModel {
         areas: [MapAreaInput],
         terminals: [MapTerminalInput],
         branchContent: BranchContent,
+        readFailed: Bool = false,
         onSelectArea: @escaping (UUID?) -> Void,
         onSelectBranch: @escaping (MapBranchItem.Action) -> Void,
         onRetry: @escaping () -> Void,
@@ -73,6 +76,7 @@ final class MapPanelModel {
         self.areas = areas
         self.terminals = terminals
         self.branchContent = branchContent
+        self.readFailed = readFailed
         self.onSelectArea = onSelectArea
         self.onSelectBranch = onSelectBranch
         self.onRetry = onRetry
@@ -148,6 +152,7 @@ final class MapPanelModel {
                 + CGFloat(items.count) * P.rowHeight
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
+                + (readFailed ? Metrics.border + P.errorHeight : 0)
         }
         return P.header + Metrics.border + mapBlock + listBlock
     }
@@ -286,21 +291,21 @@ private struct MapPanelView: View {
                             .frame(width: active.frame.width, height: active.frame.height)
                             .offset(x: active.frame.minX, y: active.frame.minY)
                     }
-                    let hitAreas = layout.areas.sorted {
-                        ($0.frame.width * $0.frame.height) > ($1.frame.width * $1.frame.height)
-                    }
-                    ForEach(Array(hitAreas.enumerated()), id: \.offset) { _, area in
+                    // VoiceOver buttons remain available when there is no branch list; pointer clicks go through `MinimapHitOverlay`.
+                    ForEach(Array(layout.areas.enumerated()), id: \.offset) { _, area in
                         Button(action: { model.onSelectArea(area.id) }) {
                             Rectangle()
                                 .opacity(0)
-                                .contentShape(Rectangle())
                         }
-                        .buttonStyle(.clickable)
+                        .buttonStyle(.plain)
+                        .allowsHitTesting(false)
                         .frame(width: area.frame.width, height: area.frame.height)
                         .offset(x: area.frame.minX, y: area.frame.minY)
                         .accessibilityHidden(model.hasBranchList)
                         .accessibilityLabel("Ir para os terminais do projeto")
                     }
+                    MinimapHitOverlay(layout: layout, onSelect: model.onSelectArea)
+                        .frame(width: proxy.size.width, height: proxy.size.height)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: P.mapRadius))
@@ -326,46 +331,58 @@ private struct MapPanelView: View {
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
         case .unreadable:
-            messageBox {
-                Text("Não foi possível ler as worktrees.")
-                    .font(Fonts.searchHint.swiftUI)
-                    .foregroundStyle(tokens.text.swiftUI)
-                SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
-                    model.onRetry()
-                }
-                .padding(.top, P.retryTop)
-            }
+            readFailureBox
         case .list(let items, let truncated):
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: P.rowSpacing) {
-                        ForEach(items) { branch in
-                            branchRow(branch)
-                                .onRowMoved { model.rowMoved(branch.id, isInView: $0) }
-                                .id(branch.id)
+            VStack(alignment: .leading, spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: P.rowSpacing) {
+                            ForEach(items) { branch in
+                                branchRow(branch)
+                                    .onRowMoved { model.rowMoved(branch.id, isInView: $0) }
+                                    .id(branch.id)
+                            }
+                            if truncated {
+                                Text(WorktreePresentation.truncatedNotice(count: items.count))
+                                    .font(Fonts.rowSubtitle.swiftUI)
+                                    .foregroundStyle(tokens.secondary.swiftUI)
+                                    .lineLimit(1)
+                                    .padding(.leading, P.rowLeading)
+                                    .padding(.top, P.truncatedTop)
+                            }
                         }
-                        if truncated {
-                            Text(WorktreePresentation.truncatedNotice(count: items.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
-                                .foregroundStyle(tokens.secondary.swiftUI)
-                                .lineLimit(1)
-                                .padding(.leading, P.rowLeading)
-                                .padding(.top, P.truncatedTop)
-                        }
+                        .padding(.horizontal, P.listHorizontal)
+                        .padding(.top, P.listTop)
+                        .padding(.bottom, P.listBottom)
                     }
-                    .padding(.horizontal, P.listHorizontal)
-                    .padding(.top, P.listTop)
-                    .padding(.bottom, P.listBottom)
+                    .scrollIndicators(.never)
+                    .onAppear {
+                        if let active = items.first(where: \.isActive)?.id { proxy.scrollTo(active) }
+                    }
+                    .onChange(of: model.scroll) { _, scroll in
+                        if let id = scroll.id { proxy.scrollTo(id) }
+                    }
                 }
-                .scrollIndicators(.never)
-                .onAppear {
-                    if let active = items.first(where: \.isActive)?.id { proxy.scrollTo(active) }
-                }
-                .onChange(of: model.scroll) { _, scroll in
-                    if let id = scroll.id { proxy.scrollTo(id) }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if model.readFailed {
+                    PanelDivider(color: tokens.frameBorder)
+                    readFailureBox
+                        .frame(height: P.errorHeight)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var readFailureBox: some View {
+        messageBox {
+            Text("Não foi possível ler as worktrees.")
+                .font(Fonts.searchHint.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+            SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
+                model.onRetry()
+            }
+            .padding(.top, P.retryTop)
         }
     }
 
@@ -420,5 +437,44 @@ private struct MapPanelView: View {
         .padding(.horizontal, P.messageHorizontal)
         .padding(.top, P.messageTop)
         .padding(.bottom, P.messageBottom)
+    }
+}
+
+/// Single pointer hit-test overlay for the minimap, delegating directly to `ProjectMapLayout.hit(at:)`.
+private struct MinimapHitOverlay: NSViewRepresentable {
+    let layout: ProjectMapLayout
+    let onSelect: (UUID?) -> Void
+
+    func makeNSView(context: Context) -> MinimapTapView {
+        MinimapTapView(layout: layout, onSelect: onSelect)
+    }
+
+    func updateNSView(_ view: MinimapTapView, context: Context) {
+        view.layout = layout
+        view.onSelect = onSelect
+    }
+}
+
+private final class MinimapTapView: Clickable {
+    var layout: ProjectMapLayout
+    var onSelect: (UUID?) -> Void
+
+    init(layout: ProjectMapLayout, onSelect: @escaping (UUID?) -> Void) {
+        self.layout = layout
+        self.onSelect = onSelect
+        super.init(label: "")
+        setAccessibilityElement(false)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let local = convert(point, from: superview)
+        guard bounds.contains(local), layout.hit(at: local) != nil else { return nil }
+        return self
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        let local = convert(event.locationInWindow, from: nil)
+        guard bounds.contains(local), let hit = layout.hit(at: local) else { return }
+        onSelect(hit.areaID)
     }
 }

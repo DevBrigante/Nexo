@@ -146,6 +146,8 @@ final class CanvasController {
 
     /// The last known branch of the project, kept when Git becomes unreadable so the bar does not lose it.
     private var lastKnownProjectBranch: String?
+    /// True when the most recent Git worktree reading failed (even if a prior list was preserved).
+    private var lastWorktreeReadFailed = false
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
@@ -349,6 +351,7 @@ final class CanvasController {
         if saveFailed { showSaveFailure() }
         if folder != old {
             lastKnownProjectBranch = nil
+            lastWorktreeReadFailed = false
             worktrees.forget()
         }
         // Before the list of projects goes to the disk: with only one of the two there, showing the folder again works.
@@ -380,6 +383,7 @@ final class CanvasController {
         updateSecureInput()
         isActive = false
         pendingChoice = nil
+        lastWorktreeReadFailed = false
         worktrees.leave()
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
@@ -467,11 +471,12 @@ final class CanvasController {
         case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
         case .event(.changed(let state)):
             receivedChange.insert(state.id)
-            canvasView.frameView(state.id)?.update(state)
+            let frameView = canvasView.frameView(state.id)
+            frameView?.update(state)
             noteBranch(state)
             showSituations()
             updateSecureInput()
-            onMapChange?()
+            if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
         }
@@ -621,6 +626,7 @@ final class CanvasController {
     }
 
     private func worktreesRead(_ report: WorktreeReport) {
+        lastWorktreeReadFailed = report == .unreadable
         if case .noRepository = report {
             lastKnownProjectBranch = nil
         } else if case .repository(let worktrees, _) = report, let current = worktrees.first(where: \.isCurrent) {
@@ -775,11 +781,20 @@ final class CanvasController {
         return projectAreaLabel
     }
 
+    /// Stable key for a Git worktree: identity when known, path as fallback (distinct from preserved canvas area UUIDs).
+    static func worktreeKey(_ worktree: Worktree) -> String {
+        worktree.identity.map { "id:\($0)" } ?? "path:\(worktree.path)"
+    }
+
     /// Navigable worktrees (and any extra areas already on canvas) of the current project for search.
     func searchWorktreeItems() -> [SearchItem] {
-        let onCanvas = onCanvasAreaFolders
         var items: [SearchItem] = []
         var seenAreaIDs: Set<UUID> = []
+
+        var terminalCountsByArea: [UUID?: Int] = [:]
+        for node in model.document.nodes where node.isTerminal {
+            terminalCountsByArea[node.area, default: 0] += 1
+        }
 
         func terminalCountText(_ count: Int) -> String {
             count == 0 ? "Vazia" : count == 1 ? "1 terminal" : "\(count) terminais"
@@ -787,13 +802,13 @@ final class CanvasController {
 
         if case .repository(let worktrees, _)? = worktrees.report {
             for worktree in WorktreePresentation.ordered(worktrees) {
-                guard WorktreePresentation.isEnabled(worktree, onCanvas: onCanvas) else { continue }
                 let mappedID = worktree.isCurrent ? nil : model.area(of: worktree.path, identity: worktree.identity)?.id
+                guard worktree.folder == .ready || worktree.isCurrent || mappedID != nil else { continue }
                 if let mappedID { seenAreaIDs.insert(mappedID) }
                 let exists = worktree.isCurrent || mappedID != nil
-                let count = exists ? model.document.nodes.count(where: { $0.isTerminal && $0.area == mappedID }) : 0
+                let count = exists ? terminalCountsByArea[mappedID, default: 0] : 0
                 items.append(SearchItem(
-                    target: .worktree(path: worktree.path),
+                    target: .worktree(Self.worktreeKey(worktree)),
                     kind: .worktree,
                     icon: .branch,
                     title: WorktreePresentation.title(of: worktree),
@@ -807,9 +822,9 @@ final class CanvasController {
         for area in model.document.areas where !seenAreaIDs.contains(area.id) {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
-            let count = model.document.nodes.count(where: { $0.isTerminal && $0.area == area.id })
+            let count = terminalCountsByArea[area.id, default: 0]
             items.append(SearchItem(
-                target: .worktree(path: area.folder),
+                target: .area(area.id),
                 kind: .worktree,
                 icon: .branch,
                 title: title,
@@ -826,49 +841,59 @@ final class CanvasController {
         let areas: [MapAreaInput]
         let terminals: [MapTerminalInput]
         let branchContent: MapPanelModel.BranchContent
+        let readFailed: Bool
     }
 
-    /// Live snapshot of areas, terminal frames and branches for the project map panel.
+    /// Live snapshot of areas, terminal frames and branches for the project map panel, grouped in a single pass.
     func mapSnapshot() -> MapSnapshot {
         let activeArea = model.activeArea
         let framesByID = Dictionary(
             uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, canvasView.documentFrame(of: $0)) }
         )
-        let mapTerminals: [MapTerminalInput] = model.document.nodes.filter(\.isTerminal).compactMap { node in
-            guard let frame = framesByID[node.id] else { return nil }
-            return MapTerminalInput(id: node.id, areaID: node.area, frame: frame)
+        var mapTerminals: [MapTerminalInput] = []
+        var liveBoundsByArea: [UUID?: CGRect] = [:]
+        var nonEmptyAreas: Set<UUID?> = []
+        for node in model.document.nodes {
+            nonEmptyAreas.insert(node.area)
+            guard node.isTerminal, let frame = framesByID[node.id] else { continue }
+            mapTerminals.append(MapTerminalInput(id: node.id, areaID: node.area, frame: frame))
+            liveBoundsByArea[node.area] = liveBoundsByArea[node.area].map { $0.union(frame) } ?? frame
         }
+        let fallbackBounds: [UUID?: CGRect] = model.document.areas.contains(where: { liveBoundsByArea[$0.id] == nil })
+            ? model.boundsByArea()
+            : [:]
 
         var mapAreas: [MapAreaInput] = []
-        if let projectBounds = liveBounds(of: nil) {
+        if let projectBounds = liveBoundsByArea[nil] {
             mapAreas.append(MapAreaInput(id: nil, frame: projectBounds, isActive: activeArea == nil, isEmpty: false))
         }
         for area in model.document.areas {
-            let bounds = liveBounds(of: area.id) ?? area.frame
+            let bounds = liveBoundsByArea[area.id] ?? fallbackBounds[area.id] ?? area.frame
             mapAreas.append(MapAreaInput(
-                id: area.id, frame: bounds, isActive: activeArea == area.id, isEmpty: model.isEmpty(area.id)
+                id: area.id, frame: bounds, isActive: activeArea == area.id, isEmpty: !nonEmptyAreas.contains(area.id)
             ))
         }
 
         let branchContent: MapPanelModel.BranchContent
+        let readFailed: Bool
         switch worktrees.report {
         case .noRepository:
             branchContent = .noRepository
+            readFailed = false
         case .repository(let items, let extent):
-            let onCanvas = onCanvasAreaFolders
-            let activeFolder = activeAreaFolder
             var rows: [MapBranchItem] = []
             var seenAreaIDs: Set<UUID> = []
             for worktree in WorktreePresentation.ordered(items) {
-                if !worktree.isCurrent, let mapped = model.area(of: worktree.path, identity: worktree.identity) {
-                    seenAreaIDs.insert(mapped.id)
-                }
+                let mappedID = worktree.isCurrent ? nil : model.area(of: worktree.path, identity: worktree.identity)?.id
+                if let mappedID { seenAreaIDs.insert(mappedID) }
+                let isActive = worktree.isCurrent ? activeArea == nil : (mappedID != nil && activeArea == mappedID)
+                let isEnabled = worktree.folder == .ready || worktree.isCurrent || mappedID != nil
                 rows.append(MapBranchItem(
-                    id: worktree.path,
+                    id: Self.worktreeKey(worktree),
                     title: WorktreePresentation.title(of: worktree),
-                    isActive: WorktreePresentation.matches(worktree, activeFolder: activeFolder),
+                    isActive: isActive,
                     isDetached: worktree.branch == nil,
-                    isEnabled: WorktreePresentation.isEnabled(worktree, onCanvas: onCanvas),
+                    isEnabled: isEnabled,
                     action: .worktree(worktree)
                 ))
             }
@@ -876,7 +901,7 @@ final class CanvasController {
                 let title = area.branch.map(WorktreePresentation.cleanBranch)
                     ?? ProgramList.name(ofFolder: area.folder, home: "")
                 rows.append(MapBranchItem(
-                    id: area.id.uuidString,
+                    id: "area:\(area.id.uuidString)",
                     title: title,
                     isActive: activeArea == area.id,
                     isDetached: false,
@@ -885,16 +910,18 @@ final class CanvasController {
                 ))
             }
             branchContent = .list(rows, truncated: extent == .truncated)
+            readFailed = lastWorktreeReadFailed
         case .unreadable, nil:
             if workspace.usesGit == false {
                 branchContent = .noRepository
-            } else if !model.document.areas.isEmpty || (liveBounds(of: nil) != nil && workspace.usesGit == true) {
+                readFailed = false
+            } else {
                 var rows: [MapBranchItem] = []
                 for area in model.document.areas {
                     let title = area.branch.map(WorktreePresentation.cleanBranch)
                         ?? ProgramList.name(ofFolder: area.folder, home: "")
                     rows.append(MapBranchItem(
-                        id: area.id.uuidString,
+                        id: "area:\(area.id.uuidString)",
                         title: title,
                         isActive: activeArea == area.id,
                         isDetached: false,
@@ -902,9 +929,9 @@ final class CanvasController {
                         action: .area(area.id)
                     ))
                 }
-                if let label = projectAreaLabel {
+                if liveBoundsByArea[nil] != nil || !rows.isEmpty, let label = projectAreaLabel {
                     rows.append(MapBranchItem(
-                        id: workspace.folder,
+                        id: "project",
                         title: label,
                         isActive: activeArea == nil,
                         isDetached: false,
@@ -912,12 +939,17 @@ final class CanvasController {
                         action: .area(nil)
                     ))
                 }
-                branchContent = .list(rows, truncated: false)
-            } else {
-                branchContent = isReadingWorktrees ? .loading : .unreadable
+                let failed = lastWorktreeReadFailed || !isReadingWorktrees
+                if !rows.isEmpty {
+                    branchContent = .list(rows, truncated: false)
+                    readFailed = failed
+                } else {
+                    branchContent = isReadingWorktrees ? .loading : .unreadable
+                    readFailed = branchContent == .unreadable
+                }
             }
         }
-        return MapSnapshot(areas: mapAreas, terminals: mapTerminals, branchContent: branchContent)
+        return MapSnapshot(areas: mapAreas, terminals: mapTerminals, branchContent: branchContent, readFailed: readFailed)
     }
 
     /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come

@@ -210,6 +210,23 @@ public final class CanvasModel {
         return Self.union(waiting.map(\.node).filter { $0.area == area }.map(\.frame)) ?? known.frame
     }
 
+    /// Bounds of every area (project and worktree areas) computed in a single pass over nodes and waiting terminals.
+    public func boundsByArea() -> [UUID?: CGRect] {
+        var result: [UUID?: CGRect] = [:]
+        for node in document.nodes {
+            result[node.area] = result[node.area].map { $0.union(node.frame) } ?? node.frame
+        }
+        var waitingBounds: [UUID?: CGRect] = [:]
+        for place in waiting where result[place.node.area] == nil {
+            waitingBounds[place.node.area] = waitingBounds[place.node.area]
+                .map { $0.union(place.node.frame) } ?? place.node.frame
+        }
+        for area in document.areas where result[area.id] == nil {
+            result[area.id] = waitingBounds[area.id] ?? area.frame
+        }
+        return result
+    }
+
     /// The same, with the strip of its name.
     public func labelledBounds(of area: UUID?) -> CGRect? {
         guard let bounds = self.bounds(of: area) else { return nil }

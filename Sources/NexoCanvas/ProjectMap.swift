@@ -62,6 +62,16 @@ public struct MapTerminalLayout: Equatable, Sendable {
     }
 }
 
+/// Result of hitting the project minimap at a point.
+public struct MapHit: Equatable, Sendable {
+    /// Target area on the canvas (`nil` is the project area).
+    public var areaID: UUID?
+
+    public init(areaID: UUID?) {
+        self.areaID = areaID
+    }
+}
+
 /// Pure proportional layout of canvas areas and terminals inside the minimap box.
 public struct ProjectMapLayout: Equatable, Sendable {
     public var areas: [MapAreaLayout]
@@ -77,7 +87,8 @@ public struct ProjectMapLayout: Equatable, Sendable {
 
     public var isEmpty: Bool { areas.isEmpty && terminals.isEmpty }
 
-    /// Computes minimap frames for all areas and terminals, keeping distant items visible and enclosed inside `canvasSize`.
+    /// Computes minimap frames for all areas and terminals in a single pass per collection, keeping distant items visible and
+    /// enclosed inside `canvasSize`.
     public static func compute(
         areas: [MapAreaInput],
         terminals: [MapTerminalInput],
@@ -91,8 +102,14 @@ public struct ProjectMapLayout: Equatable, Sendable {
         guard canvasSize.width > 0, canvasSize.height > 0 else {
             return ProjectMapLayout(areas: [], terminals: [], worldBounds: nil)
         }
-        let allFrames = areas.map(\.frame) + terminals.map(\.frame)
-        guard let world = allFrames.reduce(nil, { $0?.union($1) ?? $1 }),
+        var worldBounds: CGRect? = nil
+        for area in areas {
+            worldBounds = worldBounds.map { $0.union(area.frame) } ?? area.frame
+        }
+        for terminal in terminals {
+            worldBounds = worldBounds.map { $0.union(terminal.frame) } ?? terminal.frame
+        }
+        guard let world = worldBounds,
               world.width > 0, world.height > 0,
               world.origin.x.isFinite, world.origin.y.isFinite,
               world.width.isFinite, world.height.isFinite
@@ -132,19 +149,24 @@ public struct ProjectMapLayout: Equatable, Sendable {
         let activeID = areas.first(where: \.isActive)?.id
         let hasActiveArea = areas.contains(where: \.isActive)
 
-        let mappedTerminals: [MapTerminalLayout] = terminals.map { terminal in
-            MapTerminalLayout(
+        var mappedTerminals: [MapTerminalLayout] = []
+        mappedTerminals.reserveCapacity(terminals.count)
+        var terminalBoundsByArea: [UUID?: CGRect] = [:]
+        for terminal in terminals {
+            let mappedFrame = mapRect(terminal.frame, minSize: minTerminalSize)
+            mappedTerminals.append(MapTerminalLayout(
                 id: terminal.id,
                 areaID: terminal.areaID,
-                frame: mapRect(terminal.frame, minSize: minTerminalSize),
+                frame: mappedFrame,
                 isInActiveArea: hasActiveArea && terminal.areaID == activeID
-            )
+            ))
+            terminalBoundsByArea[terminal.areaID] = terminalBoundsByArea[terminal.areaID]
+                .map { $0.union(mappedFrame) } ?? mappedFrame
         }
 
         let mappedAreas: [MapAreaLayout] = areas.map { area in
-            let ownTerminals = mappedTerminals.filter { $0.areaID == area.id }
             let base: CGRect
-            if let union = ownTerminals.map(\.frame).reduce(nil, { $0?.union($1) ?? $1 }) {
+            if let union = terminalBoundsByArea[area.id] {
                 base = union.insetBy(dx: -areaInset, dy: -areaInset).intersection(clampBounds)
             } else {
                 base = mapRect(area.frame, minSize: minAreaSize)
@@ -155,10 +177,25 @@ public struct ProjectMapLayout: Equatable, Sendable {
         return ProjectMapLayout(areas: mappedAreas, terminals: mappedTerminals, worldBounds: world)
     }
 
-    /// Smallest area containing `point`, matching canvas area hit-testing.
-    public func area(at point: CGPoint) -> MapAreaLayout? {
-        areas
+    /// Single source of truth for minimap clicks: frontmost terminal miniature first, then smallest containing area with a
+    /// deterministic tie-breaker (active first, then project area, then UUID order).
+    public func hit(at point: CGPoint) -> MapHit? {
+        if let terminal = terminals.last(where: { $0.frame.contains(point) }) {
+            return MapHit(areaID: terminal.areaID)
+        }
+        let area = areas
             .filter { $0.frame.contains(point) }
-            .min { ($0.frame.width * $0.frame.height) < ($1.frame.width * $1.frame.height) }
+            .min { lhs, rhs in
+                let lhsSize = lhs.frame.width * lhs.frame.height
+                let rhsSize = rhs.frame.width * rhs.frame.height
+                if lhsSize != rhsSize { return lhsSize < rhsSize }
+                if lhs.isActive != rhs.isActive { return lhs.isActive }
+                return Self.areaOrderKey(lhs.id) < Self.areaOrderKey(rhs.id)
+            }
+        return area.map { MapHit(areaID: $0.id) }
+    }
+
+    private static func areaOrderKey(_ id: UUID?) -> (Int, String) {
+        id.map { (1, $0.uuidString) } ?? (0, "")
     }
 }

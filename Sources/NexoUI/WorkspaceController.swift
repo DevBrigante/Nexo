@@ -70,6 +70,9 @@ final class WorkspaceController {
     private var openingTask: Task<Void, Never>?
     /// Ends the wait for what was asked of the service because of the last choice.
     private var stopWaiting: (() -> Void)?
+    /// Coalesces multiple `onMapChange` notifications fired inside `syncWorkspaceUI` into a single panel update.
+    private var isSyncingWorkspace = false
+    private var needsPanelSync = false
 
     init(canvasView: CanvasView, environment: WindowEnvironment) {
         self.canvasView = canvasView
@@ -199,7 +202,7 @@ final class WorkspaceController {
         }
         active.activate()
         active.beginLoading()
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
         return true
     }
 
@@ -216,6 +219,7 @@ final class WorkspaceController {
     /// put together, and the layout stays as it is.
     private func settle() async {
         let canvas = active, workspace = canvas.workspace, earlier = lastReading
+        var showedTerminals = false
         if !canvas.isSettled {
             let isAlive = hasLiveTerminals(workspace.id)
             func isWaiting() -> Bool { isShowingProject && canvas === active && !canvas.isSettled }
@@ -226,8 +230,9 @@ final class WorkspaceController {
                 return tell(problem, about: workspace)
             }
             canvas.showTerminals()
+            showedTerminals = true
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: !showedTerminals)
         refreshGit(of: workspace.id, readAfter: earlier)
     }
 
@@ -293,7 +298,7 @@ final class WorkspaceController {
         active.worktrees.refresh()
         change { $0.touch(id) }
         refreshGit(of: id, readAfter: reading)
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
         saveList()
     }
 
@@ -450,7 +455,7 @@ final class WorkspaceController {
             reading.model.unconfirmed.insert(id)
             if reading.hasAsked { reading.run { [weak self] in await self?.confirm(id, for: reading) } }
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
     }
 
     /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
@@ -612,6 +617,7 @@ final class WorkspaceController {
             areas: snapshot.areas,
             terminals: snapshot.terminals,
             branchContent: snapshot.branchContent,
+            readFailed: snapshot.readFailed,
             onSelectArea: { [weak self] areaID in
                 self?.closeMapPanel()
                 self?.active.chooseArea(areaID)
@@ -643,21 +649,27 @@ final class WorkspaceController {
     private func syncSearchPanel() {
         guard isShowingProject, let panel = canvasView.searchPanel else { return }
         let (items, recent) = buildSearchItems()
-        panel.model.projectName = active.workspace.name
-        panel.model.items = items
-        panel.model.recentItems = recent
+        if panel.model.projectName != active.workspace.name { panel.model.projectName = active.workspace.name }
+        if panel.model.items != items { panel.model.items = items }
+        if panel.model.recentItems != recent { panel.model.recentItems = recent }
     }
 
     private func syncMapPanel() {
         guard isShowingProject, let panel = canvasView.mapPanel else { return }
         let snapshot = active.mapSnapshot()
-        panel.model.areas = snapshot.areas
-        panel.model.terminals = snapshot.terminals
-        panel.model.branchContent = snapshot.branchContent
-        canvasView.placePanelAndNotice()
+        let heightChanged = panel.model.branchContent != snapshot.branchContent
+            || panel.model.readFailed != snapshot.readFailed
+        if panel.model.areas != snapshot.areas { panel.model.areas = snapshot.areas }
+        if panel.model.terminals != snapshot.terminals { panel.model.terminals = snapshot.terminals }
+        if panel.model.branchContent != snapshot.branchContent { panel.model.branchContent = snapshot.branchContent }
+        if panel.model.readFailed != snapshot.readFailed { panel.model.readFailed = snapshot.readFailed }
+        if heightChanged { canvasView.placePanelAndNotice() }
     }
 
-    private func syncWorkspaceUI() {
+    private func syncWorkspaceUI(syncPanels: Bool = true) {
+        isSyncingWorkspace = true
+        needsPanelSync = false
+        defer { isSyncingWorkspace = false }
         canvasView.hasProjects = !list.workspaces.isEmpty
         let activeID = activeWorkspaceID
         if let activeID, let workspace = list.workspace(activeID) {
@@ -683,6 +695,11 @@ final class WorkspaceController {
             welcome.model.mode = .recentOnly(list.workspaces)
         }
         syncWorktreeUI()
+        if syncPanels || needsPanelSync {
+            needsPanelSync = false
+            syncSearchPanel()
+            syncMapPanel()
+        }
     }
 
     private func syncWorktreeUI() {
@@ -698,8 +715,6 @@ final class WorkspaceController {
             }
         }
         syncPanelState()
-        syncSearchPanel()
-        syncMapPanel()
     }
 
     private func syncPanelState() {
@@ -1112,6 +1127,10 @@ final class WorkspaceController {
         }
         canvas.onMapChange = { [weak self, weak canvas] in
             guard let self, active === canvas else { return }
+            if isSyncingWorkspace {
+                needsPanelSync = true
+                return
+            }
             syncMapPanel()
             syncSearchPanel()
         }
@@ -1192,13 +1211,15 @@ final class WorkspaceController {
         }
         saveList()
         // Otherwise the folder comes first. See `settle`.
+        var showedTerminals = false
         if isShowingProject, active.isSettled || hasLiveTerminals(active.workspace.id) {
             let isBack = active.isSettled
             active.showTerminals()
+            showedTerminals = true
             // On the way in `showTerminals` asks.
             if isBack { active.worktrees.refresh() }
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: !showedTerminals)
     }
 
     // MARK: List and notices

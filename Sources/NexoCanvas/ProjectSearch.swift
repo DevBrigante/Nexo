@@ -11,7 +11,10 @@ public struct SearchCandidate: Equatable, Hashable, Sendable {
     }
 
     public enum Target: Equatable, Hashable, Sendable {
-        case worktree(path: String)
+        /// A Git worktree, identified by its Git identity when known, falling back to its path.
+        case worktree(String)
+        /// A canvas area (including a preserved area whose folder was reused), identified by its UUID.
+        case area(UUID)
         case terminal(UUID)
         case project(UUID)
     }
