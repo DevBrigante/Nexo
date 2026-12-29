@@ -195,6 +195,66 @@ func isPresent(_ path: String) -> Bool {
         #expect(try disk.contents(project) == before)
     }
 
+    /// The two ways of writing the same letter, each one the name of another branch for Git.
+    @Test(arguments: ["feat/n\u{E3}o", "feat/na\u{303}o"])
+    func `a name with an accent is the branch it says, or is refused with nothing changed`(name: String) async throws {
+        let disk = try Disk(), project = try await disk.project(), other = name.contains("\u{303}") ? "feat/n\u{E3}o" : "feat/na\u{303}o"
+        let isComposed = !name.unicodeScalars.contains("\u{303}")
+        /// On a Mac, not every way to write a name may get to Git.
+        func expect(_ outcome: WorktreeOutcome, _ place: String, _ commit: String, _ before: [String: Data]) throws {
+            guard case .created(let made) = outcome else {
+                #expect(!isComposed && outcome != .failed(.other, leavesWorktree: true), "\(outcome)")
+                #expect(try disk.contents(project) == before && !isPresent(place))
+                return
+            }
+            #expect(made.commit == commit && made.branch?.utf8.elementsEqual(name.utf8) == true)
+            let head = LocalGit.content(of: project + "/.git/worktrees/\((place as NSString).lastPathComponent)/HEAD")
+            #expect(head?.utf8.elementsEqual("ref: refs/heads/\(name)".utf8) == true)
+        }
+        let commit = try await disk.run(project, "rev-parse", "main")
+        var before = try disk.contents(project)
+        let new = WorktreePlan.Start.new(branch: name, from: .branch("main"))
+        try expect(await disk.make(project, new, at: disk.base + "/new"), disk.base + "/new", commit, before)
+
+        // By hand, so that the bytes are these. The other one has another commit.
+        let next = try await disk.project("next")
+        let last = try await disk.run(next, "rev-parse", "main"), first = try await disk.run(next, "rev-parse", "main~1")
+        let start = WorktreePlan.Start.existing(branch: name)
+        for hasOther in [false, true] {
+            let lines = ["\(first) refs/heads/\(name)\n"] + (hasOther ? ["\(last) refs/heads/\(other)\n"] : [])
+            try ("# pack-refs with: peeled fully-peeled \n" + lines.joined())
+                .write(toFile: next + "/.git/packed-refs", atomically: true, encoding: .utf8)
+            before = try disk.contents(next)
+            let place = disk.base + "/existing-\(hasOther)", outcome = await disk.make(next, start, at: place)
+            if case .created(let made) = outcome {
+                #expect(made.commit == first && made.branch?.utf8.elementsEqual(name.utf8) == true)
+                let head = LocalGit.content(of: next + "/.git/worktrees/existing-\(hasOther)/HEAD")
+                #expect(head?.utf8.elementsEqual("ref: refs/heads/\(name)".utf8) == true)
+                try await disk.run(next, "worktree", "remove", "--force", place)
+            } else {
+                #expect(!isComposed && outcome == .failed(.other, leavesWorktree: false))
+                #expect(try disk.contents(next) == before && !isPresent(place))
+            }
+        }
+    }
+
+    /// As when the disk takes the file of `Feat` for `feat`, or when an accent changes on the way.
+    @Test func `a branch that is another one for Git is refused before anything is made`() async throws {
+        let disk = try Disk(), project = try await disk.project()
+        try await disk.run(project, "branch", "livre", "main~1")
+        let before = try disk.contents(project), wrong = try await disk.run(project, "rev-parse", "main")
+        let git = try disk.git(at: "rev-parse --verify --quiet refs/heads/livre", "echo \(wrong); exit 0")
+        #expect(await disk.make(project, .existing(branch: "livre"), at: disk.base + "/new", git: git)
+            == .failed(.other, leavesWorktree: false))
+        let changing = try disk.git(at: "check-ref-format", "echo outra; exit 0")
+        for (start, problem) in [
+            (.existing(branch: "livre"), .other), (.new(branch: "nova", from: .branch("main")), .invalidName),
+        ] as [(WorktreePlan.Start, WorktreeProblem)] {
+            #expect(await disk.make(project, start, at: disk.base + "/new", git: changing) == .failed(problem, leavesWorktree: false))
+        }
+        #expect(try disk.contents(project) == before && !isPresent(disk.base + "/new"))
+    }
+
     @Test func `a folder that is taken, hidden behind a link, in the repository or closed is refused`() async throws {
         let disk = try Disk(), project = try await disk.project(), files = FileManager.default
         let full = try disk.folder("full"), empty = try disk.folder("empty")

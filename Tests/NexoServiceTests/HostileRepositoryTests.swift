@@ -208,12 +208,11 @@ private struct Traps {
         #expect(try traps.fired().isEmpty)
     }
 
-    /// The refusal comes first, and this is what is left if it fails. Two of the names are the same for Swift, and not for Git.
+    /// The refusal comes first, and this is what is left if it fails.
     @Test func `every filter that is turned off stays off, whatever its name`() async throws {
-        let traps = try await Traps(), disk = traps.disk, names = ["plain", "long", "we=ird", "a.b", "\u{E9}", "e\u{301}"]
+        let traps = try await Traps(), disk = traps.disk, names = ["plain", "long", "we=ird", "a.b"]
         let attributes = names.enumerated().map { "\($0).dat filter=\($1)\n" }.joined()
         try await traps.filtered(attributes, names.indices.map { "\($0).dat" })
-        // By hand: on its way to Git, a name may be written in the other of the two ways.
         var settings = ""
         for (i, name) in names.enumerated() {
             let program = try traps.program("filter-\(i)", then: name == "long" ? "exit 1" : "cat")
@@ -245,6 +244,73 @@ private struct Traps {
         #expect(answer.code == 0)
         #expect(try traps.fired().isEmpty)
         for i in names.indices { #expect(isPresent(place + "/\(i).dat")) }
+    }
+
+    /// The two ways of writing the same letter. By hand, so that the bytes are these.
+    private static let accents = ["\u{E9}", "e\u{301}"]
+
+    private func addPrograms(_ traps: Traps, named name: String) throws {
+        let file = traps.project + "/.git/config"
+        let settings = """
+        [hook "\(name)"]
+        \tcommand = \(try traps.program("hook"))
+        \tevent = reference-transaction
+        \tevent = post-checkout
+        \tevent = post-index-change
+        [filter "\(name)"]
+        \tsmudge = \(try traps.program("filter", then: "cat"))
+
+        """
+        try (try String(contentsOfFile: file, encoding: .utf8) + settings).write(toFile: file, atomically: true, encoding: .utf8)
+    }
+
+    /// On its way to Git, a name may be written in the other of the two ways, and then nothing is turned off.
+    @Test(arguments: accents)
+    func `a program whose name has an accent is turned off, or nothing is made`(name: String) async throws {
+        let traps = try await Traps(), disk = traps.disk
+        try addPrograms(traps, named: name)
+        await traps.careless("worktree", "add", "-b", "one", disk.base + "/one")
+        try #require(try traps.fired() == (try await traps.hasSettingHooks() ? ["hook"] : []))
+        try traps.clear()
+        let before = try disk.contents(traps.project), outcome = await traps.make()
+        #expect(try traps.fired().isEmpty)
+        if case .created(let made) = outcome {
+            #expect(try disk.files(made.path) == disk.files(traps.project))
+        } else {
+            #expect(outcome == .failed(.needsPrograms, leavesWorktree: false))
+            #expect(try disk.contents(traps.project) == before && !isPresent(disk.base + "/new"))
+        }
+    }
+
+    /// What any reason for a setting not to get there would do, and a program that comes while the files are looked at.
+    @Test(arguments: [true, false])
+    func `a program that stays on is found before anything is made`(isLate: Bool) async throws {
+        let traps = try await Traps(), disk = traps.disk, file = traps.project + "/.git/config"
+        let plain = try String(contentsOfFile: file, encoding: .utf8)
+        try addPrograms(traps, named: "\u{E9}")
+        let git: GitCommand
+        if isLate {
+            let settings = disk.base + "/settings"
+            try FileManager.default.moveItem(atPath: file, toPath: settings)
+            try plain.write(toFile: file, atomically: true, encoding: .utf8)
+            git = try disk.git(at: "rev-list", "/bin/cp '\(settings)' '\(file)'")
+        } else {
+            git = try disk.git(at: "", """
+            i=0
+            while [ $i -lt "${GIT_CONFIG_COUNT:-0}" ]; do
+                eval "key=\\$GIT_CONFIG_KEY_$i"
+                key=$(printf %s "$key" | /usr/bin/sed 's/\u{E9}/e\u{301}/')
+                export "GIT_CONFIG_KEY_$i=$key"
+                i=$((i + 1))
+            done
+            """)
+        }
+        let start = WorktreePlan.Start.new(branch: "nova", from: .branch("main")), before = try disk.contents(traps.project)
+        #expect(await disk.make(traps.project, start, at: disk.base + "/new", git: git) == .failed(.needsPrograms, leavesWorktree: false))
+        #expect(try traps.fired().isEmpty)
+        #expect(!isPresent(disk.base + "/new"))
+        #expect(try await disk.branches(traps.project) == ["main"])
+        if !isLate { #expect(try disk.contents(traps.project) == before) }
     }
 
     /// Looking at the settings from the project would not show this one.
