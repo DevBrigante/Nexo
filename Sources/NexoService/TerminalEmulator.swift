@@ -715,13 +715,22 @@ final class TerminalEmulator {
         ModeTracker().handover(to: .main, from: modes, position: "", pen: "") + "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2026l"
     }
 
-    /// A new size changes how many rows the text takes. The blank line below the mark is still the same object.
+    /// A new size changes how many rows the text takes, but the lines are still the same objects. With the cursor above them,
+    /// fewer rows drop the last ones, and the new end is after the last one left.
     private func followingRestoredEnd(_ resize: () -> Void) {
-        let blank = restoredEnd.flatMap { main.getScrollInvariantLine(row: $0 - 1) }
+        guard let end = restoredEnd else { return resize() }
+        // Those above the screen always stay, so one is enough.
+        let before = (min(main.screenTop, end) - 1..<end).compactMap { main.getScrollInvariantLine(row: $0) }
         resize()
-        guard let blank else { return }
+        guard !before.isEmpty else { return }
+        func line(_ row: Int) -> BufferLine? { main.getScrollInvariantLine(row: row) }
         let rows = main.buffer.totalLinesTrimmed..<(main.screenTop + main.rows)
-        restoredEnd = rows.last { main.getScrollInvariantLine(row: $0) === blank }.map { $0 + 1 }
+        restoredEnd = rows.last { row in before.contains { $0 === line(row) } }.map { last in
+            // The rest of a line that takes more rows than before.
+            var end = last + 1
+            while line(end)?.isWrapped == true { end += 1 }
+            return end
+        }
     }
 }
 

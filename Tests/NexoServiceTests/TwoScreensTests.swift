@@ -406,6 +406,16 @@ private final class Service {
         }
     }
 
+    /// With the cursor at the top, fewer rows drop those at the end, and in the narrow one the mark also wraps.
+    @Test(arguments: [Grid(columns: 62, rows: 5), Grid(columns: 30, rows: 5)])
+    func `a lower window between going to the top and erasing does not lose the text`(grid: Grid) {
+        let service = restored(3).service
+        service.feed("\(esc)[H")
+        service.emulator.resize(grid)
+        service.feed("\(esc)[2J% ")
+        #expect(service.savedText == "line-1\nline-2\nline-3\n\n── Sessão restaurada  ·  09:18 ────────────\n% ")
+    }
+
     @Test func `a full history and the limit of the saved text still count`() {
         let service = restored(6000).service
         service.feed("\(esc)[H\(esc)[2J\(esc)[3J% ")
