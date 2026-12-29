@@ -20,6 +20,8 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
+    /// The canvas items or areas changed while the map or search panel may be open.
+    var onMapChange: (() -> Void)?
     /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
     /// branch may be newer in a reading of the preview.
     var gitLabel: String? {
@@ -469,6 +471,7 @@ final class CanvasController {
             noteBranch(state)
             showSituations()
             updateSecureInput()
+            onMapChange?()
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
         }
@@ -700,6 +703,221 @@ final class CanvasController {
             model.document.nodes.first { $0.id == frameView.id.value }
         }
         canvasView.show(enlargedArea: enlarged.flatMap { node in displays.first { $0.id == node.area } })
+        onMapChange?()
+    }
+
+    // MARK: Search and map
+
+    /// Opens a terminal chosen from search: brings it into view and focuses it, activating its area.
+    func openTerminalFromSearch(_ id: TerminalID) {
+        guard isActive, let frameView = canvasView.frameView(id) else { return }
+        if canvasView.enlarged != nil, canvasView.enlarged?.id != id { leaveEnlarged() }
+        focus(id)
+        setCamera(model.cameraShowing(terminal: id.value, in: canvasView.bounds.size))
+        environment().announce(frameView.spokenName)
+    }
+
+    /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any terminal.
+    func chooseArea(_ areaID: UUID?) {
+        guard isActive else { return }
+        let target: UUID? = areaID.flatMap { model.area($0)?.id }
+        if areaID != nil, target == nil { return }
+        leaveEnlarged()
+        let before = model.document
+        if let front = model.frontTerminal(in: target) {
+            focus(TerminalID(front))
+        } else {
+            keyboardChoice += 1
+            areaChoice = keyboardChoice
+            model.activate(target)
+            inUse = nil
+            select([])
+            canvasView.window?.makeFirstResponder(canvasView)
+        }
+        setCamera(model.cameraShowing(target, in: canvasView.bounds.size))
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+        if model.document != before { save() }
+    }
+
+    /// Terminals of the current project in front-to-back (most-recently-used) order for search and recent items.
+    func searchTerminalItems() -> [SearchItem] {
+        let home = environment().home
+        let framesByID = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0) })
+        return model.document.nodes.filter(\.isTerminal).reversed().compactMap { node in
+            guard let frameView = framesByID[node.id] else { return nil }
+            let state = frameView.state
+            let title = CleanName.clean(state.agent?.displayName ?? state.shell)
+            let branch = branchLabel(for: node, state: state)
+            let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(state.folder, home: home))
+            let context = [branch, folder].compactMap { $0 }.joined(separator: " ")
+            return SearchItem(
+                target: .terminal(node.id),
+                kind: .terminal,
+                icon: Icon.of(state.agent),
+                title: title,
+                subtitleLeading: branch,
+                subtitleTrailing: folder,
+                searchableContext: context.isEmpty ? nil : context,
+                action: .terminal(frameView.id)
+            )
+        }
+    }
+
+    private func branchLabel(for node: CanvasNode, state: TerminalState) -> String? {
+        if let areaID = node.area, let area = model.area(areaID) {
+            return area.branch.map(WorktreePresentation.cleanBranch) ?? ProgramList.name(ofFolder: area.folder, home: "")
+        }
+        if let branch = state.branch, !branch.isEmpty {
+            return WorktreePresentation.cleanBranch(branch)
+        }
+        return projectAreaLabel
+    }
+
+    /// Navigable worktrees (and any extra areas already on canvas) of the current project for search.
+    func searchWorktreeItems() -> [SearchItem] {
+        let onCanvas = onCanvasAreaFolders
+        var items: [SearchItem] = []
+        var seenAreaIDs: Set<UUID> = []
+
+        func terminalCountText(_ count: Int) -> String {
+            count == 0 ? "Vazia" : count == 1 ? "1 terminal" : "\(count) terminais"
+        }
+
+        if case .repository(let worktrees, _)? = worktrees.report {
+            for worktree in WorktreePresentation.ordered(worktrees) {
+                guard WorktreePresentation.isEnabled(worktree, onCanvas: onCanvas) else { continue }
+                let mappedID = worktree.isCurrent ? nil : model.area(of: worktree.path, identity: worktree.identity)?.id
+                if let mappedID { seenAreaIDs.insert(mappedID) }
+                let exists = worktree.isCurrent || mappedID != nil
+                let count = exists ? model.document.nodes.count(where: { $0.isTerminal && $0.area == mappedID }) : 0
+                items.append(SearchItem(
+                    target: .worktree(path: worktree.path),
+                    kind: .worktree,
+                    icon: .branch,
+                    title: WorktreePresentation.title(of: worktree),
+                    subtitleLeading: "Worktree",
+                    subtitleTrailing: terminalCountText(count),
+                    searchableContext: WorktreePresentation.folderName(of: worktree),
+                    action: .worktree(worktree)
+                ))
+            }
+        }
+        for area in model.document.areas where !seenAreaIDs.contains(area.id) {
+            let title = area.branch.map(WorktreePresentation.cleanBranch)
+                ?? ProgramList.name(ofFolder: area.folder, home: "")
+            let count = model.document.nodes.count(where: { $0.isTerminal && $0.area == area.id })
+            items.append(SearchItem(
+                target: .worktree(path: area.folder),
+                kind: .worktree,
+                icon: .branch,
+                title: title,
+                subtitleLeading: "Worktree",
+                subtitleTrailing: terminalCountText(count),
+                searchableContext: ProgramList.name(ofFolder: area.folder, home: ""),
+                action: .area(area.id)
+            ))
+        }
+        return items
+    }
+
+    struct MapSnapshot {
+        let areas: [MapAreaInput]
+        let terminals: [MapTerminalInput]
+        let branchContent: MapPanelModel.BranchContent
+    }
+
+    /// Live snapshot of areas, terminal frames and branches for the project map panel.
+    func mapSnapshot() -> MapSnapshot {
+        let activeArea = model.activeArea
+        let framesByID = Dictionary(
+            uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, canvasView.documentFrame(of: $0)) }
+        )
+        let mapTerminals: [MapTerminalInput] = model.document.nodes.filter(\.isTerminal).compactMap { node in
+            guard let frame = framesByID[node.id] else { return nil }
+            return MapTerminalInput(id: node.id, areaID: node.area, frame: frame)
+        }
+
+        var mapAreas: [MapAreaInput] = []
+        if let projectBounds = liveBounds(of: nil) {
+            mapAreas.append(MapAreaInput(id: nil, frame: projectBounds, isActive: activeArea == nil, isEmpty: false))
+        }
+        for area in model.document.areas {
+            let bounds = liveBounds(of: area.id) ?? area.frame
+            mapAreas.append(MapAreaInput(
+                id: area.id, frame: bounds, isActive: activeArea == area.id, isEmpty: model.isEmpty(area.id)
+            ))
+        }
+
+        let branchContent: MapPanelModel.BranchContent
+        switch worktrees.report {
+        case .noRepository:
+            branchContent = .noRepository
+        case .repository(let items, let extent):
+            let onCanvas = onCanvasAreaFolders
+            let activeFolder = activeAreaFolder
+            var rows: [MapBranchItem] = []
+            var seenAreaIDs: Set<UUID> = []
+            for worktree in WorktreePresentation.ordered(items) {
+                if !worktree.isCurrent, let mapped = model.area(of: worktree.path, identity: worktree.identity) {
+                    seenAreaIDs.insert(mapped.id)
+                }
+                rows.append(MapBranchItem(
+                    id: worktree.path,
+                    title: WorktreePresentation.title(of: worktree),
+                    isActive: WorktreePresentation.matches(worktree, activeFolder: activeFolder),
+                    isDetached: worktree.branch == nil,
+                    isEnabled: WorktreePresentation.isEnabled(worktree, onCanvas: onCanvas),
+                    action: .worktree(worktree)
+                ))
+            }
+            for area in model.document.areas where !seenAreaIDs.contains(area.id) {
+                let title = area.branch.map(WorktreePresentation.cleanBranch)
+                    ?? ProgramList.name(ofFolder: area.folder, home: "")
+                rows.append(MapBranchItem(
+                    id: area.id.uuidString,
+                    title: title,
+                    isActive: activeArea == area.id,
+                    isDetached: false,
+                    isEnabled: true,
+                    action: .area(area.id)
+                ))
+            }
+            branchContent = .list(rows, truncated: extent == .truncated)
+        case .unreadable, nil:
+            if workspace.usesGit == false {
+                branchContent = .noRepository
+            } else if !model.document.areas.isEmpty || (liveBounds(of: nil) != nil && workspace.usesGit == true) {
+                var rows: [MapBranchItem] = []
+                for area in model.document.areas {
+                    let title = area.branch.map(WorktreePresentation.cleanBranch)
+                        ?? ProgramList.name(ofFolder: area.folder, home: "")
+                    rows.append(MapBranchItem(
+                        id: area.id.uuidString,
+                        title: title,
+                        isActive: activeArea == area.id,
+                        isDetached: false,
+                        isEnabled: true,
+                        action: .area(area.id)
+                    ))
+                }
+                if let label = projectAreaLabel {
+                    rows.append(MapBranchItem(
+                        id: workspace.folder,
+                        title: label,
+                        isActive: activeArea == nil,
+                        isDetached: false,
+                        isEnabled: true,
+                        action: .area(nil)
+                    ))
+                }
+                branchContent = .list(rows, truncated: false)
+            } else {
+                branchContent = isReadingWorktrees ? .loading : .unreadable
+            }
+        }
+        return MapSnapshot(areas: mapAreas, terminals: mapTerminals, branchContent: branchContent)
     }
 
     /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come
