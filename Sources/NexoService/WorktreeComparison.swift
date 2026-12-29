@@ -226,6 +226,9 @@ struct WorktreeComparison {
         )
     }
 
+    /// A file that tells the history in the place of the commits may tell another one.
+    private static let history = [(name: "core.commitGraph", value: "false")]
+
     private func prepare(
         _ request: WorktreeCompareRequest, sameAs first: Identity?, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Context {
@@ -244,24 +247,25 @@ struct WorktreeComparison {
         guard !programs.isConditional else { throw .conditionalSettings }
         guard !programs.isPartialClone else { throw .partialClone }
         try confirmOff(programs, prefix: prefix, in: sourcePath, until: deadline)
+        let off = programs.off + Self.history
 
         let head = try ask(
-            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: programs.off
+            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: off
         )
         if head.code == 1 { throw .detachedHead }
         guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
         guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
 
         let sourceCommit = try resolveBranch(
-            request.sourceBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
+            request.sourceBranch, prefix: prefix, in: sourcePath, off: off, until: deadline
         )
         let targetCommit = try resolveBranch(
-            request.targetBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
+            request.targetBranch, prefix: prefix, in: sourcePath, off: off, until: deadline
         )
 
         let baseAnswer = try ask(
             prefix + ["merge-base", "--", targetCommit, sourceCommit],
-            in: sourcePath, until: deadline, settings: programs.off
+            in: sourcePath, until: deadline, settings: off
         )
         if baseAnswer.code == 1 { throw .unrelatedHistories }
         guard baseAnswer.code == 0 else { throw Self.complaintProblem(baseAnswer.complaint) }
@@ -269,7 +273,7 @@ struct WorktreeComparison {
         guard GitCommand.isCommit(mergeBase) else { throw .failed }
 
         return Context(
-            identity: identity, sourceCommit: sourceCommit, targetCommit: targetCommit, mergeBase: mergeBase, off: programs.off
+            identity: identity, sourceCommit: sourceCommit, targetCommit: targetCommit, mergeBase: mergeBase, off: off
         )
     }
 
@@ -289,19 +293,20 @@ struct WorktreeComparison {
         guard !programs.isConditional else { throw .conditionalSettings }
         guard !programs.isPartialClone else { throw .partialClone }
         try confirmOff(programs, prefix: prefix, in: sourcePath, until: deadline)
+        let off = programs.off + Self.history
 
         let head = try ask(
-            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: programs.off
+            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: off
         )
         if head.code == 1 { throw .detachedHead }
         guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
         guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
 
         let commit = try resolveBranch(
-            request.sourceBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
+            request.sourceBranch, prefix: prefix, in: sourcePath, off: off, until: deadline
         )
         return Context(
-            identity: identity, sourceCommit: commit, targetCommit: commit, mergeBase: commit, off: programs.off
+            identity: identity, sourceCommit: commit, targetCommit: commit, mergeBase: commit, off: off
         )
     }
 

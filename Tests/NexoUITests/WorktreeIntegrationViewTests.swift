@@ -594,6 +594,7 @@ struct WorktreeIntegrationViewTests {
             .needsPrograms: ("Este projeto usa programas do Git, como o LFS.", terminal),
             .conditionalSettings: ("A configuração do repositório muda conforme a pasta.", terminal),
             .partialClone: ("Faltam arquivos do repositório neste Mac.", terminal),
+            .unsupportedStorage: ("O formato deste repositório não é aceito aqui.", terminal),
             .filesMissing: ("Faltam arquivos do repositório neste Mac.", terminal),
             .gitTooOld: ("O Git deste Mac é antigo para integrar aqui.", terminal),
             .tooLarge: ("Há arquivos demais para integrar aqui.", terminal),

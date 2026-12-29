@@ -257,7 +257,14 @@ import Testing
             )
         }
         try await pair.shell("git merge-base --is-ancestor main alone", in: project)
-        for target in ["main", "livre"] { try await pair.expectRefusal(.unrelatedHistories, try await pair.plan("alone", into: target)) }
+        for target in ["main", "livre"] {
+            try await pair.expectRefusal(.unrelatedHistories, try await pair.plan("alone", into: target))
+            // The comparison that comes before it does not show another history either.
+            let report = await WorktreeComparer(git: pair.disk.git, limits: .init(compare: .seconds(60), summary: .seconds(30))).compare(
+                WorktreeCompareRequest(project: project, sourcePath: pair.source, sourceBranch: "alone", targetBranch: target)
+            )
+            #expect(report == .problem(.unrelatedHistories))
+        }
     }
 
     // MARK: Out of the repository

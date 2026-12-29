@@ -395,6 +395,9 @@ private struct Traps {
         #expect(GitPrograms(hook + line("command", "hook.a.enabled", "false"))?.isOff == true)
         #expect(GitPrograms(hook + line("command", "hook.a.enabled", "false") + line("command", "hook.a.enabled"))?.isOff == false)
         #expect(GitPrograms(line("local", "hook.jobs", "2"))?.off.isEmpty == true)
+        for (value, isPartial) in [(nil, true), ("yes", true), ("1", true), ("TRUE", true), ("off", false), ("", false)] as [(String?, Bool)] {
+            #expect(GitPrograms(line("local", "remote.o.promisor", value))?.isPartialClone == isPartial)
+        }
         for (scope, isConditional) in [("system", false), ("global", false), ("local", true), ("worktree", true)] {
             #expect(GitPrograms(line(scope, "includeif.onbranch:a.b.path", "/x"))?.isConditional == isConditional)
         }

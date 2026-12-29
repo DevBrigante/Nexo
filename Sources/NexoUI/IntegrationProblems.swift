@@ -102,6 +102,7 @@ extension DialogContent {
         case .conditionalSettings:
             return content("A configuração do repositório muda conforme a pasta.", "Integre pelo terminal.")
         case .partialClone, .filesMissing: return content("Faltam arquivos do repositório neste Mac.", "Integre pelo terminal.")
+        case .unsupportedStorage: return content("O formato deste repositório não é aceito aqui.", "Integre pelo terminal.")
         case .gitTooOld: return content("O Git deste Mac é antigo para integrar aqui.", "Integre pelo terminal.")
         case .tooLarge: return content("Há arquivos demais para integrar aqui.", "Integre pelo terminal.")
         case .gitBusy: return content(gitBusyText, gitBusySecondary, title: "Git ocupado")

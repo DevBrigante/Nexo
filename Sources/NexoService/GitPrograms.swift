@@ -65,7 +65,9 @@ struct GitPrograms {
                 isPartialClone = true
                 continue
             }
-            if section == "remote", first < last, variable == "promisor", text.lowercased() == "true" {
+            // There are many ways of writing a yes, and nothing after the name is one of them.
+            if section == "remote", first < last, variable == "promisor",
+               key.count == line.count || !["", "false", "no", "off", "0"].contains(text.lowercased()) {
                 isPartialClone = true
                 continue
             }
