@@ -49,6 +49,8 @@ enum Metrics {
         /// To the right and to the bottom of the canvas.
         static let margin: CGFloat = 16
         static let icon: CGFloat = 18
+        /// Where the percentage starts, whatever it is.
+        static let textX: CGFloat = 42
         /// The columns of the bar that take each click.
         static let zoomOut: ClosedRange<CGFloat> = 6...40
         static let percentage: ClosedRange<CGFloat> = 40...84

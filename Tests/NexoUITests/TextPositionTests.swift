@@ -24,19 +24,20 @@ struct TextPositionTests {
         scene.canvas.show(notice: .shellFailedToOpen)
         scene.window.layoutIfNeeded()
         let notice = try #require(scene.canvas.notice), action = try #require(notice.button).label
-        let frame = scene.shownFrame(frameView)
+        let frame = scene.shownFrame(frameView), percentage = scene.canvas.zoomControls.percentage.label
         func place(_ label: TextLabel) -> CGPoint {
             scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
         }
         for (name, label, expected) in [
             ("project", scene.canvas.workspaceBar.name, line(22, 13)), ("worktree", scene.canvas.worktreeBar.name, line(736, 13)),
-            ("shell", frameView.name, line(frame.minY + 8, 14)),
+            ("scale", percentage, line(736, 13)), ("shell", frameView.name, line(frame.minY + 8, 14)),
             // The footer of the design starts 26 points above the end of the frame.
             ("folder", frameView.folder, line(frame.maxY - 26 + 5, 11, isMono: true)),
             ("notice", notice.text, line(668, 13)), ("action", action, line(668, 13)),
         ] as [(String, TextLabel, CGFloat)] {
             #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
         }
+        #expect(place(percentage).x == 984)
 
         let area = AreaView(
             AreaDisplay(
