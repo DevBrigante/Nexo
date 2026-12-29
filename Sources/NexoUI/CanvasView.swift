@@ -349,7 +349,7 @@ final class CanvasView: NSView {
         workspaceBar.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = !showCanvasChrome
-        areasLayer.isHidden = !showCanvasChrome
+        areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
@@ -866,6 +866,7 @@ final class CanvasView: NSView {
         if modal != nil || replacement != nil { ignoresSecondClick = true }
         modal?.removeFromSuperview()
         modal = replacement
+        updateChromeVisibility()
         cancelGesturesOfGoneCards()
         guard let replacement else {
             syncDialogHighlight()

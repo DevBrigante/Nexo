@@ -721,7 +721,7 @@ struct QuitDialogClarityTests {
         let list = try #require(busy.programList)
         #expect(busy.title.text == "Os terminais abertos são de outra versão do Nexo")
         #expect(busy.text.text == "Encerrar vai parar:")
-        #expect(busy.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+        #expect(busy.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(busy.titles == ["Sair", "Encerrar e continuar"])
         #expect(list.frame.height == 170 && list.canScroll && !list.showsTopFade && list.showsBottomFade)
         #expect(Self.spokenTexts(in: busy).filter { $0 == "Encerrar vai parar:" }.count == 1)

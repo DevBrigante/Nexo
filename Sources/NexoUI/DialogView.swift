@@ -11,6 +11,7 @@ final class DialogView: ModalView {
     }
 
     let terminal: TerminalID?
+    let hidesAreas: Bool
     let card: DialogCard
     let title: TextLabel
     let text: TextLabel
@@ -38,6 +39,7 @@ final class DialogView: ModalView {
     init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
         shape = content.layout.shape
         terminal = content.terminal
+        hidesAreas = content.hidesAreas
         secondaryLeadIn = content.secondaryLeadIn
         noteLeadIn = content.noteLeadIn
         self.onAnswer = onAnswer
