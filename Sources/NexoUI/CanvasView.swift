@@ -450,7 +450,7 @@ final class CanvasView: NSView {
     /// The modal view when it has scrollable content of its own.
     private var modalCard: NSView? {
         guard let modal else { return nil }
-        if let dialog = modal as? DialogView { return dialog.programList != nil ? dialog : nil }
+        if let dialog = modal as? DialogView { return dialog.scrollArea != nil ? dialog : nil }
         return modal
     }
 

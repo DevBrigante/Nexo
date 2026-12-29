@@ -15,7 +15,8 @@ public struct UpdateRelease: Equatable, Sendable {
             $0 == "\n" || (!CharacterSet.controlCharacters.contains($0) && !$0.properties.isDefaultIgnorableCodePoint
                 && !CharacterSet.newlines.contains($0))
         }
-        self.notes = String(String.UnicodeScalarView(scalars)).trimmingCharacters(in: .whitespacesAndNewlines)
+        self.notes = String(String.UnicodeScalarView(scalars)).split(separator: "\n").prefix(128)
+            .joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
 

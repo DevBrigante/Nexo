@@ -256,6 +256,26 @@ enum Metrics {
         static let locateWidth: CGFloat = 171
     }
 
+    enum Update {
+        static let menuOnly: CGFloat = 122
+        static let automatic: CGFloat = 193
+        static let endAll: CGFloat = 218
+        static let discard: CGFloat = 186
+        static let line: CGFloat = 17.5
+        static let paragraphGap: CGFloat = 6
+        static let notesFade: CGFloat = 24
+        static let visibleLines = 5
+        static let notesGap: CGFloat = 15
+        static let programGap: CGFloat = 14
+        static let warningGap: CGFloat = 12.5
+        static let supportGap: CGFloat = 12
+        static let busyGap: CGFloat = 8
+        static let notesToButtons: CGFloat = 23.5
+        static let lossToButtons: CGFloat = 28
+        static let plainHeight: CGFloat = 270
+        static let unsavedHeight: CGFloat = 274
+    }
+
     enum Loading {
         static let textWidth: CGFloat = 540
         static let margin: CGFloat = 24
