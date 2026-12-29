@@ -45,6 +45,8 @@ watcher=$!
 status=0
 swift test --disable-sandbox "$@" 2>&1 | tee "$output" || status=$?
 kill "$watcher" 2>/dev/null || true
+# Without it, bash tells that the watcher was ended as if it were a failure.
+wait "$watcher" 2>/dev/null || true
 watcher=
 
 # Swift Testing can color its symbols, including the space after an SF Symbol.
