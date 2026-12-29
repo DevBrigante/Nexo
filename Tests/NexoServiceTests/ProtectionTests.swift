@@ -193,7 +193,10 @@ import Testing
             result = try await build(environment: ["TMPDIR": long.path])
         }
         #expect(result.code != 0)
-        #expect(result.output.contains(Self.noSocket) && result.output.contains("the previous one was kept"), "\(result.output)")
+        #expect(result.output.contains(Self.noSocket), "\(result.output)")
+        // It is not said to be unprotected, because nothing failed.
+        let answer = "the socket of the assembled app could not be checked here; the previous one was kept"
+        #expect(result.output.contains(answer) && !result.output.contains("is not protected"), "\(result.output)")
         #expect(!result.output.contains("protection: ok"))
         try expectPreviousApp()
     }
