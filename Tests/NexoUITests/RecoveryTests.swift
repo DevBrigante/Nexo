@@ -191,7 +191,10 @@ struct ServiceStopTests {
         let ids = scene.canvas.frameViews.map(\.id), places = scene.controller.document
         for round in 1...5 {
             for (index, id) in ids.enumerated() {
-                service.current.shells[index].emit("round \(round) of \(index)\r\n")
+                // Folders are looked at together, so the shells may come back in another order.
+                let pid = try #require(scene.canvas.frameView(id)).state.pid
+                let shell = try #require(service.current.shells.first { $0.pid == pid })
+                shell.emit("round \(round) of \(index)\r\n")
                 try #require(await waitUntil { service.text(id)?.contains("round \(round) of \(index)") == true })
             }
             service.crash()
@@ -203,7 +206,10 @@ struct ServiceStopTests {
                 scene.click(try #require(notice.button))
             }
             _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
-            try #require(await waitUntil { service.current.shells.count == 2 })
+            try #require(await waitUntil {
+                let pids = Set(service.current.shells.map(\.pid))
+                return pids.count == 2 && Set(scene.canvas.frameViews.map(\.state.pid)) == pids
+            })
             #expect(service.current.connections == 1)
             #expect(scene.canvas.frameViews.map(\.id) == ids && scene.controller.document == places)
         }
