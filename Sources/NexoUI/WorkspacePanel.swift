@@ -57,6 +57,8 @@ final class WorkspacePanelModel {
     let home: String
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
+    /// What the project on the screen says in place of its branch, when the area in use is of another worktree.
+    var activeAreaLabel: String?
     var folderBadges: [UUID: FolderBadge] = [:]
     /// Without the main one, which the bar of the worktrees leads to.
     var worktrees: [Worktree] = [] { didSet { syncSelection() } }
@@ -177,7 +179,9 @@ final class WorkspacePanelModel {
         if isFiltering || isDuplicateName(workspace) {
             return (path(of: workspace), countText)
         }
-        return (unconfirmed.contains(workspace.id) ? nil : Self.branchLabel(of: workspace), countText)
+        guard !unconfirmed.contains(workspace.id) else { return (nil, countText) }
+        let areaLabel = workspace.id == activeID ? activeAreaLabel : nil
+        return (areaLabel ?? Self.branchLabel(of: workspace), countText)
     }
 
     private func path(of workspace: Workspace) -> String {

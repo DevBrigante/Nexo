@@ -203,6 +203,17 @@ final class CanvasController {
         if changed, isActive { showAreas() }
     }
 
+    /// What the panel of the projects shows for the active area. `nil` for the one of the project.
+    var activeWorktreeLabel: String? {
+        guard let area = model.area(model.activeArea) else { return nil }
+        return isDetached(area) ? WorkspacePanelModel.detachedHead : worktreeBarLabel
+    }
+
+    /// By the title too: another worktree may be in this folder now.
+    private func isDetached(_ area: CanvasArea) -> Bool {
+        reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
+    }
+
     /// What the bottom-left bar shows for the active area.
     var worktreeBarLabel: String {
         if let area = model.area(model.activeArea) {
@@ -677,10 +688,8 @@ final class CanvasController {
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
-            // By the title too: another worktree may be in this folder now.
-            let isDetached = reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
             displays.append(AreaDisplay(
-                id: area.id, title: title, isDetached: isDetached,
+                id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
                 isHighlighted: isHighlighted(area.id)
