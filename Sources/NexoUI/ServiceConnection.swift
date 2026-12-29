@@ -76,6 +76,8 @@ final class ServiceConnection {
         if case .otherVersion = state { true } else { false }
     }
 
+    var isReopening: Bool { reopenings > 0 }
+
     /// The client in use, or a new one. `nil` when it failed, now or before, and the reason is already on the canvas.
     func connect() async -> NexoClient? {
         switch state {

@@ -37,6 +37,7 @@ private final class FakeGit: @unchecked Sendable {
     private var _missing: Set<String> = []
     private var _denied: Set<String> = []
     private var _identities: [String: String] = [:]
+    private var _worktreeChecks = 0
 
     /// What the next reading says, of the folder of the project.
     var report: WorktreeReport {
@@ -44,6 +45,7 @@ private final class FakeGit: @unchecked Sendable {
         set { lock.withLock { _report = newValue } }
     }
     var readings: Int { lock.withLock { _readings } }
+    var worktreeChecks: Int { lock.withLock { _worktreeChecks } }
     /// A reading that starts now has its answer, but only gives it at `releaseReadings`. The ones after `false` do not wait.
     var holdsReadings: Bool {
         get { lock.withLock { _holdsReadings } }
@@ -103,8 +105,11 @@ private final class FakeGit: @unchecked Sendable {
             },
             checkWorktree: { [self] folder, claim in
                 // To open one again, the service asks the worktree itself.
-                [home, folder].contains(claim.project)
-                    && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
+                lock.withLock {
+                    _worktreeChecks += 1
+                    return [home, folder].contains(claim.project)
+                        && (_identities[folder] ?? claim.identity) == claim.identity
+                }
             }
         )
     }
@@ -763,6 +768,51 @@ struct WorktreeAreaTests {
             git.replace(folder, by: "exportar@1")
             scene.controller.openPanel()
         }
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @Test func `the worktrees panel reopens a returned worktree, refuses another in its place, and does not keep asking`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        let other = Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")
+        git.report = .repository([main, other], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil { git.worktreeChecks >= 2 && !scene.controller.connection.isReopening })
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+
+        // While another worktree is in the folder, opening the worktrees panel opens no shell and stops asking.
+        let checksBefore = git.worktreeChecks
+        #expect(scene.controller.openWorktreePanel())
+        try await scene.settleReadings()
+        try #require(await waitUntil { git.worktreeChecks > checksBefore && !scene.controller.connection.isReopening })
+        let settledChecks = git.worktreeChecks, settledReadings = git.readings
+        #expect(await !waitUntil(.milliseconds(200)) {
+            git.worktreeChecks != settledChecks || git.readings != settledReadings
+        })
+        #expect(scene.canvas.worktreePanel != nil)
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+        scene.esc()
+
+        // When the original worktree returns to the folder, opening the worktrees panel brings its shell back.
+        git.replace(folder, by: "exportar@1")
+        git.report = repository("exportar")
+        #expect(scene.controller.openWorktreePanel())
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
         #expect(service.shells.map(\.folder) == [folder])
     }
