@@ -66,6 +66,8 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+          # The build number counts the commits of main.
+          fetch-depth: 0
       - name: Swift version
         id: swift
         run: echo "version=$(swift --version 2>/dev/null | shasum | cut -c1-12)" >> "$GITHUB_OUTPUT"
@@ -74,17 +76,31 @@ jobs:
           path: .build
           # build-app.sh chooses the folder inside .build, and a saved cache is never updated.
           key: release-${{ runner.arch }}-${{ steps.swift.outputs.version }}-${{ hashFiles('Package.swift', 'Package.resolved', 'scripts/build-app.sh') }}
-      - name: Build the app
-        run: bash scripts/build-app.sh
-      - name: Archive the QA app
+      - name: Build the apps
+        run: bash scripts/build-app.sh production staging
+      - name: Archive the QA apps
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
-        run: tar -czf "$RUNNER_TEMP/Nexo.tar.gz" -C dist Nexo.app
+        # Without UTF-8, tar does not know the name of the second one.
+        env:
+          LC_ALL: en_US.UTF-8
+        run: |
+          tar -czf "$RUNNER_TEMP/Nexo.tar.gz" -C dist Nexo.app
+          tar -czf "$RUNNER_TEMP/Nexo-staging.tar.gz" -C dist "Nexo Homologação.app"
       - name: Upload the QA app
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Nexo-macos-${{ github.event_name == 'pull_request' && format('pr{0}-{1}-merge-{2}', github.event.number, github.event.pull_request.head.sha, github.sha) || github.sha }}
           path: ${{ runner.temp }}/Nexo.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+      - name: Upload the QA app of staging
+        if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: Nexo-staging-macos-${{ github.event_name == 'pull_request' && format('pr{0}-{1}-merge-{2}', github.event.number, github.event.pull_request.head.sha, github.sha) || github.sha }}
+          path: ${{ runner.temp }}/Nexo-staging.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 3

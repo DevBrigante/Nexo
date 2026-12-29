@@ -77,6 +77,8 @@ final class TerminalFrameView: NSView {
     }
     /// Keeps the outline while the dialog has the keyboard.
     var keepsOutline = false { didSet { updateOutline() } }
+    /// Highlighted above the dialog backdrop when a close question is about this terminal.
+    var isDialogTarget = false { didSet { updateOutline() } }
     /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
     var isEnlarged = false {
         didSet {
@@ -105,7 +107,7 @@ final class TerminalFrameView: NSView {
         footer.apply(theme)
         enlargeButton.apply(theme)
         closeButton.apply(theme)
-        outline.color = tokens.blue.ns
+        updateOutline()
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
         face.needsDisplay = true
     }
@@ -130,7 +132,28 @@ final class TerminalFrameView: NSView {
         state.agent?.displayName ?? state.shell
     }
 
-    private func updateOutline() { outline.isHidden = isEnlarged || !(isFocused || isSelected || keepsOutline) }
+    /// Preserves terminal rendering and button hover state while moving this frame between canvas layers in the same window.
+    func movingLayer(_ work: () -> Void) {
+        surface.screen.isMovingLayer = true
+        closeButton.isMovingLayer = true
+        enlargeButton.isMovingLayer = true
+        defer {
+            surface.screen.isMovingLayer = false
+            closeButton.isMovingLayer = false
+            enlargeButton.isMovingLayer = false
+        }
+        work()
+    }
+
+    private func updateOutline() {
+        if isDialogTarget, !isEnlarged {
+            outline.color = tokens.text.ns
+            outline.isHidden = false
+        } else {
+            outline.color = tokens.blue.ns
+            outline.isHidden = isEnlarged || !(isFocused || isSelected || keepsOutline)
+        }
+    }
 
     // MARK: Drawing
 

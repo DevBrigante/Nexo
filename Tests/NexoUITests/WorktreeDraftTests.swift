@@ -133,7 +133,7 @@ private func draft(_ name: String = "", project: String = "/casa/dev/nexo") -> W
     func `a question tells of what no field can put right`(
         problem: WorktreeProblem, title: String, text: String, secondary: String, buttons: [String]
     ) {
-        let content = DialogContent.notCreated(problem, folder: "/casa/a", home: "/casa")
+        let content = DialogContent.notCreated(problem, folder: "/casa/a", home: "/casa", leavesWorktree: true)
         #expect(content.title == title && content.text == text && content.secondary == secondary)
         #expect(content.buttons.map(\.title) == buttons)
     }

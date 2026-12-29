@@ -16,6 +16,8 @@ final class TextLabel: NSView {
     private let truncation: NSLineBreakMode
     /// From one line to the next, where the design has them further apart than the font does.
     var linePitch: CGFloat? { didSet { needsDisplay = true } }
+    /// Drawn in a stronger font and color at the start of `text`, when `text` starts with it.
+    var leadIn: (prefix: String, font: NSFont, color: NSColor)? { didSet { needsDisplay = true } }
     /// Set by `place`, from the top of the view. Without it the text starts at the top.
     private var letterLine: CGFloat?
 
@@ -56,14 +58,62 @@ final class TextLabel: NSView {
         return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
-    var naturalWidth: CGFloat { (text as NSString).size(withAttributes: attributes).width.rounded(.up) }
+    private var attributedText: NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: attributes)
+        if let leadIn, text.hasPrefix(leadIn.prefix) {
+            let range = NSRange(location: 0, length: (leadIn.prefix as NSString).length)
+            result.addAttributes([.font: leadIn.font, .foregroundColor: leadIn.color], range: range)
+        }
+        return result
+    }
+
+    var naturalWidth: CGFloat {
+        let size = leadIn == nil ? (text as NSString).size(withAttributes: attributes) : attributedText.size()
+        return size.width.rounded(.up)
+    }
     var lineHeight: CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
 
     /// The height the text takes at this width, up to the line limit.
     func height(forWidth width: CGFloat) -> CGFloat {
         let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
-        let measured = (text as NSString).boundingRect(with: limit, options: .usesLineFragmentOrigin, attributes: attributes)
+        let measured = attributedText.boundingRect(with: limit, options: .usesLineFragmentOrigin, context: nil)
         return min(measured.height.rounded(.up), (linePitch ?? lineHeight) * CGFloat(lines))
+    }
+
+    /// Number of wrapped lines at this width, up to the line limit.
+    func lineCount(forWidth width: CGFloat) -> Int {
+        guard !text.isEmpty, width > 0 else { return 0 }
+        let storage = NSTextStorage(attributedString: attributedText)
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        var count = 0, index = 0
+        while index < layout.numberOfGlyphs {
+            var range = NSRange(location: 0, length: 0)
+            layout.lineFragmentRect(forGlyphAt: index, effectiveRange: &range)
+            count += 1
+            index = NSMaxRange(range)
+        }
+        return min(count, lines)
+    }
+
+    /// Shows all of `whole`, or, where it would take more than `height`, the start and the end. VoiceOver gets all of it.
+    func fit(_ whole: String, width: CGFloat, height: CGFloat) {
+        func fits(_ shown: String) -> Bool {
+            if text != shown { text = shown }
+            return self.height(forWidth: width) <= height
+        }
+        if accessibleText != whole { accessibleText = whole }
+        if fits(whole) { return }
+        var low = 1, high = whole.count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fits(truncateMiddle(whole, to: middle)) { low = middle } else { high = middle - 1 }
+        }
+        text = truncateMiddle(whole, to: low)
     }
 
     override var isFlipped: Bool { true }
@@ -76,7 +126,7 @@ final class TextLabel: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard lines == 1 else {
             let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
-            return (text as NSString).draw(with: bounds, options: options, attributes: attributes)
+            return attributedText.draw(with: bounds, options: options, context: nil)
         }
         guard let context = NSGraphicsContext.current?.cgContext, let line = fittedLine else { return }
         let x = centered ? (bounds.width - Self.width(of: line)) / 2 : 0
@@ -145,6 +195,10 @@ class Clickable: NSView {
             hoverChanged()
         }
     }
+    /// True while a parent frame moves between layers in the same window so hover tracking is not discarded.
+    var isMovingLayer = false
+    /// What followed the pointer before the last of those moves. What it still has to tell is about the place that was left.
+    private var areasBeforeMove: [NSTrackingArea] = []
     /// In window points, while the pointer is over this area, even if something covers it.
     private var pointer: CGPoint?
 
@@ -174,7 +228,14 @@ class Clickable: NSView {
 
     override func mouseEntered(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
     override func mouseMoved(with event: NSEvent) { pointerMoved(to: event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { pointerMoved(to: nil) }
+    override func mouseExited(with event: NSEvent) {
+        mouseExited(area: event.type == .mouseExited ? event.trackingArea : nil)
+    }
+
+    func mouseExited(area: NSTrackingArea?) {
+        if let area, areasBeforeMove.contains(where: { $0 === area }) { return }
+        pointerMoved(to: nil)
+    }
 
     private func pointerMoved(to point: CGPoint?) {
         pointer = point
@@ -186,6 +247,14 @@ class Clickable: NSView {
     func updateHover() {
         guard let pointer, let content = window?.contentView else { return isHovered = false }
         isHovered = content.hitTest(content.superview?.convert(pointer, from: nil) ?? pointer) === self
+    }
+
+    /// For after a menu, or a move of this control, when macOS may keep to itself that the pointer left.
+    func findPointer() {
+        let point = window?.mouseLocationOutsideOfEventStream
+        // A view that does not clip sees past its own edges.
+        let area = bounds.intersection(visibleRect)
+        pointerMoved(to: point.flatMap { area.contains(convert($0, from: nil)) ? $0 : nil })
     }
 
     override func mouseDown(with event: NSEvent) {}
@@ -203,7 +272,11 @@ class Clickable: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         // A view that leaves the window is not told that the pointer left.
-        if window == nil { pointerMoved(to: nil) }
+        if window == nil, !isMovingLayer { pointerMoved(to: nil) }
+        if window != nil, isMovingLayer {
+            areasBeforeMove = trackingAreas
+            updateTrackingAreas()
+        }
     }
 }
 

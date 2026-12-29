@@ -147,20 +147,25 @@ enum Metrics {
         struct Shape {
             /// At the least.
             let size: CGSize
-            /// The first line, and the ones below it.
-            let textY, secondaryY: CGFloat
+            /// The first line, and the ones below it. Unused when a program list sits between them.
+            var textY: CGFloat = Dialog.programHeadingY
+            var secondaryY: CGFloat = 0
             let titleX, buttonsRight, buttonsBottom: CGFloat
             var buttonSpacing: CGFloat = 12
             /// Before the last button, when it is another one.
             var lastButtonSpacing: CGFloat?
             /// Between one line and the next.
             var lineSpacing: CGFloat = 8
+            /// At the least, between the last text and the buttons.
+            var textToButtons: CGFloat = Dialog.textToButtons
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
             /// From one line of the secondary text to the next. `nil` as the font has it.
             var secondaryPitch: CGFloat?
             /// `nil` for all the room there is.
             var secondaryWidth: CGFloat?
+            /// `nil` for all the room there is.
+            var noteWidth: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -168,10 +173,13 @@ enum Metrics {
             static let alert = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25, buttonsBottom: 33
             )
-            /// With three buttons.
+            /// With three buttons and a program list.
+            /// Secondary: line 1 takes 351, with "30" 373 (midpoint 362).
+            /// Note: line 1 takes 361, line 2 takes 383, line 1 with "terminais" 426 (midpoint 404).
             static let quit = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 26,
-                buttonsBottom: 33, lastButtonSpacing: 13
+                size: CGSize(width: 490, height: 258), titleX: 22, buttonsRight: 26, buttonsBottom: 25,
+                lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 32.5, secondaryPitch: 17.5,
+                secondaryWidth: 362, noteWidth: 404
             )
             static let save = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
@@ -192,11 +200,11 @@ enum Metrics {
                 shape.secondaryWidth = 321
                 return shape
             }()
-            static let removal = {
-                var shape = locate
-                shape.secondaryPitch = 24
-                return shape
-            }()
+            /// The first line is the branch. See `Removal`.
+            static let removal = Shape(
+                size: CGSize(width: 490, height: 286), textY: 76, secondaryY: 135, titleX: 22, buttonsRight: 25,
+                buttonsBottom: 24, buttonSpacing: 11, secondaryPitch: 24
+            )
         }
 
         static let radius: CGFloat = 17
@@ -208,8 +216,20 @@ enum Metrics {
         static let closeInset: CGFloat = 38
         static let closeY: CGFloat = 20
         static let textLines = 3
-        /// For a list of programs, all with long names.
-        static let listLines = 12
+        /// For multi-line explanations and long program or folder names.
+        static let explanationLines = 5
+        static let programHeadingY: CGFloat = 76
+        static let programListY: CGFloat = 102
+        static let programRowHeight: CGFloat = 25
+        static let programMaxUnscrolledRows = 6
+        static let programListHeight: CGFloat = 170
+        static let programListFade: CGFloat = 30
+        static let programFolderX: CGFloat = 150
+        static let programColumnGap: CGFloat = 12
+        static let programListToText: CGFloat = 18
+        static let programScrollSlack: CGFloat = 0.5
+        /// Clearance between a displaced close dialog and the terminal header or outline.
+        static let targetGap: CGFloat = 8
         /// Of a path, so that it fits in the lines above.
         static let pathLetters = 90
         /// Of the name of a project with words after it, for the same reason.
@@ -574,7 +594,8 @@ enum Metrics {
         static let listLeading: CGFloat = 16
         static let listTrailing: CGFloat = 17
         static let listTop: CGFloat = 17
-        static let listBottom: CGFloat = 17
+        /// From the last row to the end of the panel, which ends sooner with a single worktree.
+        static func listBottom(single: Bool) -> CGFloat { single ? 16 : 26 }
         static let rowHeight: CGFloat = 57
         static let rowSpacing: CGFloat = 7
         static let rowRadius: CGFloat = 8
@@ -585,6 +606,16 @@ enum Metrics {
         static let rowTextGap: CGFloat = 5
         static let rowLift: CGFloat = 1
         static let rowArrow: CGFloat = 16
+        /// The button of the menu of a worktree, and its three dots.
+        static let menuButton: CGFloat = 30
+        static let menuButtonRadius: CGFloat = 7
+        static let menuButtonTrailing: CGFloat = 12
+        static let menuButtonGap: CGFloat = 8
+        static let menuDot: CGFloat = 3
+        /// From the start of one dot to the start of the next.
+        static let menuDotPitch: CGFloat = 6
+        /// Of a name in the menu, which macOS makes as wide as its longest line.
+        static let menuLetters = 40
         static let truncatedTop: CGFloat = 10
         static let truncatedHeight: CGFloat = 20
         /// From the last worktree to the line above "Nova worktree", and from it to the row.
@@ -604,20 +635,6 @@ enum Metrics {
         static let noGitVertical: CGFloat = 19
         static let noGitGap: CGFloat = 13
         static let errorHeight: CGFloat = 132
-        /// Footer with action buttons, prepared for two side-by-side buttons.
-        static let footerTop: CGFloat = 11
-        /// Extra top gap in the single-worktree layout (`treesSingle`, internal height 288).
-        static let singleFooterTop: CGFloat = 18
-        static let footerBottom: CGFloat = 26
-        static let footerLeading: CGFloat = 22
-        static let footerTrailing: CGFloat = 25
-        static let footerSpacing: CGFloat = 13
-        static let removeWidth: CGFloat = 170
-        static let compareWidth: CGFloat = 166
-        static func footerHeight(single: Bool) -> CGFloat {
-            (single ? singleFooterTop : footerTop) + Dialog.buttonHeight + footerBottom
-        }
-        static let footerHeight: CGFloat = footerHeight(single: false)
         static let shadow: CGFloat = 30
     }
 
@@ -647,14 +664,27 @@ enum Metrics {
         static let barWidth: CGFloat = 340
     }
 
-    /// The question before a worktree leaves with files that Git ignores. In the same places as the one without them, which has
-    /// `Dialog.Shape.removal`, and with the list before the buttons.
+    /// The question before a worktree leaves, in `Dialog.Shape.removal`. A long branch or folder takes more lines, and the rest
+    /// goes down.
+    enum Removal {
+        static let folderY: CGFloat = 99
+        /// At the least, from the branch to the folder, and from it to the text.
+        static let folderTop: CGFloat = 5
+        static let textTop: CGFloat = 16
+        /// Of the branch and of the folder, more than any window has room for.
+        static let nameLines = 100
+        static let backWidth: CGFloat = 104
+        static let confirmWidth: CGFloat = 171
+    }
+
+    /// The files that Git ignores, in the same question, before the buttons.
     enum RemovalList {
         /// From the last line of the text to the title of the list, and from it to the list.
         static let headingTop: CGFloat = 12
         static let listTop: CGFloat = 8
-        /// The smallest window has room for all of it.
         static let listHeight: CGFloat = 126
+        /// Where a long branch or folder takes the room in a small window.
+        static let minListHeight: CGFloat = 56
         static let listBottom: CGFloat = 22
         static let listRadius: CGFloat = 8
         static let textInset = CGSize(width: 12, height: 8)
@@ -708,7 +738,9 @@ enum Metrics {
         static let filesTextX: CGFloat = 52
         static let filesTextTop: CGFloat = 410
         static let filesTextHeight: CGFloat = 22
-        static let filesNoteMiddle: CGFloat = 459.125
+        static let filesDetailTop: CGFloat = 434
+        static let filesDetailMiddle: CGFloat = 442.125
+        static let filesNoteMiddle: CGFloat = 471.125
         static let filesNotePitch: CGFloat = 20
         static let cancelWidth: CGFloat = 103
         static let createWidth: CGFloat = 185
@@ -727,7 +759,8 @@ enum Metrics {
     }
 
     enum CheckBox {
-        static let side: CGFloat = 15
+        static let side: CGFloat = 16
+        static let checkedSide: CGFloat = 17
         /// In a list.
         static let rowSide: CGFloat = 16
         static let radius: CGFloat = 4

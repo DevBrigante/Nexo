@@ -1197,6 +1197,18 @@ struct RealServiceTests {
         check(isThere, "started-in-another-folder")
     }
 
+    /// Here nobody says it, as when the program is run by hand.
+    @Test func `a service that is told no folder opens none`() async throws {
+        let home = TestFolder.new()
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        let service = try ChildProcess(
+            #require(RealService.executable), [], environment: ["NEXO_HOME": "", "CFFIXED_USER_HOME": home.path]
+        )
+        #expect(await waitUntil { service.exitCode() != nil })
+        #expect(service.exitCode() == EX_USAGE)
+        #expect(!FileManager.default.fileExists(atPath: home.appending(path: "Library/Application Support").path))
+    }
+
     /// Between the two, the window looks for the service many times. The clock only has a lower limit, so a busy machine cannot
     /// fail this.
     @Test func `another service is launched only a second after the last one`() async throws {

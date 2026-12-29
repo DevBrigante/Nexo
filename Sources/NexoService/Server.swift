@@ -24,7 +24,7 @@ public enum Server {
     }
 
     static func listen(expecting window: CodeHash?) -> Int32 {
-        let address = ServiceAddress.standard()
+        guard let address = ServiceAddress.given() else { return EX_USAGE }
         if let failure = takeLock(address) { return failure }
         let core = ServiceCore(
             store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder)
