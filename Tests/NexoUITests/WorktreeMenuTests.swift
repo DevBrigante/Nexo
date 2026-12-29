@@ -327,23 +327,32 @@ struct WorktreeMenuTests {
         // macOS may make it smaller to fit the screen, and in this size it always fits.
         scene.window.setContentSize(Metrics.minWindow)
         let model = show([worktree("a"), worktree("b")])
-        let button = scene.center(try await scene.menuButton(of: "/wt/b"))
+        let b = scene.center(try await scene.menuButton(of: "/wt/b")), a = scene.center(try await scene.menuButton(of: "/wt/a"))
         var names: [String] = []
         scene.whenMenuOpens { names.append($0.items[0].title) }
-        for x in [button.x, button.x - 200] {
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                // It also needs a moment to see the press before the release.
-                try await Task.sleep(for: .milliseconds(20))
-                let place = scene.canvas.convert(CGPoint(x: x, y: button.y), to: nil)
-                scene.window.sendEvent(try #require(NSEvent.mouseEvent(
-                    with: kind, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-                )))
-            }
-            #expect(await waitUntil { names == ["feat/b"] })
-            if x == button.x { #expect(choices.made.isEmpty && model.selectedPath == "/wt/a") }
+        #expect(await click(at: b) { !names.isEmpty })
+        #expect(choices.made.isEmpty && model.selectedPath == "/wt/a")
+        // In the other row, which tells this click from the one before.
+        #expect(await click(at: CGPoint(x: a.x - 200, y: a.y)) { !choices.made.isEmpty })
+        #expect(Set(names) == ["feat/b"] && choices.made.allSatisfy { $0 == .area(worktree("a")) })
+    }
+
+    /// SwiftUI needs a moment to see the press before the release, and does not say when it did. A click that came too early
+    /// does nothing, and then there is another.
+    private func click(at point: CGPoint, until isDone: () -> Bool) async -> Bool {
+        let place = scene.canvas.convert(point, to: nil)
+        var isPressed = false
+        return await waitUntil {
+            if isDone() { return true }
+            guard let event = NSEvent.mouseEvent(
+                with: isPressed ? .leftMouseUp : .leftMouseDown, location: place, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: scene.window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return false }
+            isPressed.toggle()
+            scene.window.sendEvent(event)
+            return isDone()
         }
-        #expect(await waitUntil { choices.made == [.area(worktree("b"))] })
     }
 
     // MARK: While the service looks
