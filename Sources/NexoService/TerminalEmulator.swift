@@ -181,7 +181,10 @@ final class TerminalEmulator {
         }
         // Turning on some modes makes the engine report something, and the program was already told.
         responses.isMuted = true
+        // In the window, turning the margins off takes away only those of the screen in use.
+        let buffer = next.buffer, margins = (left: buffer.marginLeft, right: buffer.marginRight)
         next.feed(text: state)
+        (buffer.marginLeft, buffer.marginRight) = (margins.left, margins.right)
         responses.isMuted = false
         stoppedModes = modes
     }
@@ -259,7 +262,7 @@ final class TerminalEmulator {
         let opening = colors?.overrideSequences ?? Data()
         let mainState = state(of: main, .main)
         let closing = modes.restoring(
-            margins: margins(of: engine), position: place(cursor(of: engine), over: engine, inUse: true),
+            margins: modes.hasMargins ? margins(of: engine) : "", position: place(cursor(of: engine), over: engine, inUse: true),
             pen: Self.pen(engine.currentAttribute)
         ) + mouseModes(of: engine) + main.savedPosition
         var available = limit - opening.count - mainState.utf8.count - closing.utf8.count
@@ -267,13 +270,19 @@ final class TerminalEmulator {
         // The screens matter more than the history, so they come first when there is not enough room for everything.
         guard modes.screen == .alternate, let alternate else {
             let hidden = hiddenAlternate(&available)
-            return opening + draw(allLines(), &available) + hidden + Data((mainState + closing).utf8)
+            // Margins turned off on the other screen are still those of this one, and a restored cursor may turn them on.
+            let areOff = hasMargins(main) && !modes.hasMargins
+            let turnedOff = areOff ? "\u{1B}[H" + margins(of: main) + "\u{1B}[?47h\u{1B}[?69l\u{1B}[?47l" : ""
+            available -= turnedOff.utf8.count
+            return opening + draw(allLines(), &available) + hidden + Data((mainState + turnedOff + closing).utf8)
         }
         // The cursor left on the main screen still counts if the size changes.
         let (column, row) = main.getCursorLocation()
-        let entering = mainState + margins(of: main) + "\u{1B}[\(row + 1);\(column + 1)H\u{1B}[?47h"
+        // Also those that are off by now: a restored cursor may turn them on.
+        let mainMargins = modes.hasMargins || hasMargins(main) ? margins(of: main) : ""
+        let entering = mainState + mainMargins + "\u{1B}[\(row + 1);\(column + 1)H\u{1B}[?47h"
             // The alternate screen starts without modes too.
-            + (modes.hasMargins ? "\u{1B}[?69l" : "") + "\u{1B}[H"
+            + (mainMargins.isEmpty ? "" : "\u{1B}[?69l") + "\u{1B}[H"
         let alternateState = state(of: alternate, .alternate)
         available -= entering.utf8.count - mainState.utf8.count + alternateState.utf8.count
         let alternateLines = draw(Self.visibleLines(of: alternate), &available)
@@ -283,11 +292,12 @@ final class TerminalEmulator {
     /// The mode 47 leaves the alternate screen without clearing it, and going back finds what was there.
     private func hiddenAlternate(_ available: inout Int) -> Data {
         guard let alternate else { return Data() }
-        let lines = Self.visibleLines(of: alternate), state = state(of: alternate, .alternate)
+        let lines = Self.visibleLines(of: alternate)
+        let state = state(of: alternate, .alternate) + (hasMargins(alternate) ? margins(of: alternate) : "")
         var sequences: [Attribute: [UInt8]] = [:]
         guard !state.isEmpty || lines.contains(where: { !draw($0, &sequences).isEmpty }) else { return Data() }
         // The cursor goes along, and must not take there the pending wrap of a full line.
-        let entering = "\u{1B}[H\u{1B}[?47h", leaving = state + "\u{1B}[?47l"
+        let entering = "\u{1B}[H\u{1B}[?47h", leaving = state + "\u{1B}[?47l" + (hasMargins(alternate) ? "\u{1B}[?69l" : "")
         available -= entering.utf8.count + leaving.utf8.count
         return Data(entering.utf8) + draw(lines, &available) + Data(leaving.utf8)
     }
@@ -319,7 +329,12 @@ final class TerminalEmulator {
     }
 
     private func margins(of engine: SwiftTerm.Terminal) -> String {
-        modes.hasMargins ? "\u{1B}[?69h\u{1B}[\(engine.buffer.marginLeft + 1);\(engine.buffer.marginRight + 1)s" : ""
+        "\u{1B}[?69h\u{1B}[\(engine.buffer.marginLeft + 1);\(engine.buffer.marginRight + 1)s"
+    }
+
+    /// Whether this screen has margins of its own, in use or not.
+    private func hasMargins(_ engine: SwiftTerm.Terminal) -> Bool {
+        engine.buffer.marginLeft != 0 || engine.buffer.marginRight != engine.cols - 1
     }
 
     // MARK: Lines

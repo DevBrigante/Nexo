@@ -184,6 +184,26 @@ private final class WindowEngine: TerminalDelegate {
         }
     }
 
+    /// Turning them off takes away only those of the screen in use, and a restored cursor turns them on again.
+    @Test(arguments: [
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}[?1049h\u{1B}[!p", "\u{1B}[?1049l"),
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}[?1049h\u{1B}[?69l", "\u{1B}[?1049l"),
+        ("\u{1B}[?69h\u{1B}[3;12s\u{1B}7\u{1B}[?47h\u{1B}[?69l\u{1B}[?47l", "\u{1B}8"),
+        ("\u{1B}[?69h\u{1B}[?47h\u{1B}[3;12s\u{1B}[?47l", "\u{1B}[?47h"),
+    ])
+    func `each screen keeps its margins when they are turned off on the other one`(output: String, next: String) {
+        let service = service(Self.small), live = WindowEngine(Self.small), reopened = WindowEngine(Self.small), later = WindowEngine(Self.small)
+        live.feed(service.feed(Data(output.utf8)))
+        reopened.show(snapshot: service.snapshot())
+        let rest = service.feed(Data(next.utf8))
+        live.feed(rest)
+        reopened.feed(rest)
+        later.show(snapshot: service.snapshot())
+        #expect(live.state["margins"] == "2 11")
+        let found = differences(live, reopened, "reopened") + differences(live, later, "service")
+        #expect(found.isEmpty, "\(found.first ?? "")")
+    }
+
     /// While a new shell opens below the text of the last one, the service changes some of what it asks.
     @Test(arguments: 0..<4)
     func `any mix of sequences below restored text looks the same in the window, now and reopened`(seed: Int) {
