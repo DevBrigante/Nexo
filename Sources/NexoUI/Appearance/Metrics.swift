@@ -452,8 +452,10 @@ enum Metrics {
         static let hintGap: CGFloat = 47
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
+        /// From the left edge of the icon of the hint to the middle of the canvas. The two together are not centered.
+        static let hintLeading: CGFloat = 192
         /// From the middle of the hint to the middle of what the canvas says about Git.
-        static let noGitGap: CGFloat = 106
+        static let noGitGap: CGFloat = 105.5
         static let noCommitsGap: CGFloat = 90
         static let pathLetters = 68
     }

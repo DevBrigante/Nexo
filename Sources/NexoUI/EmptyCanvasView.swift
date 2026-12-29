@@ -87,14 +87,15 @@ final class EmptyCanvasView: NSView {
         y += pathHeight + E.hintGap
 
         let hintRowWidth = E.hintIcon + E.hintIconGap + hintTextWidth
-        let hintRowX = ((bounds.width - hintRowWidth) / 2).rounded()
+        // In a narrow window it moves to the left to fit.
+        let hintRowX = max(contentX, min((bounds.midX - E.hintLeading).rounded(), contentX + contentWidth - hintRowWidth))
         let hintMidY = y + hintHeight / 2
         hintIconRect = CGRect(x: hintRowX, y: (hintMidY - E.hintIcon / 2).rounded(), width: E.hintIcon, height: E.hintIcon)
         hint.place(x: hintRowX + E.hintIcon + E.hintIconGap, midY: hintMidY, width: hintTextWidth)
 
         if !footnote.isHidden {
-            let height = footnote.height(forWidth: contentWidth), gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
-            footnote.frame = CGRect(x: contentX, y: (hintMidY + gap - height / 2).rounded(), width: contentWidth, height: height)
+            let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
+            footnote.place(x: contentX, midY: hintMidY + gap, width: contentWidth)
         }
         needsDisplay = true
     }

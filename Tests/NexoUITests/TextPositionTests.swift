@@ -15,6 +15,11 @@ struct TextPositionTests {
         return top + size * (1.25 + above - below) / 2
     }
 
+    /// The same, for a text the design centers in a taller box.
+    private func line(middle: CGFloat, _ size: CGFloat, isMono: Bool = false) -> CGFloat {
+        line(middle - size * 1.25 / 2, size, isMono: isMono)
+    }
+
     private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
 
     @Test func `the texts of the bars, the frame and the notice sit where the design has them`() async throws {
@@ -46,6 +51,23 @@ struct TextPositionTests {
             ), theme: .light, showsEmptyContent: false
         )
         #expect(isClose(area.titleLabel.baseline, line(0, 14)))
+    }
+
+    @Test func `the hint of an empty canvas starts where the design has it, and fits in the smallest window`() {
+        for (hint, middle, size) in [(.noGit, 575, 13), (.noCommits, 559.5, 14)] as [(EmptyCanvasView.GitHint, CGFloat, CGFloat)] {
+            let view = EmptyCanvasView(theme: .light)
+            view.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/tmp", gitHint: hint)
+            view.frame = CGRect(origin: .zero, size: Metrics.window)
+            view.layout()
+            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)))
+            #expect(isClose(view.title.baseline, line(middle: 362.5, 27)))
+            #expect(isClose(view.path.baseline, line(middle: 403.5, 14, isMono: true)))
+            #expect(isClose(view.footnote.baseline, line(middle: middle, size)))
+
+            view.frame.size = Metrics.minWindow
+            view.layout()
+            #expect(view.bounds.contains(view.hint.frame) && view.hint.frame.width >= view.hint.naturalWidth)
+        }
     }
 
     @Test(arguments: [1, 2])
