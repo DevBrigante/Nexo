@@ -36,6 +36,8 @@ struct Tokens: Sendable {
     let activeIconBackground, selectedRowBackground: ColorValue
     /// Backgrounds for the comparison modal: active file row and diff lines.
     let diffActiveRow, diffContextBackground, diffRemovedBackground, diffAddedBackground: ColorValue
+    /// The same for what a choice gives in a file in conflict.
+    let previewKeptBackground, previewChosenBackground: ColorValue
     let fieldBackground, fieldBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
@@ -90,6 +92,8 @@ struct Tokens: Sendable {
             diffContextBackground: color(0xF4F5F6, 0x1C1D20),
             diffRemovedBackground: color(0xFFE7E5, 0x3D2225),
             diffAddedBackground: color(0xDEF3E7, 0x1B3529),
+            previewKeptBackground: color(0xF0F1F3, 0x1C1D20),
+            previewChosenBackground: color(0xDDF2E5, 0x1B3529),
             fieldBackground: color(0xFFFFFF, 0x1C1D20),
             fieldBorder: color(0xDADCE0, 0x3E3F44),
             brandBackground: color(0x1C1D20, 0x1C1D20),
