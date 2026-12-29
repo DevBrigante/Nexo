@@ -391,6 +391,31 @@ final class SearchPanelHostView: NSView {
         return true
     }
 
+    /// A press in the card, in points of the window. The ring goes away, and then no button may keep the keyboard: Return would
+    /// press one that nothing shows. The box around the field is for its text, as in `FormField`. Returns whether the press
+    /// ends here.
+    func takesPress(at point: CGPoint) -> Bool {
+        model.hideFocusRing()
+        guard let searchField, !searchField.bounds.contains(searchField.convert(point, from: nil)) else { return false }
+        let isInBox = box(of: searchField).contains(convert(point, from: nil))
+        guard isInBox || ![.field, .list].contains(model.focus) else { return false }
+        if !searchField.hasKeyboard {
+            focusSearch()
+            searchField.goToEnd()
+        }
+        // A button under the pointer still gets it.
+        return !ClickArea.isShown(at: point, in: self)
+    }
+
+    private func box(of field: NSTextField) -> CGRect {
+        typealias P = Metrics.SearchPanel
+        let card = cardFrame, middle = convert(field.bounds, from: field).midY
+        return CGRect(
+            x: card.minX + P.contentHorizontal, y: middle - P.fieldHeight / 2,
+            width: card.width - P.contentHorizontal * 2, height: P.fieldHeight
+        )
+    }
+
     /// What is typed on the list or on a button goes on with the text of the field.
     override func keyDown(with event: NSEvent) {
         guard event.isOfText else { return super.keyDown(with: event) }

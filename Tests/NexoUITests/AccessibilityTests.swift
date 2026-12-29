@@ -850,6 +850,53 @@ struct KeyboardAccessibilityTests {
         #expect(isTaken && Array(model.query.unicodeScalars) == Array(Self.joinedEmoji[0].unicodeScalars))
     }
 
+    @Test(arguments: Panel.allCases)
+    func `an arrow to the side leaves the ring on the button, which is what Return presses`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("\t", .shift, code: 48)
+        await settle(scene)
+        try #require(panel.isOnClose() && panel.hasRing())
+        for (arrow, code) in [(NSLeftArrowFunctionKey, 123), (NSRightArrowFunctionKey, 124)] as [(Int, UInt16)] {
+            scene.key(String(UnicodeScalar(arrow)!), [.function, .numericPad], code: code)
+            #expect(panel.isOnClose() && panel.hasRing())
+        }
+        scene.key("\r", code: 36)
+        #expect(!panel.isOpen() && panel.opened() == 0)
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `a press in the box of the field or in an empty part of the card gives the keyboard back to the field`(
+        kind: Panel
+    ) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        let field = try #require(panel.field())
+        let text = scene.canvas.convert(field.bounds, from: field)
+        let margin = CGPoint(x: text.minX - 5, y: text.midY), empty = CGPoint(x: text.minX, y: text.midY - 40)
+        scene.key("a")
+        for (count, point) in [margin, empty].enumerated() {
+            await settle(scene)
+            scene.key("\t", .shift, code: 48)
+            await settle(scene)
+            try #require(panel.isOnClose() && panel.hasRing() && !panel.hasKeyboard)
+            scene.click(at: point)
+            #expect(panel.isOnField() && panel.hasKeyboard && !panel.hasRing())
+            scene.key("\r", code: 36)
+            #expect(panel.isOpen() && panel.opened() == count + 1)
+            // It goes on with the text.
+            scene.key(count == 0 ? "l" : "f")
+            #expect(panel.query() == (count == 0 ? "al" : "alf"))
+        }
+
+        // The box alone takes the keyboard from the list, where what is selected shows.
+        await settle(scene)
+        scene.key("\t", code: 48)
+        try #require(panel.isOnList())
+        scene.click(at: empty)
+        #expect(panel.isOnList())
+        scene.click(at: margin)
+        #expect(panel.isOnField() && panel.hasKeyboard)
+    }
+
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
         let scene = Scene()
         await scene.controller.start()

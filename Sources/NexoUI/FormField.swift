@@ -235,10 +235,17 @@ extension NSTextField {
 
     /// The field has the keyboard since just before this key, which goes on with its text instead of replacing it.
     func typeAtEnd(_ event: NSEvent) {
+        goToEnd()
+        currentEditor()?.keyDown(with: event)
+    }
+
+    func goToEnd() {
         guard let editor = currentEditor() as? NSTextView else { return }
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
-        editor.keyDown(with: event)
     }
+
+    /// Whether what is typed goes to this field.
+    var hasKeyboard: Bool { currentEditor().map { $0 === window?.firstResponder } ?? false }
 }
 
 extension NSEvent {

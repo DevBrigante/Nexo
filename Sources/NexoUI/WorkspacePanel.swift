@@ -396,6 +396,27 @@ final class WorkspacePanelHostView: NSView {
         }
     }
 
+    /// A press in the card, in points of the window. The ring goes away, and then no button may keep the keyboard: Return would
+    /// press one that nothing shows. The box around the field is for its text, as in `FormField`. Returns whether the press
+    /// ends here.
+    func takesPress(at point: CGPoint) -> Bool {
+        model.hideFocusRing()
+        guard let filterField, !filterField.bounds.contains(filterField.convert(point, from: nil)) else { return false }
+        let isInBox = box(of: filterField).contains(convert(point, from: nil))
+        guard isInBox || ![.filter, .list].contains(model.focus) else { return false }
+        if !filterField.hasKeyboard {
+            focusFilter()
+            filterField.goToEnd()
+        }
+        // A button under the pointer still gets it.
+        return !ClickArea.isShown(at: point, in: self)
+    }
+
+    private func box(of field: NSTextField) -> CGRect {
+        let text = convert(field.bounds, from: field), height = Metrics.WorkspacePanel.fieldHeight
+        return text.insetBy(dx: -Metrics.WorkspacePanel.fieldHorizontalPadding, dy: (text.height - height) / 2)
+    }
+
     /// What is typed on the list or on a button goes on with the text of the field.
     override func keyDown(with event: NSEvent) {
         guard event.isOfText else { return super.keyDown(with: event) }

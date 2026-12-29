@@ -913,8 +913,9 @@ final class CanvasView: NSView {
             }
             if let searchPanel {
                 if searchPanel.cardFrame.contains(point) {
-                    searchPanel.model.hideFocusRing()
-                    return false
+                    guard searchPanel.takesPress(at: event.locationInWindow) else { return false }
+                    press = .cancelled
+                    return true
                 }
                 press = .cancelled
                 onDismissSearch?()
@@ -922,8 +923,9 @@ final class CanvasView: NSView {
             }
             if let workspacePanel {
                 if workspacePanel.frame.contains(point) {
-                    workspacePanel.model.hideFocusRing()
-                    return false
+                    guard workspacePanel.takesPress(at: event.locationInWindow) else { return false }
+                    press = .cancelled
+                    return true
                 }
                 if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
                     forward(event, to: worktreeBar)
@@ -1138,7 +1140,8 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         default:
-            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
+            // On a button the ring says what Return does. It only goes with the keyboard, when the panel gets a text.
+            if event.charactersIgnoringModifiers != "\u{1B}", panel.model.focus == .filter { panel.model.hideFocusRing() }
             return false
         }
     }
@@ -1213,7 +1216,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         default:
-            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
+            if event.charactersIgnoringModifiers != "\u{1B}", panel.model.focus == .field { panel.model.hideFocusRing() }
             return panel.takeEarlyText(event)
         }
     }
