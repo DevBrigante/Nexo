@@ -1,6 +1,8 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import NexoStorage
+import Synchronization
 
 /// The projects the person opened, and which one is on the screen. Going to another stops nothing: the programs live in the
 /// service, and each project keeps its own camera and places.
@@ -20,6 +22,14 @@ final class WorkspaceController {
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
     )
+    private var dataAccess: FileHandle?
+    private var openingData: Task<FileHandle, any Error>?
+    /// Until the version is known, quitting cannot assume that the service is stopped.
+    /// There is nothing to wait for until the window starts opening its data.
+    private var dataCheck = DataCheck(isFinished: true)
+    private var waitingToQuit = false
+    private var resumeOpening: CheckedContinuation<Void, Never>?
+    var isOpeningPaused: Bool { resumeOpening != nil }
     private let file: WorkspaceFile
     private(set) var list = WorkspaceList()
     /// What is in the file. `nil` while it does not have a good list.
@@ -148,8 +158,80 @@ final class WorkspaceController {
     var document: CanvasDocument { active.document }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
+    /// A slow check or greeting may finish while the person decides whether to leave anyway.
+    private func mayContinueOpening() async -> Bool {
+        while questions.isLeaving { await withCheckedContinuation { resumeOpening = $0 } }
+        return !questions.isClosed
+    }
+
+    private func openData<C: Clock>(clock: C) async -> Bool where C.Duration == Duration {
+        var mayReplace = true
+        var deadline: C.Instant?
+        guard !questions.isClosed else { return false }
+        dataCheck = DataCheck()
+        while !questions.isClosed {
+            let open = environment.openData, base = environment.base, version = environment.appVersion
+            let checked = dataCheck
+            do {
+                // Only after the service and window locks are held can a copy be cancelled without asking.
+                let task = Task.detached { try open(base, version) { checked.finish() } }
+                openingData = task
+                defer { openingData = nil }
+                let result = await task.result
+                guard await mayContinueOpening() else { return false }
+                dataAccess = try result.get()
+                checked.finish()
+                return true
+            } catch DataStore.Problem.serviceRunning {
+                guard !questions.isClosed else { return false }
+                // An exiting service may have closed its socket while it still holds the lock.
+                let end = deadline ?? clock.now.advanced(by: .seconds(3))
+                deadline = end
+                let remaining = clock.now.duration(to: end)
+                guard remaining > .zero else {
+                    notices.notify(.otherVersion)
+                    checked.finish()
+                    return false
+                }
+                if mayReplace {
+                    let result = await connection.replaceBeforeOpening(within: remaining) {
+                        checked.finish()
+                        return await self.mayContinueOpening()
+                    }
+                    switch result {
+                    case .stopped:
+                        checked.finish()
+                        return false
+                    case .replaced:
+                        mayReplace = false
+                        deadline = nil
+                        continue
+                    case .unavailable: break
+                    }
+                }
+                let delay = min(Duration.milliseconds(100), clock.now.duration(to: end))
+                if delay > .zero { try? await clock.sleep(for: delay) }
+            } catch {
+                checked.finish()
+                let problem = error as? DataStore.Problem ?? .unreadable
+                guard let answer = await questions.ask(.openingData(problem)) else { return false }
+                if answer == 0 {
+                    environment.quit()
+                    return false
+                }
+                dataCheck = DataCheck()
+                deadline = nil
+                mayReplace = true
+            }
+        }
+        return false
+    }
+
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
+        canvasView.isOpeningData = true
+        guard await openData(clock: environment.silenceClock) else { return }
+        canvasView.isOpeningData = false
         file.removeLeftovers()
         layoutFile(of: firstProject).removeLeftovers()
         let readResult = file.read()
@@ -243,6 +325,14 @@ final class WorkspaceController {
     func shutDown() {
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
+        dataCheck.finish()
+        openingData?.cancel()
+        defer { dataAccess = nil }
+        guard dataAccess != nil else {
+            connection.close()
+            questions.answer(nil)
+            return
+        }
         startChoice()
         closePanel()
         closeWorktreePanel()
@@ -262,6 +352,7 @@ final class WorkspaceController {
     /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
+        guard dataAccess != nil else { return }
         let choice = startChoice(changingWorkspace: true), earlier = lastReading
         defer { finishWorkspaceChange(of: choice) }
         readListAgain()
@@ -787,6 +878,7 @@ final class WorkspaceController {
 
     /// The person chooses a folder, which becomes a project. One that already is a project comes to the screen.
     func chooseFolder() async {
+        guard dataAccess != nil else { return }
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
         let choice = startChoice(changingWorkspace: true)
         defer { finishWorkspaceChange(of: choice) }
@@ -1214,12 +1306,76 @@ final class WorkspaceController {
 
     // MARK: Quit
 
+    /// The disk task can signal a capture even while the main actor is handling the timeout.
+    private final class DataCheck: Sendable {
+        private struct State {
+            var finished = false
+            var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+        }
+        private let state: Mutex<State>
+        var isFinished: Bool { state.withLock { $0.finished } }
+
+        init(isFinished: Bool = false) { state = Mutex(State(finished: isFinished)) }
+
+        func finish() {
+            let waiters = state.withLock { state -> [CheckedContinuation<Void, Never>] in
+                state.finished = true
+                let pending = Array(state.waiters.values)
+                state.waiters.removeAll()
+                return pending
+            }
+            for waiter in waiters { waiter.resume() }
+        }
+
+        func wait() async {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let done = state.withLock { state -> Bool in
+                        if state.finished || Task.isCancelled { return true }
+                        state.waiters[id] = continuation
+                        return false
+                    }
+                    if done { continuation.resume() }
+                }
+            } onCancel: {
+                let waiter = state.withLock { $0.waiters.removeValue(forKey: id) }
+                waiter?.resume()
+            }
+        }
+    }
+
+    private func waitForDataCheck() async {
+        // The timeout cancels only this wait. The check still belongs to the window if the person stays.
+        let check = dataCheck
+        _ = await ServiceConnection.race(environment.timeout, environment.silenceClock) { await check.wait() }
+    }
+
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
+        if dataAccess == nil {
+            if !systemExit {
+                guard !waitingToQuit, !questions.isLeaving else { return false }
+                if !dataCheck.isFinished {
+                    waitingToQuit = true
+                    await waitForDataCheck()
+                    waitingToQuit = false
+                }
+                guard !questions.isClosed else { return false }
+            }
+            // A data question can already be on screen even when the timer woke us first.
+            if dataAccess == nil, systemExit || (dataCheck.isFinished && !notices.has(.otherVersion)) {
+                openingData?.cancel()
+                dataCheck.finish()
+                questions.isClosed = true
+                questions.answer(nil)
+                return true
+            }
+        }
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
-        if connection.isOfOtherVersion || isChoosingLayout {
+        if dataAccess != nil && (connection.isOfOtherVersion || isChoosingLayout) {
             questions.isClosed = true
             return true
         }
@@ -1235,14 +1391,19 @@ final class WorkspaceController {
         }
         guard !questions.isLeaving else { return false }
         questions.isLeaving = true
-        defer { questions.isLeaving = false }
+        defer {
+            questions.isLeaving = false
+            resumeOpening?.resume()
+            resumeOpening = nil
+        }
         // Nothing the person was waiting for comes over the question, nor takes it away.
         startChoice()
         questions.answer(nil)
         let flow = QuitFlow(
-            saveLayout: { self.saveEverything() },
+            saveLayout: { self.dataAccess == nil || self.saveEverything() },
             end: { confirmed, saving in
-                await self.connection.end(within: self.environment.timeout) { client, deadline in
+                guard self.dataAccess != nil else { return .silent }
+                return await self.connection.end(within: self.environment.timeout) { client, deadline in
                     try await client.quit(confirmed: confirmed, saving: saving, before: deadline)
                 }
             },
@@ -1260,6 +1421,8 @@ final class WorkspaceController {
         }
         // The app is going, and whatever still arrives has nobody to be told to.
         questions.isClosed = true
+        openingData?.cancel()
+        dataCheck.finish()
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
@@ -1390,6 +1553,12 @@ final class WorkspaceController {
         case .noService, .otherVersion:
             notices.dismiss(notice)
             Task {
+                guard dataAccess != nil else {
+                    connection.retryOpening()
+                    dataCheck = DataCheck()
+                    await start()
+                    return
+                }
                 await connection.retry()
                 if isShowingProject { await settle() }
             }

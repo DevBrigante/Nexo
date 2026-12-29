@@ -2,7 +2,7 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// A question with two or three answers.
+/// A question with one to three answers.
 final class DialogView: ModalView {
     struct TargetRects {
         var frame: CGRect

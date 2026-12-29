@@ -3,6 +3,7 @@ import Foundation
 import MachO
 import NexoProtocol
 import NexoStorage
+import Synchronization
 
 /// The `nexo-service` program: makes sure there is only one per user and hands each connection to `Reception`.
 public enum Server {
@@ -23,7 +24,7 @@ public enum Server {
     }
 
     static func listen(expecting window: CodeHash?) -> Int32 {
-        let address = ServiceAddress.standard()
+        guard let address = ServiceAddress.given() else { return EX_USAGE }
         if let failure = takeLock(address) { return failure }
         let core = ServiceCore(
             store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder)
@@ -64,13 +65,21 @@ public enum Server {
         return .ofFile(executable.resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "Nexo"))
     }
 
-    /// The code to exit with, or `nil` when this is the only service in the folder.
+    private static let serviceLock = Mutex<FileHandle?>(nil)
+
+    /// Before opening a store, recovering a removal or touching the socket. The lock lasts until process exit.
     static func takeLock(_ address: ServiceAddress) -> Int32? {
-        guard (try? address.prepareFolder()) != nil else { return EX_UNAVAILABLE }
-        // The lock lasts as long as the process lives, so its descriptor is never closed.
-        let lock = open(address.lockFile.path(percentEncoded: false), O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0o600)
-        guard lock >= 0 else { return EX_CANTCREAT }
-        return flock(lock, LOCK_EX | LOCK_NB) == 0 ? nil : EX_OK
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? DataStore.initialAppVersion
+        do {
+            let lock = try DataStore(base: address.base, appVersion: version).openService()
+            try address.prepareFolder()
+            serviceLock.withLock { $0 = lock }
+            return nil
+        } catch DataStore.Problem.serviceRunning {
+            return EX_OK
+        } catch {
+            return EX_UNAVAILABLE
+        }
     }
 
     /// For as long as the process lives.

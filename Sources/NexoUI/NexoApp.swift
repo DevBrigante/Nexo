@@ -1,10 +1,12 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import NexoStorage
 
 @MainActor
 public enum NexoApp {
     private static let delegate = AppDelegate()
+    private static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? DataStore.initialAppVersion
 
     /// For the first line of the program. `PeerCheck` tells why. False when the system refuses.
     public static func dropInheritedSockets() -> Bool { PeerCheck.dropStandardSockets() }
@@ -16,10 +18,17 @@ public enum NexoApp {
         return missing.isEmpty ? 0 : 1
     }
 
+    /// `--check-channel <channel>`: 0 when this is the app of that channel. Opens no window.
+    public static func checkChannel(_ name: String?) -> Int32 {
+        AppChannel.current.rawValue == name ? 0 : 1
+    }
+
     /// `--check-service`: prints `ok` when this window and its service confirm each other, with the service of `NEXO_HOME`.
-    /// `EX_TEMPFAIL` is a Mac that refuses the socket, where nothing was proved. Opens no window.
+    /// `EX_USAGE` is without that folder, `EX_UNAVAILABLE` when its data do not open, and `EX_TEMPFAIL` a Mac that refuses the
+    /// socket, where nothing was proved. Opens no window.
     public static func checkService() -> Never {
-        let address = ServiceAddress.standard()
+        guard let address = ServiceAddress.given() else { exit(EX_USAGE) }
+        guard let access = try? DataStore(base: address.base, appVersion: appVersion).openWindow() else { exit(EX_UNAVAILABLE) }
         guard !address.refusesSocket else { exit(EX_TEMPFAIL) }
         let launcher = ServiceLauncher(address: address, executable: serviceExecutable)
         Task.detached {
@@ -27,6 +36,7 @@ public enum NexoApp {
             fail()
         }
         Task.detached {
+            defer { withExtendedLifetime(access) {} }
             guard let channel = try? await launcher.connect(), channel.otherProcess == nil else { fail() }
             print("ok")
             exit(0)
@@ -56,7 +66,7 @@ public enum NexoApp {
         app.run()
     }
 
-    static func menu() -> NSMenu {
+    static func menu(channel: AppChannel = .current) -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -80,11 +90,15 @@ public enum NexoApp {
             item.keyEquivalentModifierMask = [.command, .option]
             return item
         }
+        let about = NSMenuItem(title: "Sobre o \(channel.name)", action: #selector(AppDelegate.showAbout), keyEquivalent: "")
+        about.target = delegate
         let menuBar = NSMenu()
-        menuBar.addItem(submenu("Nexo", [
-            NSMenuItem(title: "Ocultar Nexo", action: #selector(NSApplication.hide), keyEquivalent: "h"),
+        menuBar.addItem(submenu(channel.name, [
+            about,
             .separator(),
-            NSMenuItem(title: "Encerrar Nexo", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
+            NSMenuItem(title: "Ocultar \(channel.name)", action: #selector(NSApplication.hide), keyEquivalent: "h"),
+            .separator(),
+            NSMenuItem(title: "Encerrar \(channel.name)", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
         ]))
         let switchProject = NSMenuItem(
             title: "Trocar de projeto…", action: #selector(CanvasWindow.switchProject), keyEquivalent: "o"
@@ -120,12 +134,20 @@ public enum NexoApp {
         return menuBar
     }
 
-    @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
+    /// macOS takes the version and the build from the `Info.plist`. Outside a bundle it would call every channel Nexo.
+    static func aboutOptions(channel: AppChannel = .current) -> [NSApplication.AboutPanelOptionKey: Any] {
+        [.applicationName: channel.name]
+    }
+
+    @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         private var window: CanvasWindow?
         var controller: WorkspaceController?
         /// What to do once it may leave. The app asks again, and this time goes.
         var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
         private var mayLeave = false
+        /// Who has the keyboard in the app.
+        var keyboardOwner: @MainActor () -> NSWindow? = { NSApplication.shared.keyWindow }
+        private var panelInFront: NSWindow? { CanvasWindow.panel(withKeyboard: keyboardOwner()) }
 
         func applicationDidFinishLaunching(_ notification: Notification) {
             let address = ServiceAddress.standard()
@@ -139,6 +161,8 @@ public enum NexoApp {
                 clipboard: SystemClipboard(),
                 secureInput: MacSecureInput(),
                 folderPicker: SystemFolderPicker(window: window),
+                appVersion: appVersion,
+                connectIfRunning: { try await launcher.connectIfRunning() },
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() }
             ))
@@ -153,7 +177,18 @@ public enum NexoApp {
             self.controller = controller
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate()
-            Task { await controller.start() }
+            Task.immediate { await controller.start() }
+        }
+
+        @objc func showAbout(_ sender: Any?) {
+            NSApplication.shared.orderFrontStandardAboutPanel(options: NexoApp.aboutOptions())
+        }
+
+        /// ⌘W gets here only without the window of the canvas to take it, as when that is minimized.
+        @objc func closeTerminal(_ sender: Any?) { panelInFront?.close() }
+
+        func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+            menuItem.action != #selector(closeTerminal) || panelInFront != nil
         }
 
         func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import NexoStorage
 
 /// The place of something on the canvas.
 public struct CanvasNode: Codable, Equatable, Sendable {
@@ -156,7 +157,7 @@ private extension CGRect {
 public struct CanvasDocument: Codable, Equatable, Sendable {
     /// 2: the areas, and places that are not of terminals. A Nexo from before them would write the file without them, and
     /// leaves alone the one of a newer version.
-    public static let currentVersion = 2
+    public static let currentVersion = StorageFileVersion.layout
 
     public var version: Int
     public var id: UUID

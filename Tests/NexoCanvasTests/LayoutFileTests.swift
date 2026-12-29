@@ -198,6 +198,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(c.layoutFile.read() == .newerVersion)
         try c.write("garbage")
         #expect(c.layoutFile.read() == .newerVersion)
+        #expect(throws: LayoutError.newerVersion) { try c.layoutFile.write(c.document()) }
     }
 
     @Test(arguments: ["json", "id", "version", "noNodes", "tooLarge"])

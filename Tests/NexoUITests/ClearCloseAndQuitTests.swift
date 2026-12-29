@@ -528,6 +528,29 @@ struct QuitDialogClarityTests {
         #expect(eightList.showsTopFade && !eightList.showsBottomFade)
     }
 
+    @Test(arguments: [Theme.light, .dark])
+    func `the fade of the program list stays inside the list`(theme: Theme) throws {
+        let scene = Scene()
+        let dialog = DialogView(.question(.running(Self.samplePrograms(9)), home: "/casa/pessoa"), theme: theme) { _ in }
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+        let list = try #require(dialog.programList)
+        list.scroll(by: 25)
+        try #require(list.showsTopFade && list.showsBottomFade)
+        let card = scene.canvas.convert(dialog.card.bounds, from: dialog.card)
+        let faded = try scene.screenshot()
+        let strips = list.fadeViews.map { scene.canvas.convert($0.bounds, from: $0) }
+        list.fadeViews.forEach { $0.isHidden = true }
+        let plain = try scene.screenshot()
+        for strip in strips {
+            for y in Int(strip.minY.rounded(.up))..<Int(strip.maxY) {
+                for x in [15, Int(card.minX) - 40, Int(strip.minX) - 4, Int(strip.maxX) + 4, Int(card.maxX) + 40] {
+                    #expect(faded.color(x, y) == plain.color(x, y))
+                }
+            }
+        }
+    }
+
     @Test func `keyboard scrolls the program list while keeping focus on buttons and blocking Return`() throws {
         let scene = Scene()
         var answer: Int?
@@ -593,9 +616,9 @@ struct QuitDialogClarityTests {
         for phase in [1, 2, 4] as [Int64] {
             let event = try Self.scrollEvent(in: scene, deltaY: phase == 4 ? 0 : -40, at: listCenter, phase: phase)
             #expect(!scene.window.keeps(event))
-            // AppKit dispatches scroll wheel events to the scroll view, except in an offscreen test window.
-            list.scrollView.scrollWheel(with: event)
         }
+        // From here on AppKit moves the list, which follows a gesture only in a window that is on a screen.
+        list.scroll(by: 40)
         #expect(list.scrollOffset > 0)
         #expect(list.showsTopFade)
         #expect(under.firstLine == lineBefore)

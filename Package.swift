@@ -33,7 +33,7 @@ let package = Package(
         .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoStorage", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
@@ -48,15 +48,16 @@ let package = Package(
         .testTarget(
             name: "NexoServiceTests",
             dependencies: [
-                "NexoService", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
+                "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
                 "fake-agent", "fake-peer",
-            ]
+            ],
+            resources: [.copy("V1")]
         ),
         .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas", "NexoTestSupport"]),
         .testTarget(
             name: "NexoUITests",
             dependencies: [
-                "NexoUI", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
+                "NexoUI", "NexoStorage", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

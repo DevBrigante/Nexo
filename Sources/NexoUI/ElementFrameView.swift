@@ -52,6 +52,8 @@ class ElementFrameView: NSView {
 
     /// Something came or left under the pointer, which may not have moved. Its buttons look again.
     func updateHover() {}
+    /// This one went from under the pointer, or came back, and macOS may keep that to itself. Its buttons ask where it is.
+    func findPointer() {}
 
     /// Another gesture starts, and what is inside has it until the end.
     func beginScroll() {}

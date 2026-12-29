@@ -92,6 +92,7 @@ public struct LayoutFile: Sendable {
 
         let existing = examine(current)
         if case .newer = existing { throw LayoutError.newerVersion }
+        if case .newer = examine(previous) { throw LayoutError.newerVersion }
         do {
             switch existing {
             case .missing, .newer: break
@@ -125,6 +126,19 @@ public struct LayoutFile: Sendable {
         guard String(validating: data, as: UTF8.self) != nil else { return .damaged(data) }
 
         struct Header: Decodable { var version: Int }
+        let decoder = JSONDecoder()
+        // So that a NaN is a bad value like any other, and not the end of the file.
+        decoder.allowsJSON5 = true
+        guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
+        if header.version > CanvasDocument.currentVersion { return .newer }
+        switch header.version {
+        // Version 2 added optional areas and more kinds of nodes to the same record.
+        case 1, 2: return readPlaces(data, with: decoder)
+        default: return .damaged(data)
+        }
+    }
+
+    private func readPlaces(_ data: Data, with decoder: JSONDecoder) -> Contents {
         /// A bad place, camera or area takes only itself away.
         struct Lenient<Value: Decodable>: Decodable {
             var value: Value?
@@ -137,11 +151,6 @@ public struct LayoutFile: Sendable {
             var areas: Lenient<[Lenient<CanvasArea>]>?
             var activeArea: Lenient<UUID>?
         }
-        let decoder = JSONDecoder()
-        // So that a NaN is a bad value like any other, and not the end of the file.
-        decoder.allowsJSON5 = true
-        guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
-        if header.version > CanvasDocument.currentVersion { return .newer }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
         let good = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) }

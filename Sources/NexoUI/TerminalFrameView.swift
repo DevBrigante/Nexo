@@ -72,7 +72,8 @@ final class TerminalFrameView: ElementFrameView {
     override func contentCursor(at point: CGPoint) -> NSCursor? { surface.screen.textCursor }
 
     override func takeKeyboard() { surface.takeKeyboard() }
-    override func updateHover() { closeButton.updateHover() }
+    override func updateHover() { [closeButton, enlargeButton].forEach { $0.updateHover() } }
+    override func findPointer() { [closeButton, enlargeButton].forEach { $0.findPointer() } }
     override func beginScroll() { surface.beginScroll() }
     override func scroll(by delta: CGSize, at point: CGPoint) {
         surface.scroll(by: delta.height, at: convert(point, to: surface))

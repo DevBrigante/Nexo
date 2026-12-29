@@ -43,12 +43,11 @@ func confirmWithoutSharedThreads(_ check: PeerCheck, _ socket: Int32) async thro
     return try await check.confirmAsWindow(socket)
 }
 
-/// Without `NEXO_HOME` it would take the socket of the person's own service.
+/// Only in the folder of a test, which `NEXO_HOME` says.
 func refuseOne() -> Never {
-    guard ProcessInfo.processInfo.environment["NEXO_HOME"]?.isEmpty == false else { exit(EX_USAGE) }
+    guard let address = ServiceAddress.given() else { exit(EX_USAGE) }
     // Nobody may come.
     alarm(10)
-    let address = ServiceAddress.standard()
     let launches = open(address.base.appending(path: "launches").path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
     let line = Array("\(clock_gettime_nsec_np(CLOCK_UPTIME_RAW))\n".utf8)
     guard launches >= 0, write(launches, line, line.count) == line.count, let listener = try? address.startListening()

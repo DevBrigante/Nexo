@@ -9,12 +9,18 @@ public struct ServiceAddress: Sendable {
         self.base = base
     }
 
-    /// `NEXO_HOME` changes the base in tests.
-    public static func standard(environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceAddress {
-        if let base = environment["NEXO_HOME"], !base.isEmpty {
-            return ServiceAddress(base: URL(filePath: base, directoryHint: .isDirectory))
-        }
-        return ServiceAddress(base: URL.applicationSupportDirectory.appending(path: "Nexo", directoryHint: .isDirectory))
+    /// Where the window looks. `NEXO_HOME` changes the base in tests.
+    public static func standard(
+        channel: AppChannel = .current, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ServiceAddress {
+        given(by: environment)
+            ?? ServiceAddress(base: URL.applicationSupportDirectory.appending(path: channel.folderName, directoryHint: .isDirectory))
+    }
+
+    /// Only what `NEXO_HOME` says. The window always says it to the service, which never chooses a folder by itself.
+    public static func given(by environment: [String: String] = ProcessInfo.processInfo.environment) -> ServiceAddress? {
+        guard let base = environment["NEXO_HOME"], !base.isEmpty else { return nil }
+        return ServiceAddress(base: URL(filePath: base, directoryHint: .isDirectory))
     }
 
     public var folder: URL { base.appending(path: "service", directoryHint: .isDirectory) }
@@ -148,6 +154,17 @@ public struct ServiceLauncher: Sendable {
             // It usually listens within 20 ms, and the person is looking at an empty window.
             try await Task.sleep(for: .milliseconds(now - start < .milliseconds(200) ? 4 : 50))
         }
+    }
+
+    /// During a data upgrade only an existing service may answer. Never create folders or start a replacement here.
+    public func connectIfRunning() async throws -> Channel {
+        let descriptor = try address.connect()
+        guard ServiceAddress.isSameUser(descriptor) else {
+            close(descriptor)
+            throw NexoError.serviceUnavailable
+        }
+        guard let channel = await confirm(descriptor) else { throw NexoError.channelClosed }
+        return channel
     }
 
     private func confirm(_ descriptor: Int32) async -> Channel? {

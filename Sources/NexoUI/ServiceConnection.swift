@@ -420,15 +420,69 @@ final class ServiceConnection {
 
     // MARK: Service of another version
 
+    enum UpgradeService {
+        case unavailable, replaced, stopped
+    }
+
+    /// A service holds the lock needed for an upgrade. Ask only for its greeting, without launching a new one.
+    func replaceBeforeOpening(within limit: Duration, onOtherVersion: @MainActor () async -> Bool) async -> UpgradeService {
+        let connect = environment().connectIfRunning ?? environment().connect
+        generation += 1
+        let generation = generation
+        state = .otherVersion
+        let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
+        let result = await Self.race(limit, environment().silenceClock) { () -> (NexoClient, HelloResponse)? in
+            guard let channel = try? await connect() else { return nil }
+            let client = NexoClient(channel: channel, receive: receive)
+            return await withTaskCancellationHandler {
+                guard let hello = try? await client.hello(), !Task.isCancelled else {
+                    client.close()
+                    return nil
+                }
+                return (client, hello)
+            } onCancel: {
+                client.close()
+            }
+        }
+        let found = result ?? nil
+        guard generation == self.generation else {
+            found?.0.close()
+            return .stopped
+        }
+        guard let (client, hello) = found else {
+            state = .disconnected
+            return .unavailable
+        }
+        // Another window may have finished the upgrade in the meantime.
+        if client.otherProcess == nil, hello.version == protocolVersion {
+            client.close()
+            state = .disconnected
+            return .replaced
+        }
+        guard await onOtherVersion(), generation == self.generation else {
+            client.close()
+            return .stopped
+        }
+        return await replace(client, hello, true, reconnect: connect) ? .replaced : .stopped
+    }
+
+    func retryOpening() {
+        state = .disconnected
+        notices.dismiss(.otherVersion)
+    }
+
     /// Ends it, if the person agrees. True when the next connection finds one of this version.
-    private func replace(_ client: NexoClient, _ hello: HelloResponse, _ mayReplace: Bool) async -> Bool {
+    private func replace(
+        _ client: NexoClient, _ hello: HelloResponse, _ mayReplace: Bool,
+        reconnect: (@Sendable () async throws -> Channel)? = nil
+    ) async -> Bool {
         state = .otherVersion
         let service: any OtherService
         var known: HelloResponse? = hello
         if let process = client.otherProcess, hello.version >= firstVersionCheckingPeers {
             let environment = environment()
             service = ProtectedService(
-                process, version: hello.version, connect: environment.connect, runningShells: environment.runningShells
+                process, version: hello.version, connect: reconnect ?? environment.connect, runningShells: environment.runningShells
             ) { [weak self] in self?.otherServiceLeft() }
             // It closes this connection after a while, and that says nothing about the service.
             generation += 1
