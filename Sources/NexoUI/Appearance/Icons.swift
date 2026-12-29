@@ -4,6 +4,8 @@ import NexoProtocol
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
     case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch
+    /// The X of the frame of a terminal, which is a little wider than the one of the panels.
+    case frameClose
 
     private static let box: CGFloat = 20
 
@@ -61,6 +63,11 @@ enum Icon: String, CaseIterable {
         case .close:
             move(5, 5); line(15, 15)
             move(15, 5); line(5, 15)
+        case .frameClose:
+            // From 3 to 11 in a box of 14.
+            let start = 3 * Self.box / 14, end = 11 * Self.box / 14
+            move(start, start); line(end, end)
+            move(end, start); line(start, end)
         case .minus:
             move(4, 10); line(16, 10)
         case .plus:

@@ -738,7 +738,7 @@ struct WorkspaceScreensTests {
                 disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
             })
             try await scene.wait(for: answers)
-            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso")
+            #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso  ·  Vazio")
             #expect(scene.canvas.dialog == nil)
             scene.esc()
         }
@@ -1475,10 +1475,10 @@ struct WorkspaceScreensTests {
                 && panel.model.folderBadges[volume.id] == .volumeMissing
                 && panel.model.folderBadges[closed.id] == .denied
         })
-        #expect(panel.model.subtitle(of: moved) == "Pasta movida")
-        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível")
-        #expect(panel.model.subtitle(of: volume) == "Disco desconectado")
-        #expect(panel.model.subtitle(of: closed) == "Sem acesso")
+        #expect(panel.model.subtitle(of: moved) == "Pasta movida  ·  Vazio")
+        #expect(panel.model.subtitle(of: slow) == "Pasta indisponível  ·  Vazio")
+        #expect(panel.model.subtitle(of: volume) == "Disco desconectado  ·  Vazio")
+        #expect(panel.model.subtitle(of: closed) == "Sem acesso  ·  Vazio")
         scene.esc()
 
         // Menu items disable while a dialog is open.
@@ -2502,6 +2502,16 @@ struct WorkspaceScreensTests {
         #expect(find(in: name, image) { $0.isClose(tokens.blue) } == nil)
         #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil)
 
+        // The dot of a running program is beside the arrow, and the project on the screen has none.
+        panel.model.runningProjects = Set(panel.model.list.workspaces.map(\.id))
+        scene.window.layoutIfNeeded()
+        image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(isAt(try place(of: tokens.blue, in: CGRect(x: 62, y: 276, width: 250, height: 53), image), 267, 299.5, 6, 6))
+        #expect(find(in: CGRect(x: 62, y: 213, width: 250, height: 53), image) { $0.isClose(tokens.blue) } == nil)
+        let arrow = try place(of: tokens.secondary, in: CGRect(x: 275, y: 276, width: 35, height: 53), image)
+        #expect(abs(arrow.midX - 291) <= 1)
+        panel.model.runningProjects = []
+
         // Without results.
         panel.model.query = "zzz"
         scene.window.layoutIfNeeded()
@@ -2693,8 +2703,15 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light)
         #expect(tokens.selectedRowBackground == ColorValue(0xE6F1FF) && tokens.frameBorder == ColorValue(0xDADCE0))
+        #expect(tokens.claude == ColorValue(0xB95530))
+        #expect([tokens.previousPlaceFill, tokens.groupFill, tokens.lassoFill].allSatisfy { $0.color == ColorValue(0x007AFF) })
         #expect(Fonts.sectionHeader == Fonts.inter(13, weight: 600) && Fonts.worktreesHeader == Fonts.inter(13, weight: 400))
         #expect(Fonts.worktreePanelTitle == Fonts.inter(18, weight: 400) && Fonts.worktreeTitle == Fonts.inter(14, weight: 400))
+        #expect(Fonts.workspacePanelTitle == Fonts.inter(18, weight: 400) && Fonts.fieldLabel == Fonts.inter(13, weight: 400))
+        #expect(Fonts.rowTitle == Fonts.inter(14, weight: 400) && Fonts.panelButton == Fonts.inter(13, weight: 400))
+        #expect(Fonts.fieldText == Fonts.inter(14, weight: 400) && Fonts.emptyPanel == Fonts.inter(15, weight: 400))
+        #expect(Fonts.firstLaunchTitle == Fonts.inter(31, weight: 400) && Fonts.welcomeTitle == Fonts.inter(32, weight: 400))
+        #expect(Fonts.recentHeader == Fonts.inter(14, weight: 400))
         typealias W = Metrics.Welcome
         #expect(W.firstLaunchRadius == 21 && W.firstLaunchShadow == 26 && W.recentRadius == 22 && W.recentShadow == 28)
     }
@@ -2735,7 +2752,7 @@ struct WorkspaceScreensTests {
         }
         // The one about a busy terminal has a design of its own.
         let close = DialogView(.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
-        #expect(close.text.font == Fonts.inter(15, weight: 550))
+        #expect(close.text.font == Fonts.inter(15, weight: 600))
     }
 
     // MARK: Appearance, cursor, and 640×480 fit in both themes
@@ -2758,6 +2775,8 @@ struct WorkspaceScreensTests {
         #expect(shot.color(Int(bar.frame.minX) + 6, Int(bar.frame.minY) + 6).isClose(tokens.toolbarBackground))
         let dotRect = scene.canvas.convert(bar.runningDot.bounds, from: bar.runningDot)
         #expect(shot.has(tokens.blue, in: dotRect))
+        // The arrow starts at 230.
+        #expect(dotRect == CGRect(x: 220, y: 28, width: 6, height: 6))
 
         // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))

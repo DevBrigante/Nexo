@@ -150,7 +150,7 @@ final class AreaView: NSView {
             pathLabel.text = fitMiddle(fullFolder, width: pathWidth, font: pathLabel.font)
             pathLabel.accessibleText = fullFolder
             let pathTop = CanvasMetrics.areaLabel + A.emptyIconTop + A.emptyIcon + A.pathGap
-            pathLabel.place(x: A.pathPadding, midY: pathTop + pathLabel.lineHeight / 2, width: pathWidth)
+            pathLabel.place(x: A.pathPadding, midY: pathTop + A.pathHeight / 2, width: pathWidth)
         }
     }
 

@@ -16,6 +16,14 @@ enum Metrics {
     /// Seconds without a step of a common wheel after which the next one is another gesture.
     static let wheelPause = 0.3
 
+    enum Text {
+        /// Of the box of a line in the design, for each point of the letter.
+        static let lineHeight: CGFloat = 1.25
+        /// How much wider than its place a text may be without being cut. AppKit and Core Text may measure the same text with
+        /// a rounding error between them.
+        static let slack: CGFloat = 0.01
+    }
+
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
         static let blur: CGFloat = 1 / 2
@@ -44,6 +52,8 @@ enum Metrics {
         /// To the right and to the bottom of the canvas.
         static let margin: CGFloat = 16
         static let icon: CGFloat = 18
+        /// Where the percentage starts, whatever it is.
+        static let textX: CGFloat = 42
         /// The columns of the bar that take each click.
         static let zoomOut: ClosedRange<CGFloat> = 6...40
         static let percentage: ClosedRange<CGFloat> = 40...84
@@ -78,6 +88,7 @@ enum Metrics {
         static let highlightRadius: CGFloat = 6
         static let tip = CGSize(width: 128, height: 29)
         static let tipRadius: CGFloat = 6
+        static let tipShadow: CGFloat = 8
         /// From the middle of the X to the bottom of the tip.
         static let tipAboveClose: CGFloat = 20
         static let shadow: CGFloat = 19
@@ -86,6 +97,8 @@ enum Metrics {
     enum Footer {
         static let icon: CGFloat = 14
         static let iconX: CGFloat = 12
+        /// Of the icon and of the texts. The outline of the frame takes the last point of the footer.
+        static let midY: CGFloat = (TerminalFrame.footer - border) / 2
         static let textX: CGFloat = 34
         static let rightMargin: CGFloat = 12
         /// Preferred distance from the right edge to the start of the branch, as in the design.
@@ -94,6 +107,8 @@ enum Metrics {
 
     enum Terminal {
         static let margin: CGFloat = 15
+        /// Above the first line. What it has less than `margin` stays below the last one.
+        static let topMargin: CGFloat = 13
         static let lineHeight: CGFloat = 19
         /// Of a line. A scroll this close to a whole one is only off by rounding.
         static let lineSlack: CGFloat = 0.001
@@ -112,6 +127,11 @@ enum Metrics {
         static let top: CGFloat = 76
         static let bottom: CGFloat = 46
         static let exit = CGRect(x: 114, y: 16, width: 150, height: 32)
+        /// Of the name of its area, which starts this much before the middle of the canvas.
+        static let labelY: CGFloat = 24
+        static let labelBeforeMiddle: CGFloat = 67
+        /// At the least, after the button.
+        static let labelGap: CGFloat = 12
     }
 
     enum Dialog {
@@ -123,16 +143,27 @@ enum Metrics {
             let textY, secondaryY: CGFloat
             let titleX, buttonsRight, buttonsBottom: CGFloat
             var buttonSpacing: CGFloat = 12
+            /// Before the last button, when it is another one.
+            var lastButtonSpacing: CGFloat?
             /// Between one line and the next.
             var lineSpacing: CGFloat = 8
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
 
             static let closing = Shape(
-                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 23, buttonsRight: 23, buttonsBottom: 23
+                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
             )
             static let alert = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 23, buttonsRight: 25, buttonsBottom: 33
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25, buttonsBottom: 33
+            )
+            /// With three buttons.
+            static let quit = Shape(
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 26,
+                buttonsBottom: 33, lastButtonSpacing: 13
+            )
+            static let save = Shape(
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
+                buttonsBottom: 33, lastButtonSpacing: 13
             )
             static let folder = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
@@ -162,7 +193,7 @@ enum Metrics {
         /// At the least.
         static let textToButtons: CGFloat = 24
         /// From the end of a title that takes the whole line to the right edge.
-        static let titleToEdge: CGFloat = 54
+        static let titleToEdge: CGFloat = 48
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
@@ -172,9 +203,9 @@ enum Metrics {
         static let alertPrimaryWidth: CGFloat = 204
         static let quitCancelWidth: CGFloat = 100
         static let quitLeaveWidth: CGFloat = 140
-        static let quitEndWidth: CGFloat = 130
+        static let quitEndWidth: CGFloat = 128
         static let saveWithoutWidth: CGFloat = 140
-        static let saveRetryWidth: CGFloat = 140
+        static let saveRetryWidth: CGFloat = 139
         static let minButtonWidth: CGFloat = 100
         static let buttonPadding: CGFloat = 18
         static let locateBackWidth: CGFloat = 94
@@ -184,20 +215,24 @@ enum Metrics {
     enum Loading {
         static let textWidth: CGFloat = 540
         static let margin: CGFloat = 24
-        static let titleOffsetY: CGFloat = -69
+        /// From the middle of the canvas to the middle of each text.
+        static let titleOffsetY: CGFloat = -54.5
         static let barWidth: CGFloat = 322
         static let barHeight: CGFloat = 4
         static let barRadius: CGFloat = 2
         static let barOffsetY: CGFloat = 1
-        static let subtitleOffsetY: CGFloat = 34
+        static let subtitleOffsetY: CGFloat = 44.5
     }
 
     enum Notice {
         static let height: CGFloat = 46
-        static let radius: CGFloat = 12
+        static let radius: CGFloat = 11
+        /// See `CanvasNotice.isRounder`.
+        static let largeRadius: CGFloat = 12
         static let bottomInset: CGFloat = 80
         /// Between the two, when the panel takes the usual place of the notice.
         static let aboveZoomControls: CGFloat = 8
+        /// With an action, and not about the folder of a project.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
         static let margin: CGFloat = 17
@@ -221,7 +256,7 @@ enum Metrics {
         static let edgeShareOfHeader: CGFloat = 1 / 3
         /// Of a corner, along each of its sides.
         static let corner: CGFloat = 12
-        static let handle: CGFloat = 10
+        static let handle: CGFloat = 9
         static let handleRadius: CGFloat = 2
         static let handleThickness: CGFloat = 2
         static let guideThickness: CGFloat = 1
@@ -236,13 +271,19 @@ enum Metrics {
         let height, radius, sideMargin: CGFloat
         /// Below the area.
         let distance: CGFloat
+        /// From the top to the middle of the text.
+        let textY: CGFloat
+        /// Past the right edge of the area.
+        var overhang: CGFloat = 0
         /// What stays free up to the edge of the window.
         static let windowMargin: CGFloat = 8
 
         /// Of what is being resized.
-        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14)
+        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14, textY: 13, overhang: 4)
+        /// The same, when it cannot be smaller.
+        static let minimumSize = Tag(height: 26, radius: 5, sideMargin: 24, distance: 14, textY: 13, overhang: 4)
         /// Of what the lasso takes.
-        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9)
+        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9, textY: 15)
     }
 
     /// The box around the group, and the lasso. All of it is in points of the screen, at any scale.
@@ -282,8 +323,22 @@ enum Metrics {
         static let branchInset: CGFloat = 113
         /// From the top of the text to the bottom edge.
         static let textBase: CGFloat = 29
+        /// Of the point where the drawing began, outline included.
+        static let origin: CGFloat = 7.5
         /// Below this height, no folder or branch fits without clipping.
         static let minHeightForText: CGFloat = 36
+    }
+
+    /// The cursor while an area is drawn: four lines around a point.
+    enum DrawingCursor {
+        static let side: CGFloat = 20
+        /// From the middle.
+        static let lineStart: CGFloat = 2
+        static let lineEnd: CGFloat = 8
+        static let thickness: CGFloat = 1.6
+        /// Of the line behind each of the four.
+        static let outlineThickness: CGFloat = 3.2
+        static let middle: CGFloat = 2
     }
 
     enum WorkspaceBar {
@@ -299,7 +354,7 @@ enum Metrics {
         /// From the left edge of the arrow to the right edge of the bar.
         static let arrowInset: CGFloat = 30
         static let dot: CGFloat = 6
-        static let dotGap: CGFloat = 8
+        static let dotGap: CGFloat = 4
         static let nameTrailingGap: CGFloat = 8
     }
 
@@ -354,7 +409,9 @@ enum Metrics {
         static let rowArrow: CGFloat = 16
         static let rowSpacing: CGFloat = 6
         static let dot: CGFloat = 6
+        /// Between the texts and what comes after them, the dot or the arrow.
         static let dotGap: CGFloat = 7
+        static let dotToArrow: CGFloat = 10
         /// Around the title of the projects in the background, besides the space between rows.
         static let sectionTop: CGFloat = 15
         static let sectionTitleTop: CGFloat = 20
@@ -424,6 +481,8 @@ enum Metrics {
         static let verticalPadding: CGFloat = 33
         static let icon: CGFloat = 25
         static let titleGap: CGFloat = 13
+        /// The title is this much above the middle of the icon.
+        static let titleLift: CGFloat = 0.5
         static let statusTop: CGFloat = 33
         static let barTop: CGFloat = 19
         static let barWidth: CGFloat = 428
@@ -443,8 +502,10 @@ enum Metrics {
         static let hintGap: CGFloat = 47
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
+        /// From the left edge of the icon of the hint to the middle of the canvas. The two together are not centered.
+        static let hintLeading: CGFloat = 192
         /// From the middle of the hint to the middle of what the canvas says about Git.
-        static let noGitGap: CGFloat = 106
+        static let noGitGap: CGFloat = 105.5
         static let noCommitsGap: CGFloat = 90
         static let pathLetters = 68
     }
@@ -507,7 +568,7 @@ enum Metrics {
         static let noGitHeight: CGFloat = 102
         static let noGitHorizontal: CGFloat = 23
         static let noGitVertical: CGFloat = 19
-        static let noGitGap: CGFloat = 13
+        static let noGitGap: CGFloat = 12
         static let errorHeight: CGFloat = 132
         static let shadow: CGFloat = 30
     }
@@ -523,6 +584,7 @@ enum Metrics {
         static let emptyIconTop: CGFloat = 110
         /// From the bottom of the folder icon to the top of the path.
         static let pathGap: CGFloat = 22
+        static let pathHeight: CGFloat = 21
         static let pathPadding: CGFloat = 24
     }
 }

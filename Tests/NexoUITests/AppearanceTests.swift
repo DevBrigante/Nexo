@@ -59,7 +59,7 @@ struct ContrastTests {
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
             ("filter field text", t.text, t.fieldBackground),
-            ("filter field placeholder", t.secondary, t.fieldBackground),
+            ("filter field placeholder", t.text, t.fieldBackground),
             ("empty canvas title", t.text, t.canvas),
             ("empty canvas hint", t.secondary, t.canvas),
             ("active area label", t.blue, t.canvas),

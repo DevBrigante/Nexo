@@ -69,13 +69,13 @@ final class ZoomButton: Clickable {
     }
 
     private let content: Content
-    private let label: TextLabel
+    let label: TextLabel
     private var tokens: Tokens
 
     init(_ content: Content, label name: String, theme: Theme) {
         self.content = content
         tokens = .of(theme)
-        label = TextLabel(font: Fonts.zoom, color: tokens.text.ns, centered: true)
+        label = TextLabel(font: Fonts.zoom, color: tokens.text.ns)
         super.init(label: name)
         // The value of the button already says it.
         label.setAccessibilityElement(false)
@@ -99,7 +99,9 @@ final class ZoomButton: Clickable {
 
     override func layout() {
         super.layout()
-        label.place(x: 0, midY: bounds.midY, width: bounds.width)
+        typealias Z = Metrics.ZoomControls
+        let x = Z.textX - Z.percentage.lowerBound
+        label.place(x: x, midY: bounds.midY, width: max(0, bounds.width - x))
     }
 
     override func draw(_ dirtyRect: NSRect) {

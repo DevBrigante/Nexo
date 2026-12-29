@@ -882,7 +882,7 @@ struct ArrangeDrawingTests {
         scene.esc()
         scene.release(corner)
         scene.pickTool()
-        #expect(cursor(scene, corner) == .crosshair && overlay.handle == nil)
+        #expect(cursor(scene, corner) == Cursors.drawing && overlay.handle == nil)
     }
 
     @Test(arguments: Theme.allCases, scales)
@@ -913,9 +913,10 @@ struct ArrangeDrawingTests {
         scene.mouse(.leftMouseDragged, corner.x - 20, corner.y - 20)
         let resizing = try scene.screenshot(pixelsPerPoint: 2), handle = try #require(scene.canvas.arrange.overlay.handle)
         #expect(resizing.color(Int(handle.x * 2), Int(handle.y * 2)).isClose(tokens.toolbarBackground))
-        #expect(resizing.color(Int(handle.x * 2) + 8, Int(handle.y * 2)).isClose(blue))
+        #expect(resizing.color(Int(handle.x * 2) + 7, Int(handle.y * 2)).isClose(blue))
         let tag = scene.canvas.arrange.sizeTag
         #expect(tag.frame.height == 25 && abs(tag.frame.minY - scene.shownFrame(a).maxY - 14) <= 1)
+        #expect(abs(tag.frame.maxX - scene.shownFrame(a).maxX - 4) <= 1)
         #expect(resizing.color(Int(tag.frame.minX * 2) + 8, Int(tag.frame.midY * 2)).isClose(tokens.primaryButtonBackground))
         #expect(resizing.has(tokens.primaryButtonText, in: CGRect(
             x: tag.frame.minX * 2, y: tag.frame.minY * 2, width: tag.frame.width * 2, height: tag.frame.height * 2
