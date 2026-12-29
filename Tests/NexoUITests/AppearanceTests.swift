@@ -64,6 +64,7 @@ struct ContrastTests {
             ("empty canvas hint", t.secondary, t.canvas),
             ("active area label", t.blue, t.canvas),
             ("inactive area label", t.secondary, t.canvas),
+            ("detached area label", t.warning, t.canvas),
             ("empty area path", t.secondary, emptyAreaBackground),
             ("worktree bar", t.text, t.toolbarBackground),
             ("button", t.buttonText, t.buttonBackground),
@@ -78,6 +79,9 @@ struct ContrastTests {
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
+        // The only exception: the approved design has the title of the active worktree in this blue on this background, and
+        // in the light theme that is 4.40. Nothing else may go below the limit because of it.
+        #expect(Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5), "active worktree title")
     }
 
     @Test("icons", arguments: Theme.allCases)

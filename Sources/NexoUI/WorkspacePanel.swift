@@ -441,40 +441,7 @@ private struct WorkspacePanelView: View {
                                 .id(WorkspacePanelModel.Selection.project(workspace.id))
                         }
                     }
-                    if model.showsWorktrees {
-                        PanelDivider(color: tokens.frameBorder)
-                            .padding(.leading, shape.sectionLeading)
-                            .padding(.trailing, shape.sectionTrailing)
-                            .padding(.top, P.sectionTop)
-                        Text("Neste workspace")
-                            .font(Fonts.sectionHeader.swiftUI)
-                            .foregroundStyle(tokens.secondary.swiftUI)
-                            .padding(.leading, shape.sectionLeading)
-                            .padding(.trailing, shape.sectionTrailing)
-                            .padding(.top, P.sectionTitleTop)
-                            .padding(.bottom, P.sectionTitleBottom)
-                        ForEach(model.worktrees, id: \.path) { worktree in
-                            WorktreeRowView(
-                                worktree: worktree,
-                                isSelected: model.selectedWorktreePath == worktree.path,
-                                isEnabled: model.isWorktreeEnabled(worktree),
-                                tokens: tokens
-                            ) {
-                                model.onSelectWorktree(worktree)
-                            }
-                            .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
-                            .padding(.trailing, shape.sectionRowTrailing)
-                            .id(WorkspacePanelModel.Selection.worktree(worktree.path))
-                        }
-                        if model.worktreesTruncated {
-                            Text(WorktreePresentation.truncatedNotice(count: model.worktrees.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
-                                .foregroundStyle(tokens.secondary.swiftUI)
-                                .lineLimit(1)
-                                .padding(.leading, shape.sectionLeading)
-                                .padding(.top, P.rowSpacing)
-                        }
-                    }
+                    if model.showsWorktrees { worktreesSection }
                 }
                 .padding(.leading, shape.listLeading)
                 .padding(.trailing, shape.listTrailing)
@@ -492,6 +459,40 @@ private struct WorkspacePanelView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var worktreesSection: some View {
+        VStack(alignment: .leading, spacing: P.worktreeSpacing) {
+            Text("Neste workspace")
+                .font(Fonts.worktreesHeader.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .padding(.leading, P.rowLeading)
+                .padding(.top, P.worktreesTitleTop)
+                .padding(.bottom, P.worktreesTitleBottom)
+            ForEach(model.worktrees, id: \.path) { worktree in
+                WorktreeRowView(
+                    worktree: worktree,
+                    isSelected: model.selectedWorktreePath == worktree.path,
+                    isEnabled: model.isWorktreeEnabled(worktree),
+                    isOnly: false,
+                    selectedTitle: tokens.text,
+                    tokens: tokens
+                ) {
+                    model.onSelectWorktree(worktree)
+                }
+                .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
+                .padding(.trailing, shape.sectionRowTrailing)
+                .id(WorkspacePanelModel.Selection.worktree(worktree.path))
+            }
+            if model.worktreesTruncated {
+                Text(WorktreePresentation.truncatedNotice(count: model.worktrees.count))
+                    .font(Fonts.rowSubtitle.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .padding(.leading, P.rowLeading)
+                    .padding(.top, P.rowSpacing)
+            }
+        }
     }
 
     private var emptyResults: some View {

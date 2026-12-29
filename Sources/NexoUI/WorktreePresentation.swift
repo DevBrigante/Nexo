@@ -22,15 +22,17 @@ enum WorktreePresentation {
 
     /// The second line of a row: what there is to know of the worktree, and then its folder. The first is short, and the
     /// folder may have any length and gives way.
-    static func subtitleParts(of worktree: Worktree) -> (state: String?, folder: String) {
+    /// `isOnly` is for a project with no other worktree.
+    static func subtitleParts(of worktree: Worktree, isOnly: Bool) -> (state: String?, folder: String) {
+        let main = isOnly ? "Principal" : "Branch principal"
         let state = [
-            FolderBadge(worktree.folder)?.text, worktree.isMain ? "Principal" : nil, worktree.branch == nil ? detached : nil,
+            FolderBadge(worktree.folder)?.text, worktree.isMain ? main : nil, worktree.branch == nil ? detached : nil,
         ].compactMap { $0 }
         return (state.isEmpty ? nil : state.joined(separator: subtitleSeparator), folderName(of: worktree))
     }
 
-    static func subtitle(of worktree: Worktree) -> String {
-        let parts = subtitleParts(of: worktree)
+    static func subtitle(of worktree: Worktree, isOnly: Bool) -> String {
+        let parts = subtitleParts(of: worktree, isOnly: isOnly)
         return [parts.state, parts.folder].compactMap { $0 }.joined(separator: subtitleSeparator)
     }
 

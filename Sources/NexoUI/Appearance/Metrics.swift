@@ -359,6 +359,10 @@ enum Metrics {
         static let sectionTop: CGFloat = 15
         static let sectionTitleTop: CGFloat = 20
         static let sectionTitleBottom: CGFloat = 9
+        /// Around the title of the worktrees, besides the space between rows, and between them. They have no divider.
+        static let worktreesTitleTop: CGFloat = 41
+        static let worktreesTitleBottom: CGFloat = 10
+        static let worktreeSpacing: CGFloat = 3
         static let emptyLeading: CGFloat = 13
         static let emptyTop: CGFloat = 40
         static let emptyButtonGap: CGFloat = 30
@@ -479,7 +483,7 @@ enum Metrics {
         static let closeHit: CGFloat = 32
         static let closeTrailing: CGFloat = 13
         static let listLeading: CGFloat = 16
-        static let listTrailing: CGFloat = 16
+        static let listTrailing: CGFloat = 17
         static let listTop: CGFloat = 17
         static let listBottom: CGFloat = 17
         static let rowHeight: CGFloat = 57

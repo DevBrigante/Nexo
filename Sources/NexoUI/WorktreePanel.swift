@@ -208,7 +208,7 @@ private struct WorktreePanelView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Text("Worktrees")
-                .font(Fonts.dialogTitle.swiftUI)
+                .font(Fonts.worktreePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
             Spacer()
@@ -231,7 +231,7 @@ private struct WorktreePanelView: View {
         switch model.content {
         case .loading:
             messageBox {
-                Text("Lendo as worktrees…")
+                Text("Localizando as worktrees…")
                     .font(Fonts.secondaryText.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
             }
@@ -263,6 +263,8 @@ private struct WorktreePanelView: View {
                                 worktree: worktree,
                                 isSelected: model.selectedPath == worktree.path,
                                 isEnabled: model.isEnabled(worktree),
+                                isOnly: items.count == 1,
+                                selectedTitle: tokens.blue,
                                 tokens: tokens
                             ) {
                                 model.select(worktree)
@@ -312,12 +314,20 @@ struct WorktreeRowView: View {
     let worktree: Worktree
     let isSelected: Bool
     let isEnabled: Bool
+    /// The project has no other worktree.
+    let isOnly: Bool
+    /// The two panels differ in it.
+    let selectedTitle: ColorValue
     let tokens: Tokens
     let action: () -> Void
 
     private var title: String { WorktreePresentation.title(of: worktree) }
-    private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree) }
-    private var subtitle: String { WorktreePresentation.subtitle(of: worktree) }
+    private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
+    private var subtitle: String { WorktreePresentation.subtitle(of: worktree, isOnly: isOnly) }
+    private var titleColor: ColorValue {
+        guard isEnabled else { return tokens.secondary }
+        return isSelected ? selectedTitle : tokens.text
+    }
 
     var body: some View {
         if isEnabled {
@@ -340,8 +350,8 @@ struct WorktreeRowView: View {
                 .padding(.bottom, P.rowLift * 2)
             VStack(alignment: .leading, spacing: P.rowTextGap) {
                 Text(title)
-                    .font(Fonts.rowTitle.swiftUI)
-                    .foregroundStyle((isEnabled ? tokens.text : tokens.secondary).swiftUI)
+                    .font(Fonts.worktreeTitle.swiftUI)
+                    .foregroundStyle(titleColor.swiftUI)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 HStack(spacing: 0) {
