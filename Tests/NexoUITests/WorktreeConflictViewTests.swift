@@ -695,6 +695,32 @@ struct WorktreeConflictViewTests {
         }
     }
 
+    @Test func `in a small window the title starts beside its buttons, and otherwise where the card has it`() throws {
+        let scene = Scene()
+        let cards: [CardModalView] = [
+            WorktreeCompareView(state: WorktreeCompareState(sourceBranch: "a", targetBranch: "main", content: .loading), theme: .light) { _ in },
+            WorktreeConflictView(state: makeState([list]), theme: .light) { _ in },
+        ]
+        for (size, isBeside) in [
+            (Metrics.window, false), (Metrics.minWindow, true), (CGSize(width: 800, height: 600), true),
+            // The card is below them, or after them.
+            (CGSize(width: 640, height: 900), false), (CGSize(width: 1120, height: 480), false),
+        ] {
+            scene.window.setContentSize(size)
+            for card in cards {
+                scene.canvas.show(dialog: card)
+                scene.window.layoutIfNeeded()
+                let x = card.convert(card.title.bounds, from: card.title).minX
+                #expect(isBeside ? x == Metrics.WorkspaceBar.x : card.title.frame.minX == Metrics.Diff.titleX, "\(size)")
+                #expect(card.title.naturalWidth <= card.title.frame.width && card.title.frame.maxX <= card.closeButton.frame.minX)
+                for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+                    let button = try #require(scene.window.standardWindowButton(kind))
+                    #expect(!button.convert(button.bounds, to: nil).intersects(card.title.convert(card.title.bounds, to: nil)), "\(size)")
+                }
+            }
+        }
+    }
+
     @Test func `the theme changes with the window, also while a question is in its place`() async throws {
         let stage = try await Stage(), scene = stage.scene, view = try await stage.resolve()
         scene.esc()

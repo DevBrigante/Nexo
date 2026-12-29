@@ -89,7 +89,11 @@ class CardModalView: ModalView {
             x: center.x - highlight.width / 2, y: center.y - highlight.height / 2,
             width: highlight.width, height: highlight.height
         )
-        title.frame = CGRect(x: titleX, y: D.titleY, width: closeButton.frame.minX - titleX, height: title.lineHeight)
+        // In a small window the card gets to the buttons of the window, and starts beside them where the bar of the project does.
+        typealias B = Metrics.WorkspaceBar
+        let isBesideButtons = card.frame.minY + D.titleY < B.y + B.size.height
+        let x = isBesideButtons ? max(titleX, B.x - card.frame.minX) : titleX
+        title.frame = CGRect(x: x, y: D.titleY, width: closeButton.frame.minX - x, height: title.lineHeight)
     }
 
     // MARK: Keyboard
