@@ -157,7 +157,7 @@ final class WorkspaceController {
     private func hasLegacyHomeLayout() -> Bool {
         switch layoutFile(of: firstProject).read() {
         case .current(let document), .damaged(previous: let document?): !document.nodes.isEmpty
-        case .partial, .newerVersion: true
+        case .partial, .unreadable, .newerVersion: true
         // If a terminal was left in it, the service brings the project back.
         case .missing, .damaged(previous: nil): false
         }

@@ -29,6 +29,8 @@ final class ServiceConnection {
     private var terminalsBefore: [TerminalState] = []
     /// The last session is of a newer version and stays on the disk as it is, and so do the places of its terminals.
     private(set) var keepsLayoutFiles = false
+    /// The last session could not be read, and its terminals may still come back in the next service.
+    private(set) var keepsPlaces = false
 
     /// The service stopped and has not come back yet.
     private var isRecovering = false
@@ -229,6 +231,7 @@ final class ServiceConnection {
         }
         earlyEvents = []
         if session.previous == .newerVersion { keepsLayoutFiles = true }
+        keepsPlaces = session.previous == .unreadable
         notices.dismiss(.noService)
         notices.dismiss(.otherVersion)
         if isRecovering { lastRecovery = .now }

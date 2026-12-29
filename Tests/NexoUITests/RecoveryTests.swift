@@ -383,6 +383,44 @@ struct LastSessionTests {
         scene.drawArea()
         #expect(await waitUntil { scene.canvas.frameViews.count == (damage == "garbage" ? 1 : 2) })
     }
+
+    /// The disk refuses to give the list for the whole life of a window, and what the person opens in it is not lost either.
+    @Test func `a session that cannot be read for a while is told, and comes back later with its text and its places`() async throws {
+        let first = try await open(["/tmp", "/tmp"], in: service)
+        let places = first.controller.document.nodes, ids = first.canvas.frameViews.map(\.id)
+        #expect(await first.controller.quit())
+        first.controller.shutDown()
+        let list = service.folder.appending(path: "terminals.json").path
+        try #require(chmod(list, 0) == 0)
+
+        service.crash()
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        let notice = try await scene.notice("Não foi possível recuperar os terminais anteriores.")
+        #expect(notice.button?.label.text == "Voltar")
+        #expect(scene.canvas.frameViews.isEmpty)
+        scene.drawArea(CGRect(x: 300, y: 450, width: 400, height: 250))
+        _ = try await scene.notice("Não foi possível salvar o texto dos terminais neste Mac.")
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let new = scene.canvas.frameViews[0].id
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Não foi possível salvar o texto dos terminais")
+        chmod(list, 0o600)
+        scene.click(dialog.buttons[2])
+        #expect(await quitting.value)
+        scene.controller.shutDown()
+
+        service.crash()
+        let last = Scene(base: first.base, connect: service.connect)
+        await last.controller.start()
+        #expect(last.canvas.notice == nil)
+        #expect(Set(last.canvas.frameViews.map(\.id)) == Set(ids + [new]))
+        for place in places { #expect(last.canvas.frameView(TerminalID(place.terminal))?.frame == place.frame) }
+        for (index, id) in ids.enumerated() {
+            #expect(await waitUntil { last.canvas.frameView(id)?.text.contains("text \(index)") == true })
+        }
+        #expect(service.current.shells.allSatisfy { $0.typed.isEmpty })
+    }
 }
 
 @MainActor
@@ -473,6 +511,30 @@ struct DamagedLayoutTests {
         #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains($0.frame) && $0.frame.minY >= 62 })
         #expect(scene.layoutFile.read() == .current(scene.controller.document))
         #expect(try String(contentsOfFile: scene.json.path + ".corrupted", encoding: .utf8) == "{ cut in the mid")
+    }
+
+    @Test func `a layout that cannot be read for a while is told and stays as it is`() async throws {
+        let (old, scene) = try await damaged()
+        try old.layoutFile.write(old.controller.document)
+        let before = try files(old)
+        try #require(chmod(old.json.path, 0) == 0)
+        await scene.controller.start()
+        // The question about the copy would say that the file is damaged.
+        #expect(scene.canvas.dialog == nil)
+        _ = try await scene.notice("Não foi possível recuperar o layout. Os terminais ganharam lugares novos.")
+        #expect(scene.canvas.frameViews.count == 2)
+        chmod(old.json.path, 0o600)
+        // Now it could be written.
+        scene.click(scene.canvas.frameViews[0].surface)
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        scene.controller.shutDown()
+        #expect(try files(old) == before)
+
+        let again = Scene(service: old.service, base: old.base)
+        await again.controller.start()
+        #expect(again.canvas.dialog == nil && again.canvas.notice == nil)
+        #expect(again.canvas.frameViews.prefix(2).map(\.frame) == Self.places)
     }
 
     @Test func `a damaged place takes only itself away, and how many is told`() async throws {

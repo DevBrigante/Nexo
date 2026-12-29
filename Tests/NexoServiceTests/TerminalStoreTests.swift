@@ -336,4 +336,170 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(store.load() == TerminalStore.Loaded(entries: [a, b]))
         #expect(folder.text(a.id) == "text")
     }
+
+    // MARK: What the system refuses to read for a while
+
+    enum Refused: CaseIterable {
+        case list
+        /// The list is gone or damaged, and the copy may be the only good one left.
+        case copyOfMissing, copyOfDamaged
+        /// Only the texts tell which terminals of the copy were still open.
+        case texts
+    }
+
+    /// Leaves the session with one part that cannot be read, and tells which.
+    private func refuse(_ part: Refused, in folder: StoreFolder) throws -> URL {
+        switch part {
+        case .list: break
+        case .copyOfMissing: try FileManager.default.removeItem(at: folder.list)
+        case .copyOfDamaged, .texts: try Data("{".utf8).write(to: folder.list)
+        }
+        let place = switch part {
+        case .list: folder.list
+        case .copyOfMissing, .copyOfDamaged: folder.previous
+        case .texts: folder.texts
+        }
+        try #require(chmod(place.path, 0) == 0)
+        return place
+    }
+
+    private func readAgain(_ place: URL, in folder: StoreFolder) {
+        chmod(place.path, place == folder.texts ? 0o700 : 0o600)
+    }
+
+    @Test(arguments: Refused.allCases)
+    func `a session that cannot be read now changes nothing on the disk, in any opening`(part: Refused) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        let place = try refuse(part, in: folder)
+        let names = try Set(FileManager.default.contentsOfDirectory(atPath: folder.url.path))
+        for _ in 0..<3 {
+            let store = TerminalStore(folder: folder.url, pause: {})
+            #expect(store.load() == TerminalStore.Loaded(previous: .unreadable, isUnread: true))
+            // What a service with nothing open saves on its way out.
+            try store.saveAll([], texts: [:])
+            #expect(throws: NexoError.storageFailed) { try store.saveAll([entry("/private/tmp/new")], texts: [:]) }
+            #expect(try Set(FileManager.default.contentsOfDirectory(atPath: folder.url.path)) == names)
+        }
+        readAgain(place, in: folder)
+        #expect(folder.text(a.id) == "text" && folder.text(b.id) == "text")
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b]))
+    }
+
+    @Test(arguments: Refused.allCases)
+    func `a failure that passes while it tries again is not even noticed`(part: Refused) throws {
+        let folder = StoreFolder(), pauses = Mutex(0)
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        let place = try refuse(part, in: folder)
+        let store = TerminalStore(folder: folder.url, pause: {
+            let count = pauses.withLock { count in
+                count += 1
+                return count
+            }
+            if count == 2 { chmod(place.path, part == .texts ? 0o700 : 0o600) }
+        })
+        #expect(store.load() == TerminalStore.Loaded(entries: [a, b]))
+        #expect(pauses.withLock { $0 } == 2)
+        #expect(store.text(a.id) == Data("text".utf8))
+    }
+
+    @Test func `it tries again only a few times, for the whole session`() throws {
+        let folder = StoreFolder(), pauses = Mutex(0)
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        for text in [a, b].map({ folder.textFile($0.id) }) { try #require(chmod(text.path, 0) == 0) }
+        let store = TerminalStore(folder: folder.url, pause: { pauses.withLock { $0 += 1 } })
+        #expect(store.load().entries == [a, b])
+        for id in [a.id, b.id, a.id] { #expect(store.text(id) == nil) }
+        #expect(pauses.withLock { $0 } == TerminalStore.maxRetries)
+    }
+
+    /// The terminals opened meanwhile go to the list with the ones that were there, and no text goes away.
+    @Test(arguments: Refused.allCases)
+    func `once it can be read, saving keeps the last session next to what is open now`(part: Refused) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        let place = try refuse(part, in: folder)
+        let store = TerminalStore(folder: folder.url, pause: {}), new = entry("/private/tmp/new")
+        _ = store.load()
+        #expect(throws: NexoError.storageFailed) { try store.saveAll([new], texts: [:]) }
+        readAgain(place, in: folder)
+        try store.saveAll([new], texts: [new.id: Data("new".utf8)])
+        #expect(folder.listed == [a, b, new].map(\.id))
+        try store.saveAll([], texts: [:])
+        #expect(folder.listed == [a, b].map(\.id))
+        try store.saveAll([new], texts: [:])
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [a, b, new]))
+        #expect([a, b, new].map { folder.text($0.id) } == ["text", "text", "new"])
+    }
+
+    /// Nexo would not read a longer list.
+    @Test func `the last session is not pushed out by the terminals opened meanwhile`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        try #require(chmod(folder.list.path, 0) == 0)
+        let store = TerminalStore(folder: folder.url, pause: {})
+        _ = store.load()
+        chmod(folder.list.path, 0o600)
+        let many = (1..<TerminalStore.maxTerminals).map { entry("/private/tmp/\($0)") }
+        #expect(throws: NexoError.storageFailed) { try store.saveAll(many, texts: [:]) }
+        #expect(folder.listed == [a, b].map(\.id))
+        try store.saveAll(Array(many.dropLast()), texts: [:])
+        #expect(TerminalStore(folder: folder.url).load().entries == [a, b] + Array(many.dropLast()))
+    }
+
+    @Test func `a list that stops being readable later is not replaced`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        let store = TerminalStore(folder: folder.url, pause: {})
+        _ = store.load()
+        let before = try Data(contentsOf: folder.list)
+        try #require(chmod(folder.list.path, 0) == 0)
+        #expect(throws: NexoError.storageFailed) { try store.saveAll([a], texts: [:]) }
+        chmod(folder.list.path, 0o600)
+        #expect(try Data(contentsOf: folder.list) == before)
+        try store.saveAll([a], texts: [:])
+        #expect(folder.listed == [a.id] && folder.text(b.id) == "text")
+    }
+
+    @Test func `a text that cannot be read now goes above the one that comes after it`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        try #require(chmod(folder.textFile(a.id).path, 0) == 0)
+        let store = TerminalStore(folder: folder.url, pause: {})
+        #expect(store.load() == TerminalStore.Loaded(entries: [a, b]))
+        #expect(store.text(a.id) == nil && store.text(b.id) == Data("text".utf8))
+        #expect(throws: NexoError.storageFailed) { try store.saveAll([a, b], texts: [a.id: Data("mark".utf8)]) }
+
+        chmod(folder.textFile(a.id).path, 0o600)
+        #expect(folder.text(a.id) == "text")
+        for text in ["mark", "mark\nmore"] {
+            try store.saveAll([a, b], texts: [a.id: Data(text.utf8)])
+            #expect(folder.text(a.id) == "text\n" + text)
+        }
+        // Together they never take more than what is read back.
+        let long = Data(repeating: 0x61, count: TerminalStore.textLimit - 2)
+        try store.saveAll([a, b], texts: [a.id: long])
+        #expect(try Data(contentsOf: folder.textFile(a.id)).count <= TerminalStore.textLimit)
+        #expect(TerminalStore(folder: folder.url).text(a.id)?.suffix(long.count) == long)
+    }
+
+    @Test func `closing a terminal whose text could not be read deletes it for good`() async throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        let (a, b, _) = try session(folder)
+        try #require(chmod(folder.textFile(a.id).path, 0) == 0)
+        let store = TerminalStore(folder: folder.url, pause: {})
+        _ = store.load()
+        #expect(store.text(a.id) == nil)
+        #expect(await withCheckedContinuation { c in store.remove(a.id) { c.resume(returning: $0) } })
+        try store.saveAll([a, b], texts: [a.id: Data("new".utf8)])
+        #expect(folder.text(a.id) == "new")
+    }
 }

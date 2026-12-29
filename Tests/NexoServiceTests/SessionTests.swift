@@ -1110,6 +1110,72 @@ import Testing
         #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded())
     }
 
+    /// The disk refuses for longer than the service insists. What the person opens meanwhile cannot be saved, and says so.
+    @Test func `a session that cannot be read for a while comes back whole in the next service`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let old = try await open(client)
+        try await emit("before", first.shells.created[0], inbox, old)
+        #expect(try await quit(client) == .ended)
+        let before = try Data(contentsOf: folder.list)
+        try #require(chmod(folder.list.path, 0) == 0)
+
+        // Nothing opens, and nothing is left to ask on the way out.
+        let second = Service(folder)
+        let (idle, _) = try second.window()
+        #expect(try await list(idle) == Session(terminals: [], previous: .unreadable))
+        #expect(try await quit(idle) == .ended)
+
+        // Only a click tries again.
+        let third = Service(folder, timing: .init(retry: .seconds(600), listLimit: .seconds(60)))
+        let (busy, told) = try third.window()
+        #expect(try await list(busy) == Session(terminals: [], previous: .unreadable))
+        let new = try await open(busy)
+        #expect(await waitUntil { await told.events.contains(.storage(saved: false)) })
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(busy) }
+        #expect(!third.shells.created[0].terminated)
+        let (other, _) = try third.window()
+        #expect(try await list(other).previous == .unreadable)
+        #expect(!folder.exists(folder.corrupted))
+
+        chmod(folder.list.path, 0o600)
+        #expect(try Data(contentsOf: folder.list) == before && folder.text(old) == "before")
+        #expect(try await quit(busy) == .ended)
+        #expect(folder.listed == [old, new])
+
+        let last = Service(folder)
+        let (again, shown) = try last.window()
+        let session = try await list(again)
+        #expect(session.previous == .ok && session.lost == 0 && session.terminals.map(\.id) == [old, new])
+        try await attach(again, [old])
+        #expect(await waitUntil { await shown.text[old]?.contains("before") == true })
+        #expect(last.shells.created.allSatisfy { $0.typed.isEmpty })
+    }
+
+    @Test func `a text that cannot be read for a while is not replaced by the one of the new shell`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("before", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+        let file = folder.textFile(id)
+        try #require(chmod(file.path, 0) == 0)
+
+        let second = Service(folder, timing: .init(retry: .seconds(600), listLimit: .seconds(60)))
+        let (again, shown) = try second.window()
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        try await attach(again, [id])
+        try await emit("after", second.shells.created[0], shown, id)
+        await #expect(throws: NexoError.storageFailed) { try await self.quit(again) }
+        #expect(!second.shells.created[0].terminated)
+
+        chmod(file.path, 0o600)
+        #expect(folder.text(id) == "before")
+        #expect(try await quit(again) == .ended)
+        let text = try #require(folder.text(id))
+        #expect(text.hasPrefix("before\n") && text.contains("Sessão restaurada") && text.hasSuffix("after"))
+    }
+
     @Test func `the terminals whose records are good come back, and the window hears how many did not`() async throws {
         let id = UUID()
         let good = #"{"id":"\#(id)","folder":"\#(docs)","grid":{"columns":62,"rows":13}}"#

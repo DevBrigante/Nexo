@@ -252,7 +252,8 @@ public actor ServiceCore {
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
         send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), n, window)
-        if phase != .readOnly { loaded = TerminalStore.Loaded() }
+        // Of terminals that are still not here, every window hears: it must not take their places away.
+        if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
         if hasTextToRemove { send(.textRemoval(done: false), window) }
     }

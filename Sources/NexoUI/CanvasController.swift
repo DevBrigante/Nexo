@@ -38,6 +38,7 @@ final class CanvasController {
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
     private var isLayoutNewer = false
+    private var isLayoutUnreadable = false
     /// What is on the canvas is not on the disk yet.
     private var layoutPending = false
     /// The last try to save it failed, and the person knows.
@@ -141,6 +142,10 @@ final class CanvasController {
                 keepsLayoutFile = true
             }
         case .damaged(previous: nil): layoutNotice = .damagedLayout
+        case .unreadable:
+            // It may be good, and the next window tries again.
+            keepsLayoutFile = true
+            isLayoutUnreadable = true
         case .newerVersion:
             keepsLayoutFile = true
             isLayoutNewer = true
@@ -163,6 +168,7 @@ final class CanvasController {
         // Even if it did not change here: the canvas shows the camera of another project.
         canvasView.show(model.camera)
         if isLayoutNewer { notices.notify(.newerLayout) }
+        if isLayoutUnreadable { notices.notify(.damagedLayout) }
         if saveFailed { showSaveFailure() }
     }
 
@@ -252,9 +258,10 @@ final class CanvasController {
         // The frames are about to be replaced, and the canvas shows them all again.
         canvasView.show(enlarged: nil)
         let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
-        let placed = Set(model.document.nodes.map(\.terminal))
+        let placed = Set(model.savedDocument.nodes.map(\.terminal))
         let changed = model.reconcile(
-            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea
+            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea,
+            keepingPlaces: connection.keepsPlaces
         )
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         canvasView.frameViews = []
@@ -904,7 +911,7 @@ final class CanvasController {
     private func save() {
         guard !keepsLayoutFile, !connection.keepsLayoutFiles else { return }
         do {
-            try layoutFile.write(model.document)
+            try layoutFile.write(model.savedDocument)
             savedCamera = model.document.camera
             saved()
         } catch LayoutError.newerVersion {
