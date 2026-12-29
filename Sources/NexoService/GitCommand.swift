@@ -1,8 +1,9 @@
 import Foundation
 import NexoProtocol
+import Synchronization
 
-/// The `git` of this Mac. Only reads: it changes nothing in the repository, runs nothing the repository asks for, and
-/// neither uses the network nor asks for a password.
+/// The `git` of this Mac. It runs nothing the repository asks for, and neither uses the network nor asks for a password.
+/// Only `WorktreeCreation` changes anything with it.
 ///
 /// `LocalGit` tells the branch of a terminal without it. This is for what only Git knows: which repository a folder is of,
 /// and which worktrees it has.
@@ -98,23 +99,119 @@ struct GitCommand: Sendable {
     struct Answer {
         var code: Int32
         var data: Data
+        /// Of one that failed.
+        var complaint: Complaint?
         var text: String { String(decoding: data, as: UTF8.self) }
         /// With `--quiet`, 1 is a plain no. Anything above is an error.
         var isYesOrNo: Bool { code == 0 || code == 1 }
     }
 
-    /// `nil` when it did not start, was too slow, said more than `limit` bytes or was killed. The only way `git` runs, so that
-    /// what is turned off below is off for every command.
+    /// All that is ever told of what Git complains about. Its words stay here: they have paths, and names that the
+    /// repository chose.
+    enum Complaint { case noSpace, busy, denied }
+
+    /// Why there is no answer.
+    enum Failure: Error { case notStarted, late, tooMuch, killed, stopped }
+
+    /// Ends every command that has it, and lets no other start. From any thread.
+    final class Stop: Sendable {
+        private let asked = Mutex(false)
+        var isAsked: Bool { asked.withLock { $0 } }
+        func ask() { asked.withLock { $0 = true } }
+    }
+
+    struct Deadline: Sendable {
+        /// In seconds.
+        let remaining: @Sendable () -> Double
+
+        init(_ instant: ContinuousClock.Instant) { remaining = { (instant - .now) / .seconds(1) } }
+
+        /// The time the Mac sleeps does not count.
+        init(awakeFor duration: Duration) {
+            let instant = SuspendingClock.now + duration
+            remaining = { (instant - .now) / .seconds(1) }
+        }
+    }
+
+    struct Options {
+        /// Over the same ones written anywhere else. They go in the environment: with `-c`, a name with `=` would end there.
+        var settings: [(name: String, value: String)] = []
+        /// In the place of the index of the worktree.
+        var index: String?
+        var stop: Stop?
+        /// Git gets a moment to take its locks away before it is killed.
+        var isWriting = false
+    }
+
+    /// `nil` when it did not start, was too slow, said more than `limit` bytes or was killed.
     func run(
         _ arguments: [String], in folder: String, until deadline: ContinuousClock.Instant, limit: Int
     ) -> Answer? {
-        guard ContinuousClock.now < deadline else { return nil }
-        let process = Process(), output = Pipe(), ended = DispatchSemaphore(value: 0)
+        try? run(arguments, in: folder, until: Deadline(deadline), limit: limit, Options())
+    }
+
+    /// The only way `git` runs, so that what is turned off below is off for every command.
+    func run(
+        _ arguments: [String], in folder: String, until deadline: Deadline, limit: Int, _ options: Options
+    ) throws(Failure) -> Answer {
+        if options.stop?.isAsked == true { throw .stopped }
+        guard deadline.remaining() > 0 else { throw .late }
+        let process = Process(), output = Pipe(), errors = Pipe(), ended = DispatchSemaphore(value: 0)
         process.executableURL = URL(filePath: executable)
-        // The configuration of the repository may name a program for Git to run even in a reading, and a folder inside it
-        // may pretend to be a repository.
-        process.arguments = ["-C", folder, "-c", "core.fsmonitor=false", "-c", "safe.bareRepository=explicit"] + arguments
-        process.environment = [
+        process.arguments = ["-C", folder] + Self.fixedSettings.flatMap { ["-c", $0] } + arguments
+        process.environment = environment(options)
+        process.standardInput = FileHandle.nullDevice
+        process.standardOutput = output
+        process.standardError = errors
+        process.terminationHandler = { _ in ended.signal() }
+        do { try process.run() } catch { throw .notStarted }
+        let pid = process.processIdentifier
+        // With a group of its own, what it started ends with it.
+        let target = getpgid(pid) == pid ? -pid : pid
+
+        let said: (output: Data, errors: Data)
+        do throws(Failure) {
+            said = try Self.read(
+                output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor,
+                until: deadline, limit: limit, options.stop
+            )
+            guard ended.wait(timeout: .now() + max(0, deadline.remaining())) == .success else { throw .late }
+        } catch {
+            if options.isWriting {
+                // Not `SIGTERM`: the service ignores it, and what it starts does too.
+                kill(target, SIGINT)
+                if ended.wait(timeout: .now() + Self.grace) == .success { throw error }
+            }
+            // One stuck in the disk only ends when the disk lets go. Nobody waits for it.
+            kill(target, SIGKILL)
+            throw error
+        }
+        guard process.terminationReason == .exit else { throw .killed }
+        let code = process.terminationStatus
+        return Answer(code: code, data: said.output, complaint: code == 0 ? nil : Self.complaint(said.errors))
+    }
+
+    /// How long Git has to end by itself. The service waits a little more than this before it exits.
+    private static let grace = 1.5
+
+    /// Over what is written anywhere.
+    private static let fixedSettings = [
+        // The configuration of the repository may name a program for Git to run even in a reading.
+        "core.fsmonitor=false",
+        // A folder inside it may pretend to be a repository.
+        "safe.bareRepository=explicit",
+        // Every hook that is a file. `GitPrograms` has the ones that are settings.
+        "core.hooksPath=/dev/null",
+        // A name that macOS takes for `.git` is no file of a branch.
+        "core.protectHFS=true",
+        // Everything happens in the one process that can be ended, and in no other repository.
+        "checkout.workers=1", "submodule.recurse=false",
+        // Nothing beside the index it was told to write.
+        "core.splitIndex=false",
+    ]
+
+    private func environment(_ options: Options) -> [String: String] {
+        var environment = [
             "HOME": home,
             "LC_ALL": "C",
             "GIT_OPTIONAL_LOCKS": "0",
@@ -123,43 +220,61 @@ struct GitCommand: Sendable {
             // An older Git does not know the line above. With no protocol allowed, it has nowhere to fetch from.
             "GIT_ALLOW_PROTOCOL": "none",
         ]
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.terminationHandler = { _ in ended.signal() }
-        do { try process.run() } catch { return nil }
-        let pid = process.processIdentifier
-        // With a group of its own, what it started ends with it.
-        let hasGroup = getpgid(pid) == pid
-
-        let bytes = Self.read(output.fileHandleForReading.fileDescriptor, until: deadline, limit: limit)
-        // One stuck in the disk only ends when the disk lets go. Nobody waits for it.
-        guard let bytes, ended.wait(timeout: .now() + Self.seconds(until: deadline)) == .success else {
-            kill(hasGroup ? -pid : pid, SIGKILL)
-            return nil
+        environment["GIT_INDEX_FILE"] = options.index
+        guard !options.settings.isEmpty else { return environment }
+        environment["GIT_CONFIG_COUNT"] = String(options.settings.count)
+        for (i, setting) in options.settings.enumerated() {
+            environment["GIT_CONFIG_KEY_\(i)"] = setting.name
+            environment["GIT_CONFIG_VALUE_\(i)"] = setting.value
         }
-        guard process.terminationReason == .exit else { return nil }
-        return Answer(code: process.terminationStatus, data: bytes)
+        return environment
     }
 
-    /// Everything up to the end. `nil` when it does not come in time or does not fit.
-    private static func read(_ descriptor: Int32, until deadline: ContinuousClock.Instant, limit: Int) -> Data? {
-        var all = Data(), chunk = [UInt8](repeating: 0, count: 4096)
-        while true {
-            var waiting = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            let found = poll(&waiting, 1, Int32(seconds(until: deadline) * 1000))
-            if found < 0, errno == EINTR { continue }
-            guard found > 0 else { return nil }
-            let count = Darwin.read(descriptor, &chunk, chunk.count)
-            if count < 0, errno == EINTR { continue }
-            guard count >= 0 else { return nil }
-            if count == 0 { return all }
-            all += chunk.prefix(count)
-            guard all.count <= limit else { return nil }
+    /// Everything up to the end of both. Of the errors, only the start is kept.
+    private static func read(
+        _ output: Int32, _ errors: Int32, until deadline: Deadline, limit: Int, _ stop: Stop?
+    ) throws(Failure) -> (output: Data, errors: Data) {
+        var all = Data(), complaints = Data(), chunk = [UInt8](repeating: 0, count: 4096)
+        var sources = [output, errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+        while sources.contains(where: { $0.fd >= 0 }) {
+            if stop?.isAsked == true { throw .stopped }
+            let remaining = deadline.remaining()
+            guard remaining > 0 else { throw .late }
+            // Without anything to read, it still has to hear that it must stop.
+            let wait = stop == nil ? remaining : min(remaining, 0.1)
+            let found = poll(&sources, nfds_t(sources.count), Int32(wait * 1000) + 1)
+            guard found >= 0 || errno == EINTR else { throw .killed }
+            guard found > 0 else { continue }
+            for i in sources.indices where sources[i].fd >= 0 && sources[i].revents != 0 {
+                let count = Darwin.read(sources[i].fd, &chunk, chunk.count)
+                if count < 0, errno == EINTR { continue }
+                guard count >= 0 else { throw .killed }
+                if count == 0 {
+                    // `poll` leaves out one that is negative.
+                    sources[i].fd = -1
+                } else if i == 0 {
+                    all += chunk.prefix(count)
+                    guard all.count <= limit else { throw .tooMuch }
+                } else if complaints.count < complaintLimit {
+                    complaints += chunk.prefix(count)
+                }
+            }
         }
+        return (all, complaints)
     }
 
-    private static func seconds(until deadline: ContinuousClock.Instant) -> Double {
-        max(0, (deadline - .now) / .seconds(1))
+    private static let complaintLimit = 16 << 10
+
+    /// The name of a file may have any of these words too. The worst of it is another explanation on the screen.
+    static func complaint(_ words: Data) -> Complaint? {
+        let text = String(decoding: words, as: UTF8.self)
+        func has(_ parts: String...) -> Bool { parts.contains { text.contains($0) } }
+        // Git does not always tell the reason why it could not write, and a full disk is the usual one.
+        if has("No space left on device", "Out of diskspace", "Disc quota exceeded", "unable to write file", "couldn't write") {
+            return .noSpace
+        }
+        if has(".lock': File exists") { return .busy }
+        if has("Permission denied", "Operation not permitted", "Read-only file system") { return .denied }
+        return nil
     }
 }
