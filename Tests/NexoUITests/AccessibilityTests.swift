@@ -10,20 +10,28 @@ import Testing
 struct VoiceOverAccessibilityTests {
     @Test func `notice board announces errors with high priority and avoids duplicates`() {
         let scene = Scene()
+        let announce: @MainActor (String) -> Void = scene.controller.environment.announce
+        let announceError: @MainActor (String) -> Void = scene.controller.environment.announceError
+        announce("teste")
+        announceError("erro")
+        #expect(scene.announced.count == 2)
+        #expect(scene.announced[0].text == "teste" && scene.announced[0].priority == .medium)
+        #expect(scene.announced[1].text == "erro" && scene.announced[1].priority == .high)
+
         let board = NoticeBoard(canvasView: scene.canvas, environment: { scene.controller.environment })
 
         board.notify(.layoutNotSaved)
-        #expect(scene.announced.count == 1)
+        #expect(scene.announced.count == 3)
         #expect(scene.announced.last?.text == CanvasNotice.layoutNotSaved.text)
         #expect(scene.announced.last?.priority == .high)
 
         // Repeating the notice already on top must not announce twice.
         board.notify(.layoutNotSaved)
-        #expect(scene.announced.count == 1)
+        #expect(scene.announced.count == 3)
 
         // Non-error notices announce with medium priority, and temporary notices announce once.
         board.notifyForAMoment(.alreadyOpen("app-pedidos"))
-        #expect(scene.announced.count == 2)
+        #expect(scene.announced.count == 4)
         #expect(scene.announced.last?.text == CanvasNotice.alreadyOpen("app-pedidos").text)
         #expect(scene.announced.last?.priority == .medium)
 
@@ -31,7 +39,7 @@ struct VoiceOverAccessibilityTests {
         board.dismissTemporary()
         board.dismiss(.layoutNotSaved)
         board.tell(.resizeCancelled)
-        #expect(scene.announced.count == 3)
+        #expect(scene.announced.count == 5)
         #expect(scene.announced.last?.text == LayoutMessage.resizeCancelled.text)
         #expect(scene.announced.last?.priority == .medium)
     }
@@ -75,36 +83,163 @@ struct VoiceOverAccessibilityTests {
         #expect(frameView.surface.screen.accessibilityLabel() == "zsh, ~")
     }
 
-    @Test func `canvas isolates opening card in accessibility children`() {
+    @Test func `canvas isolates panels, bars, notice, and opening card, and frame buttons refuse covered presses`() async throws {
         let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 120, 120)
+
         let opening = OpeningHostView(model: OpeningModel(projectName: "app-pedidos", theme: .light, onCancel: {}))
         scene.canvas.show(opening: opening)
         let children = scene.canvas.accessibilityChildren()
         #expect(children?.count == 1)
         #expect(children?.first as? OpeningHostView === opening)
-
         scene.canvas.show(opening: nil)
         #expect((scene.canvas.accessibilityChildren()?.count ?? 0) > 1)
+
+        // With workspace panel open, accessibility children keep only panel, clickable bars, and visible notice.
+        scene.controller.openPanel()
+        let wsPanel = try #require(scene.canvas.workspacePanel)
+        let wsChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(wsChildren == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar])
+
+        scene.canvas.show(notice: .reconnecting)
+        let notice = try #require(scene.canvas.notice)
+        let wsChildrenWithNotice = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, notice])
+
+        // Frame buttons refuse accessibility presses while covered by the panel.
+        #expect(!frameView.enlargeButton.accessibilityPerformPress())
+        #expect(scene.canvas.enlarged == nil)
+        #expect(!frameView.closeButton.accessibilityPerformPress())
+        #expect(scene.canvas.frameViews == [frameView])
+
+        // Same for the worktree panel.
+        scene.controller.openWorktreePanel()
+        let wtPanel = try #require(scene.canvas.worktreePanel)
+        let wtChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(wtChildren == [wtPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, notice])
+        #expect(!frameView.enlargeButton.accessibilityPerformPress())
+        #expect(!frameView.closeButton.accessibilityPerformPress())
+        #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
+
+        // Also refused while covered by a sheet.
+        scene.controller.closeWorktreePanel()
+        scene.canvas.show(notice: nil)
+        scene.window.folderPanel = NSWindow()
+        #expect(!frameView.enlargeButton.accessibilityPerformPress())
+        #expect(!frameView.closeButton.accessibilityPerformPress())
+        scene.window.folderPanel = nil
+
+        // Uncovered, both buttons accept accessibility presses again.
+        #expect(frameView.enlargeButton.accessibilityPerformPress())
+        #expect(scene.canvas.enlarged === frameView)
+        #expect(frameView.enlargeButton.accessibilityPerformPress())
+        #expect(scene.canvas.enlarged == nil)
+        #expect(frameView.closeButton.accessibilityPerformPress())
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
     }
 
-    @Test func `area view is an accessible group with active and empty state`() {
+    @Test func `area view separates active from highlight, excludes title label only, and labels preparing areas`() async throws {
         let rect = CGRect(x: 100, y: 120, width: 500, height: 300)
         let activeEmpty = AreaView(
             AreaDisplay(
                 id: UUID(), title: "feat/exportar", isDetached: false, folder: "~/wt/exportar",
-                areaFrame: rect, isEmpty: true, isHighlighted: true
+                areaFrame: rect, isEmpty: true, isHighlighted: true, isActive: true
             ),
             theme: .light, showsEmptyContent: true
         )
         #expect(activeEmpty.isAccessibilityElement())
         #expect(activeEmpty.accessibilityRole() == .group)
+        #expect(!activeEmpty.titleLabel.isAccessibilityElement())
+        #expect(activeEmpty.pathLabel.isAccessibilityElement())
         #expect(activeEmpty.accessibilityLabel() == "feat/exportar, área ativa, vazia")
+
+        // Visual highlight during drawing does not mark an inactive area as active for VoiceOver.
+        activeEmpty.update(AreaDisplay(
+            id: activeEmpty.areaID, title: "feat/exportar", isDetached: false, folder: "~/wt/exportar",
+            areaFrame: rect, isEmpty: true, isHighlighted: true, isActive: false
+        ))
+        #expect(activeEmpty.isHighlighted && !activeEmpty.isActive)
+        #expect(activeEmpty.accessibilityLabel() == "feat/exportar, vazia")
 
         activeEmpty.update(AreaDisplay(
             id: activeEmpty.areaID, title: "0a0a0a0", isDetached: true, folder: "~/wt/exportar",
-            areaFrame: rect, isEmpty: false, isHighlighted: false
+            areaFrame: rect, isEmpty: false, isHighlighted: false, isActive: false
         ))
         #expect(activeEmpty.accessibilityLabel() == "0a0a0a0, HEAD destacado")
+
+        // Preparing area announces its on-screen status text.
+        activeEmpty.update(AreaDisplay(
+            id: activeEmpty.areaID, title: "feat/nova", isDetached: false, folder: "~/wt/nova",
+            areaFrame: rect, isEmpty: true, isHighlighted: true, isActive: true, origin: "main", isPreparing: true
+        ))
+        #expect(activeEmpty.accessibilityLabel() == "Preparando feat/nova…, área ativa")
+        activeEmpty.update(AreaDisplay(
+            id: activeEmpty.areaID, title: "feat/nova", isDetached: false, folder: "~/wt/nova",
+            areaFrame: rect, isEmpty: true, isHighlighted: false, isActive: false, origin: "main", isPreparing: true
+        ))
+        #expect(activeEmpty.accessibilityLabel() == "Preparando feat/nova…")
+
+        // End-to-end: starting a stroke over an inactive area highlights it without calling it active.
+        let commit = String(repeating: "0a", count: 20)
+        let main = Worktree(path: Scene.home, branch: "main", commit: commit, isMain: true, isCurrent: true)
+        let other = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: commit)
+        let service = TestService(
+            inspectFolder: { folder, _ in .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil)) },
+            readWorktrees: { _ in .repository([main, other], .complete) }
+        )
+        let scene = Scene(service: service)
+        await scene.controller.start()
+        let project = try #require(scene.window.controller)
+        try #require(await waitUntil {
+            if case .repository = project.worktrees.report { !project.worktrees.isReading } else { false }
+        })
+        _ = try await scene.open(at: 60, 100)
+        project.choose(other)
+        project.choose(main)
+        scene.canvas.request(.fitAll)
+        let otherArea = try #require(scene.canvas.areaViews.first { $0.areaID != nil })
+        let mainArea = try #require(scene.canvas.areaViews.first { $0.areaID == nil })
+        #expect(mainArea.accessibilityLabel() == "main, área ativa")
+        #expect(otherArea.accessibilityLabel() == "feat/exportar, vazia")
+
+        let shownOther = scene.canvas.shown(otherArea.areaFrame)
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, shownOther.midX, shownOther.midY)
+        #expect(otherArea.isHighlighted && !otherArea.isActive)
+        #expect(otherArea.accessibilityLabel() == "feat/exportar, vazia")
+        #expect(mainArea.accessibilityLabel() == "main, área ativa")
+        scene.mouse(.leftMouseUp, shownOther.midX, shownOther.midY)
+        scene.esc()
+    }
+
+    @Test func `welcome model announces paths for duplicate project names and destination on returning to button`() {
+        let home = "/private/tmp/person"
+        let first = Workspace(id: UUID(), folder: "\(home)/work/app")
+        let second = Workspace(id: UUID(), folder: "\(home)/personal/app")
+        let unique = Workspace(id: UUID(), folder: "\(home)/site")
+        var spoken: [String] = []
+        let model = WelcomeModel(
+            mode: .recentOnly([first, second, unique]), theme: .light, home: home,
+            onOpenFolder: {}, onSelectProject: { _ in }
+        )
+        model.onAnnounce = { spoken.append($0) }
+
+        model.toggleFocusSection()
+        #expect(model.selectedID == first.id)
+        #expect(spoken == ["app, ~/work/app"])
+
+        model.moveSelection(delta: 1)
+        #expect(model.selectedID == second.id)
+        #expect(spoken.last == "app, ~/personal/app")
+
+        model.moveSelection(delta: 1)
+        #expect(model.selectedID == unique.id)
+        #expect(spoken.last == "site")
+
+        model.toggleFocusSection()
+        #expect(model.selectedID == nil)
+        #expect(spoken.last == "Abrir pasta…")
     }
 
     @Test func `panel buttons expose expanded state, running dot is hidden, truncated texts speak full, and tip is hidden`() async throws {

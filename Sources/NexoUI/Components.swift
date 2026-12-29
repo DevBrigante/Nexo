@@ -123,6 +123,8 @@ final class TextLabel: NSView {
 /// An area that responds to a click.
 class Clickable: NSView {
     var onClick: (() -> Void)?
+    /// Whether something above this control blocks clicks and accessibility presses.
+    var isCovered: (() -> Bool)?
     /// Otherwise it is there, and does nothing.
     var isEnabled = true {
         didSet {
@@ -185,11 +187,11 @@ class Clickable: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {
-        if isEnabled, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
+        if isEnabled, isCovered?() != true, bounds.contains(convert(event.locationInWindow, from: nil)) { onClick?() }
     }
 
     override func accessibilityPerformPress() -> Bool {
-        guard isEnabled else { return false }
+        guard isEnabled, isCovered?() != true else { return false }
         onClick?()
         return true
     }

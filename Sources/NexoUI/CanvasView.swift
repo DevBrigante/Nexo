@@ -318,7 +318,7 @@ final class CanvasView: NSView {
             areaFrame: CGRect(
                 x: start, y: E.labelY + CanvasMetrics.areaLabel, width: max(0, bounds.width - E.side - start), height: 0
             ),
-            isEmpty: false, isHighlighted: true
+            isEmpty: false, isHighlighted: true, isActive: true
         )
         if let enlargedLabel { return enlargedLabel.update(display) }
         let label = AreaView(display, theme: theme, showsEmptyContent: false)
@@ -1238,6 +1238,13 @@ final class CanvasView: NSView {
         if let modal { return [modal] }
         if let openingView { return [openingView] }
         if let loading { return [loading] }
+        if let panel: NSView = workspacePanel ?? worktreePanel {
+            var children: [Any] = [panel]
+            if !workspaceBar.isHidden { children.append(workspaceBar) }
+            if !worktreeBar.isHidden { children.append(worktreeBar) }
+            if let notice { children.append(notice) }
+            return children
+        }
         return super.accessibilityChildren()
     }
 

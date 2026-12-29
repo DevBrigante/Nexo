@@ -38,12 +38,25 @@ final class WelcomeModel {
         self.onSelectProject = onSelectProject
     }
 
+    static let openFolderTitle = "Abrir pasta…"
+
     var recentProjects: [Workspace] {
         if case .recentOnly(let projects) = mode { projects } else { [] }
     }
 
     func rowMoved(_ id: UUID, isInView: Bool) {
         if isInView { rowsOutOfView.remove(id) } else { rowsOutOfView.insert(id) }
+    }
+
+    private func isDuplicateName(_ workspace: Workspace) -> Bool {
+        recentProjects.filter { $0.name == workspace.name }.count > 1
+    }
+
+    private func spokenName(of workspace: Workspace) -> String {
+        let name = CleanName.clean(workspace.name)
+        guard isDuplicateName(workspace) else { return name }
+        let path = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
+        return "\(name), \(path)"
     }
 
     func moveSelection(delta: Int) {
@@ -57,7 +70,7 @@ final class WelcomeModel {
         let isAnother = chosen.id != selectedID
         selectedID = chosen.id
         scroll(to: chosen.id)
-        if isAnother { onAnnounce(CleanName.clean(chosen.name)) }
+        if isAnother { onAnnounce(spokenName(of: chosen)) }
     }
 
     func toggleFocusSection() {
@@ -66,9 +79,10 @@ final class WelcomeModel {
         if selectedID == nil {
             selectedID = items[0].id
             scroll(to: items[0].id)
-            onAnnounce(CleanName.clean(items[0].name))
+            onAnnounce(spokenName(of: items[0]))
         } else {
             selectedID = nil
+            onAnnounce(Self.openFolderTitle)
         }
     }
 
@@ -173,7 +187,7 @@ private struct WelcomeCardView: View {
                 .frame(height: W.firstLaunchSubtitleHeight)
                 .padding(.top, W.firstLaunchSubtitleTop)
                 .padding(.horizontal, W.margin)
-            SwiftUIButton(title: "Abrir pasta…", style: .primary, tokens: tokens, width: W.firstLaunchButtonWidth) {
+            SwiftUIButton(title: WelcomeModel.openFolderTitle, style: .primary, tokens: tokens, width: W.firstLaunchButtonWidth) {
                 model.onOpenFolder()
             }
             .padding(.top, W.firstLaunchButtonTop)
@@ -197,7 +211,7 @@ private struct WelcomeCardView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.top, W.recentSubtitleTop)
                 Spacer(minLength: W.margin)
-                SwiftUIButton(title: "Abrir pasta…", style: .primary, tokens: tokens, width: W.recentButtonWidth) {
+                SwiftUIButton(title: WelcomeModel.openFolderTitle, style: .primary, tokens: tokens, width: W.recentButtonWidth) {
                     model.onOpenFolder()
                 }
             }

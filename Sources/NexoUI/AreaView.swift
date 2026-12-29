@@ -17,6 +17,8 @@ struct AreaDisplay: Equatable {
     let isEmpty: Bool
     /// Blue when it is the one in use, or the destination of a drawing in progress.
     let isHighlighted: Bool
+    /// Whether this is the active area in the model, separate from the drawing highlight.
+    var isActive = false
     /// Where the branch started, while the area is empty. `nil` when nobody knows.
     var origin: String?
     /// The worktree is still being made, and no terminal opens in it.
@@ -37,6 +39,7 @@ final class AreaView: NSView {
     private(set) var areaFrame: CGRect
     private(set) var isEmpty: Bool
     private(set) var isHighlighted: Bool
+    private(set) var isActive: Bool
     private(set) var isPreparing: Bool
     /// Folder icon and path hide while the terminal tool is active.
     var showsEmptyContent: Bool {
@@ -56,6 +59,7 @@ final class AreaView: NSView {
         areaFrame = display.areaFrame
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
+        isActive = display.isActive
         isPreparing = display.isPreparing
         self.showsEmptyContent = showsEmptyContent
         fullTitle = display.title
@@ -72,6 +76,7 @@ final class AreaView: NSView {
         for label in [titleLabel, originLabel, pathLabel, statusLabel] { addSubview(label) }
         titleLabel.color = titleColor
         showOrigin(display.origin)
+        titleLabel.setAccessibilityElement(false)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         updateAccessibility()
@@ -92,6 +97,7 @@ final class AreaView: NSView {
         areaFrame = display.areaFrame
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
+        isActive = display.isActive
         fullTitle = display.title
         isDetached = display.isDetached
         fullFolder = display.folder
@@ -156,9 +162,9 @@ final class AreaView: NSView {
     }
 
     private func updateAccessibility() {
-        var parts = [isDetached ? "\(fullTitle), HEAD destacado" : fullTitle]
-        if isHighlighted { parts.append("área ativa") }
-        if isEmpty { parts.append("vazia") }
+        var parts = [isPreparing ? "Preparando \(fullTitle)…" : (isDetached ? "\(fullTitle), HEAD destacado" : fullTitle)]
+        if isActive { parts.append("área ativa") }
+        if isEmpty && !isPreparing { parts.append("vazia") }
         setAccessibilityLabel(parts.joined(separator: ", "))
     }
 

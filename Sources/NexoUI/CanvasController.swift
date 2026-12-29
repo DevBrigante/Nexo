@@ -770,9 +770,12 @@ final class CanvasController {
     private func showAreas() {
         guard isActive else { return }
         let home = environment().home, reported = self.reported
+        func isActiveArea(_ area: UUID?) -> Bool {
+            area == model.activeArea && !isMakingInUse
+        }
         /// The one in use and, during a drawing, also the one it is for.
         func isHighlighted(_ area: UUID?) -> Bool {
-            if area == model.activeArea, !isMakingInUse { return true }
+            if isActiveArea(area) { return true }
             // Without an area it is the one of the project, and not the lack of a drawing.
             return drawing.map { $0.area == area } ?? false
         }
@@ -780,7 +783,7 @@ final class CanvasController {
         if let frame = liveBounds(of: nil), let label = projectAreaLabel {
             displays.append(AreaDisplay(
                 id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
-                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil)
+                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil)
             ))
         }
         for area in model.document.areas {
@@ -790,14 +793,15 @@ final class CanvasController {
                 id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
-                isHighlighted: isHighlighted(area.id), origin: origins[area.id]
+                isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id), origin: origins[area.id]
             ))
         }
         if let making {
             displays.append(AreaDisplay(
                 id: making.id, title: WorktreePresentation.cleanBranch(making.plan.branch), isDetached: false,
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(making.plan.folder, home: home)),
-                areaFrame: making.place, isEmpty: true, isHighlighted: isMakingInUse, origin: making.plan.origin,
+                areaFrame: making.place, isEmpty: true, isHighlighted: isMakingInUse, isActive: isMakingInUse,
+                origin: making.plan.origin,
                 isPreparing: true
             ))
         }
@@ -904,10 +908,24 @@ final class CanvasController {
         frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
-        frameView.surface.isCovered = { [weak canvasView] in canvasView?.isCovered ?? false }
-        frameView.onDoubleClick = { [weak self] in self?.toggleEnlarged(id) }
-        frameView.enlargeButton.onClick = { [weak self] in self?.toggleEnlarged(id) }
-        frameView.closeButton.onClick = { [weak self] in self?.requestClose(id) }
+        let isCovered: () -> Bool = { [weak canvasView] in canvasView?.isCovered ?? false }
+        frameView.surface.isCovered = isCovered
+        frameView.enlargeButton.isCovered = isCovered
+        frameView.closeButton.isCovered = { [weak self, weak canvasView] in
+            (canvasView?.isCovered ?? false) || self?.questions.isLeaving == true
+        }
+        frameView.onDoubleClick = { [weak self] in
+            guard let self, !self.canvasView.isCovered else { return }
+            self.toggleEnlarged(id)
+        }
+        frameView.enlargeButton.onClick = { [weak self] in
+            guard let self, !self.canvasView.isCovered else { return }
+            self.toggleEnlarged(id)
+        }
+        frameView.closeButton.onClick = { [weak self] in
+            guard let self, !self.canvasView.isCovered, !self.questions.isLeaving else { return }
+            self.requestClose(id)
+        }
         frameView.closeButton.onHover = { [weak self, weak frameView] hovering in
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
         }
