@@ -4,6 +4,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoStorage
 import NexoTestSupport
 @testable import NexoUI
 import Testing
@@ -824,6 +825,35 @@ struct QuitTests {
         #expect(await quitting.value == leave)
         await start.value
         #expect(scene.service.connections == (leave ? 0 : 1))
+        scene.controller.shutDown()
+    }
+
+    @Test func `cancelling a timed out quit keeps the data question`() async throws {
+        let scene = Scene(), clock = ManualClock()
+        scene.controller.environment.openData = { _, _, _ in throw DataStore.Problem.unreadable }
+        let gate = holdDataCheck(scene, clock: clock)
+        defer { gate.signal() }
+        let start = Task { await scene.controller.start() }
+        let firstQuit = scene.startQuitting()
+        try #require(await waitUntil { clock.waits == [.seconds(60)] })
+        clock.advance(by: .seconds(60))
+        scene.click(try await scene.dialog("O serviço do Nexo não respondeu").cancelButton)
+        #expect(await firstQuit.value == false)
+
+        let quitting = scene.startQuitting()
+        try #require(await waitUntil { clock.waits == [.seconds(60)] })
+        clock.advance(by: .seconds(60))
+        let leaving = try await scene.dialog("O serviço do Nexo não respondeu")
+        gate.signal()
+        try #require(await waitUntil { scene.controller.isOpeningPaused })
+        #expect(scene.canvas.dialog === leaving)
+        scene.click(leaving.cancelButton)
+        #expect(await quitting.value == false)
+        _ = try await scene.dialog("Não foi possível abrir os dados do Nexo")
+        scene.controller.environment.timeout = .zero
+        #expect(await scene.controller.quit())
+        await start.value
+        #expect(scene.canvas.dialog == nil && scene.service.connections == 0)
         scene.controller.shutDown()
     }
 
