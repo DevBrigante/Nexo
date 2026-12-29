@@ -124,9 +124,11 @@ final class CanvasView: NSView {
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
-        // area asks for it.
+        // area asks for it. Tracking through a drag lets AppKit see when the pointer leaves and comes back.
         addTrackingArea(NSTrackingArea(
-            rect: .zero, options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self
+            rect: .zero,
+            options: [.mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect, .enabledDuringMouseDrag],
+            owner: self
         ))
         // The gesture depends on the app being in front: without it, the release may never arrive.
         notifications.addObserver(
@@ -746,6 +748,8 @@ final class CanvasView: NSView {
         deactivateTool()
         cancelArranging()
         if isArranging { press = .cancelled }
+        appliedCursor = nil
+        updateCursor()
     }
 
     func deactivateTool() {
@@ -975,7 +979,9 @@ final class CanvasView: NSView {
     func cancelArranging() -> ArrangeGesture.Kind? {
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
-        return arrange.cancel()
+        let kind = arrange.cancel()
+        updateCursor()
+        return kind
     }
 
     /// Whether a press here may be for the frame of a terminal.
@@ -1033,17 +1039,33 @@ final class CanvasView: NSView {
 
     /// The last place of the pointer in the canvas. `nil` when it left.
     private var pointer: CGPoint?
+    /// The cursor this view last set while the pointer stayed inside it. `nil` after leaving the canvas or hitting an edge,
+    /// where macOS may change the visible cursor without changing `NSCursor.current`.
+    private var appliedCursor: NSCursor?
 
-    override func mouseEntered(with event: NSEvent) { pointerMoved(event) }
+    override func mouseEntered(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
+
     override func mouseExited(with event: NSEvent) {
         pointer = nil
+        appliedCursor = nil
         updateCursor()
     }
-    override func cursorUpdate(with event: NSEvent) { pointerMoved(event) }
+
+    override func cursorUpdate(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
 
     func pointerMoved(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
         pointer = bounds.contains(point) ? point : nil
+        if event.type == .leftMouseUp, pointer == nil {
+            appliedCursor = nil
+            window?.invalidateCursorRects(for: self)
+        }
         updateCursor()
     }
 
@@ -1051,10 +1073,14 @@ final class CanvasView: NSView {
     private func updateCursor() {
         arrange.pointerMoved(to: pointer)
         var shown = cursorInUse ?? pointer.flatMap(cursor)
-        // Out of the canvas nobody else may take away the one of the drawing.
-        if shown == nil, pointer == nil, NSCursor.current == Cursors.drawing { shown = .arrow }
-        guard let shown, NSCursor.current != shown else { return }
-        shown.set()
+        // Out of the canvas nobody else may take away a cursor left by the canvas or by a gesture.
+        if shown == nil, pointer == nil, NSCursor.current != .arrow { shown = .arrow }
+        guard let shown else {
+            appliedCursor = nil
+            return
+        }
+        if appliedCursor != shown || NSCursor.current != shown { shown.set() }
+        appliedCursor = pointer == nil ? nil : shown
     }
 
     /// Of the gesture, wherever the pointer goes. `nil` while there is none.

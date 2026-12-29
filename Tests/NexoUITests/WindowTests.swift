@@ -1326,6 +1326,53 @@ struct PointerTests {
         #expect(!scene.canvas.isToolActive && NSCursor.current == .arrow)
     }
 
+    @Test func `a drag that ends out of the window does not leave the cursor stuck after returning`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        _ = try await scene.open(at: 200, 150)
+        let tracking = try #require(scene.canvas.trackingAreas.first)
+        #expect(tracking.options.contains(.enabledDuringMouseDrag))
+
+        // A drawing stroke keeps its cursor after mouseExited outside, resets on release, and restores buttons and drawing on return.
+        let empty = CGPoint(x: 900, y: 300), outside = CGPoint(x: 1300, y: 500)
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        scene.mouse(.leftMouseDown, empty.x, empty.y)
+        scene.mouse(.leftMouseDragged, outside.x, outside.y)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+        #expect(NSCursor.current == Cursors.drawing)
+        scene.mouse(.leftMouseUp, outside.x, outside.y)
+        #expect(!scene.canvas.isToolActive && NSCursor.current == .arrow)
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, CGPoint(x: 1110, y: 300)))
+        #expect(cursor(scene, Scene.icon) == .pointingHand)
+
+        // A cancelled drawing drag released outside keeps the tool active and restores its cursor on return.
+        scene.pickTool()
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        scene.mouse(.leftMouseDown, empty.x, empty.y)
+        scene.mouse(.leftMouseDragged, 1300, empty.y)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, CGPoint(x: 1300, y: empty.y)))
+        #expect(NSCursor.current == Cursors.drawing)
+        scene.mouse(.leftMouseUp, 1300, empty.y)
+        #expect(scene.canvas.isToolActive && NSCursor.current == .arrow)
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, CGPoint(x: 1110, y: 300)))
+        #expect(cursor(scene, empty) == Cursors.drawing)
+        #expect(cursor(scene, Scene.icon) == .pointingHand)
+        scene.esc()
+
+        // Moving a terminal out of the window and releasing there also resets the drag cursor and restores hover on return.
+        let header = CGPoint(x: 400, y: 165)
+        #expect(cursor(scene, header) == .arrow)
+        scene.mouse(.leftMouseDown, header.x, header.y)
+        scene.mouse(.leftMouseDragged, outside.x, outside.y)
+        scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+        #expect(NSCursor.current == .closedHand)
+        scene.mouse(.leftMouseUp, outside.x, outside.y)
+        #expect(NSCursor.current == .arrow)
+        scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, CGPoint(x: 1110, y: 300)))
+        #expect(cursor(scene, Scene.icon) == .pointingHand)
+    }
+
     @Test func `the cursor of a drawing is the one of the design, with its point in the middle`() throws {
         #expect(Cursors.drawing.image.size == CGSize(width: 20, height: 20) && Cursors.drawing.hotSpot == CGPoint(x: 10, y: 10))
         let drawings = Cursors.drawingImage().representations.compactMap { $0 as? NSBitmapImageRep }
