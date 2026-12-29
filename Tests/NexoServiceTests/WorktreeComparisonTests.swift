@@ -506,6 +506,21 @@ struct WorktreeComparisonTests {
         try #require(await waitUntil { !lane.isWorking })
     }
 
+    @Test func `whoever hears an answer can ask again at once`() async {
+        let lane = WorktreeComparer.Lane<WorktreeCompareReport>(
+            label: "test.again", maxQueued: 0, timeout: .seconds(20),
+            timedOutValue: .problem(.timedOut), cancelledValue: .problem(.failed)
+        )
+        let second = await withCheckedContinuation { continuation in
+            lane.submit(connection: nil, project: "/first", work: { _, _ in .problem(.branchMissing) }, finish: { _ in
+                lane.submit(connection: nil, project: "/second", work: { _, _ in .problem(.sameBranch) }, finish: {
+                    continuation.resume(returning: $0)
+                })
+            })
+        }
+        #expect(second == .problem(.sameBranch))
+    }
+
     @Test func `stuck reads are limited by project and in total, and a disk that answers gives its place back`() async throws {
         let lane = WorktreeComparer.Lane<WorktreeCompareReport>(
             label: "test.readers", maxQueued: 2, timeout: .seconds(20),

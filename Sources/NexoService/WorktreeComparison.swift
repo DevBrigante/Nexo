@@ -1078,15 +1078,17 @@ final class WorktreeComparer: Sendable {
 
         /// The worker and its timers may all answer, even after another job started.
         private func finish(_ stop: GitCommand.Stop, _ output: Output) {
-            guard let job = state.withLock({ $0.running }), job.stop === stop else { return }
+            // The lane moves on before the answer goes out, so whoever hears it can ask again at once.
+            let ended: (job: Job, next: Job?)? = state.withLock { state in
+                guard let job = state.running, job.stop === stop else { return nil }
+                // stop() and cancel(connection:) remove pending jobs under the same lock.
+                state.running = state.queued.isEmpty ? nil : state.queued.removeFirst()
+                return (job, state.running)
+            }
+            guard let (job, next) = ended else { return }
             let answer = stop.isAsked ? cancelledValue : (job.deadline.remaining() <= 0 ? timedOutValue : output)
             stop.ask()
             job.finish(answer)
-            let next: Job? = state.withLock { state in
-                // stop() and cancel(connection:) remove pending jobs under the same lock.
-                state.running = state.queued.isEmpty ? nil : state.queued.removeFirst()
-                return state.running
-            }
             if let next { queue.async { [self] in start(next) } }
         }
     }
