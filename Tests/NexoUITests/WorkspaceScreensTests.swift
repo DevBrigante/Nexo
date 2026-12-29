@@ -2092,7 +2092,7 @@ struct WorkspaceScreensTests {
         let tokens = Tokens.of(theme), scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let panel = WorktreePanelHostView(model: WorktreePanelModel(
-            theme: theme, report: .repository(Self.worktrees, truncated: false), isReading: false, activeFolder: nil,
+            theme: theme, report: .repository(Self.worktrees, truncated: false), isReading: false, activeFolder: "/tmp/feat/filtros",
             onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
         ))
         scene.canvas.show(worktreePanel: panel)
@@ -2110,7 +2110,7 @@ struct WorkspaceScreensTests {
         }
     }
 
-    /// The first one is the one of the project.
+    /// As Git tells them. The main one is the one of the project.
     private static let worktrees = ["main", "feat/filtros", "fix/timeout"].map {
         Worktree(
             path: "/tmp/" + $0, branch: $0, commit: String(repeating: "0a", count: 20), isMain: $0 == "main",
@@ -2122,7 +2122,10 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light), scene = Scene()
         let panel = showPanel(["/tmp/a", "/tmp/b", "/tmp/c"].map { makeProject($0) }, in: scene)
-        panel.model.worktrees = Array(Self.worktrees.prefix(2))
+        #expect(!panel.model.showsWorktrees)
+        panel.model.worktrees = [Self.worktrees[1]]
+        #expect(panel.model.showsWorktrees)
+        panel.model.worktrees = WorktreePresentation.beyondMain(Self.worktrees)
         for row in [470, 530] as [CGFloat] {
             // Past the last project, and then to the next worktree.
             for _ in 0..<(row == 470 ? 3 : 1) { panel.model.moveSelection(delta: 1) }

@@ -36,15 +36,12 @@ enum WorktreePresentation {
         return [parts.state, parts.folder].compactMap { $0 }.joined(separator: subtitleSeparator)
     }
 
-    /// Main first; the others by title without case, and by path on a tie.
-    static func sorted(_ worktrees: [Worktree]) -> [Worktree] {
-        worktrees.sorted { a, b in
-            if a.isMain != b.isMain { return a.isMain }
-            let order = title(of: a).caseInsensitiveCompare(title(of: b))
-            if order != .orderedSame { return order == .orderedAscending }
-            return a.path < b.path
-        }
+    /// As Git tells them, with the main one, which it tells first, at the end.
+    static func ordered(_ worktrees: [Worktree]) -> [Worktree] {
+        beyondMain(worktrees) + worktrees.filter(\.isMain)
     }
+
+    static func beyondMain(_ worktrees: [Worktree]) -> [Worktree] { worktrees.filter { !$0.isMain } }
 
     /// Without its folder there is nowhere to open a terminal, and all that is left to show is the area it already has.
     static func isEnabled(_ worktree: Worktree, onCanvas: Set<String>) -> Bool {

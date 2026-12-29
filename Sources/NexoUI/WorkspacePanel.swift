@@ -58,6 +58,7 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
+    /// Without the main one, which the bar of the worktrees leads to.
     var worktrees: [Worktree] = [] { didSet { syncSelection() } }
     var worktreesTruncated = false
     var onCanvasFolders: Set<String> = [] { didSet { syncSelection() } }
@@ -124,8 +125,8 @@ final class WorkspacePanelModel {
 
     var visibleProjects: [Workspace] { results + backgroundProjects }
 
-    /// "Neste workspace" only shows with two or more worktrees and without a filter.
-    var showsWorktrees: Bool { !isFiltering && worktrees.count >= 2 }
+    /// "Neste workspace" only shows without a filter, and when there is something besides the main worktree.
+    var showsWorktrees: Bool { !isFiltering && !worktrees.isEmpty }
 
     func isWorktreeEnabled(_ worktree: Worktree) -> Bool {
         WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)

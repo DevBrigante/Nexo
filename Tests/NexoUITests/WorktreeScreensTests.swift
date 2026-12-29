@@ -99,36 +99,30 @@ struct WorktreeScreensTests {
         try await scene.settleReadings()
 
         #expect(wtPanel.model.worktrees.count == 5)
-        // Main first; then case-insensitive by title ("aef1b28" < "alfa" < "Beta"), tie by path (rev-a before rev-b).
-        #expect(wtPanel.model.worktrees.map(\.path) == [homePath, "/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+        // In the order of Git, and the main one at the end.
+        #expect(wtPanel.model.worktrees.map(\.path) == ["/wt/beta", "/wt/alfa", "/wt/rev-b", "/wt/rev-a", homePath])
         #expect(wtPanel.model.selectedPath == homePath)
-        #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[0]) == "main")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[0], isOnly: false) == "Branch principal  ·  tmp")
-        #expect(WorktreePresentation.title(of: wtPanel.model.worktrees[1]) == "aef1b28")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[1], isOnly: false) == "Sem branch ativa  ·  rev-a")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[2], isOnly: false) == "Sem branch ativa  ·  rev-b")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[3], isOnly: false) == "alfa")
-        #expect(WorktreePresentation.subtitle(of: wtPanel.model.worktrees[4], isOnly: false) == "beta")
+        #expect(wtPanel.model.worktrees.map(WorktreePresentation.title) == ["Beta", "alfa", "aef1b28", "aef1b28", "main"])
+        #expect(wtPanel.model.worktrees.map { WorktreePresentation.subtitle(of: $0, isOnly: false) } == [
+            "beta", "alfa", "Sem branch ativa  ·  rev-b", "Sem branch ativa  ·  rev-a", "Branch principal  ·  tmp",
+        ])
 
         // Alone, the main one says it with fewer words.
         #expect(WorktreePresentation.subtitle(of: worktrees[0], isOnly: true) == "Principal  ·  tmp")
 
-        // Opening projects panel closes Worktrees panel and shows "Neste workspace" with the same 5 rows.
+        // Opening projects panel closes Worktrees panel and shows "Neste workspace" with the same rows, without the main one.
         scene.click(scene.canvas.workspaceBar)
         #expect(scene.canvas.worktreePanel == nil)
         let wsPanel = try #require(scene.canvas.workspacePanel)
         #expect(wsPanel.model.showsWorktrees)
-        #expect(wsPanel.model.worktrees.map(\.path) == [homePath, "/wt/rev-a", "/wt/rev-b", "/wt/alfa", "/wt/beta"])
+        #expect(wsPanel.model.worktrees.map(\.path) == ["/wt/beta", "/wt/alfa", "/wt/rev-b", "/wt/rev-a"])
 
         // Arrow down moves past both projects into "Neste workspace".
         #expect(wsPanel.model.selectedID == app.id)
         scene.downArrow()
         #expect(wsPanel.model.selectedID == single.id)
         scene.downArrow()
-        #expect(wsPanel.model.selectedID == nil && wsPanel.model.selectedWorktreePath == homePath)
-        scene.downArrow()
-        #expect(wsPanel.model.selectedWorktreePath == "/wt/rev-a")
-        scene.downArrow()
+        #expect(wsPanel.model.selectedID == nil && wsPanel.model.selectedWorktreePath == "/wt/beta")
         scene.downArrow()
         #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
 
@@ -139,7 +133,7 @@ struct WorktreeScreensTests {
         #expect(wsPanel.model.showsWorktrees)
 
         // Pressing Return on a worktree in "Neste workspace" closes the panel and goes to its area.
-        for _ in 0..<5 { scene.downArrow() }
+        for _ in 0..<3 { scene.downArrow() }
         #expect(wsPanel.model.selectedWorktreePath == "/wt/alfa")
         scene.pressReturn()
         #expect(scene.canvas.workspacePanel == nil)
@@ -147,7 +141,7 @@ struct WorktreeScreensTests {
         #expect(scene.project.activeAreaFolder == "/wt/alfa")
         #expect(scene.canvas.worktreeBar.label == "alfa")
 
-        // Switching to a project with only one worktree hides "Neste workspace".
+        // Switching to a project with nothing but its main worktree hides "Neste workspace".
         await scene.controller.enter(single.id)
         try await scene.settleReadings()
         scene.click(scene.canvas.workspaceBar)
@@ -172,7 +166,8 @@ struct WorktreeScreensTests {
         scene.click(scene.canvas.worktreeBar)
         let model = try #require(scene.canvas.worktreePanel?.model)
         try #require(scene.project.worktrees.isReading && model.selectedPath == homePath)
-        scene.downArrow()
+        scene.upArrow()
+        scene.upArrow()
         #expect(model.selectedPath == "/wt/busca")
         git.isHeld = false
         try await scene.settleReadings()
@@ -187,24 +182,24 @@ struct WorktreeScreensTests {
     @Test func `Return goes only to a row in view, and skips what cannot be chosen`() {
         let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
         let gone = Worktree(path: "/wt/a", branch: "a", commit: detachedCommit, folder: .missing)
-        let last = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
+        let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
         var chosen: [String] = []
         let model = WorktreePanelModel(
-            theme: .light, report: .repository([last, gone, main], truncated: false), isReading: false, activeFolder: nil,
+            theme: .light, report: .repository([main, other, gone], truncated: false), isReading: false, activeFolder: nil,
             onCanvasFolders: [], onSelect: { chosen.append($0.path) }, onRetry: {}, onClose: {}
         )
         #expect(model.selectedPath == homePath)
-        model.moveSelection(delta: 1)
-        #expect(model.selectedPath == last.path)
+        model.moveSelection(delta: -1)
+        #expect(model.selectedPath == other.path)
         // The list went away from it. The first Return brings it back, and the second one goes to it.
-        model.rowMoved(last.path, isInView: false)
+        model.rowMoved(other.path, isInView: false)
         let scroll = model.scroll
         model.confirmSelection()
-        #expect(chosen.isEmpty && model.scroll != scroll && model.scroll.path == last.path)
+        #expect(chosen.isEmpty && model.scroll != scroll && model.scroll.path == other.path)
         model.confirmSelection()
-        #expect(chosen == [last.path])
+        #expect(chosen == [other.path])
         // The chosen row is gone, and the selection goes back to the one in use.
-        model.report = .repository([gone, main], truncated: false)
+        model.report = .repository([main, gone], truncated: false)
         #expect(model.selectedPath == homePath)
     }
 

@@ -62,7 +62,7 @@ final class WorktreePanelModel {
 
     var content: Content {
         switch report {
-        case .repository(let items, let truncated): .list(WorktreePresentation.sorted(items), truncated: truncated)
+        case .repository(let items, let truncated): .list(WorktreePresentation.ordered(items), truncated: truncated)
         case .noRepository: .noRepository
         // Also when there was nobody to ask.
         case .unreadable, nil: isReading ? .loading : .unreadable
@@ -287,6 +287,8 @@ private struct WorktreePanelView: View {
                     .padding(.bottom, P.listBottom)
                 }
                 .scrollIndicators(.never)
+                // The one in use may be far down, and the main one is always the last.
+                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
                 .onChange(of: model.scroll) { _, scroll in
                     if let path = scroll.path { proxy.scrollTo(path) }
                 }
