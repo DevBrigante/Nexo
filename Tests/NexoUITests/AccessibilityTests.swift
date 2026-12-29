@@ -897,6 +897,46 @@ struct KeyboardAccessibilityTests {
         #expect(panel.isOnField() && panel.hasKeyboard)
     }
 
+    @Test(arguments: Panel.allCases)
+    func `Tab before the field exists is not undone when it comes`(kind: Panel) async throws {
+        let scene = Scene(), workspace = Workspace(id: UUID(), folder: "/private/tmp/alfa")
+        let host: NSView, field: @MainActor () -> NSTextField?, isOnClose: @MainActor () -> Bool
+        let focusField: @MainActor () -> Void, goBack: @MainActor () -> Void
+        switch kind {
+        case .search:
+            let panel = SearchPanelHostView(model: SearchPanelModel(
+                theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+            ))
+            (host, field, isOnClose) = (panel, { panel.searchField }, { panel.model.focus == .close })
+            (focusField, goBack) = ({ panel.focusSearch() }, { panel.moveFocus(step: -1) })
+        case .projects:
+            let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
+                theme: .light, list: WorkspaceList([workspace]), activeID: workspace.id, home: "/private/tmp",
+                onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+            ))
+            (host, field, isOnClose) = (panel, { panel.filterField }, { panel.model.focus == .close })
+            (focusField, goBack) = ({ panel.focusFilter() }, { panel.moveFocus(step: -1) })
+        }
+        // Without its content the panel has no field yet, however fast SwiftUI is.
+        let content = try #require(host.subviews.first)
+        content.removeFromSuperview()
+        scene.canvas.addSubview(host)
+        host.frame = scene.canvas.bounds
+        focusField()
+        try #require(field() == nil)
+        goBack()
+        try #require(isOnClose() && scene.window.firstResponder === host)
+
+        host.addSubview(content)
+        content.frame = host.bounds
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return field() != nil
+        })
+        await settle(scene)
+        #expect(isOnClose() && scene.window.firstResponder === host)
+    }
+
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
         let scene = Scene()
         await scene.controller.start()

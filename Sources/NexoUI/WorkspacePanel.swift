@@ -377,6 +377,8 @@ final class WorkspacePanelHostView: NSView {
         if model.focus == .filter {
             focusFilter()
         } else {
+            // The person went on before the field came.
+            pendingFocus = false
             model.isFilterFocused = false
             window?.makeFirstResponder(self)
         }

@@ -344,6 +344,8 @@ final class SearchPanelHostView: NSView {
         if model.focus == .field {
             focusSearch()
         } else {
+            // The person went on before the field came.
+            pendingFocus = false
             model.isFieldFocused = false
             window?.makeFirstResponder(self)
         }
