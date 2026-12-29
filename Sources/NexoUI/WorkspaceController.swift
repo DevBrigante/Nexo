@@ -117,7 +117,6 @@ final class WorkspaceController {
         if let updates {
             updates.window = self
             questions.updates = updates
-            questions.onAvailable = { [weak self] in self?.resumeUpdates() }
         }
         active.takeCanvas()
     }
@@ -159,8 +158,9 @@ final class WorkspaceController {
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
         defer {
-            if questions.canAsk {
-                updates?.opened()
+            if let updates, questions.canAsk {
+                questions.onAvailable = { [weak self] in self?.resumeUpdates() }
+                updates.opened()
                 resumeUpdates()
             }
         }
@@ -406,6 +406,7 @@ final class WorkspaceController {
                 self?.active.choose(worktree)
             }
         )
+        model.onEdit = { [weak updates] in updates?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
@@ -586,6 +587,7 @@ final class WorkspaceController {
                 self?.closeSearchPanel()
             }
         )
+        model.onEdit = { [weak updates] in updates?.edited() }
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         let panel = SearchPanelHostView(model: model)
         panel.clipboard = environment.clipboard
@@ -1504,7 +1506,9 @@ extension WorkspaceController: UpdateWindow {
     }
 
     private func showUpdateDialog(busy: Bool = false) {
-        guard let updates, let dialog = updates.dialog(home: environment.home, busy: busy) else { return }
+        guard let updates, let dialog = DialogContent.update(
+            updates.state, current: updates.current, folder: updates.folder, home: environment.home, busy: busy
+        ) else { return }
         stepAsideForUpdate()
         questions.show(dialog) { [weak updates] answer in
             guard let answer else { return }

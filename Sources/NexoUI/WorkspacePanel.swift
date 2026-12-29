@@ -74,9 +74,13 @@ final class WorkspacePanelModel {
     var onCanvasFolders: Set<String> = [] { didSet { syncSelection() } }
     /// Projects whose folder may be closed to Nexo. What the list says of their Git waits until Git says it again.
     var unconfirmed: Set<UUID> = []
+    var onEdit: (() -> Void)?
     var query = "" {
         didSet {
-            if query != oldValue { showsFocusRing = false }
+            if query != oldValue {
+                onEdit?()
+                showsFocusRing = false
+            }
             syncSelection(reset: true)
             // What a filter found, or that it found nothing, is at the top, whatever got selected.
             scroll(to: isFiltering ? nil : selection)

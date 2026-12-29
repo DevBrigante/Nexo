@@ -45,7 +45,7 @@ final class ReleaseNotesView: DialogListView {
             y += length + U.paragraphGap
         }
         let end = max(0, y - U.paragraphGap)
-        naturalHeight = sixth.map { $0.rounded(.down) + fadeHeight } ?? end
+        naturalHeight = sixth.map { $0.rounded(.down) + fadeHeight - Metrics.border } ?? end
         height = end + (sixth == nil ? 0 : fadeHeight)
     }
 }

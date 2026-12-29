@@ -1,0 +1,209 @@
+import AppKit
+import NexoCanvas
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoUI
+import NexoUpdate
+import Testing
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct UpdateWindowTests {
+    private func start(_ engine: TestUpdater) async -> Scene {
+        engine.history.automatic = false
+        let scene = Scene(updates: engine.flow)
+        await scene.controller.start()
+        return scene
+    }
+
+    private func begin(_ engine: TestUpdater, in scene: Scene) async throws {
+        engine.flow.runMenu()
+        let offer = try await scene.dialog("Nexo 1.2 disponível")
+        #expect(scene.window.firstResponder === offer.cancelButton)
+        scene.click(offer.confirmButton)
+    }
+
+    @Test func `without an engine the app has neither update command nor prompt`() async {
+        let scene = Scene()
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+        let items = NexoApp.menu().items.first?.submenu?.items ?? []
+        #expect(items.map(\.title) == ["Ocultar Nexo", "", "Encerrar Nexo"])
+        #expect(scene.controller.updates == nil && scene.canvas.dialog == nil)
+    }
+
+    @Test func `first project asks once and the menu follows the stored choice and active operation`() async throws {
+        let engine = TestUpdater()
+        defer { engine.clean() }
+        let scene = Scene(projects: nil, updates: engine.flow)
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+        #expect(scene.canvas.dialog == nil && engine.steps.isEmpty)
+        scene.picker.answers = [scene.home]
+        await scene.controller.chooseFolder()
+        let ask = try await scene.dialog("Buscar atualizações automaticamente?")
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === ask.confirmButton)
+        scene.esc()
+        #expect(engine.history.automatic == false && engine.steps.isEmpty)
+        let menu = try #require(NexoApp.menu(updates: engine.flow).items.first?.submenu)
+        let command = menu.items[0], automatic = menu.items[1]
+        #expect(command.title == "Buscar atualizações…" && automatic.state == .off)
+        #expect(automatic.title == "Buscar atualizações automaticamente")
+        engine.pause = .search
+        menu.performActionForItem(at: 1)
+        try #require(await waitUntil { engine.paused })
+        #expect(automatic.state == .on && command.title == "Cancelar atualização")
+        #expect(scene.canvas.notice == nil)
+        engine.resume()
+        _ = try await scene.notice("O Nexo 1.2 está disponível.")
+        #expect(command.title == "Atualizar para o Nexo 1.2…")
+        menu.performActionForItem(at: 0)
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").cancelButton)
+        #expect(scene.canvas.dialog == nil && engine.packages.isEmpty)
+    }
+
+    @Test(arguments: [TestUpdater.Step.search, .download, .verify])
+    func `notice actions cancel each operation without taking terminal focus`(step: TestUpdater.Step) async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        let frame = try await scene.open()
+        scene.click(frame.enlargeButton)
+        try #require(scene.canvas.enlarged === frame)
+        engine.pause = step
+        if step == .search { engine.flow.runMenu() } else { try await begin(engine, in: scene) }
+        try #require(await waitUntil { engine.paused })
+        #expect(frame.isFocused)
+        if step == .download {
+            let board = scene.controller.notices
+            let before = scene.announcements
+            engine.progress?(7_000_000, 18_000_000)
+            #expect(scene.announcements == before)
+            board.notifyForAMoment(.textNotSaved)
+            #expect(scene.canvas.notice?.notice == .update(.downloading("1.2", received: 7_000_000, total: 18_000_000)))
+            board.notify(.layoutNotSaved)
+            engine.progress?(8_000_000, 18_000_000)
+            #expect(scene.canvas.notice?.notice == .layoutNotSaved && frame.isFocused)
+            #expect(engine.flow.menuTitle == "Cancelar atualização")
+            board.dismiss(.layoutNotSaved)
+            _ = try await scene.notice("Baixando o Nexo 1.2…  8 de 18 MB")
+        }
+        let cancel = try #require(scene.canvas.notice?.button)
+        #expect(cancel.label.text == "Cancelar")
+        scene.click(cancel)
+        engine.resume()
+        try #require(await waitUntil { engine.resumed == 1 })
+        #expect(engine.flow.state == .idle && frame.isFocused)
+        #expect(scene.canvas.enlarged === frame && engine.installed.isEmpty)
+        if step == .download { #expect(scene.canvas.notice?.notice == .textNotSaved) }
+    }
+
+    @Test func `an idle command line defers for recent keys but never asks to stop a program`() async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        let frame = try await scene.open(), instant = ContinuousClock.now
+        engine.flow.now = { instant }
+        engine.pause = .download
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused && frame.isFocused })
+        scene.key("a", code: 0)
+        try #require(await waitUntil { scene.service.shells[0].typed.contains("a") })
+        engine.resume()
+        let ready = try await scene.notice("O Nexo 1.2 está pronto para instalar.")
+        #expect(!scene.service.shells[0].terminated && frame.isFocused)
+        scene.click(try #require(ready.button))
+        try #require(await waitUntil { scene.quitRequests == 1 })
+        #expect(scene.service.shells[0].terminated && engine.installed == engine.packages)
+        #expect(await scene.controller.quit())
+    }
+
+    @Test func `a download survives another project and another question then rechecks every program`() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let other = Workspace(id: UUID(), folder: "/private")
+        let scene = Scene(projects: [Workspace(id: Scene.project, folder: Scene.home), other], updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        _ = try await scene.open()
+        engine.pause = .download
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused })
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        let frame = try await scene.open()
+        let shells = scene.service.shells
+        shells[1].inForeground = .program(name: "vim", agent: nil)
+        scene.click(frame.closeButton)
+        let close = try await scene.dialog("Fechar este terminal?")
+        engine.resume()
+        try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+        #expect(scene.canvas.dialog === close)
+        scene.esc()
+        let first = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(first.programItems.map(\.name) == ["vim"])
+        shells[0].job = .program(name: "npm", agent: nil)
+        scene.click(first.confirmButton)
+        try #require(await waitUntil { scene.canvas.dialog?.programItems.count == 2 })
+        let second = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(second.programItems.map(\.name) == ["npm", "vim"])
+        #expect(shells.allSatisfy { !$0.terminated })
+        scene.key("\t", code: 48)
+        #expect(scene.window.firstResponder === second.confirmButton)
+        scene.click(second.closeButton)
+        #expect(engine.installed.isEmpty)
+        let quitting = scene.startQuitting()
+        let ordinary = try await scene.dialog("Encerrar o Nexo?")
+        #expect(ordinary.titles == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
+        scene.esc()
+        #expect(await quitting.value == false)
+        #expect(engine.installed.isEmpty && shells.allSatisfy { !$0.terminated })
+        try await begin(engine, in: scene)
+        scene.click(try await scene.dialog("Encerrar tudo e atualizar?").confirmButton)
+        try #require(await waitUntil { scene.quitRequests == 1 })
+        #expect(engine.packages.count == 1 && engine.installed == engine.packages)
+        #expect(shells.allSatisfy(\.terminated))
+    }
+
+    @Test func `a final inspection catches a changed program in the same terminal and new choices`() async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        let frame = try await scene.open(), shell = scene.service.shells[0]
+        shell.inForeground = .program(name: "vim", agent: nil)
+        let approved = try #require(await scene.controller.inspectUpdateLoss())
+        #expect(approved.programs.first?.id == frame.id)
+        shell.inForeground = .program(name: "node", agent: nil)
+        let latest = try #require(await scene.controller.inspectUpdateLoss())
+        let connection = scene.controller.connection
+        let changed = await connection.endForUpdate(approved, within: .seconds(60)) { [] }
+        #expect(changed == .changed(latest) && !shell.terminated)
+        let conflict = UpdateLoss.Conflict(project: UUID(), branch: "timeout", choices: [Data([0]): .source])
+        let again = await connection.endForUpdate(latest, within: .seconds(60)) { [conflict] }
+        #expect(again == .changed(UpdateLoss(programs: latest.programs, conflicts: [conflict])))
+        #expect(!shell.terminated && engine.installed.isEmpty)
+    }
+
+    @Test func `failed storage leaves the service live and retry asks about a new job`() async throws {
+        let engine = TestUpdater(), service = RestartingService()
+        engine.history.automatic = false
+        let scene = Scene(service: service.current, updates: engine.flow, connect: service.connect)
+        defer { scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        let frame = try await scene.open(), shell = service.current.shells[0]
+        try #require(await waitUntil { service.text(frame.id) != nil })
+        let paths = [service.folder.path, service.folder.path + "/text"]
+        paths.forEach { chmod($0, 0o500) }
+        defer { paths.forEach { chmod($0, 0o700) } }
+        shell.emit("changed")
+        try #require(await waitUntil { frame.text.contains("changed") })
+        try await begin(engine, in: scene)
+        let failed = try await scene.dialog("Não foi possível salvar os terminais")
+        #expect(failed.secondary.text == "Tente de novo.")
+        #expect(!shell.terminated && engine.installed.isEmpty)
+        paths.forEach { chmod($0, 0o700) }
+        shell.job = .program(name: "npm", agent: nil)
+        scene.click(failed.confirmButton)
+        let confirmation = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(confirmation.programItems.map(\.name) == ["npm"])
+        #expect(!shell.terminated && engine.installed.isEmpty && engine.packages.count == 1)
+    }
+}

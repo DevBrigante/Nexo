@@ -1,8 +1,11 @@
 import AppKit
 import NexoUpdate
 
-extension UpdateFlow {
-    func dialog(home: String, busy: Bool) -> DialogContent? {
+extension DialogContent {
+    @MainActor
+    static func update(
+        _ state: UpdateFlow.State, current: String, folder: String, home: String, busy: Bool
+    ) -> DialogContent? {
         typealias B = DialogContent.Button
         typealias D = Metrics.Dialog
         typealias U = Metrics.Update

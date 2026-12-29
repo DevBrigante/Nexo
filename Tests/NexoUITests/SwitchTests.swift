@@ -1196,6 +1196,32 @@ struct WorkspaceStorageTests {
         #expect(list(scene) == [a.id, b.id])
     }
 
+    @Test(arguments: [true, false])
+    func `updates cannot shut down an unavailable or mismatched service`(otherVersion: Bool) async throws {
+        defer { folders.cleanUp() }
+        let engine = TestUpdater(), service = TestService(), broken = Broken(otherVersion)
+        engine.history.automatic = false
+        engine.pause = .download
+        let scene = Scene(service: service, versionSwitchTimeout: .milliseconds(200), updates: engine.flow) {
+            if broken.isOn { try broken.channel() } else { try service.connect() }
+        }
+        defer { scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        _ = try await scene.open()
+        engine.flow.runMenu()
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").confirmButton)
+        try #require(await waitUntil { engine.paused })
+        broken.isOn = true
+        if !otherVersion { scene.controller.environment.timeout = .seconds(2) }
+        service.crash()
+        try #require(await waitUntil { scene.canvas.notice?.notice == (otherVersion ? .otherVersion : .noService) })
+        engine.resume()
+        let question = try await scene.dialog("Não foi possível salvar os terminais")
+        #expect(question.titles == ["Voltar", "Tentar de novo"])
+        #expect(broken.attempts == 1 && engine.installed.isEmpty && scene.quitRequests == 0)
+        #expect(service.shells.allSatisfy { !$0.terminated })
+    }
+
     /// Never answers, or answers that it is of another version.
     private final class Broken: @unchecked Sendable {
         private let otherVersion: Bool

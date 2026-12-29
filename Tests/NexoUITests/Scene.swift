@@ -450,7 +450,7 @@ final class Scene {
         loadingDelay: Duration = .seconds(60), loadingLimit: Duration = .seconds(2),
         openingDelay: Duration = .milliseconds(300), noticeDuration: Duration = .seconds(5), screen: CGRect = .infinite,
         projects: [Workspace]? = [Workspace(id: project, folder: home)],
-        connect: (@Sendable () async throws -> Channel)? = nil
+        updates: UpdateFlow? = nil, connect: (@Sendable () async throws -> Channel)? = nil
     ) {
         Fonts.register()
         self.service = service
@@ -467,7 +467,7 @@ final class Scene {
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
             versionSwitchTimeout: versionSwitchTimeout, relapse: relapse, loadingDelay: loadingDelay,
             loadingLimit: loadingLimit
-        ))
+        ), updates: updates)
         person.scene = self
         if base == nil || !FileManager.default.fileExists(atPath: self.base.path) {
             let inPlace = projects?.map { $0.id == Self.project ? Workspace(id: Self.project, folder: home) : $0 }
