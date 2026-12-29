@@ -857,6 +857,15 @@ final class CanvasController {
         if model.document != before { save() }
     }
 
+    /// Accessible name for an area on the canvas (or the project area when `nil`).
+    func areaName(for areaID: UUID?) -> String {
+        if let areaID, let area = model.area(areaID) {
+            return area.branch.map(WorktreePresentation.cleanBranch)
+                ?? ProgramList.name(ofFolder: area.folder, home: "")
+        }
+        return projectAreaLabel ?? CleanName.clean(workspace.name)
+    }
+
     /// Terminals of the current project in front-to-back (most-recently-used) order for search and recent items.
     func searchTerminalItems() -> [SearchItem] {
         let home = environment().home
@@ -876,6 +885,7 @@ final class CanvasController {
                 subtitleLeading: branch,
                 subtitleTrailing: folder,
                 searchableContext: context.isEmpty ? nil : context,
+                path: folder,
                 action: .terminal(frameView.id)
             )
         }
@@ -898,6 +908,7 @@ final class CanvasController {
 
     /// Navigable worktrees (and any extra areas already on canvas) of the current project for search.
     func searchWorktreeItems() -> [SearchItem] {
+        let home = environment().home
         var items: [SearchItem] = []
         var seenAreaIDs: Set<UUID> = []
 
@@ -925,6 +936,7 @@ final class CanvasController {
                     subtitleLeading: "Worktree",
                     subtitleTrailing: terminalCountText(count),
                     searchableContext: WorktreePresentation.folderName(of: worktree),
+                    path: CleanName.withoutControls(TerminalFrameView.abbreviate(worktree.path, home: home)),
                     action: .worktree(worktree)
                 ))
             }
@@ -941,6 +953,7 @@ final class CanvasController {
                 subtitleLeading: "Worktree",
                 subtitleTrailing: terminalCountText(count),
                 searchableContext: ProgramList.name(ofFolder: area.folder, home: ""),
+                path: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 action: .area(area.id)
             ))
         }

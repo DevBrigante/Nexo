@@ -16,6 +16,7 @@ final class ZoomControls: NSView {
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Toolbar.shadow)
         mapButton.onClick = onToggleMap
+        mapButton.setAccessibilityExpanded(false)
         addSubview(mapButton)
         for (button, change) in [
             (zoomOut, .zoomOut), (percentage, .actualSize), (zoomIn, .zoomIn), (fitAll, .fitAll),

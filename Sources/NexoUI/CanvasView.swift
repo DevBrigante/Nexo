@@ -591,8 +591,8 @@ final class CanvasView: NSView {
     }
 
     private func restoreWelcomeFocus() {
-        guard modal == nil, openingView == nil, loading == nil, workspacePanel == nil, worktreePanel == nil,
-              let welcomeView else { return }
+        guard modal == nil, openingView == nil, loading == nil, searchPanel == nil, workspacePanel == nil,
+              worktreePanel == nil, mapPanel == nil, let welcomeView else { return }
         if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
     }
 
@@ -659,6 +659,7 @@ final class CanvasView: NSView {
         if wasOpen { ignoresSecondClick = true }
         mapPanel?.removeFromSuperview()
         mapPanel = replacement
+        zoomControls.mapButton.setAccessibilityExpanded(replacement != nil)
         if let replacement {
             cancelArranging()
             show(panel: nil)
@@ -890,7 +891,10 @@ final class CanvasView: NSView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
             if let searchPanel {
-                if searchPanel.cardFrame.contains(point) { return false }
+                if searchPanel.cardFrame.contains(point) {
+                    searchPanel.model.hideFocusRing()
+                    return false
+                }
                 press = .cancelled
                 onDismissSearch?()
                 return true
@@ -929,7 +933,10 @@ final class CanvasView: NSView {
                 onDismissWorktreePanel?()
                 return true
             }
-            if let mapPanel, mapPanel.frame.contains(point) { return false }
+            if let mapPanel, mapPanel.frame.contains(point) {
+                mapPanel.model.hideFocusRing()
+                return false
+            }
             if welcomeView != nil { return false }
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
@@ -1004,6 +1011,18 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
+            let isForTerminal = window?.firstResponder is TerminalScreenView
+            let isAnswer = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
+            let isComposing = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+            // One rule for held keys: a key that acted outside a terminal never reaches a terminal, and a held
+            // Return, Enter, or Esc outside a terminal never acts twice or crosses into the layer behind.
+            if event.isARepeat {
+                if tookKey, isForTerminal { return true }
+                if isAnswer, !isForTerminal, modal != nil || !isComposing {
+                    tookKey = true
+                    return true
+                }
+            }
             if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
                 return true
@@ -1023,23 +1042,10 @@ final class CanvasView: NSView {
                 return true
             }
             if let panel = mapPanel, modal == nil, !isArranging, !isDrawing,
-               !(window?.firstResponder is TerminalScreenView), takesMapPanelKey(event, in: panel) {
+               !isForTerminal, takesMapPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            // Held down, it may be the one that brought this card, or that took away the one before.
-            let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
-            if event.isARepeat, hasCard, answers,
-               modal != nil || (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
-                tookKey = true
-                return true
-            }
-            let isForTerminal = window?.firstResponder is TerminalScreenView
-            // Holding Esc never dismisses a second layer (panel, tool, selection or modal) after the first press acted.
-            if event.isARepeat, !isForTerminal, event.charactersIgnoringModifiers == "\u{1B}" { return true }
-            // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
-            // terminal got the keyboard meanwhile.
-            if event.isARepeat, tookKey { return isForTerminal || answers }
             let ends = takes(event)
             tookKey = ends || !isForTerminal
             return ends
@@ -1135,7 +1141,10 @@ final class CanvasView: NSView {
 
     private func takesSearchPanelKey(_ event: NSEvent, in panel: SearchPanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            panel.model.hideFocusRing()
+            return false
+        }
         switch event.charactersIgnoringModifiers {
         case String(UnicodeScalar(NSDownArrowFunctionKey)!):
             panel.model.moveSelection(delta: 1)
@@ -1143,10 +1152,20 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
+        case "\t":
+            panel.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.moveFocus(step: -1)
+            return true
         case "\r", "\u{03}":
-            if !event.isARepeat { panel.model.confirmSelection() }
+            if !event.isARepeat { panel.activateFocused() }
+            return true
+        case " " where panel.model.focus != .field && !panel.model.isFieldFocused:
+            if !event.isARepeat { panel.activateFocused() }
             return true
         default:
+            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
             return panel.takeEarlyText(event)
         }
     }
@@ -1160,7 +1179,13 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
-        case "\r", "\u{03}":
+        case "\t":
+            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.model.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}", " ":
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
@@ -1437,10 +1462,15 @@ final class CanvasView: NSView {
         if let openingView { return [openingView] }
         if let loading { return [loading] }
         if let searchPanel { return [searchPanel] }
-        if let panel: NSView = workspacePanel ?? worktreePanel {
+        if let panel: NSView = workspacePanel ?? worktreePanel ?? mapPanel {
             var children: [Any] = [panel]
             if !workspaceBar.isHidden { children.append(workspaceBar) }
             if !worktreeBar.isHidden { children.append(worktreeBar) }
+            if !searchButton.isHidden { children.append(searchButton) }
+            if mapPanel != nil {
+                if !toolbar.isHidden { children.append(toolbar) }
+                if !zoomControls.isHidden { children.append(zoomControls) }
+            }
             if let notice { children.append(notice) }
             return children
         }

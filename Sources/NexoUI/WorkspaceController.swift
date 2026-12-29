@@ -602,6 +602,7 @@ final class WorkspaceController {
                 subtitleLeading: "Projeto",
                 subtitleTrailing: trailing,
                 searchableContext: context.isEmpty ? nil : context,
+                path: folder,
                 action: .project(workspace.id)
             )
         }
@@ -626,14 +627,21 @@ final class WorkspaceController {
             branchContent: snapshot.branchContent,
             readFailed: snapshot.readFailed,
             onSelectArea: { [weak self] areaID in
-                self?.closeMapPanel()
-                self?.active.chooseArea(areaID)
+                guard let self else { return }
+                self.closeMapPanel()
+                self.active.chooseArea(areaID)
+                self.environment.announce(self.active.areaName(for: areaID))
             },
             onSelectBranch: { [weak self] action in
-                self?.closeMapPanel()
+                guard let self else { return }
+                self.closeMapPanel()
                 switch action {
-                case .worktree(let worktree): self?.active.choose(worktree)
-                case .area(let id): self?.active.chooseArea(id)
+                case .worktree(let worktree):
+                    self.active.choose(worktree)
+                    self.environment.announce(WorktreePresentation.title(of: worktree))
+                case .area(let id):
+                    self.active.chooseArea(id)
+                    self.environment.announce(self.active.areaName(for: id))
                 }
             },
             onRetry: { [weak self] in

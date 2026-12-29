@@ -23,6 +23,8 @@ struct SearchItem: Equatable, Identifiable, Sendable {
     let subtitleTrailing: String
     /// Additional searchable text (e.g. branch of a terminal or path of a project).
     let searchableContext: String?
+    /// Abbreviated path, spoken when another displayed item shares the same title.
+    var path: String? = nil
     let action: Action
 
     var id: SearchCandidate.Target { target }
@@ -43,17 +45,35 @@ struct SearchItem: Equatable, Identifiable, Sendable {
 @Observable
 @MainActor
 final class SearchPanelModel {
+    enum Focus: Hashable {
+        case field
+        case clearSearch
+        case list
+        case close
+    }
+
     var theme: Theme
     var projectName: String
-    var items: [SearchItem] { didSet { syncSelection() } }
+    var items: [SearchItem] {
+        didSet {
+            syncSelection()
+            announceResultCount()
+        }
+    }
     var recentItems: [SearchItem] { didSet { syncSelection() } }
     var query = "" {
         didSet {
+            if query != oldValue { showsFocusRing = false }
             syncSelection(reset: true)
             scroll(to: isSearching ? selectedTarget : nil)
+            announceResultCount()
         }
     }
     private(set) var selectedTarget: SearchCandidate.Target?
+    var focus: Focus = .field
+    var isFieldFocused = false
+    /// Blue ring shows only after Tab or Shift+Tab, and hides on click or typing.
+    var showsFocusRing = false
 
     struct Scroll: Equatable {
         fileprivate(set) var count = 0
@@ -64,6 +84,9 @@ final class SearchPanelModel {
     @ObservationIgnored private(set) var rowsOutOfView: Set<SearchCandidate.Target> = []
     /// To VoiceOver.
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
+    /// Moves the keyboard back to the search field when the focused stop disappears.
+    @ObservationIgnored var onFocusField: () -> Void = {}
+    @ObservationIgnored private var lastResultAnnouncement: String?
 
     let onOpen: (SearchItem.Action) -> Void
     let onClose: () -> Void
@@ -105,8 +128,34 @@ final class SearchPanelModel {
 
     var displayedItems: [SearchItem] { isSearching ? results : recentItems }
 
+    var focusOrder: [Focus] {
+        var stops: [Focus] = [.field]
+        if isSearching && results.isEmpty { stops.append(.clearSearch) }
+        if !displayedItems.isEmpty { stops.append(.list) }
+        stops.append(.close)
+        return stops
+    }
+
+    func moveFocus(step: Int) {
+        let stops = focusOrder
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(of: focus) ?? 0
+        focus = stops[(current + step + stops.count) % stops.count]
+        showsFocusRing = true
+    }
+
+    func hideFocusRing() { showsFocusRing = false }
+
     func rowMoved(_ target: SearchCandidate.Target, isInView: Bool) {
         if isInView { rowsOutOfView.remove(target) } else { rowsOutOfView.insert(target) }
+    }
+
+    func spokenName(of item: SearchItem, in shown: [SearchItem]) -> String {
+        let isDuplicate = shown.count { $0.title == item.title } > 1
+        guard isDuplicate, let path = item.path, !path.isEmpty, !item.spokenName.contains(path) else {
+            return item.spokenName
+        }
+        return "\(item.spokenName), \(path)"
     }
 
     func moveSelection(delta: Int) {
@@ -115,12 +164,14 @@ final class SearchPanelModel {
             selectedTarget = nil
             return
         }
+        let enteredList = focus != .field && focus != .list
+        if enteredList { focus = .list }
         let index = shown.firstIndex { $0.target == selectedTarget }
         let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
         let isAnother = chosen.target != selectedTarget
         selectedTarget = chosen.target
         scroll(to: chosen.target)
-        if isAnother { onAnnounce(chosen.spokenName) }
+        if isAnother || enteredList { onAnnounce(spokenName(of: chosen, in: shown)) }
     }
 
     /// Opens only what the person sees selected. A selected row scrolled out of view comes back into view first.
@@ -145,8 +196,24 @@ final class SearchPanelModel {
         if let target { rowsOutOfView.remove(target) }
     }
 
+    private func announceResultCount() {
+        guard isSearching else {
+            lastResultAnnouncement = nil
+            return
+        }
+        let count = results.count
+        let message = count == 0 ? "Nenhum resultado" : count == 1 ? "1 resultado" : "\(count) resultados"
+        guard message != lastResultAnnouncement else { return }
+        lastResultAnnouncement = message
+        onAnnounce(message)
+    }
+
     private func syncSelection(reset: Bool = false) {
         let shown = displayedItems
+        if !focusOrder.contains(focus) {
+            focus = .field
+            onFocusField()
+        }
         if reset {
             selectedTarget = shown.first?.target
             return
@@ -167,7 +234,7 @@ final class SearchPanelHostView: NSView {
 
     init(model: SearchPanelModel) {
         self.model = model
-        hosting = NSHostingView(rootView: SearchPanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}))
+        hosting = NSHostingView(rootView: SearchPanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}, onTab: { _ in }))
         super.init(frame: .zero)
         hosting.rootView = SearchPanelView(
             model: model,
@@ -181,9 +248,13 @@ final class SearchPanelHostView: NSView {
             },
             onClearFocus: { [weak self] in
                 self?.focusSearch()
+            },
+            onTab: { [weak self] step in
+                self?.moveFocus(step: step)
             }
         )
         addSubview(hosting)
+        model.onFocusField = { [weak self] in self?.focusSearch() }
     }
 
     @available(*, unavailable)
@@ -197,6 +268,7 @@ final class SearchPanelHostView: NSView {
     }
 
     func focusSearch() {
+        model.focus = .field
         layoutSubtreeIfNeeded()
         if let searchField {
             pendingFocus = false
@@ -206,9 +278,35 @@ final class SearchPanelHostView: NSView {
         }
     }
 
+    func moveFocus(step: Int) {
+        model.moveFocus(step: step)
+        if model.focus == .field {
+            focusSearch()
+        } else {
+            model.isFieldFocused = false
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    func activateFocused() {
+        switch model.focus {
+        case .field, .list:
+            model.confirmSelection()
+        case .clearSearch:
+            model.clearSearch()
+            focusSearch()
+        case .close:
+            model.onClose()
+        }
+    }
+
     private func activateField(_ field: NSTextField) {
         if field.stringValue != model.query { field.stringValue = model.query }
-        window?.makeFirstResponder(field)
+        if window?.firstResponder === field || window?.firstResponder === field.currentEditor() {
+            model.isFieldFocused = true
+        } else {
+            window?.makeFirstResponder(field)
+        }
         if let editor = field.currentEditor() as? NSTextView, !model.query.isEmpty {
             editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
         }
@@ -216,10 +314,12 @@ final class SearchPanelHostView: NSView {
 
     /// Captures a first typed character before SwiftUI finishes mounting or focusing the AppKit field editor.
     func takeEarlyText(_ event: NSEvent) -> Bool {
+        guard model.focus == .field else { return false }
         if let editor = searchField?.currentEditor(), window?.firstResponder === editor { return false }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         guard let chars = event.characters, !chars.isEmpty else { return false }
         if chars == "\u{7F}" {
+            model.hideFocusRing()
             if !model.query.isEmpty { model.query.removeLast() }
             if let field = searchField { activateField(field) }
             return true
@@ -231,6 +331,7 @@ final class SearchPanelHostView: NSView {
             }
         }
         guard printable else { return false }
+        model.hideFocusRing()
         model.query += chars
         if let field = searchField { activateField(field) }
         return true
@@ -273,6 +374,7 @@ final class SearchPanelHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+    override var acceptsFirstResponder: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
         Tokens.of(model.theme).dialogOverlay.ns.setFill()
@@ -285,6 +387,8 @@ private struct SearchPanelView: View {
     @Bindable var model: SearchPanelModel
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
+    let onTab: (Int) -> Void
+    @FocusState private var focusedButton: SearchPanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
 
@@ -298,6 +402,15 @@ private struct SearchPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedButton) { _, target in
+            if let target { model.focus = target }
+        }
+        .onChange(of: model.focus) { _, focus in
+            switch focus {
+            case .close, .clearSearch: focusedButton = focus
+            case .field, .list: focusedButton = nil
+            }
+        }
     }
 
     private var header: some View {
@@ -307,6 +420,7 @@ private struct SearchPanelView: View {
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
                 .truncationMode(.tail)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: model.onClose) {
                 SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
@@ -314,6 +428,8 @@ private struct SearchPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
+            .focused($focusedButton, equals: .close)
+            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
@@ -331,6 +447,12 @@ private struct SearchPanelView: View {
                 onMove: { model.moveSelection(delta: $0) },
                 onConfirm: { model.confirmSelection() },
                 onCancel: { model.onClose() },
+                onTab: onTab,
+                onClick: { model.hideFocusRing() },
+                onFocusChange: { isFocused in
+                    model.isFieldFocused = isFocused
+                    if isFocused { model.focus = .field }
+                },
                 onReady: onFieldReady
             )
         }
@@ -339,6 +461,7 @@ private struct SearchPanelView: View {
         .frame(height: P.fieldHeight)
         .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
         .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.blue.swiftUI, lineWidth: Metrics.border))
+        .focusOutline(model.showsFocusRing && model.focus == .field && model.isFieldFocused, radius: P.fieldRadius, tokens: tokens)
         .padding(.horizontal, P.contentHorizontal)
         .padding(.top, P.fieldTop)
     }
@@ -402,6 +525,8 @@ private struct SearchPanelView: View {
                 model.clearSearch()
                 onClearFocus()
             }
+            .focused($focusedButton, equals: .clearSearch)
+            .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
             .padding(.top, P.clearButtonTop)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -494,7 +619,7 @@ private struct SearchPanelView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.clickable)
-        .accessibilityLabel(item.spokenName)
+        .accessibilityLabel(model.spokenName(of: item, in: model.displayedItems))
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(item.target, isInView: $0) }
     }
@@ -519,12 +644,15 @@ private struct SearchField: NSViewRepresentable {
     let onMove: (Int) -> Void
     let onConfirm: () -> Void
     let onCancel: () -> Void
+    let onTab: (Int) -> Void
+    let onClick: () -> Void
+    let onFocusChange: (Bool) -> Void
     let onReady: (NSTextField) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
-    func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+    func makeNSView(context: Context) -> FocusTrackingSearchField {
+        let field = FocusTrackingSearchField()
         field.isBordered = false
         field.isBezeled = false
         field.drawsBackground = false
@@ -534,6 +662,12 @@ private struct SearchField: NSViewRepresentable {
         field.cell?.wraps = false
         field.font = Fonts.searchField
         field.delegate = context.coordinator
+        field.onClick = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onClick()
+        }
+        field.onFocusChange = { [weak coordinator = context.coordinator] isFocused in
+            coordinator?.parent.onFocusChange(isFocused)
+        }
         field.stringValue = text
         field.setAccessibilityLabel("Buscar no projeto")
         applyTheme(to: field)
@@ -541,7 +675,7 @@ private struct SearchField: NSViewRepresentable {
         return field
     }
 
-    func updateNSView(_ field: NSTextField, context: Context) {
+    func updateNSView(_ field: FocusTrackingSearchField, context: Context) {
         context.coordinator.parent = self
         if field.stringValue != text { field.stringValue = text }
         applyTheme(to: field)
@@ -582,9 +716,38 @@ private struct SearchField: NSViewRepresentable {
             case #selector(NSResponder.cancelOperation(_:)):
                 parent.onCancel()
                 return true
+            case #selector(NSResponder.insertTab(_:)):
+                parent.onTab(1)
+                return true
+            case #selector(NSResponder.insertBacktab(_:)):
+                parent.onTab(-1)
+                return true
             default:
                 return false
             }
+        }
+    }
+}
+
+private final class FocusTrackingSearchField: NSTextField {
+    var onClick: (() -> Void)?
+    var onFocusChange: ((Bool) -> Void)?
+
+    override func mouseDown(with event: NSEvent) {
+        onClick?()
+        super.mouseDown(with: event)
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { onFocusChange?(true) }
+        return accepted
+    }
+
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        if window?.firstResponder !== self && window?.firstResponder !== currentEditor() {
+            onFocusChange?(false)
         }
     }
 }

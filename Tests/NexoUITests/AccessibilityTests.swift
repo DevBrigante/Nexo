@@ -100,12 +100,12 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openPanel()
         let wsPanel = try #require(scene.canvas.workspacePanel)
         let wsChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildren == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar])
+        #expect(wsChildren == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton])
 
         scene.canvas.show(notice: .reconnecting)
         let notice = try #require(scene.canvas.notice)
         let wsChildrenWithNotice = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, notice])
+        #expect(wsChildrenWithNotice == [wsPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
 
         // Frame buttons refuse accessibility presses while covered by the panel.
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
@@ -117,10 +117,32 @@ struct VoiceOverAccessibilityTests {
         scene.controller.openWorktreePanel()
         let wtPanel = try #require(scene.canvas.worktreePanel)
         let wtChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
-        #expect(wtChildren == [wtPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, notice])
+        #expect(wtChildren == [wtPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton, notice])
         #expect(!frameView.enlargeButton.accessibilityPerformPress())
         #expect(!frameView.closeButton.accessibilityPerformPress())
         #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
+
+        // Search panel is a modal card over everything: only searchPanel is exposed and frame buttons refuse presses.
+        scene.controller.openSearchPanel()
+        let searchPanel = try #require(scene.canvas.searchPanel)
+        let searchChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(searchChildren == [searchPanel])
+        #expect(!frameView.enlargeButton.accessibilityPerformPress())
+        #expect(!frameView.closeButton.accessibilityPerformPress())
+        #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
+
+        // Map panel exposes only panel, clickable bars, and visible notice, and updates mapButton expanded state.
+        #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
+        scene.controller.openMapPanel()
+        let mapPanel = try #require(scene.canvas.mapPanel)
+        #expect(scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
+        let mapChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(mapChildren == [
+            mapPanel, scene.canvas.workspaceBar, scene.canvas.worktreeBar, scene.canvas.searchButton,
+            scene.canvas.toolbar, scene.canvas.zoomControls, notice,
+        ])
+        scene.controller.closeMapPanel()
+        #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
 
         // Worktree form and branch list isolate VoiceOver to the modal card alone.
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
@@ -682,9 +704,14 @@ struct KeyboardAccessibilityTests {
         let frameView = try await scene.open(at: 120, 120)
         let shell = try #require(scene.service.shells.first)
 
-        // After typing in a terminal (`tookKey == false`), a repeated Esc does not dismiss a panel opened on top.
+        // After typing in a terminal (`tookKey == false`), held keys started in the terminal keep reaching it.
         scene.key("x")
-        try #require(await waitUntil { shell.typed == "x" })
+        scene.key("x", isRepeat: true)
+        scene.key("\r", code: 36)
+        scene.key("\r", code: 36, isRepeat: true)
+        scene.key("\u{1B}", code: 53)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        try #require(await waitUntil { shell.typed == "xx\r\r\u{1B}\u{1B}" })
         scene.controller.openPanel()
         let panel = try #require(scene.canvas.workspacePanel)
         scene.key("\u{1B}", code: 53, isRepeat: true)
@@ -696,7 +723,7 @@ struct KeyboardAccessibilityTests {
         #expect(scene.canvas.workspacePanel == nil && frameView.isFocused)
         await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
         _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
-        #expect(shell.typed == "x")
+        #expect(shell.typed == "xx\r\r\u{1B}\u{1B}")
 
         // With a selected terminal on canvas, holding Return on panel Close closes once and does not enlarge the terminal.
         scene.window.returnFocusToCanvas(nil)
@@ -727,6 +754,166 @@ struct KeyboardAccessibilityTests {
         scene.key("\u{03}", code: 76, isRepeat: true)
         scene.key("\u{1B}", code: 53, isRepeat: true)
         #expect(openedFolder == 1 && scene.canvas.welcomeView === welcome)
+    }
+
+    @Test func `search panel supports Tab, Space, focus rings, result announcements, and duplicate paths`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 120, 120)
+        let shell = try #require(scene.service.shells.first)
+
+        let wtA = SearchItem(
+            target: .worktree("path:/private/tmp/wt-a"), kind: .worktree, icon: .branch, title: "feat/dup",
+            subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-a",
+            path: "~/wt-a", action: .area(UUID())
+        )
+        let wtB = SearchItem(
+            target: .worktree("path:/private/tmp/wt-b"), kind: .worktree, icon: .branch, title: "feat/dup",
+            subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-b",
+            path: "~/wt-b", action: .area(UUID())
+        )
+        let unique = SearchItem(
+            target: .worktree("path:/private/tmp/wt-c"), kind: .worktree, icon: .branch, title: "fix/unico",
+            subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-c",
+            path: "~/wt-c", action: .area(UUID())
+        )
+        var opened: [SearchItem.Action] = [], closed = 0, spoken: [String] = []
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [wtA, wtB, unique], recentItems: [wtA, wtB],
+            onOpen: { opened.append($0) }, onClose: { closed += 1 }
+        )
+        model.onAnnounce = { spoken.append($0) }
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        try #require(await waitUntil { panel.searchField?.currentEditor() != nil })
+
+        // Starts on search field with no focus ring; Tab cycles stops without leaking to terminal.
+        #expect(model.focus == .field && model.isFieldFocused && !model.showsFocusRing)
+        #expect(model.focusOrder == [.field, .list, .close])
+        for _ in 0..<model.focusOrder.count {
+            scene.key("\t", code: 48)
+            #expect(model.showsFocusRing)
+            #expect(!frameView.isFocused && !(scene.window.firstResponder is TerminalScreenView))
+        }
+        #expect(model.focus == .field && model.isFieldFocused && model.showsFocusRing)
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        #expect(shell.typed.isEmpty)
+
+        // Click inside card hides focus ring; Shift+Tab brings it back on Close; Space activates Close.
+        scene.click(at: CGPoint(x: panel.cardFrame.midX, y: panel.cardFrame.midY))
+        #expect(!model.showsFocusRing)
+        scene.key("\t", .shift, code: 48)
+        #expect(model.focus == .close && model.showsFocusRing)
+        scene.key(" ", code: 49)
+        #expect(closed == 1)
+
+        // Arrow from Close enters list and announces duplicate item with its path; Return opens it.
+        let down = String(UnicodeScalar(NSDownArrowFunctionKey)!)
+        scene.key(down)
+        #expect(model.focus == .list && model.selectedTarget == wtB.target)
+        #expect(spoken.last == "\(wtB.spokenName), ~/wt-b")
+        scene.key("\r", code: 36)
+        #expect(opened == [wtB.action])
+
+        // Filtering announces result counts and "Nenhum resultado" without repeating unchanged counts.
+        spoken = []
+        model.query = "feat"
+        #expect(spoken == ["2 resultados"])
+        model.query = "feat/"
+        #expect(spoken == ["2 resultados"])
+        model.query = "unico"
+        #expect(spoken == ["2 resultados", "1 resultado"])
+        model.query = "zzz"
+        #expect(spoken == ["2 resultados", "1 resultado", "Nenhum resultado"])
+        model.query = "zzzz"
+        #expect(spoken == ["2 resultados", "1 resultado", "Nenhum resultado"])
+        #expect(!model.showsFocusRing)
+
+        // Clear search button is reachable via Tab, activated by Space, and restores real keyboard focus to field.
+        #expect(model.focusOrder == [.field, .clearSearch, .close])
+        scene.key("\t", code: 48)
+        #expect(model.focus == .clearSearch && model.showsFocusRing)
+        scene.key(" ", code: 49)
+        #expect(model.query.isEmpty && model.focus == .field && model.isFieldFocused)
+        let field = try #require(panel.searchField)
+        #expect(scene.window.firstResponder === field || scene.window.firstResponder === field.currentEditor())
+    }
+
+    @Test func `map panel supports Tab, Space, focus rings, area announcements, and terminal keyboard precedence`() async throws {
+        let commit = String(repeating: "0a", count: 20)
+        let main = Worktree(path: Scene.home, branch: "main", commit: commit, isMain: true, isCurrent: true)
+        let filtros = Worktree(path: "/private/tmp/wt-filtros", branch: "feat/filtros", commit: commit)
+        let service = TestService(
+            inspectFolder: { folder, _ in .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil)) },
+            readWorktrees: { _ in .repository([main, filtros], .complete) }
+        )
+        let scene = Scene(service: service)
+        await scene.controller.start()
+        let project = try #require(scene.window.controller)
+        try #require(await waitUntil {
+            if case .repository = project.worktrees.report { !project.worktrees.isReading } else { false }
+        })
+        let frameView = try await scene.open(at: 80, 100)
+        let shell = try #require(scene.service.shells.first)
+
+        // Open map: canvas has keyboard, Tab moves between list and Close with blue ring, click hides ring.
+        scene.controller.openMapPanel()
+        let map = try #require(scene.canvas.mapPanel)
+        #expect(map.model.focusOrder == [.list, .close] && map.model.focus == .list && !map.model.showsFocusRing)
+        scene.key("\t", code: 48)
+        #expect(map.model.focus == .close && map.model.showsFocusRing)
+        scene.click(at: CGPoint(x: map.frame.midX, y: map.frame.midY))
+        #expect(!map.model.showsFocusRing)
+
+        // When terminal takes keyboard while map is open, Tab and Space go to the terminal.
+        scene.click(frameView.surface)
+        try #require(frameView.isFocused)
+        scene.key("\t", code: 48)
+        scene.key(" ", code: 49)
+        try #require(await waitUntil { shell.typed == "\t " })
+        #expect(scene.canvas.mapPanel === map && !map.model.showsFocusRing)
+
+        // Choosing an area in the map (via branch list or minimap) announces the chosen area.
+        scene.window.returnFocusToCanvas(nil)
+        let up = String(UnicodeScalar(NSUpArrowFunctionKey)!)
+        scene.key(up)
+        #expect(map.model.selectedID == CanvasController.worktreeKey(filtros))
+        scene.key(" ", code: 49)
+        #expect(scene.canvas.mapPanel == nil && scene.announcements.last == "feat/filtros")
+
+        scene.controller.openMapPanel()
+        let map2 = try #require(scene.canvas.mapPanel)
+        map2.model.onSelectArea(nil)
+        #expect(scene.canvas.mapPanel == nil && scene.announcements.last == "main")
+
+        // Retry stop is reachable via Tab on unreadable state; loading/noRepository ignores Return on Close until Tabbed.
+        var retried = 0, closed = 0
+        let retryModel = MapPanelModel(
+            theme: .light, areas: [], terminals: [], branchContent: .unreadable,
+            onSelectArea: { _ in }, onSelectBranch: { _ in }, onRetry: { retried += 1 }, onClose: { closed += 1 }
+        )
+        scene.canvas.show(mapPanel: MapPanelHostView(model: retryModel))
+        #expect(retryModel.focusOrder == [.retry, .close] && retryModel.focus == .retry)
+        scene.key(" ", code: 49)
+        #expect(retried == 1)
+        scene.key("\t", code: 48)
+        #expect(retryModel.focus == .close && retryModel.showsFocusRing)
+        scene.key("\r", code: 36)
+        #expect(closed == 1)
+
+        var loadingClosed = 0
+        let loadingModel = MapPanelModel(
+            theme: .light, areas: [], terminals: [], branchContent: .loading,
+            onSelectArea: { _ in }, onSelectBranch: { _ in }, onRetry: {}, onClose: { loadingClosed += 1 }
+        )
+        scene.canvas.show(mapPanel: MapPanelHostView(model: loadingModel))
+        scene.key("\r", code: 36)
+        scene.key(" ", code: 49)
+        #expect(loadingClosed == 0)
+        scene.key("\t", code: 48)
+        scene.key("\r", code: 36)
+        #expect(loadingClosed == 1)
     }
 
     @Test func `welcome card handles arrows and Return and regains focus after dialog`() {

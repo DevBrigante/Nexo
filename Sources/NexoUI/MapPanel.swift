@@ -37,14 +37,25 @@ final class MapPanelModel {
         case list([MapBranchItem], truncated: Bool)
     }
 
+    enum Focus: Hashable {
+        case list
+        case retry
+        case close
+    }
+
     var theme: Theme
     var areas: [MapAreaInput]
     var terminals: [MapTerminalInput]
     var branchContent: BranchContent { didSet { syncSelection() } }
     /// True when the latest Git worktree reading failed even if existing areas or a prior list remain navigable.
-    var readFailed: Bool
+    var readFailed: Bool { didSet { if readFailed != oldValue { syncSelection() } } }
     /// Row highlighted by keyboard navigation. `nil` until arrow keys are used.
     private(set) var selectedID: String?
+    var focus: Focus = .list
+    /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
+    var showsFocusRing = false
+    /// Tab or Shift+Tab moved focus to a specific stop.
+    private var isFocusChosen = false
 
     struct Scroll: Equatable {
         fileprivate(set) var count = 0
@@ -81,6 +92,7 @@ final class MapPanelModel {
         self.onSelectBranch = onSelectBranch
         self.onRetry = onRetry
         self.onClose = onClose
+        syncSelection()
     }
 
     var branches: [MapBranchItem] {
@@ -89,6 +101,26 @@ final class MapPanelModel {
 
     var enabledBranches: [MapBranchItem] { branches.filter(\.isEnabled) }
     var hasBranchList: Bool { !branches.isEmpty }
+    var showsRetry: Bool { branchContent == .unreadable || (hasBranchList && readFailed) }
+
+    var focusOrder: [Focus] {
+        var stops: [Focus] = []
+        if !enabledBranches.isEmpty { stops.append(.list) }
+        if showsRetry { stops.append(.retry) }
+        stops.append(.close)
+        return stops
+    }
+
+    func hideFocusRing() { showsFocusRing = false }
+
+    func moveFocus(step: Int) {
+        let stops = focusOrder
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(of: focus) ?? 0
+        focus = stops[(current + step + stops.count) % stops.count]
+        isFocusChosen = true
+        showsFocusRing = true
+    }
 
     func layout(in size: CGSize) -> ProjectMapLayout {
         typealias P = Metrics.MapPanel
@@ -119,23 +151,33 @@ final class MapPanelModel {
             selectedID = nil
             return
         }
+        let enteredList = focus != .list
+        focus = .list
+        isFocusChosen = false
         let anchorID = selectedID ?? items.first(where: \.isActive)?.id
         let index = items.firstIndex { $0.id == anchorID }
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen.id != selectedID
         selectedID = chosen.id
         scroll(to: chosen.id)
-        if isAnother { onAnnounce(chosen.spokenName) }
+        if isAnother || enteredList { onAnnounce(chosen.spokenName) }
     }
 
-    /// Goes only to a row currently in view; an off-screen selected row scrolls into view first.
+    /// Goes only to a row currently in view, or activates the focused control. An off-screen selected row scrolls into view first.
     func confirmSelection() {
-        let targetID = selectedID ?? enabledBranches.first(where: \.isActive)?.id
-        guard let target = enabledBranches.first(where: { $0.id == targetID }) else { return }
-        if rowsOutOfView.contains(target.id) {
-            scroll(to: target.id)
-        } else {
-            onSelectBranch(target.action)
+        switch focus {
+        case .retry:
+            if showsRetry { onRetry() }
+        case .close:
+            if isFocusChosen { onClose() }
+        case .list:
+            let targetID = selectedID ?? enabledBranches.first(where: \.isActive)?.id
+            guard let target = enabledBranches.first(where: { $0.id == targetID }) else { return }
+            if rowsOutOfView.contains(target.id) {
+                scroll(to: target.id)
+            } else {
+                onSelectBranch(target.action)
+            }
         }
     }
 
@@ -165,12 +207,19 @@ final class MapPanelModel {
 
     func clearSelection() {
         selectedID = nil
+        isFocusChosen = false
+        showsFocusRing = false
+        syncSelection()
     }
 
     private func syncSelection() {
-        guard let selectedID else { return }
-        if !enabledBranches.contains(where: { $0.id == selectedID }) {
+        if let selectedID, !enabledBranches.contains(where: { $0.id == selectedID }) {
             self.selectedID = nil
+        }
+        let stops = focusOrder
+        if !isFocusChosen || !stops.contains(focus) {
+            isFocusChosen = false
+            focus = stops.first ?? .close
         }
     }
 }
@@ -217,6 +266,7 @@ final class MapPanelHostView: NSView {
 private struct MapPanelView: View {
     private typealias P = Metrics.MapPanel
     @Bindable var model: MapPanelModel
+    @FocusState private var focusedControl: MapPanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
 
@@ -229,6 +279,18 @@ private struct MapPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+        .onChange(of: focusedControl) { _, target in
+            if let target { model.focus = target }
+        }
+        .onChange(of: model.focus) { _, focus in
+            switch focus {
+            case .close, .retry: focusedControl = focus
+            case .list: focusedControl = nil
+            }
+        }
+        .onChange(of: model.showsFocusRing) { _, shows in
+            if shows, model.focus != .list { focusedControl = model.focus }
+        }
     }
 
     private var header: some View {
@@ -237,6 +299,7 @@ private struct MapPanelView: View {
                 .font(Fonts.mapPanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: model.onClose) {
                 SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
@@ -244,6 +307,8 @@ private struct MapPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
+            .focused($focusedControl, equals: .close)
+            .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
             .accessibilityLabel("Fechar")
         }
         .padding(.leading, P.headerLeading)
@@ -382,6 +447,8 @@ private struct MapPanelView: View {
             SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
                 model.onRetry()
             }
+            .focused($focusedControl, equals: .retry)
+            .focusOutline(model.showsFocusRing && model.focus == .retry, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
             .padding(.top, P.retryTop)
         }
     }
