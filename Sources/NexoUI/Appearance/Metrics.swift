@@ -669,8 +669,8 @@ enum Metrics {
         static let mapMinTerminal = CGSize(width: 6, height: 4)
         static let mapMinArea = CGSize(width: 12, height: 8)
         static let listHorizontal: CGFloat = 14
-        static let listTop: CGFloat = 12
-        static let listBottom: CGFloat = 14
+        static let listTop: CGFloat = 16
+        static let listBottom: CGFloat = 18
         static let rowHeight: CGFloat = 36
         static let rowSpacing: CGFloat = 1
         static let rowRadius: CGFloat = 7

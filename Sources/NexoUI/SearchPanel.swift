@@ -1,0 +1,535 @@
+import AppKit
+import NexoCanvas
+import NexoProtocol
+import Observation
+import SwiftUI
+
+/// One searchable entry shown in the project search panel.
+struct SearchItem: Equatable, Identifiable, Sendable {
+    enum Action: Equatable, Sendable {
+        case worktree(Worktree)
+        case area(UUID)
+        case terminal(TerminalID)
+        case project(UUID)
+    }
+
+    let target: SearchCandidate.Target
+    let kind: SearchCandidate.Kind
+    let icon: Icon
+    let title: String
+    /// Short leading descriptor that stays whole (e.g. "Worktree", branch name or "Projeto").
+    let subtitleLeading: String?
+    /// Trailing detail that truncates in the middle when narrow (e.g. folder path or terminal count).
+    let subtitleTrailing: String
+    /// Additional searchable text (e.g. branch of a terminal or path of a project).
+    let searchableContext: String?
+    let action: Action
+
+    var id: SearchCandidate.Target { target }
+
+    var subtitle: String {
+        [subtitleLeading, subtitleTrailing]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+            .joined(separator: WorktreePresentation.subtitleSeparator)
+    }
+
+    var spokenName: String {
+        subtitle.isEmpty ? title : "\(title), \(subtitle)"
+    }
+}
+
+/// Shared state between `WorkspaceController` and the SwiftUI project search modal.
+@Observable
+@MainActor
+final class SearchPanelModel {
+    var theme: Theme
+    var projectName: String
+    var items: [SearchItem] { didSet { syncSelection() } }
+    var recentItems: [SearchItem] { didSet { syncSelection() } }
+    var query = "" {
+        didSet {
+            syncSelection(reset: true)
+            scroll(to: isSearching ? selectedTarget : nil)
+        }
+    }
+    private(set) var selectedTarget: SearchCandidate.Target?
+
+    struct Scroll: Equatable {
+        fileprivate(set) var count = 0
+        fileprivate(set) var target: SearchCandidate.Target?
+    }
+    private(set) var scroll = Scroll()
+    /// Rows whose middle is out of view in the results scroll view.
+    @ObservationIgnored private(set) var rowsOutOfView: Set<SearchCandidate.Target> = []
+    /// To VoiceOver.
+    @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
+
+    let onOpen: (SearchItem.Action) -> Void
+    let onClose: () -> Void
+
+    init(
+        theme: Theme,
+        projectName: String,
+        items: [SearchItem],
+        recentItems: [SearchItem],
+        onOpen: @escaping (SearchItem.Action) -> Void,
+        onClose: @escaping () -> Void
+    ) {
+        self.theme = theme
+        self.projectName = projectName
+        self.items = items
+        self.recentItems = recentItems
+        self.onOpen = onOpen
+        self.onClose = onClose
+        selectedTarget = recentItems.first?.target
+    }
+
+    var trimmedQuery: String { ProjectSearch.trimmed(query) }
+    var isSearching: Bool { !trimmedQuery.isEmpty }
+
+    var headerTitle: String { "Buscar em \(CleanName.clean(projectName))" }
+    var noResultsTitle: String { "Nenhum resultado para “\(CleanName.clean(trimmedQuery))”" }
+
+    var results: [SearchItem] {
+        guard isSearching else { return [] }
+        let candidates = items.enumerated().map { index, item in
+            SearchCandidate(
+                target: item.target, kind: item.kind, name: item.title,
+                context: item.searchableContext, order: index
+            )
+        }
+        let byTarget = Dictionary(items.map { ($0.target, $0) }, uniquingKeysWith: { first, _ in first })
+        return ProjectSearch.results(for: query, in: candidates).compactMap { byTarget[$0.target] }
+    }
+
+    var displayedItems: [SearchItem] { isSearching ? results : recentItems }
+
+    func rowMoved(_ target: SearchCandidate.Target, isInView: Bool) {
+        if isInView { rowsOutOfView.remove(target) } else { rowsOutOfView.insert(target) }
+    }
+
+    func moveSelection(delta: Int) {
+        let shown = displayedItems
+        guard !shown.isEmpty else {
+            selectedTarget = nil
+            return
+        }
+        let index = shown.firstIndex { $0.target == selectedTarget }
+        let chosen = shown[index.map { min(max($0 + delta, 0), shown.count - 1) } ?? 0]
+        let isAnother = chosen.target != selectedTarget
+        selectedTarget = chosen.target
+        scroll(to: chosen.target)
+        if isAnother { onAnnounce(chosen.spokenName) }
+    }
+
+    /// Opens only what the person sees selected. A selected row scrolled out of view comes back into view first.
+    func confirmSelection() {
+        guard let target = selectedTarget,
+              let chosen = displayedItems.first(where: { $0.target == target })
+        else { return }
+        if rowsOutOfView.contains(target) {
+            scroll(to: target)
+        } else {
+            onOpen(chosen.action)
+        }
+    }
+
+    func clearSearch() {
+        query = ""
+    }
+
+    private func scroll(to target: SearchCandidate.Target?) {
+        scroll.count += 1
+        scroll.target = target
+        if let target { rowsOutOfView.remove(target) }
+    }
+
+    private func syncSelection(reset: Bool = false) {
+        let shown = displayedItems
+        if reset {
+            selectedTarget = shown.first?.target
+            return
+        }
+        if let selectedTarget, shown.contains(where: { $0.target == selectedTarget }) { return }
+        selectedTarget = shown.first?.target
+    }
+}
+
+/// Full-canvas dimming overlay hosting the centered SwiftUI project search card.
+final class SearchPanelHostView: NSView {
+    let model: SearchPanelModel
+    private let hosting: NSHostingView<SearchPanelView>
+    private(set) weak var searchField: NSTextField?
+    var clipboard: any Clipboard = SystemClipboard()
+    private var pendingFocus = false
+
+    init(model: SearchPanelModel) {
+        self.model = model
+        hosting = NSHostingView(rootView: SearchPanelView(model: model, onFieldReady: { _ in }, onClearFocus: {}))
+        super.init(frame: .zero)
+        hosting.rootView = SearchPanelView(
+            model: model,
+            onFieldReady: { [weak self] field in
+                guard let self else { return }
+                self.searchField = field
+                if self.pendingFocus {
+                    self.pendingFocus = false
+                    self.window?.makeFirstResponder(field)
+                }
+            },
+            onClearFocus: { [weak self] in
+                self?.focusSearch()
+            }
+        )
+        addSubview(hosting)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    var cardFrame: CGRect { hosting.frame }
+
+    func apply(_ theme: Theme) {
+        model.theme = theme
+        needsDisplay = true
+    }
+
+    func focusSearch() {
+        layoutSubtreeIfNeeded()
+        if let searchField {
+            pendingFocus = false
+            window?.makeFirstResponder(searchField)
+        } else {
+            pendingFocus = true
+        }
+    }
+
+    /// Standard text shortcuts stay inside the search field instead of triggering canvas commands.
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        guard let editor = searchField?.currentEditor() as? NSTextView, window?.firstResponder === editor else {
+            return super.performKeyEquivalent(with: event)
+        }
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        switch (event.charactersIgnoringModifiers?.lowercased(), modifiers) {
+        case ("a", .command): editor.selectAll(nil)
+        case ("x", .command):
+            let selected = editor.selectedRange()
+            guard selected.length > 0 else { break }
+            clipboard.text = (editor.string as NSString).substring(with: selected)
+            editor.delete(nil)
+        case ("z", .command): editor.undoManager?.undo()
+        case ("z", [.command, .shift]): editor.undoManager?.redo()
+        default: return super.performKeyEquivalent(with: event)
+        }
+        if model.query != editor.string { model.query = editor.string }
+        return true
+    }
+
+    func cardFrame(fitting area: CGRect) -> CGRect {
+        typealias P = Metrics.SearchPanel
+        let width = min(P.width, max(0, area.width - P.margin * 2))
+        let height = min(P.minHeight, max(0, area.height - P.margin * 2))
+        let x = ((area.width - width) / 2).rounded()
+        let y = max(P.margin, min(P.top, (area.height - P.margin - height).rounded()))
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    func place(in area: CGRect) {
+        frame = area
+        hosting.frame = cardFrame(fitting: area)
+    }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Tokens.of(model.theme).dialogOverlay.ns.setFill()
+        bounds.fill()
+    }
+}
+
+private struct SearchPanelView: View {
+    private typealias P = Metrics.SearchPanel
+    @Bindable var model: SearchPanelModel
+    let onFieldReady: (NSTextField) -> Void
+    let onClearFocus: () -> Void
+
+    private var tokens: Tokens { Tokens.of(model.theme) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+            PanelDivider(color: tokens.frameBorder)
+            searchFieldSection
+            bodySection
+            footer
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Text(model.headerTitle)
+                .font(Fonts.searchPanelTitle.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .lineLimit(1)
+                .truncationMode(.tail)
+            Spacer()
+            Button(action: model.onClose) {
+                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
+                    .frame(width: P.closeHit, height: P.closeHit)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.clickable)
+            .accessibilityLabel("Fechar")
+        }
+        .padding(.leading, P.headerLeading)
+        .padding(.trailing, P.closeTrailing)
+        .padding(.top, P.headerDrop * 2)
+        .frame(height: P.header)
+    }
+
+    private var searchFieldSection: some View {
+        HStack(spacing: P.fieldIconGap) {
+            SwiftUIIcon(icon: .find, size: P.fieldIcon, color: tokens.secondary)
+            SearchField(
+                text: $model.query,
+                theme: model.theme,
+                onMove: { model.moveSelection(delta: $0) },
+                onConfirm: { model.confirmSelection() },
+                onCancel: { model.onClose() },
+                onReady: onFieldReady
+            )
+        }
+        .padding(.leading, P.fieldIconLeading)
+        .padding(.trailing, P.fieldTrailing)
+        .frame(height: P.fieldHeight)
+        .background(RoundedRectangle(cornerRadius: P.fieldRadius).fill(tokens.fieldBackground.swiftUI))
+        .overlay(RoundedRectangle(cornerRadius: P.fieldRadius).strokeBorder(tokens.blue.swiftUI, lineWidth: Metrics.border))
+        .padding(.horizontal, P.contentHorizontal)
+        .padding(.top, P.fieldTop)
+    }
+
+    private static let listTop = "top"
+
+    @ViewBuilder
+    private var bodySection: some View {
+        if model.isSearching {
+            let results = model.results
+            if results.isEmpty {
+                noResultsSection
+            } else {
+                resultsList(results, topPadding: P.listTop)
+            }
+        } else {
+            recentSection
+        }
+    }
+
+    private var recentSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Itens recentes")
+                .font(Fonts.searchSectionTitle.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .padding(.leading, P.contentHorizontal + P.sectionLeading)
+                .padding(.trailing, P.contentHorizontal)
+                .padding(.top, P.sectionTop)
+            Text("Comece pelo nome do terminal, branch ou projeto.")
+                .font(Fonts.searchHint.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .padding(.leading, P.contentHorizontal + P.sectionLeading)
+                .padding(.trailing, P.contentHorizontal)
+                .padding(.top, P.sectionHintGap)
+            if !model.recentItems.isEmpty {
+                resultsList(model.recentItems, topPadding: P.recentListTop)
+            } else {
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var noResultsSection: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(model.noResultsTitle)
+                .font(Fonts.searchSectionTitle.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .lineLimit(P.emptyTitleLines)
+                .truncationMode(.middle)
+            Text("Tente outro nome.")
+                .font(Fonts.searchHint.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .padding(.top, P.sectionHintGap)
+            SwiftUIButton(title: "Limpar busca", style: .normal, tokens: tokens, width: P.clearButtonWidth) {
+                model.clearSearch()
+                onClearFocus()
+            }
+            .padding(.top, P.clearButtonTop)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.leading, P.contentHorizontal + P.sectionLeading)
+        .padding(.trailing, P.contentHorizontal)
+        .padding(.top, P.sectionTop)
+    }
+
+    private func resultsList(_ items: [SearchItem], topPadding: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: P.rowSpacing) {
+                    ForEach(items) { item in
+                        searchRow(item)
+                            .id(item.target)
+                    }
+                }
+                .padding(.horizontal, P.contentHorizontal)
+                .padding(.top, topPadding)
+                .padding(.bottom, P.listBottom)
+                .id(Self.listTop)
+            }
+            .scrollIndicators(.never)
+            .onChange(of: model.scroll) { _, scroll in
+                if let target = scroll.target {
+                    proxy.scrollTo(target)
+                } else {
+                    proxy.scrollTo(Self.listTop, anchor: .top)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func searchRow(_ item: SearchItem) -> some View {
+        let isSelected = model.selectedTarget == item.target
+        return Button(action: { model.onOpen(item.action) }) {
+            HStack(spacing: 0) {
+                SwiftUIIcon(icon: item.icon, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
+                    .padding(.trailing, P.rowIconGap)
+                    .padding(.bottom, P.rowLift * 2)
+                VStack(alignment: .leading, spacing: P.rowTextGap) {
+                    Text(item.title)
+                        .font(Fonts.rowTitle.swiftUI)
+                        .foregroundStyle(tokens.text.swiftUI)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    HStack(spacing: 0) {
+                        if let leading = item.subtitleLeading, !leading.isEmpty {
+                            Text(item.subtitleTrailing.isEmpty ? leading : leading + WorktreePresentation.subtitleSeparator)
+                                .fixedSize()
+                        }
+                        if !item.subtitleTrailing.isEmpty {
+                            Text(item.subtitleTrailing)
+                                .truncationMode(.middle)
+                        }
+                    }
+                    .font(Fonts.rowSubtitle.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                }
+                .padding(.bottom, P.rowLift * 2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
+            }
+            .padding(.leading, P.rowLeading)
+            .padding(.trailing, P.rowTrailing)
+            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: P.rowRadius)
+                    .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.clickable)
+        .accessibilityLabel(item.spokenName)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .onRowMoved { model.rowMoved(item.target, isInView: $0) }
+    }
+
+    private var footer: some View {
+        Text("↑ ↓  Navegar       ↵  Abrir       Esc  Fechar")
+            .font(Fonts.rowSubtitle.swiftUI)
+            .foregroundStyle(tokens.secondary.swiftUI)
+            .lineLimit(1)
+            .padding(.leading, P.footerLeading)
+            .padding(.trailing, P.contentHorizontal)
+            .padding(.top, P.footerTop)
+            .padding(.bottom, P.footerBottom)
+            .accessibilityHidden(true)
+    }
+}
+
+/// AppKit text field wrapped for SwiftUI so focus and ↑/↓/Return/Esc work reliably, including in headless windows.
+private struct SearchField: NSViewRepresentable {
+    @Binding var text: String
+    let theme: Theme
+    let onMove: (Int) -> Void
+    let onConfirm: () -> Void
+    let onCancel: () -> Void
+    let onReady: (NSTextField) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeNSView(context: Context) -> NSTextField {
+        let field = NSTextField()
+        field.isBordered = false
+        field.isBezeled = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.cell?.wraps = false
+        field.font = Fonts.searchField
+        field.delegate = context.coordinator
+        field.setAccessibilityLabel("Buscar no projeto")
+        applyTheme(to: field)
+        onReady(field)
+        return field
+    }
+
+    func updateNSView(_ field: NSTextField, context: Context) {
+        context.coordinator.parent = self
+        if field.stringValue != text { field.stringValue = text }
+        applyTheme(to: field)
+        onReady(field)
+    }
+
+    private func applyTheme(to field: NSTextField) {
+        let tokens = Tokens.of(theme)
+        field.textColor = tokens.text.ns
+        field.placeholderAttributedString = NSAttributedString(
+            string: "Buscar no projeto…",
+            attributes: [.font: Fonts.searchField, .foregroundColor: tokens.secondary.ns]
+        )
+    }
+
+    final class Coordinator: NSObject, NSTextFieldDelegate {
+        var parent: SearchField
+
+        init(parent: SearchField) { self.parent = parent }
+
+        func controlTextDidChange(_ obj: Notification) {
+            guard let field = obj.object as? NSTextField else { return }
+            parent.text = field.stringValue
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            switch commandSelector {
+            case #selector(NSResponder.moveDown(_:)):
+                parent.onMove(1)
+                return true
+            case #selector(NSResponder.moveUp(_:)):
+                parent.onMove(-1)
+                return true
+            case #selector(NSResponder.insertNewline(_:)):
+                parent.onConfirm()
+                return true
+            case #selector(NSResponder.cancelOperation(_:)):
+                parent.onCancel()
+                return true
+            default:
+                return false
+            }
+        }
+    }
+}
