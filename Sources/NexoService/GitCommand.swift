@@ -101,6 +101,8 @@ struct GitCommand: Sendable {
         var data: Data
         /// Of one that failed.
         var complaint: Complaint?
+        /// Of a merge that failed: Git looked at every file first, and wrote none because of these.
+        var obstacle: Obstacle?
         var text: String { String(decoding: data, as: UTF8.self) }
         /// With `--quiet`, 1 is a plain no. Anything above is an error.
         var isYesOrNo: Bool { code == 0 || code == 1 }
@@ -109,6 +111,9 @@ struct GitCommand: Sendable {
     /// All that is ever told of what Git complains about. Its words stay here: they have paths, and names that the
     /// repository chose.
     enum Complaint { case noSpace, busy, denied }
+
+    /// What Git would have to write over.
+    enum Obstacle { case changes, untracked }
 
     /// Why there is no answer.
     enum Failure: Error { case notStarted, late, tooMuch, killed, stopped }
@@ -208,7 +213,10 @@ struct GitCommand: Sendable {
         }
         // No signal from here on: Git ended by itself, and the number may already be of another group.
         let code = process.terminationStatus
-        return Answer(code: code, data: said.output, complaint: code == 0 ? nil : Self.complaint(said.errors))
+        guard code != 0 else { return Answer(code: code, data: said.output) }
+        return Answer(
+            code: code, data: said.output, complaint: Self.complaint(said.errors), obstacle: Self.obstacle(said.errors)
+        )
     }
 
     /// How long Git has to end by itself. The service waits a little more than this before it exits.
@@ -307,5 +315,16 @@ struct GitCommand: Sendable {
         if has(".lock': File exists") { return .busy }
         if has("Permission denied", "Operation not permitted", "Read-only file system") { return .denied }
         return nil
+    }
+
+    /// Only by the whole first line. No name of a file is in it, and in any other error one could pass for these words.
+    static func obstacle(_ words: Data) -> Obstacle? {
+        switch String(decoding: words.prefix { $0 != UInt8(ascii: "\n") }, as: UTF8.self) {
+        case "error: Your local changes to the following files would be overwritten by merge:": .changes
+        case "error: The following untracked working tree files would be overwritten by merge:",
+             "error: The following untracked working tree files would be removed by merge:",
+             "error: Updating the following directories would lose untracked files in them:": .untracked
+        default: nil
+        }
     }
 }

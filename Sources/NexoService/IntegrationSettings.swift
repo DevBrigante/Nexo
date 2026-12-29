@@ -15,8 +15,9 @@ struct IntegrationSettings: Equatable {
 
     private static let builtInDrivers = ["text", "binary", "union"]
 
-    /// `GitPrograms` has already refused an answer that is not whole.
-    init(_ answer: Data) {
+    /// `GitPrograms` has already refused an answer that is not whole. `target` may have options of its own for every merge.
+    init(_ answer: Data, target: String) {
+        var options = ""
         let fields = answer.split(separator: 0, omittingEmptySubsequences: false).dropLast()
         for i in stride(from: 0, to: fields.count - 1, by: 2) {
             // What `GitCommand` itself says is not of the person nor of the repository.
@@ -30,10 +31,15 @@ struct IntegrationSettings: Equatable {
             case "commit.gpgsign": signsCommits = Self.isYes(value)
             case "merge.verifysignatures": verifiesSignatures = Self.isYes(value)
             case "core.sparsecheckout": isSparse = Self.isYes(value)
+            case "branch.\(target).mergeoptions".lowercased(): options = value ?? ""
             case "merge.default": hasDefaultDriver = !Self.builtInDrivers.contains(value ?? "")
             default: if key.hasPrefix("merge."), key.hasSuffix(".driver") { hasMergeDriver = true }
             }
         }
+        // The merge goes without any of them, but a signature is a demand.
+        let words = options.split(separator: " ")
+        if words.contains("--verify-signatures") { verifiesSignatures = true }
+        if words.contains(where: { $0.hasPrefix("-S") || $0.hasPrefix("--gpg-sign") }) { signsCommits = true }
     }
 
     /// Without a value it is a yes, and so is what is not clearly a no.

@@ -67,7 +67,7 @@ import Testing
     @Test(arguments: [false, true])
     func `a window that leaves cancels it only before it writes, and the service stays until it is over`(isLate: Bool) async throws {
         let pair = try await Pair(), finished = Flag(), disk = pair.disk
-        let (git, note, release) = try holding(disk, isLate ? Disk.filling : "rev-list --objects")
+        let (git, note, release) = try holding(disk, isLate ? Disk.merging : "rev-list --objects")
         try await pair.commit("echo f > f.txt", in: pair.source)
         let plan = try await pair.plan(), before = try await pair.everything()
         let (client, serving) = try windowToClose(core(pair, git) { finished.set() })
@@ -96,7 +96,7 @@ import Testing
     @Test(arguments: [false, true])
     func `ending the service waits for one that is writing, however long, and cancels the others`(isLate: Bool) async throws {
         let pair = try await Pair(), finished = Flag()
-        let (git, note, release) = try holding(pair.disk, isLate ? Disk.filling : "rev-list --objects")
+        let (git, note, release) = try holding(pair.disk, isLate ? Disk.merging : "rev-list --objects")
         try await pair.commit("echo f > f.txt", in: pair.source)
         let plan = try await pair.plan(), before = try await pair.everything()
         let (client, _) = try window(core(pair, git, timing: .init(endLimit: .milliseconds(500))) { finished.set() })
