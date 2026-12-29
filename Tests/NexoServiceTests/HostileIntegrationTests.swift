@@ -384,12 +384,14 @@ import Testing
     }
 
     /// Each branch already took the other one, so there are two commits where they went apart.
-    @Test func `a file that needs a program is found from every commit where the branches went apart`() async throws {
+    /// From one of them nothing changed in the file.
+    @Test(arguments: [true, false])
+    func `a file that needs a program is found from every commit where the branches went apart`(isOfSource: Bool) async throws {
         let traps = try await Traps(), pair = traps.pair, author = "git -c user.name=Ana -c user.email=ana"
-        try await pair.commit("echo 'list* merge=evil' > .gitattributes; echo 1 > list1; echo 1 > list2", in: pair.project)
+        try await pair.commit("echo 'list merge=evil' > .gitattributes; echo 1 > list; echo 1 > other", in: pair.project)
         try await pair.disk.run(pair.source, "reset", "--hard", "main")
-        try await pair.commit("echo 2 > list1", in: pair.source)
-        try await pair.commit("echo 2 > list2", in: pair.project)
+        try await pair.commit("echo 2 > \(isOfSource ? "list" : "other")", in: pair.source)
+        try await pair.commit("echo 2 > \(isOfSource ? "other" : "list")", in: pair.project)
         try await pair.shell("git branch theirs feat/a; \(author) merge -q -m m theirs", in: pair.project)
         try await pair.shell("\(author) merge -q -m m main~1", in: pair.source)
         try await pair.commit("echo f > f.txt", in: pair.source)

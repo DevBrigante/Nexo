@@ -360,6 +360,25 @@ import Testing
         #expect(await disk.worktrees(pair.project).allSatisfy { $0.branch != "livre" })
     }
 
+    /// A worktree that already exists may go to the branch even while it is held.
+    @Test func `a worktree that goes to the target at the last moment is found, before or after`() async throws {
+        for isLate in [false, true] {
+            let pair = try await Pair(), disk = pair.disk, other = disk.base + "/other", move = "git -C '\(other)' switch -q livre"
+            try await disk.run(pair.project, "branch", "livre")
+            try await disk.run(pair.project, "worktree", "add", "-b", "outra", other)
+            try await pair.commit("echo f > a.txt", in: pair.source)
+            let plan = try await pair.plan(into: "livre"), files = try disk.files(other)
+            // The last word to the one that holds the branch is after every look.
+            let git = try isLate
+                ? disk.git(at: Disk.holding, "{ i=0; while read -r line; do i=$((i+1)); [ $i != 4 ] || \(move) >&2; echo \"$line\"; done; } | git \"$@\"; exit $?")
+                : disk.gitHeld(pair.project, "livre", move)
+            #expect(try await pair.integrate(plan, git: git) == .problem(isLate ? .unconfirmed : .failed))
+            #expect(try await disk.run(other, "symbolic-ref", "HEAD") == "refs/heads/livre")
+            #expect(try await pair.commit(of: "livre") == (isLate ? plan.expectedSourceCommit : plan.expectedTargetCommit))
+            #expect(try disk.files(other) == files && pair.locks().isEmpty)
+        }
+    }
+
     /// During the merge of the objects, and with the branch already held.
     @Test func `files that change after the first look are found`() async throws {
         for isHeld in [false, true] {

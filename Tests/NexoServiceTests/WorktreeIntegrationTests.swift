@@ -226,7 +226,14 @@ struct Pair {
             project: pair.source, sourcePath: pair.project, sourceBranch: "main", targetBranch: Pair.branch,
             expectedSourceCommit: try await pair.commit(of: "main"), expectedTargetCommit: try await pair.commit(of: Pair.branch)
         )
-        guard case .merged = try await pair.integrate(plan) else { throw NexoError.invalidResponse }
+        // It is held as the main one is.
+        let git = try disk.git(at: Disk.merging, """
+        git "$@"; code=$?
+        (cd '\(pair.source)'; ! git -c user.name=Ana -c user.email=ana commit -qm theirs && ! git switch -q -c other && touch '\(disk.base)/held') >&2
+        exit $code
+        """)
+        guard case .merged = try await pair.integrate(plan, git: git) else { throw NexoError.invalidResponse }
+        #expect(isPresent(disk.base + "/held"))
         #expect(pair.text(pair.source + "/m.txt") == "m\n")
         #expect(try await disk.run(pair.source, "status", "--porcelain").isEmpty)
     }
