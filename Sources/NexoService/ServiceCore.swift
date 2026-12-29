@@ -742,8 +742,13 @@ public actor ServiceCore {
     private func writeList() {
         guard persists, let store else { return }
         let revision = listRevision
-        store.save(entries: entries) { saved in
-            self.queue.async { self.assumeIsolated { $0.didSaveList(revision, saved) } }
+        store.save(entries: entries) { saved, foundText in
+            self.queue.async {
+                self.assumeIsolated {
+                    if foundText { $0.didFailToRemoveText() }
+                    $0.didSaveList(revision, saved)
+                }
+            }
         }
     }
 
@@ -861,6 +866,7 @@ public actor ServiceCore {
         guard persists, let store else { return true }
         let unsaved = (Array(terminals.values) + Array(exited.values)).filter { $0.savedRevision != $0.textRevision }
         let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
+        defer { if store.takeLateTextToRemove() { didFailToRemoveText() } }
         do {
             try store.saveAll(entries, texts: Dictionary(uniqueKeysWithValues: texts))
         } catch {
@@ -1000,8 +1006,9 @@ public actor ServiceCore {
     }
 
     private func retryRemovalsBeforeClosing() {
-        // The last chance here. What is left is up to the next service, and is no reason to stay.
-        if hasTextToRemove { store?.retryRemovalsNow() }
+        // The last chance here. What is left is up to the next service, and is no reason to stay. The store knows of what may
+        // not have been told here yet, and with nothing left does nothing.
+        store?.retryRemovalsNow()
     }
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming

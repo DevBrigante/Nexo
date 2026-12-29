@@ -52,12 +52,14 @@ import Testing
 
         init(
             _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(listLimit: .seconds(60)),
-            power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local()
+            power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
+            using store: TerminalStore? = nil
         ) {
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
             let shells = shells
-            store = TerminalStore(folder: folder.url)
+            let store = store ?? TerminalStore(folder: folder.url)
+            self.store = store
             core = ServiceCore(
                 shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
                 idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power,
@@ -740,6 +742,50 @@ import Testing
         #expect(try await list(window).terminals.map(\.id) == [stays])
         #expect(!folder.exists(folder.textFile(closed)) && folder.exists(folder.textFile(stays)))
         #expect(await removals(told).isEmpty)
+    }
+
+    /// The list cannot be read at first, so only a later save finds that the terminal of this text was closed.
+    @Test(arguments: [true, false])
+    func `a text still to delete that is found late is told and tried again, also on the way out`(isLeaving: Bool) async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let old = try await open(client), closed = TerminalID()
+        #expect(try await quit(client) == .ended)
+        try Data("closed".utf8).write(to: folder.textFile(closed))
+        try #require(chmod(folder.list.path, 0) == 0)
+
+        let name = folder.textFile(closed).lastPathComponent, attempts = Mutex(0), isStuck = Mutex(true)
+        let timing = ServiceCore.Timing(retry: isLeaving ? .seconds(600) : .milliseconds(50), listLimit: .seconds(60))
+        let store = TerminalStore(folder: folder.url, delete: { place, file in
+            guard file == name else { return place.remove(file) }
+            let count = attempts.withLock { value in
+                value += 1
+                return value
+            }
+            // The first two are of who finds it.
+            let refuses = isLeaving ? count <= 2 : isStuck.withLock { $0 }
+            return !refuses && place.remove(file)
+        })
+        let second = Service(folder, timing: timing, using: store)
+        let (window, inbox) = try second.window()
+        #expect(try await list(window).previous == .unreadable)
+        let new = try await open(window)
+        #expect(await waitUntil { await inbox.events.contains(.storage(saved: false)) })
+        #expect(await removals(inbox).isEmpty)
+
+        chmod(folder.list.path, 0o600)
+        if isLeaving {
+            #expect(try await quit(window) == .ended)
+            await second.hasEnded()
+            #expect(attempts.withLock { $0 } == 3)
+        } else {
+            #expect(await waitUntil { await removals(inbox) == [false] })
+            #expect(folder.exists(folder.textFile(closed)))
+            isStuck.withLock { $0 = false }
+            #expect(await waitUntil { await removals(inbox) == [false, true] })
+        }
+        #expect(!folder.exists(folder.textFile(closed)))
+        #expect(folder.listed == [old, new] && folder.exists(folder.textFile(old)))
     }
 
     @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {

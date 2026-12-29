@@ -77,6 +77,8 @@ final class TerminalStore: Sendable {
     private nonisolated(unsafe) var unreadTexts: Set<String> = []
     /// The texts that were read too late to be shown. They stay above what comes after them.
     private nonisolated(unsafe) var earlierTexts: [String: Data] = [:]
+    /// That list told of closed terminals, and some text of theirs could not be deleted.
+    private nonisolated(unsafe) var hasLateTextToRemove = false
 
     /// `delete` and `pause`, which comes before asking again, are only for tests.
     init(
@@ -220,8 +222,21 @@ final class TerminalStore: Sendable {
 
     // MARK: Writing
 
-    func save(entries: [Entry], completion: @escaping @Sendable (_ saved: Bool) -> Void) {
-        queue.async { completion((try? self.write(entries)) != nil) }
+    /// `foundText` as in `takeLateTextToRemove`.
+    func save(entries: [Entry], completion: @escaping @Sendable (_ saved: Bool, _ foundText: Bool) -> Void) {
+        queue.async {
+            let saved = (try? self.write(entries)) != nil
+            completion(saved, self.takeLate())
+        }
+    }
+
+    /// Saving may be what reads the last session, and finds text of closed terminals. True, once, when some of it could not be
+    /// deleted, whether or not the rest was saved.
+    func takeLateTextToRemove() -> Bool { queue.sync { takeLate() } }
+
+    private func takeLate() -> Bool {
+        defer { hasLateTextToRemove = false }
+        return hasLateTextToRemove
     }
 
     func save(text: Data, of id: TerminalID, completion: @escaping @Sendable (_ saved: Bool) -> Void) {
@@ -308,7 +323,8 @@ final class TerminalStore: Sendable {
 
     /// The last session, once the system lets it be read. Until then nothing is saved.
     private func readLate(besides opened: [Entry]) throws {
-        let late = readSession(besides: opened)
+        let known = toRemove, late = readSession(besides: opened)
+        if !toRemove.isSubset(of: known) { hasLateTextToRemove = true }
         guard !late.isUnread, late.previous != .newerVersion else { throw NexoError.storageFailed }
         isListUnread = false
         kept = late.entries
