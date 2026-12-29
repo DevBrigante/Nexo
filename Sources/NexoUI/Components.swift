@@ -197,6 +197,8 @@ class Clickable: NSView {
     }
     /// True while a parent frame moves between layers in the same window so hover tracking is not discarded.
     var isMovingLayer = false
+    /// What followed the pointer before the last of those moves. What it still has to tell is about the place that was left.
+    private var areasBeforeMove: [NSTrackingArea] = []
     /// In window points, while the pointer is over this area, even if something covers it.
     private var pointer: CGPoint?
 
@@ -231,8 +233,7 @@ class Clickable: NSView {
     }
 
     func mouseExited(area: NSTrackingArea?) {
-        // Ignore stale exit events from a tracking area removed while moving between canvas layers.
-        if let area, !trackingAreas.contains(where: { $0 === area }) { return }
+        if let area, areasBeforeMove.contains(where: { $0 === area }) { return }
         pointerMoved(to: nil)
     }
 
@@ -270,8 +271,10 @@ class Clickable: NSView {
         super.viewDidMoveToWindow()
         // A view that leaves the window is not told that the pointer left.
         if window == nil, !isMovingLayer { pointerMoved(to: nil) }
-        // Rotate tracking areas immediately on same-window layer moves so delayed exits from the old area are ignored.
-        if window != nil, isMovingLayer { updateTrackingAreas() }
+        if window != nil, isMovingLayer {
+            areasBeforeMove = trackingAreas
+            updateTrackingAreas()
+        }
     }
 }
 
