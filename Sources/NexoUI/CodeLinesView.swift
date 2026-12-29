@@ -56,7 +56,8 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         self.look = look
         self.firstRow = firstRow
         let letter = ("0" as NSString).size(withAttributes: [.font: look.font]).width
-        textWidth = (letter * CGFloat(columns)).rounded(.up) + look.textInset * 2
+        // As wide as the label says it needs, also when its measure goes a little over a whole point.
+        textWidth = (letter * CGFloat(columns) + Metrics.Text.slack).rounded(.up) + look.textInset * 2
         table.rowHeight = look.lineHeight
         table.reloadData()
     }
