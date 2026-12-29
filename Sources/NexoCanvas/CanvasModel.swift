@@ -48,7 +48,9 @@ public struct ListedWorktree: Equatable, Sendable {
     /// The same wherever Git moves it. `nil` when nobody could tell.
     public var identity: String?
 
-    public init(folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil) {
+    public init(
+        folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil
+    ) {
         self.folder = folder
         self.title = title
         self.isCurrent = isCurrent
@@ -183,7 +185,13 @@ public final class CanvasModel {
 
     /// `nil` also when it is not on the canvas.
     public func area(_ id: UUID?) -> CanvasArea? { document.areas.first { $0.id == id } }
-    public func area(of folder: String) -> CanvasArea? { document.areas.first { $0.folder == folder } }
+    /// The one of the worktree with this identity, wherever it was. The folder tells only while one of them has no identity:
+    /// it may have an area of now and another of a worktree that left.
+    public func area(of folder: String, identity: String?) -> CanvasArea? {
+        if let identity, let known = document.areas.first(where: { $0.identity == identity }) { return known }
+        let here = document.areas.filter { $0.folder == folder }
+        return here.first { $0.identity == nil } ?? (identity == nil ? here.last : nil)
+    }
 
     /// The one in front among its terminals.
     public func frontTerminal(in area: UUID?) -> UUID? { document.nodes.last { $0.area == area && $0.isTerminal }?.id }
@@ -232,7 +240,14 @@ public final class CanvasModel {
     /// there is, from its top, or in the middle of the visible area of an empty canvas. `nil` for the one of the project, and
     /// for one whose folder cannot be used now.
     public func addArea(for worktree: ListedWorktree, visibleArea: CGRect) -> UUID? {
-        if let known = area(of: worktree.folder) { return known.id }
+        if let known = area(of: worktree.folder, identity: worktree.identity) {
+            // A list with something missing did not take it there, and now the person asks for this one.
+            if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
+                document.areas[i].folder = worktree.folder
+                document.areas[i].identity = worktree.identity
+            }
+            return known.id
+        }
         guard worktree.isReady, !worktree.isCurrent else { return nil }
         let size = CanvasMetrics.emptyArea, limit = CanvasMetrics.positionLimit
         var origin = CGPoint(
@@ -250,30 +265,37 @@ public final class CanvasModel {
         return new.id
     }
 
-    /// What Git said of the worktrees. Only a complete reading takes something from one place to another: the area of one that
-    /// Git moved goes along to its new folder, the one the project is in now becomes the one of the project, and an empty one
-    /// whose worktree is no longer there leaves. Never one that is in `busy`, nor one that still has terminals, which stays
-    /// where it is. Returns `true` if something in the file changed.
+    /// What Git said of the worktrees. An area is of the one with its identity, and the folder only tells while it has none:
+    /// another worktree may come to the same folder, and gets nothing of what was there. Only a complete reading takes
+    /// something from one place to another: the area of one that Git moved goes along to its new folder, the one the project
+    /// is in now becomes the one of the project, and an empty one whose worktree is no longer there leaves. Never one that is
+    /// in `busy`, nor one that still has terminals, which stays as it is. Returns `true` if something in the file changed.
     @discardableResult
     public func update(
         with worktrees: [ListedWorktree], isComplete: Bool, busy: Set<UUID> = [], project: String
     ) -> Bool {
         let before = savedDocument, used = Set(before.nodes.compactMap(\.area))
-        let moved = isComplete ? moves(to: worktrees, busy: busy) : [:]
+        let identities = Set(before.areas.compactMap(\.identity))
+        var movable: [String: ListedWorktree] = [:]
+        for worktree in worktrees where isComplete && worktree.isReady && !worktree.isCurrent {
+            if let identity = worktree.identity { movable[identity] = worktree }
+        }
+
         for (i, area) in before.areas.enumerated().reversed() {
-            if let worktree = moved[area.id] ?? worktrees.first(where: { $0.folder == area.folder }) {
-                document.areas[i].folder = worktree.folder
-                document.areas[i].branch = worktree.title
-                // Another one may be in the place of the one of this area, which goes to its new folder when it can.
-                let isElsewhere = worktrees.contains { $0.identity == area.identity && $0.folder != worktree.folder }
-                if area.identity == nil || isComplete && !isElsewhere {
-                    document.areas[i].identity = worktree.identity ?? area.identity
+            let moved = busy.contains(area.id) ? nil : area.identity.flatMap { movable[$0] }
+            if let worktree = moved ?? worktrees.first(where: { $0.folder == area.folder }) {
+                let isNewlyKnown = area.identity == nil && worktree.identity.map(identities.contains) == false
+                if worktree.identity == area.identity || isNewlyKnown {
+                    document.areas[i].folder = worktree.folder
+                    document.areas[i].branch = worktree.title
+                    document.areas[i].identity = worktree.identity
+                    if worktree.isCurrent, isComplete { mergeIntoProject(at: i) }
+                    continue
                 }
-                if worktree.isCurrent, isComplete { mergeIntoProject(at: i) }
-                continue
+                // It may still be the one of this area.
+                if worktree.identity == nil { continue }
             }
-            guard isComplete, !busy.contains(area.id) else { continue }
-            guard !used.contains(area.id) else { continue }
+            guard isComplete, !busy.contains(area.id), !used.contains(area.id) else { continue }
             // After the project moves, Git goes on with the old path of what was inside until someone repairs it.
             let hasOldPath = FolderPath.rest(of: area.folder, in: project).map { rest in
                 worktrees.contains {
@@ -285,26 +307,6 @@ public final class CanvasModel {
             if document.activeArea == area.id { document.activeArea = nil }
         }
         return savedDocument != before
-    }
-
-    /// The worktrees that are now in another folder, by their areas. The branch does not tell them: it goes from one to
-    /// another. No two areas come to have the same folder.
-    private func moves(to worktrees: [ListedWorktree], busy: Set<UUID>) -> [UUID: ListedWorktree] {
-        var known: [String: ListedWorktree] = [:], moves: [UUID: ListedWorktree] = [:]
-        for worktree in worktrees where worktree.isReady && !worktree.isCurrent {
-            if let identity = worktree.identity { known[identity] = worktree }
-        }
-        for area in document.areas where !busy.contains(area.id) {
-            guard let worktree = area.identity.flatMap({ known.removeValue(forKey: $0) }), worktree.folder != area.folder
-            else { continue }
-            moves[area.id] = worktree
-        }
-        // One that cannot go stays in its folder, and may be in the way of another.
-        while true {
-            let taken = Set(document.areas.filter { moves[$0.id] == nil }.map(\.folder))
-            guard let blocked = moves.first(where: { taken.contains($0.value.folder) }) else { return moves }
-            moves[blocked.key] = nil
-        }
     }
 
     /// The project is now in the worktree of this area. Its terminals stay where they are.
@@ -324,7 +326,9 @@ public final class CanvasModel {
             guard let rest = FolderPath.rest(of: before[i].folder, in: old) else { continue }
             var moved = before[i]
             moved.folder = FolderPath.joining(new, rest)
-            if moved.isValid, area(of: moved.folder) == nil { document.areas[i] = moved }
+            if moved.isValid, !document.areas.contains(where: { $0.id != moved.id && $0.key == moved.key }) {
+                document.areas[i] = moved
+            }
         }
         return document.areas != before
     }

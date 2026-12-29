@@ -65,7 +65,7 @@ public struct CanvasNode: Codable, Equatable, Sendable {
 /// The place of a worktree on the canvas, other than the one of the project, which is always there and is not kept.
 public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
     public let id: UUID
-    /// Where its terminals open. No other area has the same.
+    /// Where its terminals open. Another area may have the same: the one of a worktree that came to this folder later.
     public var folder: String
     /// The last one Git told. With a detached HEAD, the start of the commit.
     public var branch: String?
@@ -82,12 +82,12 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
         self.frame = frame
     }
 
-    private enum Key: String, CodingKey {
+    private enum Name: String, CodingKey {
         case id, folder, branch, identity
     }
 
     public init(from decoder: any Decoder) throws {
-        let container = try decoder.container(keyedBy: Key.self)
+        let container = try decoder.container(keyedBy: Name.self)
         id = try container.decode(UUID.self, forKey: .id)
         folder = try container.decode(String.self, forKey: .folder)
         branch = try? container.decodeIfPresent(String.self, forKey: .branch)
@@ -96,13 +96,21 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
     }
 
     public func encode(to encoder: any Encoder) throws {
-        var container = encoder.container(keyedBy: Key.self)
+        var container = encoder.container(keyedBy: Name.self)
         try container.encode(id, forKey: .id)
         try container.encode(folder, forKey: .folder)
         try container.encodeIfPresent(branch, forKey: .branch)
         try container.encodeIfPresent(identity, forKey: .identity)
         try frame.encodeFlat(to: encoder)
     }
+
+    /// No two areas have the same.
+    enum Key: Hashable {
+        case worktree(String)
+        /// Of one that nobody could tell which it is.
+        case folder(String)
+    }
+    var key: Key { identity.map(Key.worktree) ?? .folder(folder) }
 
     /// Whether the layout file takes it.
     var isValid: Bool {

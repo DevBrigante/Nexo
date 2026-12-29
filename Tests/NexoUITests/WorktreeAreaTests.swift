@@ -34,7 +34,7 @@ private final class FakeGit: @unchecked Sendable {
         home: "main", "/wt/exportar": "feat/exportar", "/wt/timeout": "feat/timeout", "/wt/busca": "feat/busca",
     ]
     private var _missing: Set<String> = []
-    private var _replaced: Set<String> = []
+    private var _identities: [String: String] = [:]
 
     /// What the next reading says, of the folder of the project.
     var report: WorktreeReport {
@@ -65,8 +65,8 @@ private final class FakeGit: @unchecked Sendable {
     }
     func change(_ folder: String, to branch: String) { lock.withLock { _branches[folder] = branch } }
     func remove(_ folder: String) { lock.withLock { _ = _missing.insert(folder) } }
-    /// Something else is in this folder, on a branch with the same name.
-    func replace(_ folder: String) { lock.withLock { _ = _replaced.insert(folder) } }
+    /// Another worktree is in this folder, on a branch with the same name.
+    func replace(_ folder: String, by identity: String) { lock.withLock { _identities[folder] = identity } }
 
     private func look(_ folder: String) -> String? {
         let (branch, gate) = lock.withLock {
@@ -97,7 +97,7 @@ private final class FakeGit: @unchecked Sendable {
                 }
             },
             checkWorktree: { [self] folder, claim in
-                claim.project == home && !lock.withLock { _replaced.contains(folder) }
+                claim.project == home && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
             }
         )
     }
@@ -328,7 +328,7 @@ struct WorktreeAreaTests {
         switch what {
         case .esc: scene.esc()
         case .folderGone: git.remove("/wt/exportar")
-        case .folderReplaced: git.replace("/wt/exportar")
+        case .folderReplaced: git.replace("/wt/exportar", by: "exportar@2")
         case .branchChanged: git.change("/wt/exportar", to: "outra")
         }
         scene.mouse(.leftMouseUp, 720, 520)
@@ -411,7 +411,7 @@ struct WorktreeAreaTests {
         try #require(scene.canvas.enlarged === terminal && terminal.frame != frame)
 
         git.report = .repository(
-            [main, Worktree(path: "/wt/exportar", branch: "feat/nova", commit: commit)], .complete
+            [main, Worktree(path: "/wt/exportar", branch: "feat/nova", commit: commit, identity: "exportar@1")], .complete
         )
         // `git switch` in the terminal, which is in the folder of the project.
         git.change(home, to: "outra")
@@ -491,6 +491,33 @@ struct WorktreeAreaTests {
         #expect(scene.service.shells.last?.folder == "/novo/exportar")
     }
 
+    @Test func `another worktree in the same folder gets an area of its own, and only when it is chosen`() async throws {
+        let scene = try await scene([(rect(100, 100, 300, 200), "exportar")], active: "exportar")
+        let before = scene.controller.document, old = try #require(scene.area("exportar"))
+        let new = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: commit, identity: "exportar@2")
+        git.replace("/wt/exportar", by: "exportar@2")
+        try await scene.read(.repository([main, new], .complete), git)
+        #expect(scene.controller.document == before)
+        // In the panels, the row is of the new one.
+        #expect(scene.project.activeAreaFolder == "" && scene.project.onCanvasAreaFolders.isEmpty)
+        scene.drawArea(rect(150, 400, 300, 200))
+        #expect(await waitUntil { scene.canvas.notice?.notice == .destinationChanged })
+        try await scene.settleReadings()
+        #expect(scene.controller.document == before && scene.service.shells.count == 1)
+
+        scene.project.choose(new)
+        let areas = scene.controller.document.areas, own = try #require(areas.last)
+        #expect(areas.count == 2 && areas.first == old && own.folder == old.folder && own.identity == "exportar@2")
+        #expect(scene.controller.document.activeArea == own.id && scene.project.activeAreaFolder == "/wt/exportar")
+        #expect(scene.controller.document.nodes == before.nodes)
+        let place = scene.canvas.camera.toView(own.frame)
+        scene.drawArea(rect(place.minX + 20, place.minY + 100, 300, 200))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        #expect(scene.service.shells.last?.folder == "/wt/exportar")
+        #expect(scene.controller.document.nodes.map(\.area) == [old.id, own.id])
+        #expect(scene.layoutFile.read() == .current(scene.controller.document))
+    }
+
     /// What is wrong is in the panels. `nil` is one that Git no longer has.
     @Test(arguments: [.missing, .volumeMissing, .denied, .notResponding, nil] as [Worktree.Folder?])
     func `a worktree with a problem loses neither terminals, nor places, nor its name`(folder: Worktree.Folder?) async throws {
@@ -517,7 +544,7 @@ struct WorktreeAreaTests {
         #expect(labels.map(\.text) == ["main", "feat/exportar"])
         #expect(labels.map(\.color) == [tokens.blue.ns, tokens.secondary.ns])
 
-        let review = Worktree(path: "/wt/exportar", branch: nil, commit: commit)
+        let review = Worktree(path: "/wt/exportar", branch: nil, commit: commit, identity: "exportar@1")
         try await scene.read(.repository([main, review], .complete), git)
         #expect(labels.map(\.text) == ["main", warned] && labels.map(\.accessibleText) == ["main", warned])
         #expect(labels.map(\.color) == [tokens.blue.ns, tokens.warning.ns])

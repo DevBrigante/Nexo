@@ -156,8 +156,20 @@ final class CanvasController {
     }
 
     var document: CanvasDocument { model.document }
-    var activeAreaFolder: String? { model.area(model.activeArea)?.folder }
-    var onCanvasAreaFolders: Set<String> { Set(model.document.areas.map(\.folder)) }
+    // For the panels, which have the folders of now. Another worktree may be in the one of an area.
+    /// Empty for a worktree that is not in the list, and `nil` for the one of the project.
+    var activeAreaFolder: String? {
+        model.area(model.activeArea).map { area in
+            reported.first { model.area(of: $0.path, identity: $0.identity)?.id == area.id }?.path ?? ""
+        }
+    }
+    var onCanvasAreaFolders: Set<String> {
+        Set(reported.filter { model.area(of: $0.path, identity: $0.identity) != nil }.map(\.path))
+    }
+    /// The worktrees of the last good list.
+    private var reported: [Worktree] {
+        if case .repository(let items, _)? = worktrees.report { items } else { [] }
+    }
 
     /// Keeps Git metadata from `WorkspaceController` in sync with this canvas.
     func syncWorkspace(_ updated: Workspace) {
@@ -606,8 +618,7 @@ final class CanvasController {
 
     private func showAreas() {
         guard isActive else { return }
-        let home = environment().home, reported: [Worktree]
-        if case .repository(let items, _)? = worktrees.report { reported = items } else { reported = [] }
+        let home = environment().home, reported = self.reported
         /// The one in use and, during a drawing, also the one it is for.
         func isHighlighted(_ area: UUID?) -> Bool {
             if area == model.activeArea { return true }
@@ -624,8 +635,10 @@ final class CanvasController {
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
+            // By the title too: another worktree may be in this folder now.
+            let isDetached = reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
             displays.append(AreaDisplay(
-                id: area.id, title: title, isDetached: reported.contains { $0.path == area.folder && $0.branch == nil },
+                id: area.id, title: title, isDetached: isDetached,
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
                 isHighlighted: isHighlighted(area.id)

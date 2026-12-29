@@ -17,6 +17,13 @@ private func area(
     CanvasArea(folder: folder, branch: branch, identity: identity, frame: frame)
 }
 
+/// The same, in another folder.
+private func area(_ area: CanvasArea, in folder: String) -> CanvasArea {
+    var moved = area
+    moved.folder = folder
+    return moved
+}
+
 @MainActor
 private func model(
     _ nodes: [(CGRect, UUID?)] = [], _ areas: [CanvasArea] = [], active: UUID? = nil, camera: Camera = Camera()
@@ -41,7 +48,7 @@ private func model(
             let (m, _) = model(nodes, areas), before = m.document
             let new = ListedWorktree(folder: "/exportar", title: "feat/exportar"), id = m.addArea(for: new, visibleArea: screen)
             #expect(id != nil && m.document.areas.dropLast() == areas[...] && m.document.nodes == before.nodes)
-            let added = m.area(of: "/exportar")
+            let added = m.area(of: "/exportar", identity: nil)
             #expect(added?.id == id && added?.frame == rect(origin.x, origin.y) && added?.branch == "feat/exportar")
             #expect(m.camera == before.camera?.camera && m.activeArea == nil)
             // The same worktree has one place, also after its folder is gone.
@@ -255,33 +262,81 @@ private func model(
         }
     }
 
-    @Test func `two that trade places take their areas along, and one that cannot go stays`() {
+    @Test func `two that trade places take their areas along, and one in use stays as it was, with its name`() {
         let a = area("/a", branch: "a", identity: "a@1"), b = area("/b", rect(900, 0), branch: "b", identity: "b@1")
         let nodes: [(CGRect, UUID?)] = [(rect(0, 0), a.id), (rect(900, 0), b.id)]
         let list = [ListedWorktree(folder: "/b", title: "a", identity: "a@1"), ListedWorktree(folder: "/a", title: "b", identity: "b@1")]
-        let (m, _) = model(nodes, [a, b])
-        #expect(m.update(with: list, isComplete: true, project: "/app"))
-        #expect(m.document.areas.map(\.id) == [a.id, b.id] && m.document.areas.map(\.folder) == ["/b", "/a"])
-        #expect(m.document.areas.map(\.branch) == ["a", "b"] && m.document.areas.map(\.identity) == ["a@1", "b@1"])
+        let traded = [
+            CanvasArea(id: a.id, folder: "/b", branch: "a", identity: "a@1", frame: a.frame),
+            CanvasArea(id: b.id, folder: "/a", branch: "b", identity: "b@1", frame: b.frame),
+        ]
+        for busy in [[], [a.id], [b.id], [a.id, b.id]] as [Set<UUID>] {
+            let (m, _) = model(nodes, [a, b])
+            #expect(m.update(with: list, isComplete: true, busy: busy, project: "/app") == (busy.count < 2))
+            #expect(m.document.areas == [busy.contains(a.id) ? a : traded[0], busy.contains(b.id) ? b : traded[1]])
+            m.update(with: list, isComplete: true, project: "/app")
+            #expect(m.document.areas == traded)
+        }
+    }
 
-        // A terminal is about to open in the second one, and no two areas have the same folder.
-        let (waiting, _) = model(nodes, [a, b])
-        waiting.update(with: list, isComplete: true, busy: [b.id], project: "/app")
-        #expect(waiting.document.areas.map(\.folder) == ["/a", "/b"])
-        #expect(waiting.document.areas.map(\.identity) == ["a@1", "b@1"])
-        waiting.update(with: list, isComplete: true, project: "/app")
-        #expect(waiting.document.areas.map(\.folder) == ["/b", "/a"])
+    @Test(arguments: [true, false])
+    func `another worktree in the same folder gets nothing of the one that was there`(isComplete: Bool) throws {
+        let old = area("/exportar", branch: "feat/exportar", identity: "e@1"), empty = area("/busca", rect(900, 0), identity: "b@1")
+        let (m, ids) = model([(rect(0, 0), old.id)], [old, empty], active: old.id)
+        let new = ListedWorktree(folder: "/exportar", title: "feat/exportar", identity: "e@2")
+        let list = [new, ListedWorktree(folder: "/busca", title: "outra", identity: "b@2")]
+        #expect(m.update(with: list, isComplete: isComplete, project: "/app") == isComplete)
+        #expect(m.document.areas == (isComplete ? [old] : [old, empty]) && m.activeArea == old.id)
+        #expect(m.area(of: "/exportar", identity: "e@2") == nil && m.area(of: "/exportar", identity: "e@1") == old)
+
+        // Only when the person asks for it.
+        let id = try #require(m.addArea(for: new, visibleArea: screen))
+        #expect(id != old.id && m.addArea(for: new, visibleArea: screen) == id)
+        let both = m.document.areas
+        #expect(!m.update(with: list, isComplete: false, project: "/app"))
+        #expect(m.document.areas == both && m.area(of: "/exportar", identity: "e@2")?.id == id)
+        // While nobody can tell which one is there, it is the one that came last.
+        #expect(m.addArea(for: ListedWorktree(folder: "/exportar", title: "x", isReady: false), visibleArea: screen) == id)
+
+        // The project goes to another folder with both, and the old one leaves with its last terminal.
+        #expect(m.moveAreas(from: "/exportar", to: "/novo"))
+        #expect(m.document.areas.filter { $0.folder == "/novo" }.map(\.id) == [old.id, id])
+        m.remove(ids[0])
+        m.update(with: [ListedWorktree(folder: "/novo", title: "feat/exportar", identity: "e@2")], isComplete: true, project: "/app")
+        #expect(m.document.areas.map(\.id) == [id] && m.activeArea == nil)
+    }
+
+    @Test func `an area without identity gets the one of its folder, and no two get the same`() {
+        let unknown = area("/exportar"), known = area("/antes", rect(900, 0), branch: "feat/exportar", identity: "e@1")
+        let list = [ListedWorktree(folder: "/exportar", title: "feat/exportar", identity: "e@1")]
+        let (alone, _) = model([], [unknown])
+        #expect(alone.update(with: list, isComplete: true, project: "/app"))
+        #expect(alone.document.areas.map(\.id) == [unknown.id] && alone.document.areas.map(\.identity) == ["e@1"])
+
+        let (m, _) = model([(rect(0, 0), unknown.id), (rect(900, 0), known.id)], [unknown, known])
+        #expect(m.update(with: list, isComplete: true, project: "/app"))
+        #expect(m.document.areas.map(\.identity) == [nil, "e@1"] && m.document.areas.map(\.folder) == ["/exportar", "/exportar"])
+        #expect(m.addArea(for: list[0], visibleArea: screen) == known.id)
+    }
+
+    @Test func `choosing one that Git moved goes to the area it has, which goes to the new folder`() {
+        let old = area("/a", branch: "a", identity: "a@1"), (m, _) = model([(rect(0, 0), old.id)], [old]), before = m.document
+        let list = [ListedWorktree(folder: "/b", title: "a", identity: "a@1")]
+        #expect(!m.update(with: list, isComplete: false, project: "/app"))
+        #expect(m.addArea(for: list[0], visibleArea: screen) == old.id)
+        #expect(m.document.areas == [area(old, in: "/b")] && m.document.nodes == before.nodes)
+        #expect(!m.update(with: list, isComplete: true, project: "/app"))
     }
 
     @Test func `an incomplete reading takes nothing from one place to another`() {
         let export = area("/exportar", branch: "feat/exportar", identity: "e@1"), search = area("/busca", rect(900, 0), identity: "b@1")
         let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document
         let list = [
-            ListedWorktree(folder: "/exportar", title: "nova", isCurrent: true, identity: "x@1"),
+            ListedWorktree(folder: "/exportar", title: "nova", isCurrent: true, identity: "e@1"),
             ListedWorktree(folder: "/novo", title: "b", identity: "b@1"),
         ]
         #expect(m.update(with: list, isComplete: false, project: "/exportar"))
-        // The name is what Git says of this folder now.
+        // The name is what Git says of this worktree now.
         #expect(m.document.areas.map(\.branch) == ["nova", nil] && m.document.areas.map(\.identity) == ["e@1", "b@1"])
         #expect(m.document.areas.map(\.folder) == ["/exportar", "/busca"] && m.document.nodes == before.nodes)
         #expect(m.activeArea == export.id)
@@ -398,6 +453,27 @@ private func model(
         #expect(file.read() == .current(expected))
     }
 
+    @Test func `two worktrees of the same folder both come back, and one worktree comes back once`() throws {
+        defer { cleanUp() }
+        let old = CanvasArea(id: uuid(5), folder: "/wt/a", branch: "a", identity: "a@1", frame: rect(50, 80, 300, 200))
+        let new = CanvasArea(id: uuid(6), folder: "/wt/a", branch: "a", identity: "a@2", frame: rect(60, 80, 300, 200))
+        let unknown = CanvasArea(id: uuid(7), folder: "/wt/a", branch: nil, frame: rect(70, 80, 300, 200))
+        let document = CanvasDocument(
+            id: id, nodes: [place(1, 5), place(2, 6), place(3, 7)], areas: [old, new, unknown], activeArea: old.id
+        )
+        try file.write(document)
+        #expect(file.read() == .current(document))
+
+        let same = [5, 6].map { item($0, "id", #""folder":"/wt/\#($0)","identity":"a@1","#) }.joined(separator: ",")
+        let node = item(1, "terminal", #""area":"\#(uuid(6).uuidString)","#)
+        try write(#""nodes":[\#(node)],"areas":[\#(same)]"#)
+        guard case .current(let read) = file.read() else {
+            Issue.record("the file was not read")
+            return
+        }
+        #expect(read.areas.map(\.id) == [uuid(5)] && read.nodes == [place(1)])
+    }
+
     @Test(arguments: [#""areas":7"#, #""areas":null,"activeArea":[]"#, #""areas":{"a":1},"activeArea":"x""#])
     func `areas that are not a list leave the terminals`(bad: String) throws {
         defer { cleanUp() }
@@ -411,6 +487,7 @@ private func model(
         try file.write(good)
         for bad in [
             CanvasDocument(id: id, areas: [area("relative")]), CanvasDocument(id: id, areas: [area("/a"), area("/a")]),
+            CanvasDocument(id: id, areas: [area("/a", identity: "a@1"), area("/b", identity: "a@1")]),
             CanvasDocument(id: id, nodes: [place(1, 2)]), CanvasDocument(id: id, activeArea: UUID()),
             CanvasDocument(id: id, areas: [area("/" + String(repeating: "a", count: 1024))]),
         ] { #expect(throws: LayoutError.noPermissionOrSpace) { try file.write(bad) } }

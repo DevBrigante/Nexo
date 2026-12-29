@@ -149,9 +149,9 @@ public struct LayoutFile: Sendable {
         let terminals = Set(good.filter(\.isTerminal).map(\.id))
         var ids: Set<UUID> = []
         var nodes = good.filter { ($0.isTerminal || !terminals.contains($0.id)) && ids.insert($0.id).inserted }
-        var known: Set<UUID> = [], folders: Set<String> = []
+        var known: Set<UUID> = [], keys: Set<CanvasArea.Key> = []
         let areas = (body.areas?.value ?? []).compactMap(\.value).filter { area in
-            area.isValid && !known.contains(area.id) && folders.insert(area.folder).inserted && known.insert(area.id).inserted
+            area.isValid && !known.contains(area.id) && keys.insert(area.key).inserted && known.insert(area.id).inserted
         }
         // The terminals of an area that did not come back stay in their place, now in the area of the project.
         for i in nodes.indices where nodes[i].area.map(known.contains) == false { nodes[i].area = nil }
@@ -166,7 +166,7 @@ public struct LayoutFile: Sendable {
     private func isValid(_ d: CanvasDocument) -> Bool {
         guard d.id == id, d.version == CanvasDocument.currentVersion,
               Set(d.nodes.map(\.id)).count == d.nodes.count, d.nodes.allSatisfy({ CanvasMetrics.accepts($0.frame) }),
-              Set(d.areas.map(\.folder)).count == d.areas.count, d.areas.allSatisfy(\.isValid)
+              Set(d.areas.map(\.key)).count == d.areas.count, d.areas.allSatisfy(\.isValid)
         else { return false }
         let known = Set(d.areas.map(\.id)), used = Set(d.nodes.compactMap(\.area))
         guard known.count == d.areas.count, known.isSuperset(of: used) else { return false }
