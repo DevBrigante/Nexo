@@ -654,7 +654,7 @@ struct KeyboardAccessibilityTests {
             await settle(scene)
             #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
         }
-        #expect(spoken == ["Abrir outra pasta…, botão", "Fechar, botão"])
+        #expect(spoken == ["alfa", "Abrir outra pasta…, botão", "Fechar, botão"])
 
         // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
         scene.key("\t", code: 48)
@@ -952,6 +952,23 @@ struct KeyboardAccessibilityTests {
         #expect(spoken == (kind == .search
             ? ["Limpar busca, botão", "Fechar, botão"]
             : ["Limpar filtro, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `getting to the list with Tab tells the selected row, as the arrows do`(kind: Panel) async throws {
+        var spoken: [String] = []
+        let scene = Scene(), panel = try await open(kind, in: scene, spoken: { spoken.append($0) })
+        scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125)
+        let selected = try #require(spoken.last)
+        #expect(selected.contains("beta"))
+        spoken = []
+        scene.key("\t", code: 48)
+        #expect(panel.isOnList() && spoken == [selected])
+        // Coming back to it from the button after it too.
+        scene.key("\t", code: 48)
+        spoken = []
+        scene.key("\t", .shift, code: 48)
+        #expect(panel.isOnList() && spoken == [selected])
     }
 
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {

@@ -189,11 +189,14 @@ final class SearchPanelModel {
         let current = stops.firstIndex(of: focus) ?? 0
         focus = stops[(current + step + stops.count) % stops.count]
         showsFocusRing = true
-        // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring, or which row is selected.
         switch focus {
         case .clearSearch: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
         case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
-        case .field, .list: break
+        case .list:
+            let shown = displayedItems
+            if let selected = shown.first(where: { $0.target == selectedTarget }) { onAnnounce(spokenName(of: selected, in: shown)) }
+        case .field: break
         }
     }
 

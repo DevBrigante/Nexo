@@ -280,12 +280,14 @@ final class WorkspacePanelModel {
         let current = stops.firstIndex(of: focus) ?? 0
         focus = stops[(current + step + stops.count) % stops.count]
         showsFocusRing = true
-        // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring, or which row is selected.
         switch focus {
         case .clearFilter: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
         case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
         case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
-        case .filter, .list: break
+        case .list:
+            if let name = selection.flatMap(spokenName) { onAnnounce(name) }
+        case .filter: break
         }
     }
 
