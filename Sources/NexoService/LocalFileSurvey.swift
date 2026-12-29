@@ -113,11 +113,16 @@ struct LocalFileSurvey: GitWorker {
         let commands = try commands(for: source)
         var budget = LocalBudget(stop: stop, deadline: deadline)
         let inventory = try LocalInventory(commands, source.commit, budget)
-        let candidates = try inventory.candidates()
-        let ignored = try commands.ignored(candidates)
-        try commands.checkFilters(candidates)
         let root = try LocalDirectory.root(source.folder)
         guard root.identity == source.root else { throw LocalFilesProblem.reviewRequired }
+        // check-ignore refuses a path beyond a symlink. Do not let Git resolve a parent that we would not open.
+        let candidates = try inventory.candidates().filter { path in
+            try budget.check()
+            guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path) else { return false }
+            return try parent.stamp(name) != nil
+        }
+        let ignored = try commands.ignored(candidates)
+        try commands.checkFilters(candidates)
         var choices: [LocalChoice] = [], hasProtected = false, names = 0
         for path in candidates {
             try budget.check()

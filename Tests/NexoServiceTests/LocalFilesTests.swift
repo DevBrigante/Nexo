@@ -130,6 +130,18 @@ struct LocalSite {
         #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
     }
 
+    @Test func aLinkedAncestorCannotExposeItsFilesOrBlockOtherChoices() async throws {
+        let site = try await LocalSite()
+        let outside = try site.disk.folder("outside")
+        try Data("outside".utf8).write(to: URL(filePath: outside + "/b c.txt"))
+        try FileManager.default.moveItem(atPath: site.project + "/src", toPath: site.disk.base + "/saved")
+        try #require(symlink(outside, site.project + "/src") == 0)
+        try site.put(".git/info/exclude", "src\n")
+        try site.put("other")
+        #expect(try await site.survey().preview.files.map(\.path) == ["other"])
+        #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "outside")
+    }
+
     @Test func branchAvailabilityAndUnsafeGitStates() async throws {
         var site = try await LocalSite()
         let original = site.plan.start
