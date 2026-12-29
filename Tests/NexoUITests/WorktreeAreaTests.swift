@@ -1061,6 +1061,45 @@ struct WorktreeAreaTests {
         #expect(service.shells.map(\.folder) == [folder])
     }
 
+    @Test func `a late answer about the project opens no shell by itself after the folder picker, and another is asked for`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = home + "/api", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil, worktree: nil,
+            grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.remove(folder)
+        git.report = .noRepository
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service), picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        try scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame)]))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        #expect(scene.canvas.notice?.text.text == "A pasta api não foi encontrada.")
+
+        git.putBack(folder)
+        git.slowFolder = home
+        try await scene.read(repository(), git)
+        try #require(await waitUntil { git.startedInspections > 0 })
+        // It is about another folder, and closes before the answer comes.
+        let locating = Task { await scene.project.locate("/wt/exportar") }
+        try #require(await waitUntil { picker.isOpen })
+        let late = git.startedInspections
+        picker.finish(with: nil)
+        await locating.value
+        git.answerInspections(late)
+        #expect(await waitUntil { git.startedInspections > late })
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+
+        git.slowFolder = nil
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
     @Test func `opening the folder picker in the same turn as a worktree reading defers the automatic batch`() async throws {
         let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
         defer { try? FileManager.default.removeItem(at: store) }

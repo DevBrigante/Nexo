@@ -93,6 +93,8 @@ final class SearchPanelModel {
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
     /// Moves the keyboard back to the search field when the focused stop disappears.
     @ObservationIgnored var onFocusField: () -> Void = {}
+    /// Of the last key. The Esc that came with one takes only it away, and the panel stays.
+    @ObservationIgnored var pendingAccent: PendingAccent?
     @ObservationIgnored private var lastResultAnnouncement: String?
     /// Updates the host card frame whenever the desired height changes.
     @ObservationIgnored var onHeightChange: () -> Void = {}
@@ -532,7 +534,11 @@ private struct SearchPanelView: View {
                 theme: model.theme,
                 onMove: { model.moveSelection(delta: $0) },
                 onConfirm: { model.confirmSelection() },
-                onCancel: { model.onClose() },
+                onCancel: { editor in
+                    guard let accent = model.pendingAccent else { return model.onClose() }
+                    model.pendingAccent = nil
+                    accent.remove(from: editor)
+                },
                 onTab: onTab,
                 onClick: { model.hideFocusRing() },
                 onFocusChange: { isFocused in
@@ -730,7 +736,7 @@ private struct SearchField: NSViewRepresentable {
     let theme: Theme
     let onMove: (Int) -> Void
     let onConfirm: () -> Void
-    let onCancel: () -> Void
+    let onCancel: (NSTextView) -> Void
     let onTab: (Int) -> Void
     let onClick: () -> Void
     let onFocusChange: (Bool) -> Void
@@ -805,7 +811,7 @@ private struct SearchField: NSViewRepresentable {
                 parent.onConfirm()
                 return true
             case #selector(NSResponder.cancelOperation(_:)):
-                parent.onCancel()
+                parent.onCancel(textView)
                 return true
             case #selector(NSResponder.insertTab(_:)):
                 parent.onTab(1)

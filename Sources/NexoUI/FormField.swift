@@ -308,6 +308,31 @@ extension NSTextView {
     }
 }
 
+/// What waited for its next key when Esc came, as an accent does. macOS writes it in the text before the command of the
+/// key, and by then nothing tells it from the rest.
+@MainActor
+struct PendingAccent {
+    private let place: Int
+    /// The length of the text around it.
+    private let rest: Int
+
+    /// `nil` for any other key, and when nothing waits.
+    init?(in responder: NSResponder?, before event: NSEvent) {
+        guard event.charactersIgnoringModifiers == "\u{1B}", let editor = responder as? NSTextView, editor.hasMarkedText()
+        else { return nil }
+        let marked = editor.markedRange()
+        place = marked.location
+        rest = (editor.string as NSString).length - marked.length
+    }
+
+    func remove(from editor: NSTextView) {
+        let written = (editor.string as NSString).length - rest
+        guard written > 0, place <= rest else { return }
+        editor.setSelectedRange(NSRange(location: place, length: written))
+        editor.delete(nil)
+    }
+}
+
 extension NSTextField {
     /// Whether an accent, or a word being composed, waits for its next key. Another text in the field would end it.
     var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }

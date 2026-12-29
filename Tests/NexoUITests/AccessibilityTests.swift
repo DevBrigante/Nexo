@@ -790,6 +790,47 @@ struct KeyboardAccessibilityTests {
         #expect(!panel.isOpen())
     }
 
+    /// What Esc finds in the field: an accent that waits, one that already got its letter, or none.
+    enum Accent: CaseIterable { case waiting, written, none }
+
+    /// With an accent waiting, macOS gives the key to the field, writes what waited, and only then sends the command.
+    @Test(arguments: Panel.allCases, Accent.allCases)
+    func `Esc takes away the accent that macOS has just written, and closes the panel when none waited`(
+        kind: Panel, accent: Accent
+    ) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene), nowhere = NSRange(location: NSNotFound, length: 0)
+        scene.key("al")
+        await settle(scene)
+        let editor = try #require(panel.editor), field = try #require(panel.field())
+        func press(_ key: String, code: UInt16, writing text: String) throws {
+            // In the middle of the text.
+            editor.setSelectedRange(NSRange(location: 1, length: 0))
+            editor.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: nowhere)
+            try #require(editor.hasMarkedText())
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: scene.window.windowNumber,
+                context: nil, characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: code
+            ))
+            #expect(!scene.window.keeps(event))
+            editor.insertText(text, replacementRange: nowhere)
+            try #require(!editor.hasMarkedText() && editor.string == "a\(text)l")
+        }
+        switch accent {
+        case .waiting:
+            try press("\u{1B}", code: 53, writing: "´")
+            let command = #selector(NSResponder.cancelOperation(_:))
+            #expect(field.delegate?.control?(field, textView: editor, doCommandBy: command) == true)
+            #expect(panel.isOpen() && editor.string == "al" && panel.query() == "al")
+            #expect(editor.selectedRange() == NSRange(location: 1, length: 0))
+            await settle(scene)
+            #expect(panel.isOpen() && panel.hasKeyboard && field.stringValue == "al")
+        case .written: try press("a", code: 0, writing: "á")
+        case .none: break
+        }
+        scene.esc()
+        #expect(!panel.isOpen())
+    }
+
     @Test(arguments: Panel.allCases)
     func `Space opens the selected row, and held on a button that gives the field back it writes nothing`(
         kind: Panel
