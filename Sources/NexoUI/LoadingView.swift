@@ -50,17 +50,12 @@ final class LoadingView: NSView {
         let textWidth = min(L.textWidth, available)
         let barWidth = min(L.barWidth, available)
         let textX = ((bounds.width - textWidth) / 2).rounded()
-        title.frame = CGRect(
-            x: textX, y: (bounds.midY + L.titleOffsetY).rounded(), width: textWidth, height: title.height(forWidth: textWidth)
-        )
+        title.place(x: textX, midY: bounds.midY + L.titleOffsetY, width: textWidth)
         progressBar.frame = CGRect(
             x: ((bounds.width - barWidth) / 2).rounded(), y: (bounds.midY + L.barOffsetY).rounded(),
             width: barWidth, height: L.barHeight
         )
-        subtitle.frame = CGRect(
-            x: textX, y: (bounds.midY + L.subtitleOffsetY).rounded(),
-            width: textWidth, height: subtitle.height(forWidth: textWidth)
-        )
+        subtitle.place(x: textX, midY: bounds.midY + L.subtitleOffsetY, width: textWidth)
     }
 
     override func draw(_ dirtyRect: NSRect) {

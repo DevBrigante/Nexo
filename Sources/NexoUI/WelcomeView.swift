@@ -268,6 +268,7 @@ private struct OpeningCardView: View {
                     .foregroundStyle(tokens.text.swiftUI)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .padding(.bottom, O.titleLift * 2)
             }
             Text("Lendo o projeto…")
                 .font(Fonts.secondaryText.swiftUI)

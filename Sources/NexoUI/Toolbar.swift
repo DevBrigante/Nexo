@@ -91,6 +91,10 @@ final class TerminalPreviewView: NSView {
     private var fullFolder: String
     private var fullBranch: String?
     private(set) var showsIcon = false
+    /// The point where the drawing began, on the corner that stays.
+    private(set) lazy var origin = FaceView { [unowned self] in drawOrigin() }
+    /// Where the drawing began, in the same points as the frame of this view.
+    var start = CGPoint.zero
 
     init(theme: Theme, folder: String = "~", branch: String? = nil) {
         tokens = .of(theme)
@@ -101,6 +105,7 @@ final class TerminalPreviewView: NSView {
         super.init(frame: .zero)
         addSubview(self.folder)
         addSubview(self.branch)
+        addSubview(origin)
     }
 
     @available(*, unavailable)
@@ -116,6 +121,7 @@ final class TerminalPreviewView: NSView {
         tokens = .of(theme)
         folder.color = tokens.blue.ns
         branch.color = tokens.blue.ns
+        origin.needsDisplay = true
         needsDisplay = true
     }
 
@@ -169,6 +175,22 @@ final class TerminalPreviewView: NSView {
     override func layout() {
         super.layout()
         placeTexts()
+        // A drawing that began out of view has its point on the nearest corner.
+        let side = Metrics.TerminalPreview.origin
+        origin.frame = CGRect(
+            x: (start.x > frame.midX ? bounds.maxX : 0) - side / 2, y: (start.y > frame.midY ? bounds.maxY : 0) - side / 2,
+            width: side, height: side
+        )
+    }
+
+    private func drawOrigin() {
+        let thickness = Metrics.TerminalPreview.thickness
+        let circle = NSBezierPath(ovalIn: origin.bounds.insetBy(dx: thickness / 2, dy: thickness / 2))
+        circle.lineWidth = thickness
+        tokens.toolbarBackground.ns.setFill()
+        circle.fill()
+        tokens.blue.ns.setStroke()
+        circle.stroke()
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -201,6 +223,7 @@ final class TipView: NSView {
         tokens = .of(theme)
         text = TextLabel("Fechar terminal", font: Fonts.tip, color: tokens.tipText.ns, centered: true)
         super.init(frame: CGRect(origin: .zero, size: Metrics.TerminalFrame.tip))
+        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
         addSubview(text)
     }
 
@@ -210,6 +233,7 @@ final class TipView: NSView {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         text.color = tokens.tipText.ns
+        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
         needsDisplay = true
     }
 

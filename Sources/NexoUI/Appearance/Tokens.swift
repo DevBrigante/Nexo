@@ -37,10 +37,11 @@ struct Tokens: Sendable {
     let fieldBackground, fieldBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
+    let cursorOutline, cursorLines, cursorMiddle: ColorValue
     let emptyAreaBorder: ColorValue
     let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
-    let previousPlace: AlphaColor
+    let previousPlace, previousPlaceFill: AlphaColor
     /// Inside the box around the group, and inside the lasso.
     let groupFill, lassoFill: AlphaColor
 
@@ -49,14 +50,14 @@ struct Tokens: Sendable {
         @inline(never) func color(_ light: UInt32, _ dark: UInt32) -> ColorValue {
             ColorValue(theme == .light ? light : dark)
         }
-        let text = color(0x202124, 0xF1F2F4), blue = color(0x076DD7, 0x7DB5FB)
+        let text = color(0x202124, 0xF1F2F4), blue = color(0x076DD7, 0x7DB5FB), areaFill = color(0x007AFF, 0x7DB5FB)
         return Tokens(
             canvas: color(0xFCFCFB, 0x141518),
             gridLines: color(0xEDEEEF, 0x1F2024),
             text: text,
             secondary: color(0x65696F, 0xACAFB6),
             blue: blue,
-            claude: color(0xBF5C2B, 0xF29568),
+            claude: color(0xB95530, 0xF29568),
             error: color(0xB43225, 0xFFA3A0),
             warning: color(0x9D4A00, 0xFFBD81),
             success: color(0x16724D, 0x92DFA1),
@@ -88,6 +89,9 @@ struct Tokens: Sendable {
             brandDot: color(0x6FAFFF, 0x6FAFFF),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),
+            cursorOutline: color(0xFFFFFF, 0xFFFFFF),
+            cursorLines: color(0x202124, 0x202124),
+            cursorMiddle: color(0x076DD7, 0x076DD7),
             emptyAreaBorder: color(0xADB6C2, 0x4E525A),
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
@@ -95,8 +99,9 @@ struct Tokens: Sendable {
             emptyAreaFill: AlphaColor(color: color(0xFFFFFF, 0x1C1D20), alpha: 0.5),
             shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
             previousPlace: AlphaColor(color: blue, alpha: 0.4),
-            groupFill: AlphaColor(color: blue, alpha: 0.024),
-            lassoFill: AlphaColor(color: blue, alpha: 0.086)
+            previousPlaceFill: AlphaColor(color: areaFill, alpha: 0.02),
+            groupFill: AlphaColor(color: areaFill, alpha: 0.024),
+            lassoFill: AlphaColor(color: areaFill, alpha: 0.086)
         )
     }
 }

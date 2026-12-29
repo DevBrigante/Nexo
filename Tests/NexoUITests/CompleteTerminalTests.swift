@@ -232,6 +232,13 @@ private func makeGitFolder(_ root: URL, head: String) throws -> URL {
 
 // MARK: - S1, S2, S3: Exact stroke drawing, cancellations and reopening small terminals
 
+/// Where the cells of a frame may be. The first line starts a little higher than the margin, as in the design.
+@MainActor
+private func textArea(of frameView: TerminalFrameView) -> CGRect {
+    typealias T = Metrics.Terminal
+    return frameView.surface.bounds.insetBy(dx: T.margin, dy: T.margin).offsetBy(dx: 0, dy: T.topMargin - T.margin)
+}
+
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct ExactStrokeTests {
@@ -285,7 +292,7 @@ struct ExactStrokeTests {
         #expect(frameView.state.grid == expectedGrid)
 
         // Every column and row fits inside the text area of the frame.
-        let inside = frameView.surface.bounds.insetBy(dx: Metrics.Terminal.margin, dy: Metrics.Terminal.margin)
+        let inside = textArea(of: frameView)
         #expect(inside.contains(frameView.surface.screen.frame))
 
         if matchesPreview, let previewShot {
@@ -413,7 +420,7 @@ struct ExactStrokeTests {
         #expect(smallBack.state.pid == smallPID)
 
         let hugeBack = try #require(reopened.canvas.frameView(hugeID))
-        let hugeInside = hugeBack.surface.bounds.insetBy(dx: Metrics.Terminal.margin, dy: Metrics.Terminal.margin)
+        let hugeInside = textArea(of: hugeBack)
         #expect(hugeBack.state.grid == Grid(columns: 133, rows: 32))
         #expect(hugeInside.contains(hugeBack.surface.screen.frame))
         #expect(TerminalFrameView.grid(for: hugeBack.frame.size).columns >= 133)
@@ -880,7 +887,7 @@ struct DestinationNoticeCloseTests {
             #expect(scene.canvas.frameViews.isEmpty)
             #expect(scene.canvas.isToolActive)
 
-            #expect(cursor(noticeTextPoint) == .crosshair)
+            #expect(cursor(noticeTextPoint) == Cursors.drawing)
         }
 
         // Starting a drag on the notice text (outside the button) draws a 200×150 area and creates the terminal.

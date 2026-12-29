@@ -561,6 +561,7 @@ final class WorkspaceController {
             panelModel.worktrees = []
             panelModel.worktreesTruncated = false
         }
+        panelModel.activeAreaLabel = isShowingProject ? active.activeWorktreeLabel : nil
         panelModel.onCanvasFolders = isShowingProject ? active.onCanvasAreaFolders : []
         canvasView.placePanelAndNotice()
     }

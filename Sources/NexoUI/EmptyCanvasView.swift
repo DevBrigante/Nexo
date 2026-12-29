@@ -71,30 +71,26 @@ final class EmptyCanvasView: NSView {
         let contentWidth = min(E.maxWidth, max(0, bounds.width - E.margin * 2))
         let contentX = ((bounds.width - contentWidth) / 2).rounded()
 
-        let titleHeight = title.height(forWidth: contentWidth)
-        let pathHeight = path.height(forWidth: contentWidth)
+        // Always in the same place: what Git says comes later, and must not move the rest. Neither do the letters of a name,
+        // which macOS may take from a taller font.
+        let middle = bounds.midY.rounded()
+        folderIconRect = CGRect(
+            x: ((bounds.width - E.icon) / 2).rounded(), y: middle - E.aboveMiddle, width: E.icon, height: E.icon
+        )
+        title.place(x: contentX, midY: middle - E.titleAboveMiddle, width: contentWidth)
+        path.place(x: contentX, midY: middle + E.pathBelowMiddle, width: contentWidth)
+
         let hintTextWidth = min(hint.naturalWidth, max(0, contentWidth - E.hintIcon - E.hintIconGap))
-        let hintHeight = max(E.hintIcon, hint.height(forWidth: hintTextWidth))
-        // Always in the same place: what Git says comes later, and must not move the rest.
-        var y = (bounds.midY - E.aboveMiddle).rounded()
-        folderIconRect = CGRect(x: ((bounds.width - E.icon) / 2).rounded(), y: y, width: E.icon, height: E.icon)
-        y += E.icon + E.titleGap
-
-        title.frame = CGRect(x: contentX, y: y, width: contentWidth, height: titleHeight)
-        y += titleHeight + E.pathGap
-
-        path.frame = CGRect(x: contentX, y: y, width: contentWidth, height: pathHeight)
-        y += pathHeight + E.hintGap
-
         let hintRowWidth = E.hintIcon + E.hintIconGap + hintTextWidth
-        let hintRowX = ((bounds.width - hintRowWidth) / 2).rounded()
-        let hintMidY = y + hintHeight / 2
+        // In a narrow window it moves to the left to fit.
+        let hintRowX = max(contentX, min((bounds.midX - E.hintLeading).rounded(), contentX + contentWidth - hintRowWidth))
+        let hintMidY = middle + E.hintBelowMiddle
         hintIconRect = CGRect(x: hintRowX, y: (hintMidY - E.hintIcon / 2).rounded(), width: E.hintIcon, height: E.hintIcon)
         hint.place(x: hintRowX + E.hintIcon + E.hintIconGap, midY: hintMidY, width: hintTextWidth)
 
         if !footnote.isHidden {
-            let height = footnote.height(forWidth: contentWidth), gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
-            footnote.frame = CGRect(x: contentX, y: (hintMidY + gap - height / 2).rounded(), width: contentWidth, height: height)
+            let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
+            footnote.place(x: contentX, midY: hintMidY + gap, width: contentWidth)
         }
         needsDisplay = true
     }

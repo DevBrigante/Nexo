@@ -56,7 +56,7 @@ final class SelectionBar: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         drawCard(
-            bounds, radius: Metrics.SelectionBar.radius, background: tokens.toolbarBackground.ns, border: tokens.toolbarBorder.ns
+            bounds, radius: Metrics.SelectionBar.radius, background: tokens.toolbarBackground.ns, border: tokens.frameBorder.ns
         )
     }
 }

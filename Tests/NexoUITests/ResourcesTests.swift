@@ -45,4 +45,12 @@ struct ResourcesTests {
         #expect(max(box.width, box.height) > 0)
         #expect(rect.contains(box))
     }
+
+    @Test func `the X of a frame goes from 3 to 11 of its 14 points, as in the design`() {
+        let size = Metrics.TerminalFrame.close
+        let box = Icon.frameClose.path(in: CGRect(x: 0, y: 0, width: size, height: size)).boundingBoxOfPath
+        for (side, expected) in [(box.minX, 3), (box.minY, 3), (box.maxX, 11), (box.maxY, 11)] as [(CGFloat, CGFloat)] {
+            #expect(abs(side - expected) < 0.01)
+        }
+    }
 }

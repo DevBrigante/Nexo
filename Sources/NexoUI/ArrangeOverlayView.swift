@@ -89,11 +89,10 @@ final class ArrangeOverlayView: NSView {
 /// What a gesture has to say while it goes on: the size of what is being resized, or how many terminals the lasso takes.
 final class TagView: NSView {
     let text: TextLabel
-    private let metrics: Metrics.Tag
+    private var metrics = Metrics.Tag.size { didSet { needsDisplay = true } }
     private var tokens: Tokens
 
-    init(font: NSFont, metrics: Metrics.Tag, theme: Theme) {
-        self.metrics = metrics
+    init(font: NSFont, theme: Theme) {
         tokens = .of(theme)
         text = TextLabel(font: font, color: tokens.primaryButtonText.ns, centered: true)
         super.init(frame: .zero)
@@ -111,15 +110,17 @@ final class TagView: NSView {
     }
 
     /// Under the right corner of this area, and always whole inside the window.
-    func show(_ content: String, below area: CGRect, in window: CGRect) {
+    func show(_ content: String, as metrics: Metrics.Tag, below area: CGRect, in window: CGRect) {
+        self.metrics = metrics
         text.text = content
         let width = text.naturalWidth + metrics.sideMargin * 2, height = metrics.height
         let limits = window.insetBy(dx: Metrics.Tag.windowMargin, dy: Metrics.Tag.windowMargin)
         frame = CGRect(
-            x: max(min(area.maxX, limits.maxX) - width, limits.minX).rounded(),
+            x: max(min(area.maxX + metrics.overhang, limits.maxX) - width, limits.minX).rounded(),
             y: max(min(area.maxY + metrics.distance, limits.maxY - height), limits.minY).rounded(),
             width: width, height: height
         )
+        needsLayout = true
         isHidden = false
     }
 
@@ -128,7 +129,7 @@ final class TagView: NSView {
 
     override func layout() {
         super.layout()
-        text.place(x: 0, midY: bounds.midY, width: bounds.width)
+        text.place(x: 0, midY: metrics.textY, width: bounds.width)
     }
 
     override func draw(_ dirtyRect: NSRect) {
