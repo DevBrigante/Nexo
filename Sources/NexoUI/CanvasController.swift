@@ -329,8 +329,7 @@ final class CanvasController {
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
             switch $0 {
-            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationMissing,
-                 .destinationChanged: true
+            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged: true
             default: false
             }
         }
@@ -640,8 +639,8 @@ final class CanvasController {
             switch error as? NexoError {
             case .channelClosed: connection.lost()
             case .destinationChanged: if isActive { notices.notify(.destinationChanged) }
-            case .invalidFolder where destination.area != nil:
-                if isActive { notices.notify(.destinationMissing(destination.folder)) }
+            // The folder of the worktree was gone before the release.
+            case .invalidFolder where destination.area != nil: if isActive { notices.notify(.destinationChanged) }
             default: await onOpenFailed?()
             }
             // What the person saw may be old.
@@ -652,7 +651,6 @@ final class CanvasController {
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
         notices.dismiss(.destinationChanged)
-        notices.dismiss { if case .destinationMissing = $0 { true } else { false } }
         // The folder is good after all.
         if !isSettled, isActive { showTerminals() }
         // Its shell may have exited already.
