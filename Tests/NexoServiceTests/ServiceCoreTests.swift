@@ -204,9 +204,10 @@ func processorTime(_ work: () -> Void) -> Duration {
     return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
 }
 
-/// The disk has more time to answer than in the app, for the same reason.
-func inspector(_ git: GitCommand?, gitTimeout: Duration = .seconds(30)) -> FolderInspector {
-    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
+/// The disk has more time to answer than in the app, for the same reason. And nobody gives up on Git before its time, unless
+/// the test says so.
+func inspector(_ git: GitCommand?, gitTimeout: Duration = .seconds(30), gitPatience: Duration? = nil) -> FolderInspector {
+    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout, gitPatience: gitPatience ?? gitTimeout)
 }
 
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be

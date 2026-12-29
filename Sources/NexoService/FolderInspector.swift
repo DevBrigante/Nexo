@@ -10,28 +10,41 @@ actor FolderInspector {
     private let git: GitCommand?
     private let presenceTimeout: Duration
     private let gitTimeout: Duration
+    /// How long a project waits for Git before it opens without it.
+    private let gitPatience: Duration
     /// For what may block.
     private let queue = DispatchQueue(label: "nexo.folders", attributes: .concurrent)
 
     /// Something to find out about a folder.
     private struct Job: Hashable {
-        enum Step: Hashable {
-            case presence, contents
-            case git(knownCommit: String?)
-        }
+        enum Step: Hashable { case presence, contents }
         var folder: String
         var step: Step
     }
+
+    private struct Repository: Hashable {
+        var path: String
+        var knownCommit: String?
+    }
+
+    private let gitReadings: FreshReadings<Repository, GitState>
+    /// Those whose last request went away without Git. The next one has all the time there is.
+    private var slow: Set<Repository> = []
 
     /// Who waits for each job. A job stays here until it ends, even if everyone gave up on it: a stuck disk then holds one
     /// thread, and not one per click.
     private var waiting: [Job: [Int: CheckedContinuation<FolderReport, Never>]] = [:]
     private var lastWaiter = 0
 
-    init(git: GitCommand?, presenceTimeout: Duration = .seconds(5), gitTimeout: Duration = .seconds(30)) {
+    init(
+        git: GitCommand?, presenceTimeout: Duration = .seconds(5), gitTimeout: Duration = .seconds(30),
+        gitPatience: Duration = .seconds(10)
+    ) {
         self.git = git
         self.presenceTimeout = presenceTimeout
         self.gitTimeout = gitTimeout
+        self.gitPatience = gitPatience
+        gitReadings = FreshReadings(queue: queue)
     }
 
     /// The folders and the Git of this Mac.
@@ -53,12 +66,20 @@ actor FolderInspector {
         }
         guard case .ready(let path, _) = contents else { return contents }
         guard let git else { return .ready(path: path, git: .unreadable) }
-        let timeout = gitTimeout
-        return await perform(
-            Job(folder: path, step: .git(knownCommit: knownCommit)), within: timeout, late: .ready(path: path, git: .unreadable)
-        ) {
-            .ready(path: path, git: git.state(of: path, knownCommit: knownCommit, timeout: timeout))
+        return .ready(path: path, git: await read(Repository(path: path, knownCommit: knownCommit), git))
+    }
+
+    /// The folder already opened, and that is what a project needs to come to the screen. So a slow Git is answered with
+    /// `notChecked`, and whoever asks again waits for it until the end.
+    private func read(_ repository: Repository, _ git: GitCommand) async -> GitState {
+        let timeout = gitTimeout, isPatient = slow.remove(repository) != nil || gitPatience >= timeout
+        let state = await gitReadings.read(repository, within: isPatient ? timeout : gitPatience) {
+            git.state(of: repository.path, knownCommit: repository.knownCommit, timeout: timeout)
         }
+        if let state { return state }
+        guard !isPatient else { return .unreadable }
+        slow.insert(repository)
+        return .notChecked
     }
 
     // MARK: Waiting
@@ -69,7 +90,7 @@ actor FolderInspector {
         lastWaiter += 1
         let waiter = lastWaiter
         let timer = Task {
-            try? await Task.sleep(for: timeout)
+            try? await Task.sleep(for: timeout, clock: .suspending)
             waiting[job]?.removeValue(forKey: waiter)?.resume(returning: late)
         }
         defer { timer.cancel() }

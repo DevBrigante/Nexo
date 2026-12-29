@@ -192,6 +192,40 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         #expect(await waitUntil { kill(pid, 0) != 0 })
     }
 
+    @Test func `a slow Git does not hold the folder, and whoever asks again gets what it finds from then on`() async throws {
+        let disk = try Disk(), (folder, first) = try await disk.repository("a"), commit = try #require(first)
+        let branch = disk.base + "/branch", asked = disk.base + "/asked", release = disk.base + "/release"
+        try "before".write(toFile: branch, atomically: true, encoding: .utf8)
+        // After the settings comes what Git has to do. The branch is the first thing it is asked.
+        let script = try disk.script("git", """
+            case "$7" in
+            symbolic-ref) echo "refs/heads/$(/bin/cat '\(branch)')" ;;
+            rev-parse)
+                echo >> '\(asked)'
+                while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done
+                echo \(commit) ;;
+            esac
+            """)
+        let inspector = inspector(
+            GitCommand(executable: script, home: disk.base), gitTimeout: .seconds(60), gitPatience: .milliseconds(100)
+        )
+        let check = FolderCheck.git(knownCommit: commit), opened = FolderReport.ready(path: folder, git: .notChecked)
+        #expect(await inspector.inspect(folder, check) == opened)
+        try #require(await waitUntil { FileManager.default.fileExists(atPath: asked) })
+
+        try "after".write(toFile: branch, atomically: true, encoding: .utf8)
+        let reports = try await withThrowingTaskGroup(of: FolderReport.self) { group in
+            for _ in 0..<2 { group.addTask { await inspector.inspect(folder, check) } }
+            // Only one of them asked again after a request without Git, and waits as long as it takes.
+            let impatient = try await group.next()
+            try "".write(toFile: release, atomically: true, encoding: .utf8)
+            return [impatient, try await group.next()]
+        }
+        #expect(reports == [
+            opened, .ready(path: folder, git: .repository(branch: "after", hasCommits: true, firstCommit: commit)),
+        ])
+    }
+
     /// `ask` goes to a Git that never answers, and this returns the processes it took and what it said. On a busy machine
     /// the limit may pass before Git even starts, or before the folder opens, which proves nothing: then it is done again,
     /// with more time.
@@ -236,7 +270,7 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
         }
     }
 
-    @Test func `many requests for a stuck folder hold a single process, and all of them get an answer`() async throws {
+    @Test func `many requests for a stuck folder hold one process at a time, and all of them get an answer`() async throws {
         let disk = try Disk(), (folder, _) = try await disk.repository("a")
         let (started, reports) = try await askStuckGit(disk) { inspector in
             await withTaskGroup(of: FolderReport.self) { group in
@@ -245,7 +279,8 @@ private func names(in folder: String) throws -> [String] { try FileManager.defau
             }
         }
         #expect(reports == Array(repeating: .ready(path: folder, git: .unreadable), count: 20))
-        #expect(started.count == 1)
+        // The second one is for all who came during the first.
+        #expect((1...2).contains(started.count))
     }
 
     // MARK: In the service
