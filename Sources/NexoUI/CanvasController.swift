@@ -1009,11 +1009,14 @@ final class CanvasController {
         }
     }
 
+    private var isMissingReopenBlocked: Bool {
+        isChoosingFolder || canvasView.isChangingWorkspace || connection.isReopening || isProjectLocating?() == true
+    }
+
     /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree.
     private func reopenMissingShells() {
         guard isActive, isSettled, connection.client != nil, hasReadyMissingShells else { return }
-        if missingReopen != nil || isChoosingFolder || canvasView.isChangingWorkspace || connection.isReopening
-            || isProjectLocating?() == true {
+        if missingReopen != nil || isMissingReopenBlocked {
             needsMissingReopen = true
             return
         }
@@ -1028,20 +1031,27 @@ final class CanvasController {
                 }
             }
             guard self.isActive, self.isSettled, self.connection.client === client else { return }
+            if self.isMissingReopenBlocked {
+                self.needsMissingReopen = true
+                return
+            }
             let shells: [(id: TerminalID, folder: String)] = self.connection.terminals.compactMap { state in
                 guard state.project == self.workspace.id, state.situation == .folderMissing,
                       self.worktree(around: state.folder)?.folder == .ready else { return nil }
                 return (state.id, state.folder)
             }
             guard !shells.isEmpty else { return }
-            let started = await self.connection.reopenAutomatically(shells)
-            if !started { self.needsMissingReopen = true }
+            let result = await self.connection.reopenAutomatically(shells)
+            if result != .completed, self.isActive, self.isSettled, self.connection.client === client {
+                self.needsMissingReopen = true
+            }
         }
     }
 
     /// Retries a deferred automatic recovery once what blocked it ends, checking project, connection, situation and folder again.
     func resumeMissingReopen() {
         guard needsMissingReopen else { return }
+        if missingReopen != nil || isMissingReopenBlocked { return }
         needsMissingReopen = false
         reopenMissingShells()
     }
