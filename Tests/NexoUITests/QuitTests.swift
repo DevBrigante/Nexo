@@ -820,6 +820,9 @@ struct QuitTests {
         defer { gate.signal() }
         let start = Task { await scene.controller.start() }
         try #require(await waitUntil { scene.canvas.isOpeningData })
+        for action in [#selector(CanvasWindow.openFolder), #selector(CanvasWindow.toggleWorktreePanel)] {
+            #expect(!scene.window.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")))
+        }
         #expect(await scene.controller.quit(systemExit: true))
         gate.signal()
         await start.value

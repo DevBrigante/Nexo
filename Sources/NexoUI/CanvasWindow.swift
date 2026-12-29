@@ -266,7 +266,7 @@ class CanvasWindow: NSWindow {
         case #selector(redoLayout):
             return controller?.canRedoLayout == true
         case #selector(openFolder):
-            return canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
+            return !canvasView.isOpeningData && canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
         case #selector(switchProject):
             return canvasView.canSwitchProject
         case #selector(toggleWorktreePanel):

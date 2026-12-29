@@ -448,15 +448,15 @@ final class CanvasView: NSView {
         hasProjects && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
-        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenSearchPanel: Bool {
-        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenMapPanel: Bool {
-        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        !isOpeningData && modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var visibleNoticeButton: ActionButton? {
@@ -860,17 +860,17 @@ final class CanvasView: NSView {
     }
 
     func show(dialog replacement: ModalView?) {
-        defer { contentChanged() }
         if modal != nil || replacement != nil { ignoresSecondClick = true }
         modal?.removeFromSuperview()
         modal = replacement
         cancelGesturesOfGoneCards()
         guard let replacement else {
             syncDialogHighlight()
-            // The question kept the pointer to itself, wherever it went.
-            elementViews.forEach { $0.findPointer() }
             takeLostKeyboard()
             restoreWelcomeFocus()
+            contentChanged()
+            // The question kept the pointer to itself, wherever it went.
+            elementViews.forEach { $0.findPointer() }
             return
         }
         cancelArranging()
@@ -884,6 +884,7 @@ final class CanvasView: NSView {
         dialogLayer.addSubview(replacement)
         syncDialogHighlight()
         replacement.takeKeyboard()
+        contentChanged()
     }
 
     /// Keeps the highlighted terminal, backdrop, dialog overlay flag and target geometry in sync so a dialog never loses its veil.
