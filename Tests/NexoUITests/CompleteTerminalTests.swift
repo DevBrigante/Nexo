@@ -713,26 +713,32 @@ struct FrameContentTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct DestinationNoticeCloseTests {
+    /// Reads the branch from the disk, and notes what each look found.
+    private func git(noting looks: Record<String?>) -> LocalGit {
+        LocalGit(timeout: .seconds(30)) { folder in
+            let branch = LocalGit.readHead(of: folder)
+            looks.add(branch)
+            return branch
+        }
+    }
+
     @Test func `S8 branch change during stroke refuses to open, while change before stroke or slow inspect opens`() async throws {
         let repo = TestFolder.new("s8")
         defer { try? FileManager.default.removeItem(at: repo) }
         _ = try makeGitFolder(repo, head: "ref: refs/heads/main")
 
         // (a) Branch changes after the stroke starts -> destinationChanged notice, no shell opened.
-        let looks = Mutex(0)
-        let git = LocalGit(timeout: .seconds(30)) { folder in
-            defer { looks.withLock { $0 += 1 } }
-            return LocalGit.readHead(of: folder)
-        }
-        let sceneA = Scene(service: TestService(git: git), home: repo.path)
+        let looksA = Record<String?>()
+        let sceneA = Scene(service: TestService(git: git(noting: looksA)), home: repo.path)
         await sceneA.controller.start()
         sceneA.pickTool()
-        try #require(await waitUntil { looks.withLock { $0 } == 1 })
+        // The preview says `main` since the project opened, so only the looks themselves tell that they are over.
+        try #require(await waitUntil { looksA.all == ["main"] })
         sceneA.mouse(.leftMouseDown, 200, 200)
         sceneA.mouse(.leftMouseDragged, 600, 500)
-        // The one of the stroke is over, and it said `main`.
-        try #require(await waitUntil { looks.withLock { $0 } == 2 })
-        try #require(await waitUntil { sceneA.canvas.preview?.branch.text == "main" })
+        // The one of the stroke.
+        try #require(await waitUntil { looksA.all == ["main", "main"] })
+        #expect(await waitUntil { sceneA.canvas.preview?.branch.text == "main" })
         try Data("ref: refs/heads/outra\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         sceneA.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneA.canvas.notice != nil })
@@ -740,6 +746,8 @@ struct DestinationNoticeCloseTests {
         #expect(sceneA.canvas.notice?.button?.label.text == "Voltar")
         #expect(sceneA.canvas.frameViews.isEmpty)
         #expect(sceneA.service.shells.isEmpty)
+        // The last one is of the service, before it opens.
+        #expect(looksA.all == ["main", "main", "outra"])
         // Something to do again, not a failure: amber as in the design, and red only for what failed.
         #expect(sceneA.canvas.notice?.text.color == ColorValue(0x9D4A00).ns)
         sceneA.window.appearance = NSAppearance(named: .darkAqua)
@@ -749,17 +757,19 @@ struct DestinationNoticeCloseTests {
 
         // (b) Branch changes while tool is active, BEFORE the stroke starts -> opens without notice, footer shows `outra`.
         try Data("ref: refs/heads/main\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
-        let sceneB = Scene(home: repo.path)
+        let looksB = Record<String?>()
+        let sceneB = Scene(service: TestService(git: git(noting: looksB)), home: repo.path)
         await sceneB.controller.start()
         sceneB.pickTool()
-        // The window already has the answer of the first inspection, and it says `main`.
-        try #require(await waitUntil { sceneB.canvas.previewBranch == "main" })
+        try #require(await waitUntil { looksB.all == ["main"] })
         try Data("ref: refs/heads/outra\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         sceneB.mouse(.leftMouseDown, 200, 200)
         sceneB.mouse(.leftMouseDragged, 600, 500)
         sceneB.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneB.canvas.frameViews.count == 1 })
         #expect(sceneB.canvas.notice == nil)
+        // The one of the stroke already found the new branch.
+        #expect(Array(looksB.all.prefix(2)) == ["main", "outra"])
         #expect(await waitUntil { sceneB.canvas.frameViews.first?.branch.text == "outra" })
 
         // (c) Inspect has not answered yet on release -> preview shows only folder and terminal opens.
