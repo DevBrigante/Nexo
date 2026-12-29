@@ -101,6 +101,31 @@ struct LocalSite {
         #expect(try String(contentsOfFile: tree.path + "/" + path, encoding: .utf8) == "change")
     }
 
+    /// As an entry written on Linux. With `core.precomposeUnicode`, Git may also report the same file composed, as a new one,
+    /// and then neither spelling is offered.
+    @Test func aDecomposedNameInTheIndexKeepsItsBytes() async throws {
+        let site = try await LocalSite(), project = site.project, name = "cafe\u{0301}.txt"
+        func isSpelled(_ path: String) -> Bool { path.utf8.elementsEqual(name.utf8) }
+        try site.put(name, "base")
+        try await site.disk.run(project, "-c", "core.precomposeUnicode=false", "add", "-A")
+        try await site.disk.run(project, "commit", "-m", "decomposed name")
+        let entries = try await site.disk.run(project, "ls-files", "-z").split(separator: "\0").map(String.init)
+        try #require(entries.contains(where: isSpelled))
+        try site.put(name, "edited")
+        try site.put("a.txt")
+        let status = try await site.disk.run(project, "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all")
+        let reported = Set(status.split(separator: "\0").map { Data($0.utf8.dropFirst(3)) })
+        let survey = try await site.survey()
+        let paths = survey.preview.files.map(\.path)
+        #expect(paths.contains("a.txt") && paths.allSatisfy { reported.contains(Data($0.utf8)) })
+        let isOffered = paths.contains(name)
+        #expect(isOffered == paths.contains(where: isSpelled) && paths.count == (isOffered ? 2 : 1))
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        #expect(try String(contentsOfFile: tree.path + "/a.txt", encoding: .utf8) == "change")
+        #expect(try String(contentsOfFile: tree.path + "/" + name, encoding: .utf8) == (isOffered ? "edited" : "base"))
+        #expect(await site.disk.worktrees(project).last?.creation == .done)
+    }
+
     @Test(arguments: [false, true])
     func decomposedAccentUsesGitsSpellingOrStopsBeforeCreation(tracked: Bool) async throws {
         let site = try await LocalSite(), project = site.project
