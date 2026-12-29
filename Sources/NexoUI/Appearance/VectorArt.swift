@@ -33,7 +33,7 @@ final class VectorDrawing: @unchecked Sendable {
         case objectBoundingBox
     }
 
-    struct LinearGradient: Sendable {
+    struct LinearGradient: @unchecked Sendable {
         let units: GradientUnits
         let start: CGPoint
         let end: CGPoint
@@ -49,7 +49,7 @@ final class VectorDrawing: @unchecked Sendable {
         }
     }
 
-    struct RadialGradient: Sendable {
+    struct RadialGradient: @unchecked Sendable {
         let units: GradientUnits
         let center: CGPoint
         let focal: CGPoint

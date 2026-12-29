@@ -113,12 +113,12 @@ struct PanelAccessibilityTests {
     func `search panel reports only the selected row and closes via X`() async throws {
         let scene = Scene()
         let first = SearchItem(
-            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
+            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .symbol(.branch), title: "feat/filtros",
             subtitleLeading: "Worktree", subtitleTrailing: "1 terminal", searchableContext: "filtros",
             action: .area(UUID())
         )
         let second = SearchItem(
-            target: .terminal(UUID()), kind: .terminal, icon: .codex, title: "Codex",
+            target: .terminal(UUID()), kind: .terminal, icon: .agent(.codex), title: "Codex",
             subtitleLeading: "feat/filtros", subtitleTrailing: "~/filtros", searchableContext: "feat/filtros",
             action: .terminal(TerminalID())
         )

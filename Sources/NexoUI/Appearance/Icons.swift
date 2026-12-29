@@ -1,7 +1,7 @@
 import AppKit
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
-enum Icon: String, CaseIterable {
+enum Icon: String, CaseIterable, Sendable {
     case terminal, folder, close, minus, plus, expand, side, down, arrow, branch, find, map, check, clock
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose

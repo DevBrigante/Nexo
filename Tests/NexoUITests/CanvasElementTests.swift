@@ -54,7 +54,7 @@ final class CardView: ElementFrameView {
 
     override func searchItem(in place: String?) -> SearchItem? {
         SearchItem(
-            target: .element(elementID), kind: .element, icon: .check, title: spokenName, subtitleLeading: place,
+            target: .element(elementID), kind: .element, icon: .symbol(.check), title: spokenName, subtitleLeading: place,
             subtitleTrailing: "", searchableContext: nil, action: .element(elementID)
         )
     }

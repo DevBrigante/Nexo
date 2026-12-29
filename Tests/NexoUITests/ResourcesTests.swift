@@ -15,6 +15,24 @@ struct ResourcesTests {
     @Test("a missing file has no address")
     func missing() {
         #expect(Resources.url("does-not-exist.ttf") == nil)
+        #expect(Resources.iconURL("does-not-exist.svg") == nil)
+    }
+
+    @Test("missing or damaged SVG resources fail the resource check")
+    func damagedOrMissingIconsFailCheck() {
+        let missing = Resources.check { file in
+            if file == "codex-dark.svg" { return nil }
+            guard let url = Resources.iconURL(file) else { return nil }
+            return try? Data(contentsOf: url)
+        }
+        #expect(missing == ["icon-codex-dark.svg"])
+
+        let damaged = Resources.check { file in
+            if file == "Nexo.svg" { return Data("<svg>broken".utf8) }
+            guard let url = Resources.iconURL(file) else { return nil }
+            return try? Data(contentsOf: url)
+        }
+        #expect(damaged == ["icon-Nexo.svg"])
     }
 
     /// Whoever starts it chooses its output, and the service takes the last program to use a socket for who is there.

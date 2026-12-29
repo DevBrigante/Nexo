@@ -12,8 +12,8 @@ final class TerminalFrameView: ElementFrameView {
     let closeButton: IconButton
     private var theme: Theme
     private var tokens: Tokens
-    var iconStore: VectorArtStore = .shared
-    var agentSlugMap: [Agent: String] = AgentArtwork.slugs
+    var iconStore: VectorArtStore = .shared { didSet { face.needsDisplay = true } }
+    var agentSlugMap: [Agent: String] = AgentArtwork.slugs { didSet { face.needsDisplay = true } }
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     private(set) var state: TerminalState

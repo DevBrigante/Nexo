@@ -573,7 +573,7 @@ struct KeyboardAccessibilityTests {
     @Test func `in the search, the ring and the keys stay with what Tab got to`() async throws {
         let items = ["feat/a", "feat/b"].map { name in
             SearchItem(
-                target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .branch, title: name,
+                target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .symbol(.branch), title: name,
                 subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: name, path: "~/" + name,
                 action: .area(UUID())
             )
@@ -713,7 +713,7 @@ struct KeyboardAccessibilityTests {
         case .search:
             let items = names.map { name in
                 SearchItem(
-                    target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .branch, title: name,
+                    target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .symbol(.branch), title: name,
                     subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: name, path: "~/" + name,
                     action: .area(UUID())
                 )
@@ -1296,17 +1296,17 @@ struct KeyboardAccessibilityTests {
         let shell = try #require(scene.service.shells.first)
 
         let wtA = SearchItem(
-            target: .worktree("path:/private/tmp/wt-a"), kind: .worktree, icon: .branch, title: "feat/dup",
+            target: .worktree("path:/private/tmp/wt-a"), kind: .worktree, icon: .symbol(.branch), title: "feat/dup",
             subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-a",
             path: "~/wt-a", action: .area(UUID())
         )
         let wtB = SearchItem(
-            target: .worktree("path:/private/tmp/wt-b"), kind: .worktree, icon: .branch, title: "feat/dup",
+            target: .worktree("path:/private/tmp/wt-b"), kind: .worktree, icon: .symbol(.branch), title: "feat/dup",
             subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-b",
             path: "~/wt-b", action: .area(UUID())
         )
         let unique = SearchItem(
-            target: .worktree("path:/private/tmp/wt-c"), kind: .worktree, icon: .branch, title: "fix/unico",
+            target: .worktree("path:/private/tmp/wt-c"), kind: .worktree, icon: .symbol(.branch), title: "fix/unico",
             subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: "wt-c",
             path: "~/wt-c", action: .area(UUID())
         )
