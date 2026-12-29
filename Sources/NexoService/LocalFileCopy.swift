@@ -78,7 +78,7 @@ final class LocalFileCopy {
                       WorktreeRecords.record(of: folder) == record,
                       try LocalDirectory.root(folder).identity == destination,
                       try LocalDirectory.root(record).identity == metadata,
-                      LocalGit.content(of: record + "/locked") == WorktreeCreation.lockReason,
+                      LocalGit.content(of: record + "/locked") == WorktreeCreation.copyLockReason,
                       LocalGit.content(of: record + "/HEAD")?.utf8.elementsEqual("ref: refs/heads/\(survey.preview.targetBranch)".utf8) == true
                 else { throw LocalFilesProblem.reviewRequired }
             }

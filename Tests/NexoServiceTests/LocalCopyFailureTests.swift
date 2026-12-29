@@ -138,7 +138,7 @@ import Testing
         // Git's record remains locked even if the replacement lock no longer belongs to Nexo.
         #expect(result.outcome == .failed(.other, leavesWorktree: change != "lock"))
         let lock = LocalGit.content(of: project + "/.git/worktrees/new/locked")
-        #expect(lock == (change == "lock" ? "other" : WorktreeCreation.lockReason))
+        #expect(lock == (change == "lock" ? "other" : WorktreeCreation.copyLockReason))
         #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "sentinel")
         let folder = change == "parent" ? "/away" : "/src"
         #expect(try String(contentsOfFile: target + folder + "/b c.txt", encoding: .utf8) == "b\r\n")

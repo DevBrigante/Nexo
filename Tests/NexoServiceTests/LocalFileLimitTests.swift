@@ -4,6 +4,25 @@ import Foundation
 import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(3))) struct LocalFileLimitTests {
+    @Test func onlyCopiesCompeteForTheTwoSlots() async throws {
+        let first = try await LocalSite(), second = try await LocalSite(), third = try await LocalSite()
+        for site in [first, second, third] { try site.put("edit") }
+        let release = DispatchSemaphore(value: 0)
+        let maker = first.maker(writes: LocalWrites(finish: { fd in
+            _ = release.wait(timeout: .now() + 60)
+            return close(fd)
+        }))
+        defer { release.signal(); release.signal() }
+        let one = try await first.survey(), two = try await second.survey(), three = try await third.survey()
+        let a = Task { await first.copy(one, with: maker) }, b = Task { await second.copy(two, with: maker) }
+        try #require(await waitUntil { maker.folders.count == 2 })
+        #expect(await third.copy(three, with: maker).outcome == .failed(.gitBusy, leavesWorktree: false))
+        guard case .created = await maker.create(third.plan) else { throw NexoError.invalidResponse }
+        release.signal()
+        release.signal()
+        guard case .created = await a.value.outcome, case .created = await b.value.outcome else { throw NexoError.invalidResponse }
+    }
+
     @Test func fullListsAndSelectionsAreNeverSilentlyTruncated() async throws {
         let site = try await LocalSite()
         for i in 0..<1_000 { try site.put("item-\(i)", "") }
