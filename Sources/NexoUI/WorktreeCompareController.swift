@@ -16,9 +16,11 @@ final class WorktreeCompareController {
     private var reading: Task<Void, Never>?
     /// The integration the service has of this project. Until it answers or the connection closes, there is no other.
     private var unanswered: Unanswered?
-    /// What the person still has to hear, in the order it came. It waits for the project to be on the screen, with nothing
-    /// over it and nothing being done in it.
+    /// The folder of the worktree that it integrates.
+    private(set) var unansweredSource: String?
+    /// What the person still has to hear, in the order it came. See `CanvasController.tellFailure`.
     private var untold: [Outcome] = []
+    var turn: Int? { untold.first?.turn }
 
     private enum Unanswered {
         case waiting
@@ -34,6 +36,7 @@ final class WorktreeCompareController {
             case conflicts(ConflictResolver)
         }
 
+        let turn: Int
         let request: WorktreeCompareRequest
         let news: News
     }
@@ -74,9 +77,11 @@ final class WorktreeCompareController {
         ))
     }
 
-    /// The same comparison as before. The worktree may be gone by now, and then the comparison says so.
+    /// The same comparison as before. The worktree may be gone by now, and then the comparison says so. One that is leaving has
+    /// nothing to compare.
     func open(_ request: WorktreeCompareRequest) {
-        guard canvas?.workspace.folder == request.project else { return }
+        guard let canvas, canvas.workspace.folder == request.project, canvas.remover.leaving?.path != request.sourcePath
+        else { return }
         currentRequest = request
         lastReport = nil
 
@@ -225,6 +230,7 @@ final class WorktreeCompareController {
         _ ask: @escaping @Sendable (NexoClient) async throws -> IntegrationOutcome
     ) {
         unanswered = .waiting
+        unansweredSource = integration.request.sourcePath
         environment().announce("Integrando em \(WorktreePresentation.cleanBranch(integration.request.targetBranch))…")
         Task {
             let client = await connection.connect()
@@ -273,6 +279,8 @@ final class WorktreeCompareController {
     /// Another one may be asked for, also in a comparison that was opened meanwhile.
     private func answered() {
         unanswered = nil
+        unansweredSource = nil
+        canvas?.onWorktreesChange?()
         if let resolver, !resolver.view.state.isIntegrating { resolver.show(isIntegrating: false, isUnanswered: false) }
         guard let view, !view.state.isIntegrating, view.state.isUnanswered else { return }
         var state = view.state
@@ -281,8 +289,9 @@ final class WorktreeCompareController {
     }
 
     private func finish(_ outcome: IntegrationOutcome, of integration: ComparedIntegration, in screen: Screen) {
+        guard let canvas else { return }
         // Also after a refusal: something changed since the last list.
-        canvas?.worktrees.readAnew()
+        canvas.worktrees.readAnew()
         let request = integration.request, wasShown = isShown(screen), origin = isOpen(screen) ? screen : nil
         func refused(_ content: DialogContent) -> Outcome.News { .refused(content, from: origin) }
         let news: Outcome.News
@@ -302,8 +311,8 @@ final class WorktreeCompareController {
         case (.conflicts, .resolution): news = refused(.integrationProblem(.failed, target: request.targetBranch))
         }
         // The person is looking at it, and with nothing before it a refusal takes its place at once.
-        let isExpected = if case .refused = news { untold.isEmpty && wasShown } else { false }
-        untold.append(Outcome(request: request, news: news))
+        let isExpected = if case .refused = news { wasShown } else { false }, turn = canvas.newTurn()
+        untold.append(Outcome(turn: turn, request: request, news: news))
         // What came before is told first, and the screen comes back after its own.
         switch origin {
         case .comparison?: questions.answer(nil)
@@ -312,7 +321,7 @@ final class WorktreeCompareController {
             if case .merged = news { self.resolver = nil }
         case nil: break
         }
-        tellOutcome(overNotice: isExpected)
+        canvas.tellFailure(expecting: isExpected ? turn : nil)
     }
 
     private func resolve(_ found: ConflictResolver) {
@@ -335,14 +344,16 @@ final class WorktreeCompareController {
         found.announce()
     }
 
-    /// One at a time. Whoever takes away what is over the canvas, ends what the person was doing, or brings the project to the
-    /// screen, calls this.
-    func tellOutcome(overNotice: Bool = false) {
-        guard questions.canAsk, canvas?.isOnScreen == true, !canvasView.isCovered, !canvasView.isBusy else { return }
-        // The person was going to leave, and stayed.
-        if let resolver, !untold.contains(where: { isAbout(resolver, $0) }) { return resolver.appear() }
-        // A notice that leaves by itself has its time on the canvas, and this is called again when it does.
-        guard let outcome = untold.first, overNotice || notices.temporary == nil else { return }
+    /// The conflicts that the question about leaving hid. The ones with something to be told come back after it.
+    func returnToConflicts() -> Bool {
+        guard let resolver, !untold.contains(where: { isAbout(resolver, $0) }) else { return false }
+        resolver.appear()
+        return true
+    }
+
+    /// The first one. The canvas knows when.
+    func tellOutcome() {
+        guard let outcome = untold.first else { return }
         switch outcome.news {
         case .merged:
             untold.removeFirst()

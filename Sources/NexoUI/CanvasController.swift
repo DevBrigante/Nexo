@@ -737,7 +737,7 @@ final class CanvasController {
     }
 
     func canCompare(_ worktree: Worktree) -> Bool {
-        compareTarget(for: worktree) != nil
+        compareTarget(for: worktree) != nil && remover.leaving?.path != worktree.path
     }
 
     func summaryKey(for worktree: Worktree) -> WorktreeSummaryKey? {
@@ -947,13 +947,17 @@ final class CanvasController {
 
     // MARK: Removing a worktree
 
-    /// Whether there is anything to ask the service about. It says why one cannot leave.
+    /// Whether there is anything to ask the service about. It says why one cannot leave. While one is being integrated, there
+    /// may still be conflicts to resolve in it.
     func canRemove(_ worktree: Worktree) -> Bool {
         isOnScreen && connection.client != nil && !worktree.isMain && worktree.creation == .done && !remover.isRemoving
+            && comparer.unansweredSource != worktree.path
     }
 
     /// Its folder is not there anymore, and its area leaves. The camera stays, and so does whatever is being done on the canvas.
     func worktreeRemoved(_ worktree: Worktree) {
+        // Its button leads to a comparison of what is not there anymore.
+        if isActive { notices.dismiss { if case .merged(let request) = $0 { request.sourcePath == worktree.path } else { false } } }
         guard let area = model.area(of: worktree.path, identity: worktree.identity)?.id else { return }
         model.removeArea(area)
         origins[area] = nil
@@ -964,18 +968,41 @@ final class CanvasController {
         onWorktreesChange?()
     }
 
-    // MARK: What went wrong
+    // MARK: What the person has to hear
 
-    /// With the project on the screen, and nothing over it.
-    var canTellFailure: Bool {
-        !questions.isLeaving && isOnScreen && canvasView.modal == nil && canvasView.openingView == nil && canvasView.loading == nil
+    /// Of the last result that came. Each waits with whoever asked for it, and they are told in this order.
+    private var lastTurn = 0
+
+    func newTurn() -> Int {
+        lastTurn += 1
+        return lastTurn
     }
 
-    func tellFailure() {
-        creator.tellFailure()
-        remover.tellOutcome()
-        comparer.tellOutcome()
+    /// With the project on the screen, nothing over it and nothing being done in it.
+    private var canTell: Bool {
+        questions.canAsk && isOnScreen && !canvasView.isCovered && !canvasView.isBusy
     }
+
+    /// One result at a time. Whoever takes away what is over the canvas, ends what the person was doing, or brings the project
+    /// to the screen, calls this. `expected` is what the person has just asked for, and with nothing before it, it does not wait
+    /// for a notice that leaves by itself.
+    func tellFailure(expecting expected: Int? = nil) {
+        guard canTell else { return }
+        // The person was going to leave, and stayed.
+        if comparer.returnToConflicts() { return }
+        guard let turn = nextTurn, turn == expected || notices.temporary == nil else { return }
+        if turn == creator.turn {
+            creator.tellFailure()
+        } else if turn == remover.turn {
+            remover.tellOutcome()
+        } else {
+            comparer.tellOutcome()
+        }
+        // One that shows nothing leaves its place to the next.
+        if canTell, nextTurn != nil { tellFailureLater() }
+    }
+
+    private var nextTurn: Int? { [creator.turn, remover.turn, comparer.turn].compactMap(\.self).min() }
 
     /// Not now: whatever was over the canvas is still leaving.
     func tellFailureLater() {

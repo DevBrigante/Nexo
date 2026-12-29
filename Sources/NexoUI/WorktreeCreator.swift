@@ -35,10 +35,12 @@ final class WorktreeCreator {
     private(set) var isPicking = false
     /// The service has one of this window to make. Another waits for the person to ask again.
     private(set) var isMaking = false
-    /// Waits for the project to be on the screen, with nothing over it.
-    private var failure: Failure?
+    /// What the person still has to hear, in the order it came. See `CanvasController.tellFailure`.
+    private var failures: [Failure] = []
+    var turn: Int? { failures.first?.turn }
 
     private struct Failure {
+        let turn: Int
         let problem: WorktreeProblem
         let plan: WorktreePlan
         let draft: WorktreeDraft
@@ -460,14 +462,14 @@ final class WorktreeCreator {
             guard let problem = answer.problem else { return start(plan, draft) }
             if FieldProblem(problem) != nil, !needsQuestion(problem, plan) { return settle(problem, plan) }
             closeKeepingFiles()
-            fail(Failure(problem: problem, plan: plan, draft: draft))
+            fail(problem, plan, draft, isExpected: true)
         }
     }
 
     private func start(_ plan: WorktreePlan, _ draft: WorktreeDraft) {
         closeKeepingFiles()
         guard !isMaking, let client = connection.client else {
-            return fail(Failure(problem: isMaking ? .gitBusy : .interrupted, plan: plan, draft: draft))
+            return fail(isMaking ? .gitBusy : .interrupted, plan, draft, isExpected: true)
         }
         isMaking = true
         if self.draft == draft { self.draft = nil }
@@ -501,7 +503,7 @@ final class WorktreeCreator {
             canvas?.finishMaking(made)
             // Also after a failure: only the list says what it left.
             canvas?.worktrees.readAnew()
-            if case .failed(let problem, _) = outcome { fail(Failure(problem: problem, plan: plan, draft: rest, copy: copy)) }
+            if case .failed(let problem, _) = outcome { fail(problem, plan, rest, copy: copy) }
         }
     }
 
@@ -512,17 +514,23 @@ final class WorktreeCreator {
         problem == .folderOccupied || (!plan.isNew && FieldProblem(problem)?.field == .folder)
     }
 
-    private func fail(_ failure: Failure) {
+    /// `isExpected` when the person is still where it was asked for.
+    private func fail(
+        _ problem: WorktreeProblem, _ plan: WorktreePlan, _ draft: WorktreeDraft, copy: CopyFailure? = nil,
+        isExpected: Bool = false
+    ) {
+        guard let canvas else { return }
         // The person may be filling in another one by now.
-        if draft == nil { draft = failure.draft }
-        self.failure = failure
-        tellFailure()
+        if self.draft == nil { self.draft = draft }
+        let turn = canvas.newTurn()
+        failures.append(Failure(turn: turn, problem: problem, plan: plan, draft: draft, copy: copy))
+        canvas.tellFailure(expecting: isExpected ? turn : nil)
     }
 
-    /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
+    /// The first one. The canvas knows when.
     func tellFailure() {
-        guard let failure, canvas?.canTellFailure == true else { return }
-        self.failure = nil
+        guard !failures.isEmpty else { return }
+        let failure = failures.removeFirst()
         if let copy = failure.copy { return tell(copy, of: failure) }
         // What a field can put right goes there. An occupied folder has a question of its own.
         if FieldProblem(failure.problem) != nil, !needsQuestion(failure.problem, failure.plan) { return goBack(to: failure) }
@@ -531,7 +539,7 @@ final class WorktreeCreator {
             guard let self else { return }
             guard let answer else {
                 // Leaving took it away, and the person may still stay.
-                if questions.isLeaving { self.failure = failure } else { giveUpFiles() }
+                if questions.isLeaving { failures.insert(failure, at: 0) } else { giveUpFiles() }
                 return
             }
             guard answer == 1, let remedy = WorktreeRemedy(failure.problem) else { return goBack(to: failure) }
@@ -559,7 +567,7 @@ final class WorktreeCreator {
             guard let self else { return }
             guard let answer else {
                 // As below, leaving took it away.
-                if questions.isLeaving { self.failure = failure }
+                if questions.isLeaving { failures.insert(failure, at: 0) }
                 return
             }
             if answer == 1 { environment().revealFolder(failure.plan.folder) } else { goBack(to: failure) }

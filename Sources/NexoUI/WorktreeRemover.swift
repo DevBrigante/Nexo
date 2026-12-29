@@ -10,12 +10,28 @@ final class WorktreeRemover {
     private(set) var inspection: Task<Void, Never>?
     /// The person said yes, and there is still nothing to tell them of how it ended. No other one starts meanwhile.
     private(set) var isRemoving = false
-    /// Waits for the project to be on the screen, with nothing over it. `isOld` when that did not happen at once.
-    private var pending: (news: News, worktree: Worktree, isOld: Bool)?
+    /// The one that is leaving now. Until it is known how that ended, nothing else is done with it.
+    private(set) var leaving: Worktree?
+    /// What the person still has to hear, in the order it came. See `CanvasController.tellFailure`.
+    private var untold: [Outcome] = []
 
-    /// What the person has to hear.
+    /// A question about what to remove waits for the end of another removal, and the rest goes before it.
+    var turn: Int? {
+        guard let first = untold.first else { return nil }
+        return if isRemoving, case .clean = first.news { nil } else { first.turn }
+    }
+
+    private struct Outcome {
+        let turn: Int
+        let news: News
+        let worktree: Worktree
+        /// It could not be told at once.
+        var isOld = false
+    }
+
     private enum News {
         case clean(RemovalPreview)
+        case removed(branch: String)
         case problem(RemovalFailure)
 
         init(_ report: RemovalReport, of worktree: Worktree) {
@@ -62,7 +78,10 @@ final class WorktreeRemover {
             inspection = nil
             // Without the service the canvas says why, and the panel would be over it.
             canvasView.show(worktreePanel: nil)
-            if let news { finish(news, about: worktree) }
+            guard let news else { return }
+            // What was found before, and still waits, is about the same folder.
+            untold.removeAll { if case .clean = $0.news { $0.worktree.path == worktree.path } else { false } }
+            finish(news, about: worktree, isExpected: true)
         }
     }
 
@@ -97,6 +116,7 @@ final class WorktreeRemover {
         // Without the service, its notice is already on the canvas.
         guard !isRemoving, let client = connection.client else { return }
         isRemoving = true
+        leaving = worktree
         let notice = CanvasNotice.removing(preview.branch)
         notices.notify(notice)
         canvas?.onWorktreesChange?()
@@ -124,7 +144,10 @@ final class WorktreeRemover {
         switch outcome {
         case .removed(let branch):
             canvas?.worktreeRemoved(worktree)
-            if canvas?.isOnScreen == true { notices.notifyForAMoment(.areaRemoved(branch: branch)) }
+            guard canvas?.isOnScreen == true else { break }
+            // Another notice that leaves by itself has its time on the canvas.
+            if notices.temporary != nil { return .removed(branch: branch) }
+            notices.notifyForAMoment(.areaRemoved(branch: branch))
         case .trashed: return .problem(.inTrash)
         case .changed(let report): return News(report, of: worktree)
         case .refused: return .problem(.refused)
@@ -134,49 +157,58 @@ final class WorktreeRemover {
         return nil
     }
 
-    private func finish(_ news: News?, about worktree: Worktree) {
+    /// `turn` is of what the service looked at again, which does not lose its place.
+    private func finish(_ news: News?, about worktree: Worktree, turn: Int? = nil, isExpected: Bool = false) {
         isRemoving = false
+        leaving = nil
         canvas?.onWorktreesChange?()
-        guard let news else { return }
-        pending = (news, worktree, isOld: false)
-        tellOutcome()
+        guard let canvas else { return }
+        guard let news else { return canvas.tellFailure() }
+        let turn = turn ?? canvas.newTurn()
+        wait(Outcome(turn: turn, news: news, worktree: worktree))
+        canvas.tellFailure(expecting: isExpected ? turn : nil)
+        if let index = untold.firstIndex(where: { $0.turn == turn }) { untold[index].isOld = true }
+    }
+
+    private func wait(_ outcome: Outcome) {
+        untold.insert(outcome, at: untold.firstIndex { $0.turn > outcome.turn } ?? untold.endIndex)
     }
 
     // MARK: Telling
 
-    /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
+    /// The first one. The canvas knows when.
     func tellOutcome() {
-        guard let (news, worktree, isOld) = pending else { return }
-        guard canvas?.canTellFailure == true else {
-            pending?.isOld = true
-            return
-        }
-        pending = nil
-        switch news {
-        case .clean where isOld: lookAgain(at: worktree)
+        guard turn != nil else { return }
+        let outcome = untold.removeFirst(), worktree = outcome.worktree
+        switch outcome.news {
+        case .clean where outcome.isOld: lookAgain(at: worktree, turn: outcome.turn)
         case .clean(let preview):
             ask(about: preview) { [weak self] answer in
                 guard let self else { return }
-                if answer == 1 { remove(worktree, preview) } else { keep(news, worktree, ifLeaving: answer) }
+                if answer == 1 { remove(worktree, preview) } else { keep(outcome, ifLeaving: answer) }
             }
+        case .removed(let branch): notices.notifyForAMoment(.areaRemoved(branch: branch))
         case .problem(let failure):
             questions.show(.notRemoved(failure)) { [weak self] answer in
                 guard let self else { return }
-                if answer == 1 { act(failure.remedy, worktree) } else { keep(news, worktree, ifLeaving: answer) }
+                if answer == 1 { act(failure.remedy, worktree) } else { keep(outcome, ifLeaving: answer) }
             }
         }
     }
 
     /// What the service found may not be so anymore by the time the person comes back to it.
-    private func lookAgain(at worktree: Worktree) {
+    private func lookAgain(at worktree: Worktree, turn: Int) {
         isRemoving = true
         canvas?.onWorktreesChange?()
-        Task { finish(await look(at: worktree), about: worktree) }
+        Task { finish(await look(at: worktree), about: worktree, turn: turn) }
     }
 
     /// Leaving took the question away, and the person may still stay.
-    private func keep(_ news: News, _ worktree: Worktree, ifLeaving answer: Int?) {
-        if answer == nil, questions.isLeaving { pending = (news, worktree, isOld: true) }
+    private func keep(_ outcome: Outcome, ifLeaving answer: Int?) {
+        guard answer == nil, questions.isLeaving else { return }
+        var outcome = outcome
+        outcome.isOld = true
+        wait(outcome)
     }
 
     private func ask(about preview: RemovalPreview, onAnswer: @escaping (Int?) -> Void) {
