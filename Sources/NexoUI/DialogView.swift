@@ -27,6 +27,7 @@ final class DialogView: ModalView {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines)
         }
         secondary = small(content.secondary)
+        secondary.linePitch = shape.secondaryPitch
         note = content.note.map(small)
         buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
         for button in buttons { button.label.font = content.layout.buttonFont }

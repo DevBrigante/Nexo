@@ -149,6 +149,8 @@ enum Metrics {
             var lineSpacing: CGFloat = 8
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
+            /// From one line of the secondary text to the next. `nil` as the font has it.
+            var secondaryPitch: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -173,6 +175,11 @@ enum Metrics {
                 size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, titleX: 22, buttonsRight: 23,
                 buttonsBottom: 26, buttonSpacing: 8, lineSpacing: 7, aboveMiddle: 7
             )
+            static let occupied = {
+                var shape = locate
+                shape.secondaryPitch = 24
+                return shape
+            }()
         }
 
         static let radius: CGFloat = 17

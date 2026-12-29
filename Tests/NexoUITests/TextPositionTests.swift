@@ -165,7 +165,28 @@ struct TextPositionTests {
             #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 400) })
         }
         let other = DialogView(.damagedLayout, theme: .light) { _ in }
-        #expect(other.title.font == Fonts.dialogTitle && other.buttons.allSatisfy { $0.label.font == Fonts.button })
+        #expect(other.secondary.linePitch == nil && other.title.font == Fonts.dialogTitle)
+        #expect(other.buttons.allSatisfy { $0.label.font == Fonts.button })
+    }
+
+    /// Only what is drawn tells where AppKit puts the second line.
+    @Test func `both lines about a folder with something in it sit where the design has them`() throws {
+        let scene = Scene(), scale = 4
+        scene.window.scale = CGFloat(scale)
+        let dialog = DialogView(.notCreated(.folderOccupied, folder: "/casa/a", home: "/casa"), theme: .light) { _ in }
+        // One word for each line, in letters that end where the line does.
+        dialog.secondary.text = Array(repeating: String(repeating: "H", count: 25), count: 2).joined(separator: " ")
+        scene.canvas.show(dialog: dialog)
+        let image = try scene.screenshot(pixelsPerPoint: scale)
+        #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 354)
+        // The box of each line, on the screen. Half way from the letters to the card counts as a letter.
+        for top in [354, 378] {
+            let last = ((top * scale)..<((top + 20) * scale)).last { y in
+                (364 * scale..<400 * scale).contains { image.color($0, y).r < 176 }
+            }
+            let end = CGFloat(try #require(last) + 1) / CGFloat(scale)
+            #expect(isClose(end, line(CGFloat(top), 14)), "\(end) of \(line(CGFloat(top), 14))")
+        }
     }
 
     @Test func `the arrow of a field is where the design has it`() throws {

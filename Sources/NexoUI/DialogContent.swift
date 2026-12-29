@@ -20,7 +20,8 @@ struct DialogContent {
             case .quit: .quit
             case .save: .save
             case .folder, .worktree: .folder
-            case .locate, .occupied: .locate
+            case .locate: .locate
+            case .occupied: .occupied
             }
         }
 
