@@ -284,8 +284,13 @@ public final class CanvasModel {
         for worktree in worktrees where isComplete && worktree.isReady && !worktree.isCurrent {
             if let identity = worktree.identity { movable[identity] = worktree }
         }
-        // It may be any of those that are not where they were.
-        let hasStranger = worktrees.contains { $0.isOutOfReach && !folders.contains($0.folder) }
+        // It may be any of those that are not where they were. The folder of an area says who is in it only until Git shows
+        // the one of that area somewhere else.
+        let found = Set(worktrees.compactMap(\.identity))
+        let left = Set(before.areas.filter { $0.identity.map(found.contains) == true }.map(\.folder))
+        let hasStranger = worktrees.contains {
+            $0.isOutOfReach && (!folders.contains($0.folder) || left.contains($0.folder))
+        }
 
         for (i, area) in before.areas.enumerated().reversed() {
             let moved = busy.contains(area.id) ? nil : area.identity.flatMap { movable[$0] }

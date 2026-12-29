@@ -363,6 +363,18 @@ private func model(
         #expect(other.document.areas == [known2])
     }
 
+    @Test func `when two trade folders and nobody can look at one of them, its empty area waits`() {
+        let x = area("/a", branch: "x", identity: "x@1"), y = area("/b", rect(900, 0), branch: "y", identity: "y@1")
+        let (m, _) = model([], [x, y], active: x.id), known = ListedWorktree(folder: "/a", title: "y", identity: "y@1")
+        let stranger = ListedWorktree(folder: "/b", title: "x", isReady: false, isOutOfReach: true)
+        #expect(m.update(with: [known, stranger], isComplete: true, project: "/app"))
+        #expect(m.document.areas == [x, area(y, in: "/a")] && m.activeArea == x.id)
+        // The disk is back.
+        let back = ListedWorktree(folder: "/b", title: "x", identity: "x@1")
+        #expect(m.update(with: [known, back], isComplete: true, project: "/app"))
+        #expect(m.document.areas == [area(x, in: "/b"), area(y, in: "/a")] && m.activeArea == x.id)
+    }
+
     @Test func `an incomplete reading takes nothing from one place to another`() {
         let export = area("/exportar", branch: "feat/exportar", identity: "e@1"), search = area("/busca", rect(900, 0), identity: "b@1")
         let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document
