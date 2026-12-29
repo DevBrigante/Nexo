@@ -425,6 +425,44 @@ import Testing
         #expect(!result.wasFastForward && result.targetBranch == "livre")
     }
 
+    /// Also when Git keeps those of the main one next to the ones of the repository.
+    @Test func `a target that no worktree has does not go by the settings of the main one`() async throws {
+        for (isOwn, isFast) in [(true, false), (true, true), (false, false)] {
+            let traps = try await Traps(), pair = traps.pair, disk = pair.disk
+            try await pair.commit("echo 'list merge=evil' > .gitattributes; printf '1\\n2\\n3\\n4\\n5\\n' > list", in: pair.project)
+            try await disk.run(pair.source, "reset", "--hard", "main")
+            try await disk.run(pair.project, "branch", "livre")
+            try await pair.commit("printf '0\\n2\\n3\\n4\\n5\\n' > list", in: pair.source)
+            if !isFast {
+                try await disk.run(pair.project, "switch", "-q", "livre")
+                try await pair.commit("printf '1\\n2\\n3\\n4\\n6\\n' > list", in: pair.project)
+                try await disk.run(pair.project, "switch", "-q", "main")
+            }
+            try await disk.run(pair.project, "config", "extensions.worktreeConfig", "true")
+            let place = isOwn ? "--worktree" : "--local"
+            for (name, value) in [("commit.gpgSign", "true"), ("merge.evil.driver", try traps.program("driver")), ("user.name", "Outra")] {
+                try await disk.run(pair.project, "config", place, name, value)
+            }
+            let plan = try await pair.plan(into: "livre")
+            guard isOwn else {
+                #expect(try await pair.integrate(plan) == .problem(.signatureRequired))
+                continue
+            }
+            guard case .merged(let result) = try await pair.integrate(plan) else { throw NexoError.invalidResponse }
+            #expect(result.wasFastForward == isFast)
+            #expect(try await pair.commit(of: "livre") == result.commit)
+            if !isFast {
+                #expect(try await disk.run(pair.project, "log", "-1", "--format=%an %cn", "livre") == "Ana Ana")
+                #expect(try await disk.run(pair.project, "show", "livre:list") == "0\n2\n3\n4\n6")
+            }
+            #expect(try await disk.run(pair.project, "log", "-1", "-g", "--format=%gs", "livre").hasPrefix("merge feat/a: "))
+            // The main one still goes by its own.
+            try await pair.commit("echo n > n.txt", in: pair.source)
+            try await disk.run(pair.project, "-c", "commit.gpgSign=false", "commit", "--allow-empty", "-m", "newer")
+            try await pair.expectRefusal(.signatureRequired)
+        }
+    }
+
     // MARK: Another repository inside
 
     @Test func `the folder of a submodule only gives its place when nothing is there`() async throws {
@@ -476,6 +514,19 @@ import Testing
         let maker = WorktreeMaker(git: disk.git, limits: patient)
         #expect(await WorktreeIntegrator(git: disk.git, maker: maker, limits: patientIntegration).integrate(plan) == .problem(.unsupportedStorage))
         #expect(try await disk.run(project, "rev-parse", "HEAD") == plan.expectedTargetCommit)
+
+        for (branch, hasSettings) in [("livre", false), ("outra", true)] {
+            try await disk.run(project, "branch", branch)
+            if hasSettings {
+                try await disk.run(project, "config", "extensions.worktreeConfig", "true")
+                try await disk.run(project, "config", "--worktree", "commit.gpgSign", "true")
+            }
+            var free = plan
+            free.targetBranch = branch
+            guard case .merged = await WorktreeIntegrator(git: disk.git, maker: maker, limits: patientIntegration).integrate(free)
+            else { throw NexoError.invalidResponse }
+            #expect(try await disk.run(project, "rev-parse", branch) == plan.expectedSourceCommit)
+        }
     }
 
     /// The accent and the bar before it are one letter for Swift, and not for Git.

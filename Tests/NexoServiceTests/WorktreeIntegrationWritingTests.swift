@@ -198,13 +198,128 @@ import Testing
             #expect(try await pair.integrate(git: git) == .problem(.targetUnfinished))
             #expect(pair.text(project + "/" + path) == content)
             #expect(try await pair.commit(of: "main") == old && pair.locks().isEmpty)
-            #expect(!isPresent(project + "/.git/SQUASH_MSG"))
+            // What Git left for the commit that the person may still make, unless they took everything back.
+            #expect(isPresent(project + "/.git/SQUASH_MSG") == !work.hasPrefix("git reset"))
         }
         let pair = try await Pair()
         try await pair.commit("echo f > a.txt", in: pair.source)
         let git = try gitWorking(pair, at: Disk.merging, isAfter: true, "touch a.txt; echo mine > mine.txt")
         guard case .merged = try await pair.integrate(git: git) else { throw NexoError.invalidResponse }
         #expect(try await pair.disk.run(pair.project, "status", "--porcelain") == "?? mine.txt")
+    }
+
+    // MARK: What Git writes, and would take for another thing
+
+    /// A file that Git gives back in another way than it takes it.
+    struct Written: Sendable, CustomTestStringConvertible {
+        var testDescription: String
+        /// For `printf`, as it is in the commit.
+        var content = "one\\r\\ntwo\\r\\n"
+        var attributes = "", settings: [String] = []
+        /// They are of this repository alone, and not of a commit.
+        var isPrivate = false
+        /// As it is in the folder. The same as in the commit when `nil`.
+        var onDisk: String?
+
+        static let all = [
+            Written(testDescription: "eol", attributes: "*.win text eol=lf"),
+            Written(testDescription: "both line breaks", content: "one\\r\\ntwo\\n", attributes: "*.win text eol=crlf", onDisk: "one\r\ntwo\r\n"),
+            Written(
+                testDescription: "autocrlf", content: "one\\r\\ntwo\\n", attributes: "*.win text", settings: ["core.autocrlf", "true"],
+                onDisk: "one\r\ntwo\r\n"
+            ),
+            Written(testDescription: "autocrlf that only takes", attributes: "*.win text", settings: ["core.autocrlf", "input"]),
+            Written(testDescription: "encoding", attributes: "*.win text eol=lf working-tree-encoding=ISO-8859-1"),
+            Written(testDescription: "ident", content: "$Id: mine $\\n", attributes: "*.win ident"),
+            Written(
+                testDescription: "one folder at a time", content: "one\\r\\ntwo\\n",
+                attributes: "/one.win text eol=crlf\ndeep/er/*.win text eol=crlf\n\"/ space.win\" text eol=crlf", onDisk: "one\r\ntwo\r\n"
+            ),
+            Written(
+                testDescription: "one folder at a time, only here", content: "one\\r\\ntwo\\n",
+                attributes: "/one.win text eol=crlf\ndeep/er/*.win text eol=crlf", isPrivate: true, onDisk: "one\r\ntwo\r\n"
+            ),
+        ]
+    }
+
+    private static let writtenNames = ["one.win", "-dash.win", " space.win", "deep/er/a b.win", "deep/er/ç.win"]
+
+    /// The attributes come with the source, or are only in the target.
+    private func pair(_ written: Written, isFast: Bool) async throws -> Pair {
+        let pair = try await Pair(), names = Self.writtenNames.map { "'./\($0)'" }.joined(separator: " ")
+        try await pair.shell("""
+        mkdir -p deep/er
+        for name in \(names); do printf '\(written.content)' > "$name"; done
+        # Otherwise Git may look at them again, by the attributes of later.
+        touch -t 202001010000 \(names)
+        git -c core.autocrlf=false add -A
+        git commit -qm files
+        """, in: pair.source)
+        if !written.settings.isEmpty { try await pair.disk.run(pair.project, "config", written.settings[0], written.settings[1]) }
+        let folder = isFast ? pair.source : pair.project
+        let file = written.isPrivate ? pair.project + "/.git/info/attributes" : folder + "/.gitattributes"
+        try (written.attributes + "\n").write(toFile: file, atomically: true, encoding: .utf8)
+        try await pair.shell("git add -A; git commit -q --allow-empty -m attributes", in: folder)
+        return pair
+    }
+
+    /// Somebody may touch the files too, and then Git looks inside them again.
+    @Test(arguments: Written.all, [true, false])
+    func `a file that Git writes in its own way is whole, as after a common merge`(written: Written, isFast: Bool) async throws {
+        let names = Self.writtenNames
+        for (isTouched, isLate) in [(false, false), (true, false), (true, true)] {
+            let pair = try await pair(written, isFast: isFast), project = pair.project, copy = pair.disk.base + "/copy"
+            try await pair.shell("cp -Rp '\(project)' '\(copy)'; git -C '\(copy)' merge -q --no-edit \(Pair.branch)", in: project)
+            let touch = "touch -t 202101010000 \(names.map { "'./\($0)'" }.joined(separator: " "))"
+            let git = !isTouched ? pair.disk.git : isLate
+                ? try pair.disk.git(at: "status --porcelain=v1 -z --no-renames --untracked-files=no --ignore", "(cd '\(project)' && \(touch)) >&2")
+                : try gitWorking(pair, at: Disk.merging, isAfter: true, touch)
+            let outcome = try await pair.integrate(git: git)
+            guard case .merged(let result) = outcome else {
+                Issue.record("\(outcome), touched: \(isTouched), late: \(isLate)")
+                continue
+            }
+            #expect(result.wasFastForward == isFast)
+            #expect(try await pair.commit(of: "main") == result.commit)
+            #expect(try pair.disk.files(project) == pair.disk.files(copy))
+            #expect(try await pair.disk.run(project, "rev-parse", "main^{tree}") == pair.disk.run(copy, "rev-parse", "main^{tree}"))
+            #expect(try pair.locks().isEmpty && !isPresent(project + "/.git/SQUASH_MSG"))
+            if let onDisk = written.onDisk { #expect(pair.text(project + "/one.win")?.utf8.elementsEqual(onDisk.utf8) == true) }
+            // Git itself takes them for changed. Without that, this would say nothing.
+            try await pair.shell(touch, in: project)
+            #expect(try await !pair.disk.run(project, "diff", "--name-only").isEmpty)
+        }
+    }
+
+    /// The last one is what Git itself would keep of the file.
+    @Test(arguments: ["echo mine >> one.win", "printf 'one\\ntwo\\n' > one.win", "rm one.win; ln -s a.txt one.win", "rm one.win", "chmod +x one.win"], [false, true])
+    func `what the person does to a file that Git wrote in its own way is still seen`(work: String, isLate: Bool) async throws {
+        let pair = try await pair(Written.all[0], isFast: true), project = pair.project
+        let old = try await pair.commit(of: "main"), new = try await pair.commit(of: Pair.branch)
+        let git = isLate
+            ? try pair.disk.git(at: "status --porcelain=v1 -z --no-renames --untracked-files=no --ignore", "(cd '\(project)' && \(work)) >&2")
+            : try gitWorking(pair, at: Disk.merging, isAfter: true, work)
+        #expect(try await pair.integrate(git: git) == .problem(isLate ? .unconfirmed : .targetUnfinished))
+        #expect(try await pair.commit(of: "main") == (isLate ? new : old))
+        let text = pair.text(project + "/one.win")
+        #expect(text?.utf8.elementsEqual("one\r\ntwo\r\n".utf8) != true || work.hasPrefix("chmod"))
+    }
+
+    /// Both what goes to Git and what comes back are more than it holds at once.
+    @Test func `many files that Git writes in its own way, and a large one, are whole`() async throws {
+        let pair = try await Pair()
+        try await pair.shell("""
+        mkdir many
+        i=0; while [ $i -lt 1500 ]; do printf '%s\\r\\n' $i > many/a-long-name-to-fill-what-goes-to-git-$i.win; i=$((i+1)); done
+        head -c 24000000 /dev/zero | tr '\\0' 'x' > large.win; printf '\\r\\n' >> large.win
+        find many large.win -type f -exec touch -t 202001010000 {} +
+        git add -A; git commit -qm files
+        echo '*.win text eol=lf' > .gitattributes; git add .gitattributes; git commit -qm attributes
+        """, in: pair.source)
+        let git = try gitWorking(pair, at: Disk.merging, isAfter: true, "find many large.win -type f -exec touch -t 202101010000 {} +")
+        guard case .merged(let result) = try await pair.integrate(git: git) else { throw NexoError.invalidResponse }
+        #expect(try await pair.commit(of: "main") == result.commit)
+        #expect(try pair.disk.files(pair.project) == pair.disk.files(pair.source))
     }
 
     /// The first question about the folder after the branch moved.
@@ -267,6 +382,11 @@ import Testing
             if isOpen {
                 #expect(pair.text(project + "/a.txt") == "f\n")
                 try await pair.shell("git reset -q --hard", in: project)
+                // Somebody else gets to the branch as soon as it is free, and then it is not where it was.
+                let taken = try pair.disk.git(at: Disk.holding, saying(3) + "; (cd '\(project)'; \(Self.commit)) >&2; exit 1")
+                #expect(try await pair.integrate(git: taken) == .problem(.unconfirmed))
+                #expect(try await pair.commit(of: "main~1") == old && pair.locks().isEmpty)
+                try await pair.shell("git reset -q --hard \(old)", in: project)
             }
             // It makes the change, and nobody hears of it.
             let silent = try pair.disk.git(at: Disk.holding, saying(4) + " | while read -r line; do [ \"$line\" = 'commit: ok' ] || echo \"$line\"; done; exit 1")
@@ -314,6 +434,14 @@ import Testing
         let git = try gitWorking(pair, at: Disk.merging, isAfter: true, "echo mine > .git/SQUASH_MSG")
         guard case .merged = try await pair.integrate(git: git) else { throw NexoError.invalidResponse }
         #expect(pair.text(message) == "mine\n")
+    }
+
+    @Test func `a disk that never answers is only waited for until the deadline`() {
+        let gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        #expect(IntegrationDisk.ask(until: .init(awakeFor: .seconds(60))) { 1 } == 1)
+        #expect(IntegrationDisk.ask(until: .init(awakeFor: .milliseconds(50))) { gate.wait() } == nil)
+        #expect(IntegrationDisk.ask(until: .init(awakeFor: .seconds(60))) { 2 } == 2)
     }
 
     /// A limit on the size of a file stops Git in the same place as a full disk: in the middle of a file.

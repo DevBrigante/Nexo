@@ -12,6 +12,8 @@ struct TreeChange: Equatable {
 
     static let nothing = "000000"
     static let submodule = "160000"
+    /// And neither a link nor a submodule.
+    var isFile: Bool { oldMode.hasPrefix("100") }
     /// A file, a link or a submodule. Whether it can be run makes no other kind.
     private var isOtherKind: Bool { oldMode.prefix(3) != newMode.prefix(3) }
     /// Something new gets this name.
