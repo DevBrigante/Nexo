@@ -212,8 +212,7 @@ final class IntegrationStage {
     /// Comes back when the window has dealt with everything the service said until now.
     func settle() async throws {
         _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
-        // Whatever was left for a later turn has it.
-        for _ in 1...5 { await Task.yield() }
+        await scene.project.finishTelling()
     }
 
     /// The question that takes the place of the comparison.
@@ -733,7 +732,7 @@ struct WorktreeIntegrationViewTests {
         scene.controller.shutDown()
         // The closed connection ends the wait.
         try #require(await waitUntil { !comparer.isUnanswered })
-        for _ in 1...5 { await Task.yield() }
+        await scene.project.finishTelling()
         #expect(scene.canvas.modal == nil && scene.canvas.notice == nil && scene.announcements == before)
     }
 

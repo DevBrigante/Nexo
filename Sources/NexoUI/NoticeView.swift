@@ -125,6 +125,14 @@ enum CanvasNotice: Equatable, Sendable {
         }
     }
 
+    /// How something that takes a while ended, and not what the person has just done.
+    var isResult: Bool {
+        switch self {
+        case .areaRemoved, .merged: true
+        default: false
+        }
+    }
+
     enum Tone { case error, warning, neutral, success }
 
     var tone: Tone {
@@ -212,6 +220,8 @@ final class NoticeBoard {
     /// These leave by themselves. Only one at a time.
     private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
+    /// The result that was on the canvas when the person did something with a notice of its own. See `showInterrupted`.
+    private(set) var interrupted: CanvasNotice?
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
     private var messageTerminals: Set<UUID> = []
@@ -245,9 +255,12 @@ final class NoticeBoard {
         }
     }
 
-    /// It leaves by itself after a while, or when another of these comes.
+    /// It leaves by itself after a while, or when another of these comes. A result that leaves for what the person has just done
+    /// comes back later.
     func notifyForAMoment(_ notice: CanvasNotice) {
+        let result = temporary.flatMap { $0.isResult && !notice.isResult ? $0 : nil } ?? interrupted
         dismissTemporary()
+        interrupted = result == notice ? nil : result
         temporary = notice
         notify(notice)
         temporaryEnd = Task { [weak self, duration = environment().noticeDuration] in
@@ -260,6 +273,7 @@ final class NoticeBoard {
 
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
+        if let interrupted, isIncluded(interrupted) { self.interrupted = nil }
         show()
         guard let temporary, !has(temporary) else { return }
         self.temporary = nil
@@ -270,6 +284,13 @@ final class NoticeBoard {
 
     func dismissTemporary() {
         if let temporary { dismiss(temporary) }
+    }
+
+    /// With its action, and all of its time. The canvas knows when. False when there is none.
+    func showInterrupted() -> Bool {
+        guard let interrupted else { return false }
+        notifyForAMoment(interrupted)
+        return true
     }
 
     // MARK: Message about the layout

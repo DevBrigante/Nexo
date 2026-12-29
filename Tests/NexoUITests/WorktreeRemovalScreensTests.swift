@@ -199,6 +199,7 @@ private extension Scene {
         try #require(await waitUntil { !self.project.worktrees.isReading })
         // Behind whatever is still on its way, in both directions.
         _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        await project.finishTelling()
     }
 
     func press(_ key: Int) { self.key(String(UnicodeScalar(key)!), [.function, .numericPad]) }
@@ -390,7 +391,11 @@ struct WorktreeRemovalScreensTests {
         case .move: #expect(frameView.frame.origin != before.origin && frameView.frame.size == before.size)
         case .resize: #expect(frameView.frame.width > before.width && frameView.frame.origin == before.origin)
         case .draw:
-            #expect(await waitUntil { scene.canvas.notice?.notice == .destinationChanged })
+            // Each of them has its time on the canvas, whichever comes first.
+            #expect(await waitUntil {
+                scene.controller.notices.has(.destinationChanged)
+                    && scene.controller.notices.temporary == .areaRemoved(branch: "feat/exportar")
+            })
             #expect(frameView.frame == before && scene.canvas.preview == nil && !scene.canvas.isToolActive)
             // The next one is of the project.
             scene.drawArea(CGRect(x: start.x, y: start.y, width: 300 * scale, height: 180 * scale))

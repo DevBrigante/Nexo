@@ -402,6 +402,13 @@ final class TestWindow: CanvasWindow {
     override func orderFrontRegardless() { actions.append(.comeToFront) }
 }
 
+extension CanvasController {
+    /// Comes back when nothing is about to be told: whatever waits, waits for something else.
+    func finishTelling() async {
+        while let telling { await telling.value }
+    }
+}
+
 /// A window that never appears, a service and a temporary folder, with one project unless the test says otherwise.
 @MainActor
 final class Scene {

@@ -12,6 +12,8 @@ final class WorktreeRemover {
     private(set) var isRemoving = false
     /// The one that is leaving now. Until it is known how that ended, nothing else is done with it.
     private(set) var leaving: Worktree?
+    /// Of the removal on its way. Only its own project shows it, and another one may have a branch with this name.
+    private var progress: CanvasNotice?
     /// What the person still has to hear, in the order it came. See `CanvasController.tellFailure`.
     private var untold: [Outcome] = []
 
@@ -117,14 +119,14 @@ final class WorktreeRemover {
         guard !isRemoving, let client = connection.client else { return }
         isRemoving = true
         leaving = worktree
-        let notice = CanvasNotice.removing(preview.branch)
-        notices.notify(notice)
+        progress = .removing(preview.branch)
+        showProgress()
         canvas?.onWorktreesChange?()
         Task {
             var news: News?
             do {
                 let outcome = try await client.request(.removeWorktree(ticket: preview.ticket), as: RemovalOutcome.self)
-                notices.dismiss(notice)
+                endProgress()
                 // The person took too long to answer, or something else asked meanwhile.
                 news = outcome == .expired ? await look(at: worktree) : take(outcome, of: worktree)
             } catch NexoError.channelClosed {
@@ -132,11 +134,21 @@ final class WorktreeRemover {
             } catch {
                 news = .problem(.unknown)
             }
-            notices.dismiss(notice)
+            endProgress()
             finish(news, about: worktree)
             // Whatever the answer, only the list says what there is now.
             canvas?.worktrees.readAnew()
         }
+    }
+
+    /// Also when the project comes back to the screen.
+    func showProgress() {
+        if let progress, canvas?.isOnScreen == true, !notices.has(progress) { notices.notify(progress) }
+    }
+
+    private func endProgress() {
+        if let progress, canvas?.isOnScreen == true { notices.dismiss(progress) }
+        progress = nil
     }
 
     /// Answers what the person has to hear.
@@ -144,10 +156,7 @@ final class WorktreeRemover {
         switch outcome {
         case .removed(let branch):
             canvas?.worktreeRemoved(worktree)
-            guard canvas?.isOnScreen == true else { break }
-            // Another notice that leaves by itself has its time on the canvas.
-            if notices.temporary != nil { return .removed(branch: branch) }
-            notices.notifyForAMoment(.areaRemoved(branch: branch))
+            return .removed(branch: branch)
         case .trashed: return .problem(.inTrash)
         case .changed(let report): return News(report, of: worktree)
         case .refused: return .problem(.refused)

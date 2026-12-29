@@ -43,13 +43,15 @@ private final class Desk: Sendable {
         /// Nobody hears what the service found in a worktree while this is true.
         var holdsLooks = false
         fileprivate(set) var looks = 0
-        fileprivate var waiting: [Change: (n: Int, channel: Channel)] = [:]
+        fileprivate var waiting: [Change: [(n: Int, channel: Channel)]] = [:]
     }
 
     let state = Mutex(State())
     var looks: Int { state.withLock { $0.looks } }
     func change(_ change: (inout State) -> Void) { state.withLock { change(&$0) } }
-    func has(_ change: Change) -> Bool { state.withLock { $0.waiting[change] != nil } }
+    func has(_ change: Change) -> Bool { count(change) > 0 }
+    /// Of the ones without an end.
+    func count(_ change: Change) -> Int { state.withLock { $0.waiting[change, default: []].count } }
 
     func service() -> TestService {
         TestService(
@@ -78,7 +80,7 @@ private final class Desk: Sendable {
     }
 
     private func takes(_ call: Message.Call, _ channel: Channel) -> Bool {
-        func keep(_ change: Change) { state.withLock { $0.waiting[change] = (call.n, channel) } }
+        func keep(_ change: Change) { state.withLock { $0.waiting[change, default: []].append((call.n, channel)) } }
         switch call.request {
         case .createWorktree: keep(.create)
         case .removeWorktree: keep(.remove)
@@ -107,8 +109,10 @@ private final class Desk: Sendable {
         return true
     }
 
+    /// The first of its kind.
     func end(_ change: Change, _ answer: some Encodable) throws {
-        let (n, channel) = try #require(state.withLock { $0.waiting.removeValue(forKey: change) })
+        try #require(has(change))
+        let (n, channel) = state.withLock { $0.waiting[change]!.removeFirst() }
         send(answer, n, channel)
     }
 
@@ -122,10 +126,13 @@ private extension Scene {
     var project: CanvasController { window.controller! }
     var folders: [String] { controller.document.areas.map(\.folder) }
 
+    /// Something still has to be told, or is on the canvas.
+    var hasResult: Bool { project.nextTurn != nil || controller.notices.interrupted != nil || controller.notices.temporary != nil }
+
     /// Comes back when the window has dealt with everything the service said until now.
     func settle() async throws {
         _ = try await controller.connection.client?.request(.clock, as: Int.self)
-        for _ in 1...5 { await Task.yield() }
+        await project.finishTelling()
     }
 }
 
@@ -135,10 +142,12 @@ private extension Scene {
 struct WorktreeResultsTests {
     private let desk = Desk()
 
+    private let other = Workspace(id: UUID(), folder: "/other")
+
     private func start() async throws -> Scene {
         let service = desk.service(), desk = desk
         let scene = Scene(
-            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home)]
+            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home), other]
         ) { try desk.connect(to: service) }
         scene.controller.environment.typingPause = .zero
         await scene.controller.start()
@@ -156,8 +165,10 @@ struct WorktreeResultsTests {
             try #require(await waitUntil { form.confirmButton.isEnabled })
             scene.click(form.confirmButton)
         case .remove:
+            let before = desk.count(.remove)
             scene.project.remover.inspect(export)
             scene.click(try await scene.dialog("Remover feat/exportar?").confirmButton)
+            try #require(await waitUntil { desk.count(.remove) == before + 1 })
         case .integrate:
             scene.click(try await compare(filters, in: scene).integrateButton)
             try #require(await waitUntil { desk.has(.integrate) })
@@ -194,6 +205,14 @@ struct WorktreeResultsTests {
         try await scene.settle()
     }
 
+    /// Comes back as `fail` does.
+    private func remove(in scene: Scene) async throws {
+        let project = scene.project
+        try desk.end(.remove, RemovalOutcome.removed(branch: "feat/exportar"))
+        try #require(await waitUntil { !project.remover.isRemoving })
+        try await scene.settle()
+    }
+
     /// Hears of it and goes back to the canvas.
     private func hear(_ change: Change, in scene: Scene) async throws {
         scene.click(try await scene.dialog(change.failure).cancelButton)
@@ -227,7 +246,8 @@ struct WorktreeResultsTests {
         let before = scene.canvas.modal
         for change in order { try await fail(change, in: scene) }
         #expect(scene.canvas.modal === before && scene.canvas.isToolActive == (cover == .tool))
-        #expect((scene.canvas.worktreePanel != nil) == (cover == .panel))
+        #expect((scene.canvas.worktreePanel != nil) == (cover == .panel) && scene.canvas.notice == nil)
+        #expect(scene.project.nextTurn != nil)
 
         if cover == .folderPicker {
             scene.window.folderPanel = nil
@@ -238,7 +258,130 @@ struct WorktreeResultsTests {
         if let quitting { #expect(await quitting.value == false) }
         for change in order { try await hear(change, in: scene) }
         try await scene.settle()
-        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil)
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil && !scene.hasResult)
+    }
+
+    @Test func `a removal that ended well says so only after what is over the canvas leaves`() async throws {
+        let scene = try await start()
+        try await ask(for: .remove, in: scene)
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        try await remove(in: scene)
+        #expect(scene.canvas.modal === form && scene.canvas.notice == nil && scene.project.nextTurn != nil)
+        scene.esc()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .areaRemoved(branch: "feat/exportar") })
+        #expect(scene.canvas.modal == nil && scene.project.nextTurn == nil)
+    }
+
+    @Test func `a removal that ended well waits for what came before it`() async throws {
+        let scene = try await start()
+        for change in [Change.integrate, .remove] { try await ask(for: change, in: scene) }
+        scene.pickTool()
+        try await fail(.integrate, in: scene)
+        try await remove(in: scene)
+        #expect(scene.canvas.modal == nil && scene.canvas.notice == nil && scene.canvas.isToolActive)
+        scene.esc()
+        let dialog = try await scene.dialog(Change.integrate.failure)
+        try await scene.settle()
+        #expect(scene.canvas.dialog === dialog && scene.canvas.notice == nil)
+        scene.click(dialog.cancelButton)
+        #expect(await waitUntil { scene.canvas.notice?.notice == .areaRemoved(branch: "feat/exportar") })
+    }
+
+    @Test func `a removal that ended well with another project on the screen says so on the way back`() async throws {
+        let scene = try await start(), project = scene.project
+        project.choose(export)
+        try await ask(for: .remove, in: scene)
+        await scene.controller.enter(other.id)
+        try desk.end(.remove, RemovalOutcome.removed(branch: "feat/exportar"))
+        try #require(await waitUntil { !project.remover.isRemoving })
+        try await scene.settle()
+        await project.finishTelling()
+        #expect(scene.project !== project && scene.canvas.notice == nil && project.nextTurn != nil)
+        await scene.controller.enter(Scene.project)
+        #expect(await waitUntil { scene.canvas.notice?.notice == .areaRemoved(branch: "feat/exportar") })
+        #expect(scene.folders.isEmpty && project.nextTurn == nil)
+    }
+
+    /// Both have a branch with the same name on its way out.
+    @Test func `the notice of a removal on its way shows only in its project`() async throws {
+        let scene = try await start(), first = scene.project, notice = CanvasNotice.removing("feat/exportar")
+        try await ask(for: .remove, in: scene)
+        #expect(scene.canvas.notice?.notice == notice)
+        await scene.controller.enter(other.id)
+        #expect(scene.canvas.notice == nil && !scene.controller.notices.has(notice))
+        await scene.controller.enter(Scene.project)
+        #expect(scene.canvas.notice?.notice == notice)
+
+        await scene.controller.enter(other.id)
+        try await ask(for: .remove, in: scene)
+        try desk.end(.remove, RemovalOutcome.refused)
+        try #require(await waitUntil { !first.remover.isRemoving })
+        try await scene.settle()
+        #expect(scene.canvas.notice?.notice == notice && scene.project.remover.isRemoving && scene.canvas.modal == nil)
+        try desk.end(.remove, RemovalOutcome.refused)
+        _ = try await scene.dialog(Change.remove.failure)
+        #expect(!scene.controller.notices.has(notice))
+    }
+
+    enum OwnNotice: CaseIterable { case alreadyOpen, folderLocated }
+
+    @Test(arguments: [Change.integrate, .remove], OwnNotice.allCases)
+    private func `a result comes back after the notice of what the person has just done`(
+        change: Change, own: OwnNotice
+    ) async throws {
+        let scene = try await start(), notices = scene.controller.notices
+        for change in [change, .create] { try await ask(for: change, in: scene) }
+        if change == .remove {
+            try desk.end(change, RemovalOutcome.removed(branch: "feat/exportar"))
+        } else {
+            try desk.end(change, merged)
+        }
+        let result = change == .remove ? CanvasNotice.areaRemoved(branch: "feat/exportar") : .merged(request)
+        try #require(await waitUntil { scene.canvas.notice?.notice == result })
+        try await fail(.create, in: scene)
+
+        let ofPerson: CanvasNotice = own == .alreadyOpen ? .alreadyOpen("tmp") : .folderLocated(path: home, restored: false)
+        // The second one takes the place of the first, and the result still waits.
+        for _ in 0..<2 {
+            scene.picker.answers = [home]
+            if own == .alreadyOpen { await scene.controller.chooseFolder() } else { await scene.controller.locate(Scene.project) }
+            try await scene.settle()
+            #expect(scene.canvas.notice?.notice == ofPerson && notices.interrupted == result && !notices.has(result))
+        }
+        if own == .alreadyOpen {
+            // Its button opens the panel, and nothing shows below it.
+            scene.click(try #require(scene.canvas.notice?.button))
+            try await scene.settle()
+            #expect(scene.canvas.workspacePanel != nil && scene.canvas.notice == nil && notices.interrupted == result)
+            scene.esc()
+        } else {
+            // As it does by itself after a while.
+            notices.dismissTemporary()
+        }
+        #expect(await waitUntil { scene.canvas.notice?.notice == result })
+        #expect(scene.canvas.modal == nil && notices.interrupted == nil)
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(change == .remove ? scene.canvas.modal != nil : scene.canvas.modal is WorktreeCompareView)
+        scene.esc()
+        try await hear(.create, in: scene)
+        try await scene.settle()
+        #expect(scene.canvas.notice == nil && !scene.hasResult)
+    }
+
+    @Test func `a result that the person has already seen does not go to another project, nor come back with its own`() async throws {
+        let scene = try await start()
+        try await ask(for: .integrate, in: scene)
+        try desk.end(.integrate, merged)
+        try #require(await waitUntil { scene.canvas.notice?.notice == .merged(request) })
+        scene.picker.answers = [home]
+        await scene.controller.chooseFolder()
+        try #require(scene.controller.notices.interrupted == .merged(request))
+        for id in [other.id, Scene.project] {
+            await scene.controller.enter(id)
+            try await scene.settle()
+            #expect(scene.canvas.notice == nil && !scene.hasResult)
+        }
     }
 
     @Test func `a failure waits for the notice of what ended well, and another of its kind does not take its place`() async throws {

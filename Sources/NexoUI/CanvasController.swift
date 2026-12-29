@@ -468,11 +468,12 @@ final class CanvasController {
         lastWorktreeReadFailed = false
         stopSummaries(clearing: false)
         worktrees.leave()
-        // The ones about the terminals and the layout of this project come back with it. The one of an integration does not.
+        // The ones about the terminals and the layout of this project come back with it, and so does the one of a removal that
+        // goes on. The one of a result does not.
         notices.dismiss {
             switch $0 {
             case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
-                 .areaRemoved, .merged: true
+                 .removing, .areaRemoved, .merged: true
             default: false
             }
         }
@@ -531,6 +532,7 @@ final class CanvasController {
             inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
             outlinedUnderDialog = inUseBeforeDialog
         }
+        remover.showProgress()
         if let layoutNotice, !alive.isEmpty {
             self.layoutNotice = nil
             notices.notify(layoutNotice)
@@ -996,7 +998,11 @@ final class CanvasController {
         guard canTell else { return }
         // The person was going to leave, and stayed.
         if comparer.returnToConflicts() { return }
-        guard let turn = nextTurn, turn == expected || notices.temporary == nil else { return }
+        let isExpected = expected != nil && nextTurn == expected
+        guard isExpected || notices.temporary == nil else { return }
+        // It was already on the canvas, and came before the ones that wait.
+        if !isExpected, notices.showInterrupted() { return }
+        guard let turn = nextTurn else { return }
         if turn == creator.turn {
             creator.tellFailure()
         } else if turn == remover.turn {
@@ -1008,11 +1014,18 @@ final class CanvasController {
         if canTell, nextTurn != nil { tellFailureLater() }
     }
 
-    private var nextTurn: Int? { [creator.turn, remover.turn, comparer.turn].compactMap(\.self).min() }
+    var nextTurn: Int? { [creator.turn, remover.turn, comparer.turn].compactMap(\.self).min() }
+
+    /// The next look at what waits, when something asked for one.
+    private(set) var telling: Task<Void, Never>?
 
     /// Not now: whatever was over the canvas is still leaving.
     func tellFailureLater() {
-        Task { [weak self] in self?.tellFailure() }
+        guard telling == nil else { return }
+        telling = Task { [weak self] in
+            self?.telling = nil
+            self?.tellFailure()
+        }
     }
 
     // MARK: Areas
