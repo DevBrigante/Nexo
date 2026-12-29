@@ -441,7 +441,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
     enum Clone: CaseIterable {
         case checkout, bare, xcode, derived
         case nestedPackages, nestedBuild, bareCheckout, treeInRepositories, notBare, worktreesIsLink, capitals
-        case notIgnored, otherName, otherFolder, deeper, withWorktree, linked, module
+        case notIgnored, otherName, otherFolder, deeper, withWorktree, linked, module, settingsAreLink
     }
 
     @Test(arguments: Clone.allCases)
@@ -451,7 +451,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try (ignored + "*.log\n.env\nnode_modules/\n").write(toFile: site.place + "/.gitignore", atomically: true, encoding: .utf8)
         try await disk.run(site.place, "commit", "--allow-empty", "-am", "ignore")
         let place = switch clone {
-        case .bare, .treeInRepositories, .notBare: build + "/repositories/lib-1a2b"
+        case .bare, .treeInRepositories, .notBare, .settingsAreLink: build + "/repositories/lib-1a2b"
         case .xcode: "trees/exportar/SourcePackages/checkouts/lib"
         case .derived: "trees/exportar/DerivedData/App-a/SourcePackages/checkouts/lib"
         case .nestedPackages: "trees/exportar/ios/SourcePackages/checkouts/lib"
@@ -464,7 +464,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         if clone == .capitals {
             // As the disk of a Mac gives them to Git.
             for name in ["Head", "Objects", "Refs"] { _ = try disk.folder(place + "/" + name) }
-        } else if [.bare, .notBare, .bareCheckout].contains(clone) {
+        } else if [.bare, .notBare, .bareCheckout, .settingsAreLink].contains(clone) {
             try await disk.run(try disk.folder(place), "init", "--bare")
         } else {
             _ = try await disk.repository(place)
@@ -477,6 +477,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .module: _ = try await disk.repository(place + "/Modules/inner")
         // Somebody works with it from another folder.
         case .notBare: try await disk.run(disk.base + "/" + place, "config", "core.bare", "false")
+        // Whatever it leads to says that this is one of them.
+        case .settingsAreLink:
+            let settings = disk.base + "/" + place + "/config"
+            try FileManager.default.moveItem(atPath: settings, toPath: disk.base + "/settings")
+            try FileManager.default.createSymbolicLink(atPath: settings, withDestinationPath: disk.base + "/settings")
         case .worktreesIsLink:
             let link = disk.base + "/" + place + "/.git/worktrees"
             try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: try disk.folder("empty"))
@@ -1179,6 +1184,16 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == nil)
         limits.entries -= 1
         #expect(await site.look(nil, at: nil, site.maker(limits: limits)).problem == .tooManyFiles)
+    }
+
+    /// The name of the branch goes to the window before anything is known of the record.
+    @Test func `the record tells no branch through a link`() async throws {
+        let site = try await RemovalSite(), record = try #require(WorktreeRecords.record(of: site.place))
+        let outside = site.disk.base + "/outside"
+        try FileManager.default.moveItem(atPath: record + "/HEAD", toPath: outside)
+        try FileManager.default.createSymbolicLink(atPath: record + "/HEAD", withDestinationPath: outside)
+        guard case .blocked(let problem, let branch) = await site.look() else { throw NexoError.invalidResponse }
+        #expect(problem == .extraRecord && branch == nil)
     }
 
     @Test func `names that are too long together are too many`() async throws {
