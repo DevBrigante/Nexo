@@ -1136,7 +1136,9 @@ struct WorkspaceStorageTests {
         }
 
         let scene = await first.reopen()
-        #expect(scene.controller.list.workspaces == [Workspace(id: firstProject, folder: Scene.home)])
+        // What Git says of it is noted when it answers, which is another matter.
+        #expect(scene.controller.list.workspaces.map(\.id) == [firstProject])
+        #expect(scene.controller.list.workspaces.map(\.folder) == [Scene.home])
         #expect(list(scene) == [firstProject])
         #expect(scene.canvas.camera == camera)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)] && scene.canvas.frameViews.map(\.state.pid) == [pid])
@@ -1153,7 +1155,10 @@ struct WorkspaceStorageTests {
 
         let scene = await first.reopen()
         #expect(scene.controller.document.id == a.id && scene.canvas.frameViews.isEmpty)
-        #expect(scene.controller.list.workspaces == [a, Workspace(id: lost.id, folder: "/private/tmp")])
+        // The project on the screen already has what Git said of it. The one that came back was not read yet.
+        #expect(scene.controller.list.workspaces.map(\.id) == [a.id, lost.id])
+        #expect(scene.controller.list.workspaces.first?.folder == a.folder)
+        #expect(scene.controller.list.workspaces.last == Workspace(id: lost.id, folder: "/private/tmp"))
         #expect(list(scene) == [a.id, lost.id])
         await scene.enter(lost)
         #expect(scene.canvas.frameViews.map(\.frame) == [frame(300, 200)])
