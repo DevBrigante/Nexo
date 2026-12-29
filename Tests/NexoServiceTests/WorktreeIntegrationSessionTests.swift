@@ -69,7 +69,7 @@ import Testing
         let pair = try await Pair(), finished = Flag(), disk = pair.disk
         let (git, note, release) = try holding(disk, isLate ? Disk.merging : "rev-list --objects")
         try await pair.commit("echo f > f.txt", in: pair.source)
-        let plan = try await pair.plan(), before = try await pair.everything()
+        let plan = try await pair.plan(), before = try pair.everything()
         let (client, serving) = try windowToClose(core(pair, git) { finished.set() })
         let merging = Task { try await client.integrate(plan) }
         try #require(await waitUntil { isPresent(note) })
@@ -89,7 +89,7 @@ import Testing
             #expect(try disk.files(pair.project) == disk.files(pair.source))
             #expect(try await disk.run(pair.project, "status", "--porcelain").isEmpty)
         } else {
-            #expect(try await pair.everything() == before)
+            #expect(try pair.everything() == before)
         }
     }
 
@@ -98,7 +98,7 @@ import Testing
         let pair = try await Pair(), finished = Flag()
         let (git, note, release) = try holding(pair.disk, isLate ? Disk.merging : "rev-list --objects")
         try await pair.commit("echo f > f.txt", in: pair.source)
-        let plan = try await pair.plan(), before = try await pair.everything()
+        let plan = try await pair.plan(), before = try pair.everything()
         let (client, _) = try window(core(pair, git, timing: .init(endLimit: .milliseconds(500))) { finished.set() })
         let merging = Task { try await client.integrate(plan) }
         try #require(await waitUntil { isPresent(note) })
@@ -114,7 +114,7 @@ import Testing
         #expect(await waitUntil { finished.isSet })
         if !isLate {
             #expect(try await merging.value == .problem(.cancelled))
-            #expect(try await pair.everything() == before)
+            #expect(try pair.everything() == before)
         }
         client.close()
     }

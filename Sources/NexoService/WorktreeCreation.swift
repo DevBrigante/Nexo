@@ -273,7 +273,7 @@ struct WorktreeCreation {
 
     /// How many names the file has: zero when there is none. An empty folder may be left from another branch, and Git takes it
     /// away. Anything that is not a plain file, or that cannot be told, has too many.
-    private static func links(ofFile path: String) -> Int {
+    static func links(ofFile path: String) -> Int {
         var info = stat()
         guard lstat(path, &info) == 0 else { return errno == ENOENT || errno == ENOTDIR ? 0 : .max }
         switch info.st_mode & S_IFMT {

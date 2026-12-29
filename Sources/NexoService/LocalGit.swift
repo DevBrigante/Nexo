@@ -114,8 +114,10 @@ final class LocalGit: Sendable {
     /// `refs/heads/main` is `main`.
     static func branchName(ofReference reference: String) -> String? {
         let prefix = "refs/heads/"
-        guard reference.hasPrefix(prefix) else { return nil }
-        let name = String(CleanName.withoutControls(String(reference.dropFirst(prefix.count))).prefix(nameLimit))
+        // By the bytes: an accent right after the bar is one letter with it, and still starts the name.
+        guard reference.utf8.starts(with: prefix.utf8) else { return nil }
+        let rest = String(decoding: reference.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+        let name = String(CleanName.withoutControls(rest).prefix(nameLimit))
         // What repositories in the reftable format leave here for those that do not know it.
         return name.isEmpty || name == ".invalid" ? nil : name
     }

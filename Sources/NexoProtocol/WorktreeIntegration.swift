@@ -88,6 +88,8 @@ public enum IntegrationProblem: String, Error, Codable, Equatable, Sendable, Cas
     /// Its settings change with the folder or with the branch, so nobody can tell beforehand what they would run.
     case conditionalSettings
     case partialClone
+    /// The repository does not keep each branch in a file of its own, and an open target could not be held meanwhile.
+    case unsupportedStorage
     /// Git does not have all the files here.
     case filesMissing
     /// This Git cannot merge without writing files.

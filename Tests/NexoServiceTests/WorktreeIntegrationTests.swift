@@ -7,23 +7,49 @@ import Testing
 let patientIntegration = WorktreeIntegration.Limits(check: .seconds(60), contents: .seconds(60), adding: .seconds(60), files: .seconds(60))
 
 extension Disk {
-    /// In the command that changes the files and the branch of a target that is open, and in no other.
-    static let merging = "merge --quiet --ff-only"
+    /// In the command that changes the files of a target that is open, and in no other.
+    static let merging = "merge --quiet --squash"
 
-    /// Runs `text` in the middle of that command, after Git looked at every file and before it moves the branch.
+    /// In the command that holds the branch of the target.
+    static let holding = "update-ref -m"
+
+    /// As `git(at:_:)`, for more than one command.
+    func git(_ cases: KeyValuePairs<String, String>) throws -> GitCommand {
+        let real = git.executable, texts = cases.map { "*\"\($0)\"*)\n\($1)\n;;" }.joined(separator: "\n")
+        return GitCommand(executable: try script("git-\(UUID().uuidString.prefix(8))", """
+        git() { '\(real)' "$@"; }
+        case "$*" in
+        \(texts)
+        esac
+        exec '\(real)' "$@"
+        """), home: base)
+    }
+
+    /// Runs `text` once, when the branch is already held and nothing was written yet. `project` is where its repository is.
+    func gitHeld(_ project: String, _ branch: String, _ text: String) throws -> GitCommand {
+        try git(at: "merge-base -- ", """
+        if [ -e '\(project)/.git/refs/heads/\(branch).lock' ] && [ ! -e '\(base)/once' ]; then
+        touch '\(base)/once'
+        { \(text); } >&2
+        fi
+        """)
+    }
+
+    /// Runs `text` in the middle of the writing, after Git looked at every file. The number of that Git is in `pid`.
     func gitChanging(_ text: String) throws -> GitCommand {
         try "* filter=late\n".write(toFile: base + "/late-attributes", atomically: true, encoding: .utf8)
         let filter = try script("late.sh", """
         /bin/cat
         [ ! -e '\(base)/once' ] || exit 0
         /usr/bin/touch '\(base)/once'
+        pid=$(/bin/cat '\(base)/pid')
         unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
         git() { '\(git.executable)' "$@"; }
         { \(text); } >/dev/null 2>&1
         """)
         return try git(at: Self.merging, """
-        git -c core.attributesFile='\(base)/late-attributes' -c filter.late.smudge='\(filter)' "$@"
-        exit $?
+        echo $$ > '\(base)/pid'
+        exec '\(git.executable)' -c core.attributesFile='\(base)/late-attributes' -c filter.late.smudge='\(filter)' "$@"
         """)
     }
 }
@@ -56,10 +82,10 @@ struct Pair {
 
     func shell(_ script: String, in folder: String) async throws {
         let (code, output) = try await runToEnd(
-            "/bin/sh", ["-e", "-c", "git() { '\(disk.git.executable)' \"$@\"; }\ncd \"$0\"\n" + script, folder],
+            "/bin/sh", ["-e", "-c", "exec 2>&1\ngit() { '\(disk.git.executable)' \"$@\"; }\ncd \"$0\"\n" + script, folder],
             environment: ["HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
         )
-        try #require(code == 0, "\(output)")
+        try #require(code == 0, "\(script)\n\(output)")
     }
 
     func plan(from source: String? = nil, _ branch: String = Pair.branch, into target: String = "main") async throws -> WorktreeIntegrationPlan {
@@ -79,16 +105,26 @@ struct Pair {
             .integrate(plan) { folders }
     }
 
-    /// Everything that the person has: the branches, the index and the files of both worktrees, also the ignored ones. The
-    /// objects of Git are not here: one that no branch has changes nothing.
-    func everything() async throws -> [String: String] {
-        var all = ["branches": try await disk.run(project, "for-each-ref"), "list": try await disk.run(project, "worktree", "list", "--porcelain")]
+    /// Everything that the person has, byte by byte: the files of both worktrees, also the ignored ones, and all that Git
+    /// keeps, with its locks and with where the branches were. Without the objects: one that no branch has changes nothing.
+    func everything() throws -> [String: Data] {
+        var all: [String: Data] = [:]
         for (name, folder) in [("project", project), ("source", source)] where isPresent(folder) {
-            for (path, content) in try disk.files(folder) { all[name + "/" + path] = content }
-            all[name + " index"] = try await disk.run(folder, "ls-files", "-s", "-v")
-            all[name + " head"] = try await disk.run(folder, "rev-parse", "HEAD")
+            for path in try FileManager.default.subpathsOfDirectory(atPath: folder) where !path.hasPrefix(".git/objects/") {
+                let file = folder + "/" + path
+                var info = stat()
+                try #require(lstat(file, &info) == 0)
+                let content = info.st_mode & S_IFMT == S_IFLNK
+                    ? Data(try FileManager.default.destinationOfSymbolicLink(atPath: file).utf8) : FileManager.default.contents(atPath: file)
+                all[name + "/" + path] = Data(String(info.st_mode, radix: 8).utf8) + (content ?? Data())
+            }
         }
         return all
+    }
+
+    /// The locks that Git left, or that somebody has.
+    func locks() throws -> [String] {
+        try FileManager.default.subpathsOfDirectory(atPath: project + "/.git").filter { $0.hasSuffix(".lock") }.sorted()
     }
 
     /// That it is refused, and that nothing at all changes.
@@ -96,10 +132,11 @@ struct Pair {
         _ problem: IntegrationProblem, _ plan: WorktreeIntegrationPlan? = nil, git: GitCommand? = nil, busy folders: [String] = [],
         sourceLocation: SourceLocation = #_sourceLocation
     ) async throws {
-        let before = try await everything()
+        let plan = if let plan { plan } else { try await self.plan() }, before = try everything()
         let outcome = try await integrate(plan, git: git, busy: folders)
         #expect(outcome == .problem(problem), sourceLocation: sourceLocation)
-        #expect(try await everything() == before, sourceLocation: sourceLocation)
+        let after = try everything()
+        #expect(Set(before.keys).union(after.keys).filter { before[$0] != after[$0] } == [], sourceLocation: sourceLocation)
     }
 
     /// That the target has both, and that its folder is as in the commit.
@@ -113,6 +150,7 @@ struct Pair {
         #expect(try await disk.run(project, "status", "--porcelain").isEmpty, sourceLocation: sourceLocation)
         #expect(try await disk.run(project, "symbolic-ref", "HEAD") == "refs/heads/main", sourceLocation: sourceLocation)
         #expect(try await disk.run(project, "fsck", "--no-dangling").isEmpty, sourceLocation: sourceLocation)
+        #expect(try locks().isEmpty && !isPresent(project + "/.git/SQUASH_MSG"), sourceLocation: sourceLocation)
     }
 
     func text(_ path: String) -> String? { FileManager.default.contents(atPath: path).map { String(decoding: $0, as: UTF8.self) } }
@@ -126,6 +164,8 @@ struct Pair {
         let pair = try await Pair(), disk = pair.disk
         try await pair.commit("echo b > a.txt; mkdir new; echo n > new/n.txt; rm run.sh; rm link; echo l > link", in: pair.source)
         for name in ["user.name", "user.email"] { try await disk.run(pair.project, "config", "--unset", name) }
+        // What the person already had there comes back in nobody's way.
+        try await pair.shell("git rev-parse main~1 > .git/ORIG_HEAD", in: pair.project)
         let source = try disk.files(pair.source), commit = try await pair.commit(of: Pair.branch), old = try await pair.commit(of: "main")
         // Git takes one that was only touched for a changed one.
         try await pair.shell("touch -t 203001010000 a.txt", in: pair.project)
@@ -186,7 +226,14 @@ struct Pair {
             project: pair.source, sourcePath: pair.project, sourceBranch: "main", targetBranch: Pair.branch,
             expectedSourceCommit: try await pair.commit(of: "main"), expectedTargetCommit: try await pair.commit(of: Pair.branch)
         )
-        guard case .merged = try await pair.integrate(plan) else { throw NexoError.invalidResponse }
+        // It is held as the main one is.
+        let git = try disk.git(at: Disk.merging, """
+        git "$@"; code=$?
+        (cd '\(pair.source)'; ! git -c user.name=Ana -c user.email=ana commit -qm theirs && ! git switch -q -c other && touch '\(disk.base)/held') >&2
+        exit $code
+        """)
+        guard case .merged = try await pair.integrate(plan, git: git) else { throw NexoError.invalidResponse }
+        #expect(isPresent(disk.base + "/held"))
         #expect(pair.text(pair.source + "/m.txt") == "m\n")
         #expect(try await disk.run(pair.source, "status", "--porcelain").isEmpty)
     }
@@ -213,7 +260,7 @@ struct Pair {
         for (name, value) in [("gc.auto", "1"), ("maintenance.auto", "true"), ("gc.autoDetach", "false")] {
             try await disk.run(project, "config", name, value)
         }
-        let old = try await pair.commit(of: "main"), new = try await pair.commit(of: Pair.branch)
+        let old = try await pair.commit(of: "main")
         func left() async throws -> [String] {
             [
                 try await disk.run(project, "log", "-1", "-g", "--format=%gs %H", "main"),
@@ -227,7 +274,7 @@ struct Pair {
         #expect(ours[2] == old)
         #expect(try #require(pair.text(trace)).contains("run_command") == false)
 
-        try await pair.shell("git reset -q --hard \(old); rm .git/ORIG_HEAD '\(trace)'; GIT_TRACE='\(trace)' git merge -q --ff-only \(new)", in: project)
+        try await pair.shell("git reset -q --hard \(old); rm .git/ORIG_HEAD '\(trace)'; GIT_TRACE='\(trace)' git merge -q --ff-only feat/a", in: project)
         try #require(try #require(pair.text(trace)).contains("run_command"))
         #expect(try await left() == ours)
     }
@@ -290,15 +337,15 @@ struct Pair {
         try await pair.commit("echo f > f.txt", in: pair.source)
         let seen = try await pair.plan()
         try await pair.commit("echo m > m.txt", in: pair.project)
-        var before = try await pair.everything()
+        var before = try pair.everything()
         #expect(try await pair.integrate(seen) == .headChanged(branch: "main", currentCommit: try await pair.commit(of: "main")))
-        #expect(try await pair.everything() == before)
+        #expect(try pair.everything() == before)
 
         let again = try await pair.plan()
         try await pair.commit("echo f > g.txt", in: pair.source)
-        before = try await pair.everything()
+        before = try pair.everything()
         #expect(try await pair.integrate(again) == .sourceChanged(branch: Pair.branch, currentCommit: try await pair.commit(of: Pair.branch)))
-        #expect(try await pair.everything() == before)
+        #expect(try pair.everything() == before)
     }
 
     @Test(arguments: ["echo x >> a.txt", "echo x > new.txt", "echo x >> a.txt; git add a.txt", "rm a.txt", "chmod +x a.txt", "git rm -q --cached a.txt"])
@@ -328,8 +375,8 @@ struct Pair {
         let pair = try await Pair(), disk = pair.disk
         try await pair.commit("echo f > f.txt", in: pair.source)
         for (start, end) in [
-            ("git bisect start", "git bisect reset"), ("git update-ref MERGE_HEAD feat/a", "rm .git/MERGE_HEAD"),
-            ("git update-ref CHERRY_PICK_HEAD feat/a", "rm .git/CHERRY_PICK_HEAD"),
+            ("git bisect start", "git bisect reset"), ("git rev-parse feat/a > .git/MERGE_HEAD", "rm .git/MERGE_HEAD"),
+            ("git rev-parse feat/a > .git/CHERRY_PICK_HEAD", "rm .git/CHERRY_PICK_HEAD"),
             ("mkdir .git/sequencer", "rmdir .git/sequencer"), ("mkdir .git/rebase-apply", "rmdir .git/rebase-apply"),
         ] {
             try await pair.shell(start, in: pair.project)

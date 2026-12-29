@@ -8,7 +8,7 @@ struct TreeChange: Equatable {
     var path: Data
 
     private static let nothing = "000000"
-    var isSubmodule: Bool { [oldMode, newMode].contains("160000") }
+    static let submodule = "160000"
     /// A file, a link or a submodule. Whether it can be run makes no other kind.
     private var isOtherKind: Bool { oldMode.prefix(3) != newMode.prefix(3) }
     /// Something new gets this name.
@@ -38,14 +38,21 @@ struct TreeChange: Equatable {
 /// Follows no link. By what each thing is on the disk, and not only by how it is written: a Mac takes `README` and `readme`
 /// for the same file, and the two ways of writing an accent too.
 struct IntegrationPlaces {
+    /// Of what is in the folders that have to give their place to a file.
+    private static let entryLimit = 100_000
+
     private let folder: String
+    private let deadline: GitCommand.Deadline
+    private let stop: GitCommand.Stop
     private let changed: [Data]
     private let coming: [Data]
     /// What Git itself has there and takes away, by a name that is the same for every way of writing it.
     private let leaving: [String: [Data]]
 
-    init(folder: String, _ changes: [TreeChange]) {
+    init(folder: String, _ changes: [TreeChange], until deadline: GitCommand.Deadline, _ stop: GitCommand.Stop) {
         self.folder = folder
+        self.deadline = deadline
+        self.stop = stop
         changed = changes.map(\.path)
         coming = changes.filter(\.comes).map(\.path)
         leaving = Dictionary(grouping: changes.filter(\.leaves).map(\.path), by: Self.key)
@@ -59,15 +66,17 @@ struct IntegrationPlaces {
     }
 
     /// Whether something would be lost, or two of the new files would be the same one.
-    func areTaken() -> Bool {
+    func areTaken() throws(GitCommand.Failure) -> Bool {
         // Of the folders that are there, and lead nowhere else.
-        var folders: Set<Data> = []
+        var folders: Set<Data> = [], left = Self.entryLimit
+        if try haveRepository() { return true }
         for path in coming {
+            try goOn()
             guard let isBehind = isWayFree(to: path, &folders) else { return true }
             if isBehind { continue }
             switch look(path) {
             case .nothing: continue
-            case .folder: if !isEmptied(path) { return true }
+            case .folder: if try !isEmptied(path, &left) { return true }
             case .other(let info): if !isLeaving(path, info) { return true }
             case .unknown: return true
             }
@@ -76,14 +85,34 @@ struct IntegrationPlaces {
     }
 
     /// Whether Git may write in every folder that has something to change. It would only find out halfway.
-    func areOpen() -> Bool {
+    func areOpen() throws(GitCommand.Failure) -> Bool {
         var folders: Set<Data> = []
-        return changed.allSatisfy { path in
-            Self.above(path).allSatisfy { above in
-                guard folders.insert(above).inserted, case .folder = look(above) else { return true }
-                return access(full(above), W_OK | X_OK) == 0
+        for path in changed {
+            try goOn()
+            for above in Self.above(path) where folders.insert(above).inserted {
+                if case .folder = look(above), access(full(above), W_OK | X_OK) != 0 { return false }
             }
         }
+        return true
+    }
+
+    private func goOn() throws(GitCommand.Failure) {
+        if stop.isAsked { throw .stopped }
+        guard deadline.remaining() > 0 else { throw .late }
+    }
+
+    /// Whether some file to change is inside another repository, as the ones of a submodule are.
+    private func haveRepository() throws(GitCommand.Failure) -> Bool {
+        var folders: Set<Data> = []
+        for path in changed {
+            try goOn()
+            for above in Self.above(path) where folders.insert(above).inserted {
+                guard case .folder = look(above) else { continue }
+                if case .nothing = look(above + Data("/.git".utf8)) { continue }
+                return true
+            }
+        }
+        return false
     }
 
     /// `true` when nothing of the person can be at the end of the way: part of it is still to be made, or Git takes it away.
@@ -101,17 +130,28 @@ struct IntegrationPlaces {
     }
 
     /// Whether Git takes away everything in a folder that has to give its place to a file. An empty one has nothing to lose.
-    private func isEmptied(_ path: Data) -> Bool {
-        guard let names = try? FileManager.default.contentsOfDirectory(atPath: full(path)) else { return false }
-        return names.allSatisfy { name in
-            let inside = path + [UInt8(ascii: "/")] + Data(name.utf8)
-            return switch look(inside) {
-            case .nothing: true
-            case .folder: isEmptied(inside)
-            case .other(let info): isLeaving(inside, info)
-            case .unknown: false
+    private func isEmptied(_ path: Data, _ left: inout Int) throws(GitCommand.Failure) -> Bool {
+        var folders = [path]
+        while let folder = folders.popLast() {
+            guard let list = opendir(full(folder)) else { return false }
+            defer { closedir(list) }
+            while let entry = readdir(list) {
+                try goOn()
+                let start = UnsafeRawPointer(entry) + MemoryLayout<dirent>.offset(of: \.d_name)!
+                let name = Data(bytes: start, count: strlen(start.assumingMemoryBound(to: CChar.self)))
+                guard ![Data(".".utf8), Data("..".utf8)].contains(name) else { continue }
+                left -= 1
+                guard left > 0 else { throw .tooMuch }
+                let inside = folder + Data("/".utf8) + name
+                switch look(inside) {
+                case .nothing: continue
+                case .folder: folders.append(inside)
+                case .other(let info): if !isLeaving(inside, info) { return false }
+                case .unknown: return false
+                }
             }
         }
+        return true
     }
 
     /// Whether what is there is a file of Git that goes away.
@@ -168,4 +208,20 @@ struct IntegrationPlaces {
 
     /// Swift already takes the two ways of writing an accent for the same text.
     private static func key(_ path: Data) -> String { text(path).lowercased() }
+}
+
+/// Which file was at a path, and since when. Nobody can write a file and leave this as it was.
+struct FileMark: Equatable {
+    private let numbers: [Int64]
+
+    /// `nil` when there is none, or something that is not a plain file with a single name.
+    init?(_ path: String) {
+        var info = stat()
+        guard lstat(path, &info) == 0, info.st_mode & S_IFMT == S_IFREG, info.st_nlink == 1 else { return nil }
+        numbers = [
+            Int64(info.st_dev), Int64(bitPattern: UInt64(info.st_ino)), Int64(info.st_size),
+            Int64(info.st_mtimespec.tv_sec), Int64(info.st_mtimespec.tv_nsec),
+            Int64(info.st_ctimespec.tv_sec), Int64(info.st_ctimespec.tv_nsec),
+        ]
+    }
 }
