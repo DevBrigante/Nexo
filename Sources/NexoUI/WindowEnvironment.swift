@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import NexoProcess
 import NexoProtocol
 import NexoStorage
@@ -39,6 +40,17 @@ struct WindowEnvironment {
     var quit: @MainActor () -> Void = {}
     /// Makes this the app in use.
     var activate: @MainActor () -> Void = {}
+    var openingClock: any Clock<Duration> = SuspendingClock()
+    var bootSession: () -> UUID = {
+        var bytes = [UInt8](repeating: 0, count: 64)
+        var length = bytes.count
+        guard sysctlbyname("kern.bootsessionuuid", &bytes, &length, nil, 0) == 0,
+              let boot = UUID(uuidString: String(decoding: bytes.prefix { $0 != 0 }, as: UTF8.self)) else {
+            // Without a reliable identifier, never count the last opening as a crash.
+            return UUID()
+        }
+        return boot
+    }
     var timeout: Duration = .seconds(5)
     /// Before saying that a folder is being read.
     var openingDelay: Duration = .milliseconds(300)
