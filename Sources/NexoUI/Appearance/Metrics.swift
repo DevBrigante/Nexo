@@ -708,7 +708,9 @@ enum Metrics {
         static let filesTextX: CGFloat = 52
         static let filesTextTop: CGFloat = 410
         static let filesTextHeight: CGFloat = 22
-        static let filesNoteMiddle: CGFloat = 459.125
+        static let filesDetailTop: CGFloat = 434
+        static let filesDetailMiddle: CGFloat = 442.125
+        static let filesNoteMiddle: CGFloat = 471.125
         static let filesNotePitch: CGFloat = 20
         static let cancelWidth: CGFloat = 103
         static let createWidth: CGFloat = 185
@@ -727,7 +729,8 @@ enum Metrics {
     }
 
     enum CheckBox {
-        static let side: CGFloat = 15
+        static let side: CGFloat = 16
+        static let checkedSide: CGFloat = 17
         /// In a list.
         static let rowSide: CGFloat = 16
         static let radius: CGFloat = 4

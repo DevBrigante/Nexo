@@ -32,6 +32,8 @@ final class WorktreeCreator {
     private(set) var readingOfBranches: Task<Void, Never>?
     /// The same, for the files without a commit. The service stops looking, too.
     private(set) var readingOfFiles: Task<Void, Never>?
+    private(set) var countingFiles: Task<Void, Never>?
+    private var fileCount = LocalFilesOption.Count.counting
     private(set) var isPicking = false
     /// The service has one of this window to make. Another waits for the person to ask again.
     private(set) var isMaking = false
@@ -107,6 +109,9 @@ final class WorktreeCreator {
         form = view
         problem = found
         needsName = false
+        // The list just read this source. Its total takes precedence, even when nothing was picked.
+        let preview = shownFiles?.preview
+        fileCount = preview.map(count(in:)) ?? .counting
         // The keyboard finds what is written.
         sync()
         questions.show(view) { [weak self, weak view] in
@@ -115,6 +120,7 @@ final class WorktreeCreator {
             leave()
         }
         guard form === view else { return }
+        if preview == nil { countFiles() }
         readBranches()
         check()
     }
@@ -167,6 +173,7 @@ final class WorktreeCreator {
         isStarting = false
         readingOfBranches?.cancel()
         readingOfFiles?.cancel()
+        countingFiles?.cancel()
         if form == nil, list == nil, files == nil { giveUpFiles() }
     }
 
@@ -204,13 +211,14 @@ final class WorktreeCreator {
         case .useExisting: showList()
         case .chooseFolder: chooseFolder()
         case .chooseFiles: chooseFiles()
+        case .retryCount: countFiles(reconnecting: true)
         case .leaveFiles:
             draft?.files = nil
             giveUpFiles()
             sync()
         case .start(let base):
             draft?.base = base
-            sync()
+            countFiles()
             check()
         case .rename(let name):
             draft?.rename(to: name)
@@ -339,6 +347,39 @@ final class WorktreeCreator {
         guard answer == .folderOccupied || answer == .folderInvalid, draft?.avoidFolder(of: plan) == true else { return false }
         sync()
         return true
+    }
+
+    /// Only the source matters. A new name or destination may change the selection, never this reading.
+    private func countFiles(reconnecting: Bool = false) {
+        countingFiles?.cancel()
+        guard let view = form, let draft, case .branch(let branch) = draft.base else {
+            fileCount = .unavailable
+            return sync()
+        }
+        fileCount = .counting
+        sync()
+        countingFiles = Task {
+            if reconnecting { await connection.retry() }
+            guard !Task.isCancelled else { return }
+            let client = connection.client
+            let answer = try? await client?.countLocalFiles(project: draft.project, branch: branch)
+            guard !Task.isCancelled, view === form else { return }
+            fileCount = .init(client === connection.client ? answer : nil, draft)
+            sync()
+        }
+    }
+
+    func serviceLost() {
+        guard form != nil, fileCount == .counting else { return }
+        countingFiles?.cancel()
+        fileCount = .failed(LocalFilesOption.countFailure)
+        sync()
+    }
+
+    private func count(in preview: LocalFilesPreview) -> LocalFilesOption.Count {
+        guard let draft else { return .unavailable }
+        let count = LocalFileCount(folder: preview.sourceFolder, available: preview.files.count { $0.isAvailable })
+        return .init(.ready(count), draft)
     }
 
     /// Asks for the files again. What was chosen before is of the former list, which the service takes no more.
@@ -628,16 +669,16 @@ final class WorktreeCreator {
     }
 
     private func filesOption(_ draft: WorktreeDraft) -> LocalFilesOption {
-        var option = LocalFilesOption(isAvailable: hasFiles(draft.base))
-        if let files = draft.files { option.choice = draft.needsFilesReview ? .review : .on(count: files.ids.count) }
+        var option = LocalFilesOption(count: fileCount)
+        if let files = draft.files {
+            if let list = files.list, !draft.needsFilesReview {
+                if fileCount != .unavailable { option.count = count(in: list.preview) }
+                option.choice = .on(count: files.ids.count)
+            } else {
+                option.choice = .review
+            }
+        }
         return option
-    }
-
-    /// Whether some worktree has the branch, as far as the window knows. The service has the last word.
-    private func hasFiles(_ base: WorktreePlan.Base) -> Bool {
-        guard case .branch(let name) = base else { return false }
-        guard case .branches(let all, let isTruncated)? = branches else { return true }
-        return all.first { $0.name == name }.map { $0.worktree != nil } ?? isTruncated
     }
 
     private func listState(_ draft: WorktreeDraft) -> BranchListState {

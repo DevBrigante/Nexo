@@ -579,6 +579,7 @@ final class CanvasController {
 
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
+        creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }

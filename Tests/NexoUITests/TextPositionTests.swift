@@ -186,16 +186,24 @@ struct TextPositionTests {
             }
         }
         var state = WorktreeFormState(base: "main", folder: "~/worktrees/app-pedidos/exportar")
+        state.files.count = .ready(3, source: "main, em ~/app-pedidos")
         form.show(state)
         expect([
             ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
             ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
             ("O terminal pode ser criado na área depois.", 26, 305, 13), ("Arquivos locais", 26, 377, 14),
             ("Incluir alterações sem commit", 52, 412, 14),
-            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 451, 13), ("caches e saídas de build.", 26, 471, 13),
+            ("3 arquivos de main, em ~/app-pedidos", 52, 434, 13),
+            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 463, 13), ("caches e saídas de build.", 26, 483, 13),
         ], in: form.card)
         #expect(form.card.frame == CGRect(x: 307, y: 64, width: 506, height: 645), "\(form.card.frame)")
         #expect(form.card.frame.minX + form.confirmButton.frame.minX == 599 && form.card.frame.minX + form.backButton.frame.minX == 486)
+        state.files.choice = .on(count: 2)
+        state.problem = FieldProblem(.folderOccupied)
+        form.show(state)
+        expect([("2 de 3 arquivos de main, em ~/app-pedidos", 52, 434, 13)], in: form.card)
+        #expect(form.filesAction.frame.maxX == 477 && form.filesAction.frame.minX > form.filesDetail.frame.maxX)
+        state.files.choice = .off
         state.problem = FieldProblem(.blankName)
         form.show(state)
         expect([
