@@ -232,6 +232,39 @@ struct LocalFilesViewTests {
         #expect(heard.actions == [.retry, .retry, .retry])
     }
 
+    @Test(arguments: [
+        .files(LocalFilesPreview(
+            ticket: UUID(), sourceBranch: "main", targetBranch: "a", files: [], hasProtected: true, hasIgnored: true
+        )),
+        .loading, .failed("a", canRetry: false),
+    ] as [LocalFilesState.Content])
+    func `Tab skips a list with nothing to choose`(content: LocalFilesState.Content) {
+        let scene = Scene()
+        let (view, heard) = show(LocalFilesState(source: "main", target: "a", content: content), in: scene)
+        #expect(scene.window.firstResponder === view)
+        let buttons = [view.backButton, view.confirmButton].filter(\.isEnabled)
+        for next in buttons + buttons {
+            scene.key("\t", code: 48)
+            #expect(scene.window.firstResponder === next)
+        }
+        // Also backwards, and from where it opened.
+        scene.window.makeFirstResponder(view)
+        for next in (buttons + buttons).reversed() {
+            scene.key("\u{19}", code: 48)
+            #expect(scene.window.firstResponder === next)
+        }
+        scene.esc()
+        scene.window.makeFirstResponder(view)
+        scene.esc()
+        #expect(heard.actions == [.back, .back])
+
+        // With "Tentar de novo", or with files, there is something to get to.
+        view.show(LocalFilesState(source: "main", target: "a", content: .failed("a", canRetry: true)))
+        scene.window.makeFirstResponder(view.backButton)
+        scene.key("\u{19}", code: 48)
+        #expect(scene.window.firstResponder === view && view.model.showsRing)
+    }
+
     @Test func `a folder that is gone opens nothing in its place`() async throws {
         let folder = TestFolder.new()
         var opened: [URL] = []

@@ -255,7 +255,11 @@ final class LocalFilesView: CardModalView {
 
     // MARK: Keyboard
 
-    override var stops: [NSView] { [self, backButton, confirmButton] }
+    /// The list has a ring only with something to choose or to press. Without it, Tab would seem to do nothing.
+    override var stops: [NSView] {
+        let hasRing = !state.files.isEmpty || state.canRetry
+        return hasRing ? [self] + super.stops : super.stops
+    }
     override var acceptsFirstResponder: Bool { true }
     override func takeKeyboard() { window?.makeFirstResponder(self) }
     /// To the files: on the other button, the same key again would give up.
