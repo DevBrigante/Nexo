@@ -280,21 +280,25 @@ private func model(
         #expect(m.savedDocument.nodes.isEmpty && m.document.areas.map(\.frame) == [rect(500, 600)])
     }
 
-    @Test func `one that was removed takes along what had ended in it, and leaves the rest to the project`() {
+    @Test func `one that was removed leaves what is in it to the project, also what waits for the service`() {
         let export = area("/exportar"), search = area("/busca", rect(900, 0))
         let (m, ids) = model([
             (rect(0, 0), export.id), (rect(600, 0), export.id), (rect(900, 0), search.id), (rect(0, 600), nil),
         ], [export, search], active: export.id, camera: Camera(origin: CGPoint(x: 40, y: 20), scale: 0.5))
         let before = m.document
-        #expect(m.removeArea(export.id, alive: [ids[1], ids[2], ids[3]]))
+        // The service is not there to say what is alive.
+        m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        #expect(m.removeArea(export.id))
+        #expect(m.savedDocument.nodes.map(\.id) == ids && m.savedDocument.nodes.map(\.area) == [nil, nil, search.id, nil])
+        m.reconcile(alive: zip(ids, before.nodes).map { ($0, $1.frame.size) }, visibleArea: screen)
         #expect(m.document.areas == [search] && m.activeArea == nil && m.document.camera == before.camera)
-        #expect(m.document.nodes.map(\.id) == Array(ids[1...]) && m.document.nodes.map(\.area) == [nil, search.id, nil])
-        #expect(m.document.nodes.map(\.frame) == before.nodes.dropFirst().map(\.frame))
+        #expect(m.document.nodes.map(\.id) == ids && m.document.nodes.map(\.area) == [nil, nil, search.id, nil])
+        #expect(m.document.nodes.map(\.frame) == before.nodes.map(\.frame))
 
         // Not in use, and with nothing left in it.
         let after = m.document
-        #expect(!m.removeArea(export.id, alive: []) && m.document == after)
-        #expect(m.removeArea(search.id, alive: []) && m.document.areas.isEmpty && m.document.nodes.map(\.id) == [ids[1], ids[3]])
+        #expect(!m.removeArea(export.id) && m.document == after)
+        #expect(m.removeArea(search.id) && m.document.areas.isEmpty && m.document.nodes.map(\.id) == ids)
     }
 
     // MARK: What Git says

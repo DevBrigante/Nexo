@@ -352,13 +352,10 @@ public final class CanvasModel {
         return savedDocument != before
     }
 
-    /// The worktree of this area is gone, with its folder, and so are the terminals that had ended in it. One that is still
-    /// `alive`, as when its shell went somewhere else, stays where it is, and is of the project. `false` when there is no such
-    /// area.
+    /// The worktree of this area is gone, with its folder. A terminal that ended has already left, and any that is still here,
+    /// or that waits for the service, stays where it is and is of the project. `false` when there is no such area.
     @discardableResult
-    public func removeArea(_ id: UUID, alive: Set<UUID>) -> Bool {
-        guard area(id) != nil else { return false }
-        for node in savedDocument.nodes where node.area == id && node.isTerminal && !alive.contains(node.id) { remove(node.id) }
+    public func removeArea(_ id: UUID) -> Bool {
         guard let i = document.areas.firstIndex(where: { $0.id == id }) else { return false }
         mergeIntoProject(at: i)
         return true

@@ -944,21 +944,15 @@ final class CanvasController {
         isOnScreen && connection.client != nil && !worktree.isMain && worktree.creation == .done && !remover.isRemoving
     }
 
-    /// Its folder is not there anymore, and its area leaves with the terminals that had ended. The camera stays.
+    /// Its folder is not there anymore, and its area leaves. The camera stays, and so does whatever is being done on the canvas.
     func worktreeRemoved(_ worktree: Worktree) {
         guard let area = model.area(of: worktree.path, identity: worktree.identity)?.id else { return }
-        let before = Set(model.savedDocument.nodes.map(\.id))
-        model.removeArea(area, alive: Set(connection.terminals.map(\.id.value)))
-        for id in before.subtracting(model.savedDocument.nodes.map(\.id)) {
-            notices.dropMessage(about: id)
-            lastBranches[TerminalID(id)] = nil
-        }
+        model.removeArea(area)
         origins[area] = nil
         save()
         guard isActive else { return }
         showAreas()
         showDestination()
-        showSelection()
         onWorktreesChange?()
     }
 
@@ -1341,7 +1335,11 @@ final class CanvasController {
         case nil: break
         }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
-        guard let client = await connection.connect(), isStillThere(destination) else { return }
+        guard let client = await connection.connect() else { return }
+        guard isStillThere(destination) else {
+            if isActive { notices.notify(.destinationChanged) }
+            return
+        }
 
         let request = Request.open(
             id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,

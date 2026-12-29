@@ -355,6 +355,83 @@ struct WorktreeRemovalScreensTests {
         #expect(scene.service.shells[0].terminated == false)
     }
 
+    enum Gesture: CaseIterable { case move, resize, draw }
+
+    /// The pointer is still down when the area leaves.
+    @Test(arguments: Gesture.allCases)
+    func `a gesture goes on when the area under it leaves`(gesture: Gesture) async throws {
+        removals.change { $0.holdsRemoving = true }
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        let area = scene.canvas.shown(try #require(scene.canvas.areaViews.first).areaFrame)
+        scene.drawArea(CGRect(x: area.minX + 30, y: area.minY + 60, width: 300, height: 180))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let frameView = scene.canvas.frameViews[0], before = frameView.frame
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        let shown = scene.canvas.convert(frameView.bounds, from: frameView)
+        let start = switch gesture {
+        case .move: CGPoint(x: shown.minX + shown.width / 3, y: shown.minY + 17)
+        case .resize: CGPoint(x: shown.maxX, y: shown.maxY)
+        case .draw: CGPoint(x: shown.minX + 20, y: shown.maxY + 20)
+        }
+        if gesture == .draw { scene.pickTool() }
+        scene.mouse(.leftMouseDown, start.x, start.y)
+        scene.mouse(.leftMouseDragged, start.x + 30, start.y + 20)
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { scene.folders.isEmpty })
+        scene.mouse(.leftMouseDragged, start.x + 60, start.y + 40)
+        if gesture == .draw { #expect(scene.canvas.preview != nil) }
+        scene.mouse(.leftMouseUp, start.x + 60, start.y + 40)
+
+        let scale = scene.canvas.camera.scale, node = try #require(scene.controller.document.nodes.first)
+        switch gesture {
+        case .move: #expect(frameView.frame.origin != before.origin && frameView.frame.size == before.size)
+        case .resize: #expect(frameView.frame.width > before.width && frameView.frame.origin == before.origin)
+        case .draw:
+            #expect(await waitUntil { scene.canvas.notice?.notice == .destinationChanged })
+            #expect(frameView.frame == before && scene.canvas.preview == nil && !scene.canvas.isToolActive)
+            // The next one is of the project.
+            scene.drawArea(CGRect(x: start.x, y: start.y, width: 300 * scale, height: 180 * scale))
+            #expect(await waitUntil { scene.canvas.frameViews.count == 2 })
+            #expect(scene.service.shells.map(\.folder) == ["/wt/exportar", home])
+        }
+        #expect(node.id == frameView.id.value && node.area == nil && node.frame == frameView.frame)
+        #expect(scene.controller.document.nodes.allSatisfy { $0.area == nil } && scene.activeFolder == nil)
+        #expect(scene.layoutFile.read() == .current(scene.controller.document))
+        #expect(scene.service.shells.allSatisfy { !$0.terminated })
+    }
+
+    @Test(arguments: [false, true])
+    func `the map and the search that are open lose the area, and the terminal in use stays in use`(isSearch: Bool) async throws {
+        removals.change { $0.holdsRemoving = true }
+        let scene = try await start()
+        scene.project.choose(worktree("exportar"))
+        let area = scene.canvas.shown(try #require(scene.canvas.areaViews.first).areaFrame)
+        scene.drawArea(CGRect(x: area.minX + 30, y: area.minY + 60, width: 300, height: 180))
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 && scene.canvas.frameViews[0].isFocused })
+        let terminal = scene.canvas.frameViews[0].id.value, key = CanvasController.worktreeKey(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        if isSearch { scene.controller.openSearchPanel() } else { scene.controller.openMapPanel() }
+        scene.canvas.searchPanel?.model.query = "exportar"
+        let results = { scene.canvas.searchPanel?.model.results.map(\.target) }
+        let areas = { scene.canvas.mapPanel?.model.areas.map(\.id) ?? [] }
+        if isSearch { #expect(results()?.contains(.worktree(key)) == true) } else { #expect(areas().count == 1 && !areas().contains(nil)) }
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { scene.folders.isEmpty })
+        #expect(await waitUntil { isSearch ? results()?.contains(.worktree(key)) == false : areas() == [nil] })
+        if isSearch { scene.canvas.searchPanel?.model.query = "" }
+        #expect(isSearch
+            ? scene.canvas.searchPanel?.model.recentItems.map(\.target).contains(.terminal(terminal)) == true
+            : scene.canvas.mapPanel?.model.terminals.map(\.id) == [terminal])
+        #expect(scene.activeFolder == nil && scene.project.activeAreaFolder == nil)
+        scene.esc()
+        #expect(scene.canvas.frameViews.map(\.id.value) == [terminal] && scene.canvas.frameViews[0].isFocused)
+    }
+
     @Test func `what cannot leave has no button to ask for it`() async throws {
         removals.change { $0.worktrees.append(worktree("parada", .unfinished)) }
         let scene = try await start(), panel = try await scene.openPanel()
