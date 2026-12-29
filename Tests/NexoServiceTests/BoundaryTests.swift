@@ -2,14 +2,42 @@ import Foundation
 import NexoTestSupport
 import Testing
 
-/// One at a time: each one copies the sources and starts dozens of programs.
+/// One at a time: the script starts some processes for each rule, and they take the processor from the other tests.
 @Suite("Boundaries between modules", .serialized)
 struct BoundaryTests {
     private static let root = URL(filePath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 
-    /// The script starts some processes for each file it reads. Many copies of all the code, checked at the same time, leave
-    /// no processor for the other tests.
+    private static let violations = [
+        ("Sources/NexoService", "import AppKit"),
+        ("Sources/NexoStorage", "import AppKit"),
+        ("Sources/NexoProcess", "import AppKit"),
+        ("Sources/NexoProcess", "import SwiftTerm"),
+        ("Sources/NexoCanvas", "@preconcurrency import SwiftUI"),
+        ("Sources/NexoService", "import SwiftTerm"),
+        ("Sources/NexoService", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
+        ("Sources/NexoService", "let option = \"--force\""),
+        ("Sources/NexoService", "let process = Process()"),
+        ("Sources/NexoUI", "try Foundation.Process.run(url, arguments: [])"),
+        ("Sources/NexoUI", "let red = \"#FF0000\""),
+        ("Sources/NexoUI", "let font = NSFont.systemFont(ofSize: 12)"),
+        ("Sources/NexoUI", "label.textColor = .systemBlue"),
+        ("Sources/NexoUI", "label.textColor = active ? .labelColor : .secondaryLabelColor"),
+        ("Sources/NexoUI", "let color: NSColor = .red"),
+        ("Sources/NexoUI", "fill(.white.withAlphaComponent(half))"),
+        ("Sources/NexoUI", "label.textColor = .init(white: 1, alpha: 1)"),
+        ("Sources/NexoUI", "label.font = .menuFont(ofSize: 13)"),
+        ("Sources/NexoUI", "label.font = .labelFont(ofSize: size)"),
+        ("Sources/NexoUI", "label.font = .preferredFont(forTextStyle: .body)"),
+        ("Sources/NexoUI", "label.font = .init(name: name, size: size)"),
+        ("Sources/NexoUI", "let line = CGRect(x: 0, y: top, width: bounds.width, height: 1)"),
+        ("Sources/NexoUI", "let inner = bounds.insetBy(dx: 0.5, dy: 0.5)"),
+        ("Sources/NexoUI", "let threshold: CGFloat = 4"),
+        ("Sources/NexoUI", "let right = bounds.width - 1"),
+        ("Sources/NexoUI", "let drop = size / 3"),
+        ("Sources/NexoUI", "import SwiftUI; let tint = Color(white: half)"),
+    ]
+
     private func copy(_ names: [String]) throws -> URL {
         let fileManager = FileManager.default
         let destination = TestFolder.new("boundaries")
@@ -32,44 +60,82 @@ struct BoundaryTests {
         #expect(result.code == 0, "\(result.output)")
     }
 
-    @Test("every violation is reported", arguments: [
-        ("Sources/NexoService/Violation.swift", "import AppKit"),
-        ("Sources/NexoStorage/Violation.swift", "import AppKit"),
-        ("Sources/NexoProcess/Violation.swift", "import AppKit"),
-        ("Sources/NexoProcess/Violation.swift", "import SwiftTerm"),
-        ("Sources/NexoCanvas/Violation.swift", "@preconcurrency import SwiftUI"),
-        ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
-        ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
-        ("Sources/NexoService/Violation.swift", "let option = \"--force\""),
-        ("Sources/NexoService/Violation.swift", "let process = Process()"),
-        ("Sources/NexoUI/Violation.swift", "try Foundation.Process.run(url, arguments: [])"),
-        ("Sources/NexoUI/Violation.swift", "let red = \"#FF0000\""),
-        ("Sources/NexoUI/Violation.swift", "let font = NSFont.systemFont(ofSize: 12)"),
-        ("Sources/NexoUI/Violation.swift", "label.textColor = .systemBlue"),
-        ("Sources/NexoUI/Violation.swift", "label.textColor = active ? .labelColor : .secondaryLabelColor"),
-        ("Sources/NexoUI/Violation.swift", "let color: NSColor = .red"),
-        ("Sources/NexoUI/Violation.swift", "fill(.white.withAlphaComponent(half))"),
-        ("Sources/NexoUI/Violation.swift", "label.textColor = .init(white: 1, alpha: 1)"),
-        ("Sources/NexoUI/Violation.swift", "label.font = .menuFont(ofSize: 13)"),
-        ("Sources/NexoUI/Violation.swift", "label.font = .labelFont(ofSize: size)"),
-        ("Sources/NexoUI/Violation.swift", "label.font = .preferredFont(forTextStyle: .body)"),
-        ("Sources/NexoUI/Violation.swift", "label.font = .init(name: name, size: size)"),
-        ("Sources/NexoUI/Violation.swift", "let line = CGRect(x: 0, y: top, width: bounds.width, height: 1)"),
-        ("Sources/NexoUI/Violation.swift", "let inner = bounds.insetBy(dx: 0.5, dy: 0.5)"),
-        ("Sources/NexoUI/Violation.swift", "let threshold: CGFloat = 4"),
-        ("Sources/NexoUI/Violation.swift", "let right = bounds.width - 1"),
-        ("Sources/NexoUI/Violation.swift", "let drop = size / 3"),
-    ])
-    func violation(file: String, line: String) async throws {
+    /// One run for all of them, each in its own file: one run per line would start hundreds of processes.
+    @Test("every violation is reported, and nothing else")
+    func violations() async throws {
         let folder = try copy(["scripts", "Package.swift"])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let target = folder.appending(path: file)
-        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try "// header\n\(line)\n".write(to: target, atomically: true, encoding: .utf8)
+        var expected: Set<String> = []
+        for (index, violation) in Self.violations.enumerated() {
+            try FileManager.default.createDirectory(at: folder.appending(path: violation.0), withIntermediateDirectories: true)
+            let file = "\(violation.0)/Violation\(index + 1).swift"
+            try "// header\n\(violation.1)\n".write(to: folder.appending(path: file), atomically: true, encoding: .utf8)
+            expected.insert("\(file):2")
+        }
 
         let result = try await check(folder)
         #expect(result.code != 0)
-        #expect(result.output.contains("\(file):2:"), "\(result.output)")
-        #expect(!result.output.contains(line))
+        let reported = Set(result.output.split(separator: "\n").map { $0.split(separator: ":").prefix(2).joined(separator: ":") })
+        #expect(reported == expected, "\(result.output)")
+        for (_, line) in Self.violations {
+            #expect(!result.output.contains(line))
+        }
+    }
+
+    @Test("a single violation fails the check")
+    func singleViolation() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let module = folder.appending(path: "Sources/NexoService")
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        try "// header\nimport AppKit\n".write(to: module.appending(path: "Violation.swift"), atomically: true, encoding: .utf8)
+        let result = try await check(folder)
+        #expect(result.code != 0)
+        #expect(result.output.contains("Sources/NexoService/Violation.swift:2:"), "\(result.output)")
+    }
+
+    @Test("a rule with no file to look at passes")
+    func noFiles() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let module = folder.appending(path: "Sources/NexoService")
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        var result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+
+        // Now only the rules of the window have none.
+        try "import Foundation\n".write(to: module.appending(path: "Clean.swift"), atomically: true, encoding: .utf8)
+        result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+    }
+
+    /// The color goes through both lists of files, the one of the window and the one of those that use SwiftUI.
+    @Test("a file with spaces in its name is one file")
+    func spaces() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = "Sources/NexoUI/With two spaces.swift", target = folder.appending(path: file)
+        try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try "import SwiftUI\n".write(to: target, atomically: true, encoding: .utf8)
+        var result = try await check(folder)
+        #expect(result.code == 0, "\(result.output)")
+
+        try "import SwiftUI\nlet tint = Color(white: half)\n".write(to: target, atomically: true, encoding: .utf8)
+        result = try await check(folder)
+        #expect(result.code != 0)
+        #expect(result.output == "\(file):2: SwiftUI color outside Appearance\n")
+    }
+
+    @Test("a file that cannot be read fails the check")
+    func unreadable() async throws {
+        let folder = try copy(["scripts", "Package.swift"])
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let module = folder.appending(path: "Sources/NexoService")
+        try FileManager.default.createDirectory(at: module, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(
+            at: module.appending(path: "Missing.swift"), withDestinationURL: folder.appending(path: "nowhere.swift")
+        )
+        let result = try await check(folder)
+        #expect(result.code != 0, "\(result.output)")
     }
 }

@@ -300,23 +300,33 @@ import Testing
 
     // MARK: The signals
 
-    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after 5 seconds, as the real one.
+    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after `idle` seconds. A minute is never
+    /// during the check, so how fast this Mac is does not change the answer.
     @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: [
-        ("leave", "leave", nil), ("SIG_IGN", "leave", "does not end on SIGTERM"), ("leave", "SIG_IGN", "does not end on SIGUSR1"),
-        ("SIG_DFL", "leave", "ends with 143 on SIGTERM"), ("leave", "crash", "ends with 1 on SIGUSR1"),
-    ] as [(String, String, String?)])
-    func `only a service that ends on both signals is installed`(term: String, usr1: String, failure: String?) async throws {
+        ("leave", "leave", 60, nil),
+        ("SIG_IGN", "leave", 60, "does not end on SIGTERM"), ("leave", "SIG_IGN", 60, "does not end on SIGUSR1"),
+        ("SIG_DFL", "leave", 60, "ends with 143 on SIGTERM"), ("leave", "crash", 60, "ends with 1 on SIGUSR1"),
+        // It ends in time and with 0, but not because of the signals.
+        ("SIG_IGN", "SIG_IGN", 1, "leaves by itself too soon"),
+    ] as [(String, String, Int, String?)])
+    func `only a service that ends on both signals is installed`(
+        term: String, usr1: String, idle: Int, failure: String?
+    ) async throws {
         try restore("scripts/probes/stranger.c")
         try restore("scripts/check-signals.sh")
+        let launched = folder.appending(path: "launched")
         let service = Self.socketCode(.endsTheConnection) + """
         static void leave(int number) { _exit(0); }
         __attribute__((unused)) static void crash(int number) { _exit(1); }
         int main(int c, char *v[]) {
             if (c > 1) return 64;
+            FILE *launched = fopen("\(launched.path)", "a");
+            fprintf(launched, "%d\\n", getpid());
+            fclose(launched);
             signal(SIGTERM, \(term));
             signal(SIGUSR1, \(usr1));
             signal(SIGALRM, leave);
-            alarm(5);
+            alarm(\(idle));
             int listener = openSocket();
             return listener < 0 ? 1 : serve(listener);
         }
@@ -329,6 +339,9 @@ import Testing
         } else {
             #expect(result.code == 0 && result.output.contains("signals: ok"), "\(result.output)")
         }
+        let processes = try String(contentsOf: launched, encoding: .utf8).split(separator: "\n").compactMap { pid_t($0) }
+        #expect(processes.count >= 3)
+        #expect(processes.allSatisfy { kill($0, 0) != 0 }, "a service was left behind")
     }
 
     // MARK: System Integrity Protection
