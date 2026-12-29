@@ -412,6 +412,31 @@ struct UpdateFlowTests {
         }
     }
 
+    @Test(arguments: ["1.1", "1.1.0", "1.01", "1.0.9", "0.99", "2.1-beta", "2..1", "2.0.0.1",
+                      "2.", "999999999999999999999999"])
+    func `neither searches nor receipts can offer older equal or incomparable versions`(version: String) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        engine.flow.window = window
+        engine.flow.opened()
+        let release = try #require(UpdateRelease(version: version))
+        engine.release = release
+        engine.flow.runMenu()
+        try #require(await waitUntil { engine.flow.state == .idle })
+        #expect(window.results == [.none("1.1")] && engine.packages.isEmpty)
+        engine.history.record(from: "1.1", to: version)
+        #expect(engine.history.takeOutcome(current: "1.1") == nil)
+    }
+
+    @Test func `numeric release order uses the installed bundle components`() throws {
+        let release = try #require(UpdateRelease(version: "1.10"))
+        #expect(release.isNewer(than: "1.9.99"))
+        #expect(!release.isNewer(than: "1.10.0"))
+        #expect(!release.isNewer(than: "1.9-beta"))
+        #expect(!release.isNewer(than: "+1"))
+        #expect(UpdateRelease(version: "1.1.1")?.isNewer(than: "1.1") == true)
+    }
+
     @Test func `release text is bounded and plain`() {
         for version in ["", "1\n", "1\u{202e}2", "1\u{0}2", "1<em>", String(repeating: "1", count: 33)] {
             #expect(UpdateRelease(version: version) == nil)

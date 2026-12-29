@@ -5,6 +5,24 @@ public struct UpdateRelease: Equatable, Sendable {
     public let version: String
     public let notes: String
 
+    /// Numeric bundle versions, compared component by component. Missing minor or patch means zero.
+    /// Unknown formats and numbers outside the supported range cannot authorize an update.
+    public func isNewer(than current: String) -> Bool {
+        func components(_ text: String) -> [UInt64]? {
+            guard text.utf8.count <= 32 else { return nil }
+            let parts = text.split(separator: ".", omittingEmptySubsequences: false)
+            guard (1...3).contains(parts.count) else { return nil }
+            var numbers = [UInt64](repeating: 0, count: 3)
+            for (index, part) in parts.enumerated() {
+                guard part.utf8.allSatisfy({ (48...57).contains($0) }), let value = UInt64(part) else { return nil }
+                numbers[index] = value
+            }
+            return numbers
+        }
+        guard let installed = components(current), let offered = components(version) else { return false }
+        return installed.lexicographicallyPrecedes(offered)
+    }
+
     public init?(version: String, notes: String = "") {
         guard version.utf8.count <= 32, let first = version.utf8.first, (48...57).contains(first),
               version.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0)
@@ -32,6 +50,7 @@ public enum UpdateFailure: String, Error, Sendable {
 /// preserving anything already handed off to an installer until that installer finishes.
 @MainActor
 public protocol UpdateEngine: AnyObject {
+    /// Return only releases for which isNewer(than:) is true for the installed version.
     func search() async throws(UpdateFailure) -> UpdateRelease?
     func download(
         _ release: UpdateRelease, as package: UUID,

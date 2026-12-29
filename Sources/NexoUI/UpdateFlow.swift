@@ -145,7 +145,7 @@ final class UpdateFlow {
             do throws(UpdateFailure) {
                 let release = try await engine.search()
                 guard !Task.isCancelled else { return }
-                guard let release, release.version != current else {
+                guard let release, release.isNewer(than: current) else {
                     state = .idle
                     if !automatic { window?.updateResult(.none(current)) }
                     return

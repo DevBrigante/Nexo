@@ -50,8 +50,7 @@ struct UpdateHistory {
         guard let data = defaults.data(forKey: Key.receipt), data.count <= 1024,
               let receipt = try? JSONDecoder().decode(Receipt.self, from: data),
               (0...604800).contains(now().timeIntervalSince(receipt.date)),
-              receipt.from != receipt.to, UpdateRelease(version: receipt.from) != nil,
-              let release = UpdateRelease(version: receipt.to) else { return nil }
+              let release = UpdateRelease(version: receipt.to), release.isNewer(than: receipt.from) else { return nil }
         if current == receipt.to { return .updated }
         guard current == receipt.from else { return nil }
         let failure = receipt.failure.flatMap(UpdateFailure.init(rawValue:)) ?? .installation
