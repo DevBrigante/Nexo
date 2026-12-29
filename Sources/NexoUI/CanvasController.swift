@@ -586,7 +586,8 @@ final class CanvasController {
     private func listed(_ worktree: Worktree) -> ListedWorktree {
         ListedWorktree(
             folder: worktree.path, title: worktree.title, isCurrent: worktree.isCurrent, isReady: worktree.folder == .ready,
-            identity: worktree.identity
+            identity: worktree.identity,
+            isOutOfReach: !worktree.isMain && [.volumeMissing, .denied, .notResponding].contains(worktree.folder)
         )
     }
 

@@ -328,6 +328,25 @@ private func model(
         #expect(!m.update(with: list, isComplete: true, project: "/app"))
     }
 
+    @Test func `one that nobody can look at may be any that moved, and then no known area leaves`() {
+        let known = area("/a", identity: "a@1"), unknown = area("/c", rect(900, 0)), all = [known, unknown]
+        let stranger = ListedWorktree(folder: "/b", title: "a", isReady: false, isOutOfReach: true)
+        let (m, _) = model([], all, active: known.id)
+        #expect(m.update(with: [stranger], isComplete: true, project: "/app"))
+        #expect(m.document.areas == [known] && m.activeArea == known.id)
+        // The disk is back.
+        #expect(m.update(with: [ListedWorktree(folder: "/b", title: "a", identity: "a@1")], isComplete: true, project: "/app"))
+        #expect(m.document.areas.map(\.id) == [known.id] && m.document.areas.map(\.folder) == ["/b"])
+
+        // One that is really gone, and one that is where it always was, hold nothing.
+        let gone = ListedWorktree(folder: "/b", title: "a", isReady: false)
+        let known2 = area("/v", rect(900, 0), identity: "v@1")
+        let away = ListedWorktree(folder: "/v", title: "v", isReady: false, isOutOfReach: true)
+        let (other, _) = model([], [known, known2])
+        #expect(other.update(with: [gone, away], isComplete: true, project: "/app"))
+        #expect(other.document.areas == [known2])
+    }
+
     @Test func `an incomplete reading takes nothing from one place to another`() {
         let export = area("/exportar", branch: "feat/exportar", identity: "e@1"), search = area("/busca", rect(900, 0), identity: "b@1")
         let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document

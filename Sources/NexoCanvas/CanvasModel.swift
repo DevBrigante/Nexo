@@ -47,15 +47,19 @@ public struct ListedWorktree: Equatable, Sendable {
     public var isReady: Bool
     /// The same wherever Git moves it. `nil` when nobody could tell.
     public var identity: String?
+    /// Its folder may be there, but nobody can look now. When it comes back it may be any that Git moved.
+    public var isOutOfReach: Bool
 
     public init(
-        folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil
+        folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil,
+        isOutOfReach: Bool = false
     ) {
         self.folder = folder
         self.title = title
         self.isCurrent = isCurrent
         self.isReady = isReady
         self.identity = identity
+        self.isOutOfReach = isOutOfReach
     }
 }
 
@@ -275,11 +279,13 @@ public final class CanvasModel {
         with worktrees: [ListedWorktree], isComplete: Bool, busy: Set<UUID> = [], project: String
     ) -> Bool {
         let before = savedDocument, used = Set(before.nodes.compactMap(\.area))
-        let identities = Set(before.areas.compactMap(\.identity))
+        let identities = Set(before.areas.compactMap(\.identity)), folders = Set(before.areas.map(\.folder))
         var movable: [String: ListedWorktree] = [:]
         for worktree in worktrees where isComplete && worktree.isReady && !worktree.isCurrent {
             if let identity = worktree.identity { movable[identity] = worktree }
         }
+        // It may be any of those that are not where they were.
+        let hasStranger = worktrees.contains { $0.isOutOfReach && !folders.contains($0.folder) }
 
         for (i, area) in before.areas.enumerated().reversed() {
             let moved = busy.contains(area.id) ? nil : area.identity.flatMap { movable[$0] }
@@ -295,7 +301,8 @@ public final class CanvasModel {
                 // It may still be the one of this area.
                 if worktree.identity == nil { continue }
             }
-            guard isComplete, !busy.contains(area.id), !used.contains(area.id) else { continue }
+            guard isComplete, !busy.contains(area.id), !used.contains(area.id), area.identity == nil || !hasStranger
+            else { continue }
             // After the project moves, Git goes on with the old path of what was inside until someone repairs it.
             let hasOldPath = FolderPath.rest(of: area.folder, in: project).map { rest in
                 worktrees.contains {
