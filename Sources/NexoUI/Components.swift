@@ -14,6 +14,8 @@ final class TextLabel: NSView {
     private let lines: Int
     private let centered: Bool
     private let truncation: NSLineBreakMode
+    /// From one line to the next, where the design has them further apart than the font does.
+    var linePitch: CGFloat? { didSet { needsDisplay = true } }
     /// Set by `place`, from the top of the view. Without it the text starts at the top.
     private var letterLine: CGFloat?
 
@@ -49,6 +51,8 @@ final class TextLabel: NSView {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = centered ? .center : .natural
         paragraph.lineBreakMode = lines > 1 ? .byWordWrapping : truncation
+        // Between the lines, so that the first one stays where it is.
+        if let linePitch { paragraph.lineSpacing = linePitch - (font.ascender - font.descender + font.leading) }
         return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
@@ -59,7 +63,7 @@ final class TextLabel: NSView {
     func height(forWidth width: CGFloat) -> CGFloat {
         let limit = CGSize(width: width, height: .greatestFiniteMagnitude)
         let measured = (text as NSString).boundingRect(with: limit, options: .usesLineFragmentOrigin, attributes: attributes)
-        return min(measured.height.rounded(.up), lineHeight * CGFloat(lines))
+        return min(measured.height.rounded(.up), (linePitch ?? lineHeight) * CGFloat(lines))
     }
 
     override var isFlipped: Bool { true }

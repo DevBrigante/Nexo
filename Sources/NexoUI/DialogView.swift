@@ -21,14 +21,16 @@ final class DialogView: ModalView {
         self.onAnswer = onAnswer
         let tokens = Tokens.of(theme)
         card = DialogCard(theme: theme)
-        title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
+        title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
         func small(_ text: String) -> TextLabel {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines)
         }
         secondary = small(content.secondary)
+        secondary.linePitch = shape.secondaryPitch
         note = content.note.map(small)
         buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
+        for button in buttons { button.label.font = content.layout.buttonFont }
         widths = zip(content.buttons, buttons).map { content, button in
             let fitted = button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2
             return max(content.width ?? Metrics.Dialog.minButtonWidth, fitted)
@@ -69,7 +71,8 @@ final class DialogView: ModalView {
         let width = size.width - D.margin * 2
 
         let naturalTextHeight = text.height(forWidth: width)
-        let secondaryHeight = secondary.height(forWidth: width)
+        let secondaryWidth = min(width, shape.secondaryWidth ?? width)
+        let secondaryHeight = secondary.height(forWidth: secondaryWidth)
         let noteHeight = note?.height(forWidth: width) ?? 0
         let bottomChrome = D.textToButtons + D.buttonHeight + shape.buttonsBottom
         let belowText = shape.lineSpacing + secondaryHeight
@@ -81,7 +84,7 @@ final class DialogView: ModalView {
         // A long name takes more lines and pushes the text below.
         secondary.frame = CGRect(
             x: D.margin, y: max(shape.secondaryY, text.frame.maxY + shape.lineSpacing),
-            width: width, height: secondaryHeight
+            width: secondaryWidth, height: secondaryHeight
         )
         note?.frame = CGRect(
             x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: noteHeight

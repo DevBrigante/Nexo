@@ -14,6 +14,7 @@ final class WorktreeController {
     private var isLate = false
     /// While a worktree of the last list is still being made.
     private var nextLook: Task<Void, Never>?
+    var looksAgain: Bool { nextLook != nil }
     /// Each answer as it came, also one that failed.
     var onAnswer: ((WorktreeReport) -> Void)?
     /// Whenever `report` or `isReading` changes.
@@ -43,7 +44,7 @@ final class WorktreeController {
         let id = lastReading
         reading = (id: id, client: client, isSent: false)
         isLate = false
-        nextLook?.cancel()
+        cancelNextLook()
         onChange?()
         Task {
             // The project may have left the screen since then, and nothing else is asked of its folder.
@@ -52,8 +53,9 @@ final class WorktreeController {
             let answer = try? await client.request(.worktrees(folder: folder), as: WorktreeReport.self)
             guard reading?.id == id else { return }
             reading = nil
-            take(connection.client === client ? answer ?? .unreadable : .unreadable)
-            if isLate { refresh() } else { lookAgainLater() }
+            let report = connection.client === client ? answer ?? .unreadable : .unreadable
+            take(report)
+            if isLate { refresh() } else { lookAgainLater(after: report) }
         }
     }
 
@@ -63,19 +65,27 @@ final class WorktreeController {
         refresh()
     }
 
-    private func lookAgainLater() {
-        guard case .repository(let worktrees, _)? = report, worktrees.contains(where: { $0.creation == .underway }) else { return }
+    /// Not after one that failed: the good list it leaves there would have this go on forever.
+    private func lookAgainLater(after answer: WorktreeReport) {
+        guard case .repository(let worktrees, _) = answer, worktrees.contains(where: { $0.creation == .underway }) else { return }
         nextLook = Task { [weak self, interval] in
             try? await Task.sleep(for: interval())
-            if !Task.isCancelled { self?.refresh() }
+            guard !Task.isCancelled else { return }
+            self?.nextLook = nil
+            self?.refresh()
         }
+    }
+
+    private func cancelNextLook() {
+        nextLook?.cancel()
+        nextLook = nil
     }
 
     /// The project left the screen. When it comes back, the answer to what was asked now would be older than the visit.
     func leave() {
         reading = nil
         isLate = false
-        nextLook?.cancel()
+        cancelNextLook()
         onChange?()
     }
 

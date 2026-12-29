@@ -238,6 +238,7 @@ final class WorkspaceController {
         saveList()
         canvases.values.forEach { $0.stopSaving() }
         active.finishLoading()
+        active.worktrees.leave()
         connection.close()
         questions.answer(nil)
     }
@@ -999,7 +1000,12 @@ final class WorkspaceController {
                 return answer.map { question.answers[$0] } ?? .cancel
             }
         )
-        guard await flow.run() else { return false }
+        guard await flow.run() else {
+            questions.isLeaving = false
+            // What went wrong meanwhile was waiting for this.
+            active.creator.tellFailure()
+            return false
+        }
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true

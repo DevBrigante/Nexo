@@ -95,8 +95,7 @@ final class WorktreeFormView: CardModalView {
         problem.text = state.problem?.text ?? ""
         problem.isHidden = state.problem == nil
         help.isHidden = state.problem != nil
-        confirmButton.isEnabled = state.isReady
-        confirmButton.label.font = state.isReady ? Fonts.panelButton : Fonts.unavailableButton
+        setConfirm(isEnabled: state.isReady)
         needsLayout = true
     }
 
@@ -172,8 +171,9 @@ final class WorktreeFormView: CardModalView {
             menu.addItem(item)
         }
         if state.isTruncated {
+            let count = state.bases.count { if case .branch = $0 { true } else { false } }
             let notice = NSMenuItem(
-                title: WorktreePresentation.truncatedBranchesNotice(count: state.bases.count), action: nil, keyEquivalent: ""
+                title: WorktreePresentation.truncatedBranchesNotice(count: count), action: nil, keyEquivalent: ""
             )
             notice.isEnabled = false
             menu.addItem(.separator())
@@ -193,6 +193,12 @@ final class WorktreeFormView: CardModalView {
 
     override func takeKeyboard() {
         window?.makeFirstResponder(firstField == .folder ? folder.field : branch.field)
+    }
+
+    /// Return is for whatever has the keyboard. In a text field it comes to `onConfirm`, and not here.
+    override func keyDown(with event: NSEvent) {
+        guard ["\r", "\u{03}"].contains(event.charactersIgnoringModifiers) else { return super.keyDown(with: event) }
+        if let control = stops.first(where: hasKeyboard) as? Clickable, control.isEnabled { control.onClick?() }
     }
 
     /// A window asks its views before the menu.

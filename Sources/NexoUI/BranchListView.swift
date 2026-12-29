@@ -87,8 +87,7 @@ final class BranchListView: CardModalView {
         showColors()
         confirmButton.label.text = state.confirm
         confirmButton.setAccessibilityLabel(state.confirm)
-        confirmButton.isEnabled = state.isReady
-        confirmButton.label.font = state.isReady ? Fonts.panelButton : Fonts.unavailableButton
+        setConfirm(isEnabled: state.isReady)
         needsLayout = true
     }
 
@@ -126,14 +125,14 @@ final class BranchListView: CardModalView {
 
     override var acceptsFirstResponder: Bool { true }
     override func takeKeyboard() { window?.makeFirstResponder(self) }
+    /// To the branches: on the other button, the same key again would give up.
+    override func leaveConfirm() { takeKeyboard() }
 
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
         case Direction.down.key: move(by: 1)
         case Direction.up.key: move(by: -1)
         case "\r", "\u{03}":
-            // Held down, it may be the one that opened the list.
-            guard !event.isARepeat else { return }
             if hasKeyboard(backButton) { onAction(.back) } else if state.isReady { onAction(.confirm) }
         default: super.keyDown(with: event)
         }

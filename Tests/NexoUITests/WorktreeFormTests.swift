@@ -1,6 +1,7 @@
 import AppKit
 import NexoCanvas
 @testable import NexoProtocol
+@testable import NexoService
 @testable import NexoUI
 import Synchronization
 import Testing
@@ -29,6 +30,12 @@ private final class FakeRepository: Sendable {
         /// What is wrong with each branch and with each folder.
         var problems: [String: WorktreeProblem] = [:]
         var taken: Set<String> = []
+        var problemOfTaken = WorktreeProblem.folderOccupied
+        /// Nobody can tell whether a worktree may be made.
+        var failsToCheck = false
+        var isListReadable = true
+        /// No window gets to the service.
+        var isOffline = false
         /// A question about one of these branches has no answer while it is here.
         var held: Set<String> = []
         /// How the making ends. `nil` is well.
@@ -58,7 +65,7 @@ private final class FakeRepository: Sendable {
             readWorktrees: { [self] _ in
                 state.withLock {
                     $0.readings += 1
-                    return .repository($0.worktrees, .complete)
+                    return $0.isListReadable ? .repository($0.worktrees, .complete) : .unreadable
                 }
             }
         )
@@ -66,6 +73,7 @@ private final class FakeRepository: Sendable {
 
     /// Stands between a window and the service.
     func connect(to service: TestService) throws -> Channel {
+        if state.withLock({ $0.isOffline }) { throw NexoError.serviceUnavailable }
         let (windowSide, near) = try TestService.pair()
         let far = try service.connect()
         Task {
@@ -99,9 +107,13 @@ private final class FakeRepository: Sendable {
                 await wait { $0.held.contains(plan.branch) }
                 let problem = state.withLock {
                     $0.answered.append(plan)
-                    return $0.problems[plan.branch] ?? ($0.taken.contains(plan.folder) ? .folderOccupied : nil)
+                    return $0.problems[plan.branch] ?? ($0.taken.contains(plan.folder) ? $0.problemOfTaken : nil)
                 }
-                send(WorktreeCheck(problem: problem), call.n, channel)
+                if state.withLock({ $0.failsToCheck }) {
+                    send(Result<WorktreeCheck, NexoError>.failure(.serviceUnavailable), call.n, channel)
+                } else {
+                    send(WorktreeCheck(problem: problem), call.n, channel)
+                }
             }
         case .createWorktree(let plan):
             change { $0.made.append(plan) }
@@ -129,7 +141,11 @@ private final class FakeRepository: Sendable {
     }
 
     private func send(_ answer: some Encodable, _ n: Int, _ channel: Channel) {
-        if let frame = try? Message.encode(Result<_, NexoError>.success(answer), n: n) { channel.send(frame) }
+        send(Result<_, NexoError>.success(answer), n, channel)
+    }
+
+    private func send<Answer: Encodable>(_ result: Result<Answer, NexoError>, _ n: Int, _ channel: Channel) {
+        if let frame = try? Message.encode(result, n: n) { channel.send(frame) }
     }
 }
 
@@ -147,19 +163,23 @@ private extension Scene {
     /// The service answered everything that was asked until now, and the window dealt with it.
     func settle() async throws {
         let creator = project.creator
+        var before: (lookup: Task<Void, Never>?, branches: Task<Void, Never>?)
         // An answer may lead to another question.
-        while let branches = creator.readingOfBranches {
-            await branches.value
-            if creator.readingOfBranches == branches { break }
-        }
-        while let lookup = creator.lookup {
-            await lookup.value
-            if creator.lookup == lookup { break }
-        }
-        try #require(await waitUntil { !self.project.worktrees.isReading })
-        // What was not asked for also has the time to arrive.
-        _ = try await controller.connection.client?.request(.clock, as: Int.self)
-        try await Task.sleep(for: .milliseconds(20))
+        repeat {
+            before = (creator.lookup, creator.readingOfBranches)
+            await before.lookup?.value
+            await before.branches?.value
+            try #require(await waitUntil { !self.project.worktrees.isReading && !creator.isPicking })
+            // Behind whatever is still on its way, in both directions.
+            _ = try await controller.connection.client?.request(.clock, as: Int.self)
+        } while creator.lookup != before.lookup || creator.readingOfBranches != before.branches
+    }
+
+    /// The service stops, and no other comes.
+    func loseService(_ repository: FakeRepository) async throws {
+        repository.change { $0.isOffline = true }
+        service.crash()
+        try #require(await waitUntil { self.controller.connection.client == nil && self.canvas.notice?.button != nil })
     }
 
     func openForm() async throws -> WorktreeFormView {
@@ -336,6 +356,36 @@ struct WorktreeFormTests {
         #expect(form.state.problem == nil && form.confirmButton.isEnabled)
     }
 
+    @Test func `without an answer, what was wrong stays`() async throws {
+        repository.change { $0.problems["feat/nova"] = .branchExists }
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try #require(await waitUntil { form.state.problem != nil })
+        repository.change { $0.failsToCheck = true }
+        try scene.write("feat/outra", in: form.branch)
+        try #require(await waitUntil { repository.answered.last?.branch == "feat/outra" })
+        try await scene.settle()
+        #expect(form.state.problem?.text == "Já existe uma branch com esse nome." && !form.confirmButton.isEnabled)
+        repository.change { $0.failsToCheck = false }
+        try scene.write("feat/busca", in: form.branch)
+        #expect(await waitUntil { form.state.problem == nil && form.confirmButton.isEnabled })
+    }
+
+    @Test func `without the service the form leaves, and keeps what was in it`() async throws {
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        try await scene.loseService(repository)
+        try #require(scene.form === form)
+        scene.click(form.confirmButton)
+        #expect(await waitUntil { scene.canvas.modal == nil })
+        #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo" && repository.made.isEmpty)
+        repository.change { $0.isOffline = false }
+        await scene.controller.connection.retry()
+        try #require(await waitUntil { scene.project.canCreateWorktree })
+        #expect(try await scene.openForm().branch.text == "feat/nova")
+    }
+
     @Test func `it may start from any branch, and another one is looked at again`() async throws {
         repository.change { $0.isTruncated = true }
         let scene = try await start(), form = try await scene.openForm()
@@ -357,6 +407,18 @@ struct WorktreeFormTests {
         scene.click(form.confirmButton)
         try #require(await waitUntil { form.base.isWrong })
         #expect(!form.branch.isWrong && form.problem.text == "Essa branch não existe mais.")
+    }
+
+    @Test func `a commit without a branch is not counted with the branches`() async throws {
+        repository.change {
+            $0.worktrees[0].branch = nil
+            $0.isTruncated = true
+        }
+        let scene = try await start(), form = try await scene.openForm()
+        var titles: [String] = []
+        form.openMenu = { menu, _ in titles = menu.items.map(\.title) }
+        scene.click(form.base)
+        #expect(titles == ["0a0a0a0", "feat/livre", "fix/outra", "", "Mostrando 2 branches."])
     }
 
     @Test func `the folder is the one of the name, the one that was written or the one that was chosen`() async throws {
@@ -442,6 +504,102 @@ struct WorktreeFormTests {
         #expect(scene.canvas.worktreePanel == nil && scene.form === form)
         scene.esc()
         #expect(scene.canvas.modal == nil && scene.window.firstResponder === scene.canvas)
+    }
+
+    @Test func `nothing that is done in the form gets to the terminal behind it`() async throws {
+        // Return asks for it, and the form stays.
+        repository.change { $0.problems["a"] = .branchExists }
+        let scene = try await start(), frameView = try await scene.open()
+        try #require(frameView.isFocused)
+        let shell = try #require(scene.service.shells.first), form = try await scene.openForm()
+        scene.clipboard.text = "colado"
+        for field in [form.branch, form.folder] {
+            _ = try scene.editor(field)
+            for key in ["a", "\r"] { scene.key(key) }
+            for key in ["v", "z", "w"] {
+                // As the window gets it, and as a view does before the menu.
+                scene.key(key, .command)
+                _ = try scene.shortcut(key)
+            }
+        }
+        #expect(!scene.project.canCloseTerminal && !scene.project.canUndoLayout)
+        try await scene.settle()
+        #expect(scene.form === form)
+        scene.window.makeFirstResponder(form.backButton)
+        scene.esc()
+        // The same Esc, still down.
+        for _ in 0..<3 { scene.key("\u{1B}", code: 53, isRepeat: true) }
+        try #require(scene.canvas.modal == nil && frameView.isFocused)
+        // It goes where the keys go, and comes back after them.
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        #expect(shell.typed.isEmpty && !shell.terminated && scene.canvas.frameViews == [frameView])
+        scene.key("x")
+        #expect(await waitUntil { shell.typed == "x" })
+    }
+
+    @Test func `Return and Space are for what has the keyboard, and only once while they are down`() async throws {
+        let scene = try await start(), form = try await scene.openForm()
+        var menus = 0
+        form.openMenu = { _, _ in menus += 1 }
+        scene.window.makeFirstResponder(form.base)
+        for (key, count) in [("\r", 1), (" ", 2)] {
+            scene.key(key)
+            for _ in 0..<3 { scene.key(key, isRepeat: true) }
+            #expect(menus == count)
+        }
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        for button in [form.confirmButton, form.backButton, form.existingButton] {
+            scene.window.makeFirstResponder(button)
+            scene.key("\r", code: 36, isRepeat: true)
+        }
+        try await scene.settle()
+        #expect(scene.form === form && repository.made.isEmpty)
+        scene.key("\r", code: 36)
+        let list = try #require(scene.list)
+        try #require(await waitUntil { list.state.isReady && !list.state.rows.isEmpty })
+        try await scene.settle()
+        // The one that opened the list is still down.
+        scene.key("\r", code: 36, isRepeat: true)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        try await scene.settle()
+        #expect(scene.list === list && repository.made.isEmpty)
+        scene.esc()
+        let again = try #require(scene.form)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        scene.window.makeFirstResponder(again.base)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.form === again)
+        scene.window.makeFirstResponder(again.backButton)
+        scene.key("\r", code: 36)
+        #expect(scene.canvas.modal == nil)
+    }
+
+    @Test func `a button that cannot be pressed any more gives the keyboard away`() async throws {
+        repository.change { $0.problems["feat/livre"] = .gitBusy }
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        repository.change { $0.held = ["feat/nova", "feat/livre"] }
+        scene.window.makeFirstResponder(form.confirmButton)
+        scene.key("\r", code: 36)
+        #expect(!form.confirmButton.isEnabled && scene.window.firstResponder === form.base)
+        scene.click(form.backButton)
+
+        scene.project.creator.open()
+        scene.click(try #require(scene.form).existingButton)
+        let list = try #require(scene.list)
+        try #require(await waitUntil { list.state.isReady && !list.state.rows.isEmpty })
+        scene.window.makeFirstResponder(list.confirmButton)
+        scene.key("\r", code: 36)
+        // On the other one, the same key again would give up.
+        #expect(!list.confirmButton.isEnabled && scene.window.firstResponder === list)
+        scene.key("\r", code: 36)
+        #expect(scene.list === list)
+        repository.change { $0.held = [] }
+        #expect(await waitUntil { scene.canvas.dialog?.title.text == "Git ocupado" })
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.canvas.dialog != nil && repository.made.isEmpty)
     }
 
     @Test func `a field has the shortcuts of any text`() async throws {
@@ -531,6 +689,11 @@ struct WorktreeFormTests {
         #expect(scene.canvas.areaViews.allSatisfy { $0.originLabel.isHidden })
     }
 
+    @Test func `the folder of a branch is told without what would hide its letters`() async throws {
+        repository.change { $0.free = ["feat/li\u{202E}vre"] }
+        #expect(try await start().openList().state.footer == .folder("~/worktrees/tmp/livre"))
+    }
+
     @Test func `a branch with terminals says how many`() async throws {
         let scene = try await start()
         for count in 1...2 {
@@ -568,6 +731,53 @@ struct WorktreeFormTests {
         // X and Esc go back to the form, and not to the canvas.
         scene.esc()
         #expect(scene.form != nil)
+    }
+
+    @Test func `without the service the list says so, and asks for another one`() async throws {
+        let scene = try await start()
+        repository.change { $0.isReadable = false }
+        let form = try await scene.openForm()
+        try await scene.loseService(repository)
+        scene.click(form.existingButton)
+        let list = try #require(scene.list)
+        #expect(await waitUntil { list.state.content == .unreadable })
+        repository.change {
+            $0.isReadable = true
+            $0.isOffline = false
+        }
+        list.model.onAction(.retry)
+        #expect(await waitUntil { list.state.rows.count == 3 })
+        #expect(scene.list === list && scene.controller.connection.client != nil)
+    }
+
+    @Test(arguments: [.folderOccupied, .folderInvalid, .folderDenied] as [WorktreeProblem])
+    func `a folder that does not serve a branch that exists gives way to another`(problem: WorktreeProblem) async throws {
+        repository.change {
+            $0.taken = [home + "/worktrees/tmp/livre", home + "/worktrees/tmp/feat-livre"]
+            $0.problemOfTaken = problem
+        }
+        let scene = try await start(), list = try await scene.openList(), text = FieldProblem(problem)?.text ?? ""
+        #expect(list.state.footer == .problem(text) && list.state.isReady && list.state.confirm == "Abrir branch")
+        scene.key("\r", code: 36)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        var dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.titles == ["Voltar", "Escolher pasta…"] && repository.made.isEmpty)
+        scene.click(dialog.cancelButton)
+        try await scene.settle()
+        #expect(scene.list?.state.selected == "feat/livre" && scene.list?.state.footer == .problem(text))
+
+        scene.key("\r", code: 36)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        dialog = try #require(scene.canvas.dialog)
+        scene.picker.answers = ["/Volumes/disco"]
+        scene.click(dialog.confirmButton)
+        // The same branch, and not a new one in the form.
+        #expect(await waitUntil { scene.list?.state.footer == .folder("/Volumes/disco/livre") })
+        try await scene.settle()
+        #expect(scene.list?.state.selected == "feat/livre" && scene.list?.state.isReady == true)
+        scene.key("\r", code: 36)
+        #expect(await waitUntil { scene.activeFolder == "/Volumes/disco/livre" })
+        #expect(repository.made.map(\.start) == [.existing(branch: "feat/livre")])
     }
 
     @Test func `a chosen branch that is gone leaves its place empty`() async throws {
@@ -708,17 +918,69 @@ struct WorktreeFormTests {
         }
         let other = Workspace(id: UUID(), folder: "/other")
         let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        let creator = scene.project.creator
         try await scene.ask(for: "feat/a")
         try #require(await waitUntil { repository.made.count == 1 })
         await scene.controller.enter(other.id)
         try await scene.settle()
         #expect(scene.preparing == nil)
         repository.change { $0.holdsMaking = false }
+        try #require(await waitUntil { !creator.isMaking })
         try await scene.settle()
         #expect(scene.canvas.modal == nil)
         await scene.controller.enter(Scene.project)
         #expect(await waitUntil { scene.canvas.dialog?.title.text == "A worktree não foi criada" })
         #expect(scene.preparing == nil)
+    }
+
+    @Test func `a failure on the way out waits until the person stays`() async throws {
+        repository.change {
+            $0.holdsMaking = true
+            $0.failure = .tooSlow
+        }
+        let scene = try await start(), creator = scene.project.creator
+        scene.drawArea()
+        try #require(await waitUntil { scene.service.shells.count == 1 && scene.canvas.frameViews.count == 1 })
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await scene.ask(for: "feat/a")
+        try #require(await waitUntil { repository.made.count == 1 })
+        // The second time, the question about the failure is already there.
+        for _ in 0..<2 {
+            let quitting = Task { await scene.controller.quit() }
+            try #require(await waitUntil { scene.canvas.dialog?.title.text == "Encerrar o Nexo?" })
+            repository.change { $0.holdsMaking = false }
+            try #require(await waitUntil { !creator.isMaking })
+            try await scene.settle()
+            #expect(scene.canvas.dialog?.title.text == "Encerrar o Nexo?")
+            scene.esc()
+            #expect(await quitting.value == false)
+            #expect(await waitUntil { scene.canvas.dialog?.title.text == "A worktree não foi criada" })
+        }
+    }
+
+    /// ⌘Q takes the form of another one away, and for a moment nothing is over the canvas.
+    @Test func `a failure that goes to a field also waits until the person stays`() async throws {
+        repository.change {
+            $0.holdsMaking = true
+            $0.failure = .branchExists
+        }
+        let scene = try await start(), creator = scene.project.creator
+        scene.drawArea()
+        try #require(await waitUntil { scene.service.shells.count == 1 && scene.canvas.frameViews.count == 1 })
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await scene.ask(for: "feat/a")
+        try #require(await waitUntil { repository.made.count == 1 })
+        try scene.write("feat/b", in: try await scene.openForm().branch)
+        repository.change {
+            $0.problems["feat/a"] = .branchExists
+            $0.holdsMaking = false
+        }
+        try #require(await waitUntil { !creator.isMaking })
+        let quitting = Task { await scene.controller.quit() }
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "Encerrar o Nexo?" })
+        scene.esc()
+        #expect(await quitting.value == false)
+        #expect(await waitUntil { scene.form?.branch.text == "feat/a" && scene.form?.branch.isWrong == true })
     }
 
     @Test func `a service that ends halfway leaves a worktree to look at`() async throws {
@@ -810,9 +1072,22 @@ struct WorktreeFormTests {
         repository.change { $0.worktrees[1].creation = .done }
         #expect(await waitUntil { panel.worktrees[0].creation == .done })
         try await scene.settle()
-        let last = repository.readings
-        // Ten times as long as one look takes to come.
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(repository.readings == last)
+        #expect(!scene.project.worktrees.looksAgain)
+    }
+
+    @Test func `the list stops looking when Git fails, and when the window leaves`() async throws {
+        repository.change { $0.worktrees.append(worktree("a", .underway)) }
+        let scene = try await start(), worktrees = scene.project.worktrees
+        repository.change { $0.isListReadable = false }
+        try #require(await waitUntil { !worktrees.looksAgain && !worktrees.isReading })
+        // The good list stays, with one that is still being made.
+        guard case .repository(let listed, _)? = worktrees.report else { throw NexoError.invalidResponse }
+        #expect(listed.last?.creation == .underway)
+
+        repository.change { $0.isListReadable = true }
+        worktrees.refresh()
+        try #require(await waitUntil { worktrees.looksAgain })
+        scene.controller.shutDown()
+        #expect(!worktrees.looksAgain && !worktrees.isReading)
     }
 }

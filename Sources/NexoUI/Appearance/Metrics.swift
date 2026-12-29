@@ -149,6 +149,10 @@ enum Metrics {
             var lineSpacing: CGFloat = 8
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
+            /// From one line of the secondary text to the next. `nil` as the font has it.
+            var secondaryPitch: CGFloat?
+            /// `nil` for all the room there is.
+            var secondaryWidth: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -173,6 +177,13 @@ enum Metrics {
                 size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, titleX: 22, buttonsRight: 23,
                 buttonsBottom: 26, buttonSpacing: 8, lineSpacing: 7, aboveMiddle: 7
             )
+            static let occupied = {
+                var shape = locate
+                shape.secondaryPitch = 24
+                // The first line ends at "Escolha outro": it takes 278, the second one 304, and with one more word 339.
+                shape.secondaryWidth = 321
+                return shape
+            }()
         }
 
         static let radius: CGFloat = 17
@@ -601,6 +612,7 @@ enum Metrics {
         static let originMiddle: CGFloat = 9.5
         /// From the top of the dashed box, while the worktree is being made.
         static let statusMiddle: CGFloat = 232.5
+        static let statusPadding: CGFloat = 12
         static let barTop: CGFloat = 271
         static let barWidth: CGFloat = 340
     }
@@ -617,8 +629,10 @@ enum Metrics {
         static let fieldInset: CGFloat = 11
         /// What the text field of AppKit puts before its text.
         static let fieldPadding: CGFloat = 2
-        static let icon: CGFloat = 16
+        static let icon: CGFloat = 18
+        /// In its field.
         static let iconX: CGFloat = 424
+        static let iconY: CGFloat = 9
         /// The middle of the name of the first field, its top, and from one field to the next.
         static let labelMiddle: CGFloat = 85.5
         static let fieldTop: CGFloat = 100

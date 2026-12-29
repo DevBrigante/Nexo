@@ -100,6 +100,16 @@ class CardModalView: ModalView {
         return responder === view || (view as? NSTextField)?.currentEditor() === responder
     }
 
+    func setConfirm(isEnabled: Bool) {
+        let hadKeyboard = hasKeyboard(confirmButton)
+        confirmButton.isEnabled = isEnabled
+        confirmButton.label.font = isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        if hadKeyboard, !isEnabled { leaveConfirm() }
+    }
+
+    /// The button cannot be pressed any more, and had the keyboard.
+    func leaveConfirm() { moveFocus(by: 1) }
+
     func moveFocus(by step: Int) {
         let stops = stops.filter(\.acceptsFirstResponder)
         guard !stops.isEmpty else { return }
