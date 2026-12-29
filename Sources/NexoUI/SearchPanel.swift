@@ -119,19 +119,30 @@ final class SearchPanelModel {
         lastDesiredHeight = desiredHeight
     }
 
+    /// Of the card around the rows: what is above the first one, and the footer.
+    private var heightAroundRows: CGFloat {
+        typealias P = Metrics.SearchPanel
+        return P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
+            + (isSearching ? P.listTop : P.recentHeaderHeight + P.recentListTop)
+    }
+
+    /// With every row in view.
     var desiredHeight: CGFloat {
         typealias P = Metrics.SearchPanel
-        let shown = displayedItems
-        guard !shown.isEmpty else { return P.minHeight }
-        let rowsHeight = CGFloat(shown.count) * P.rowHeight
-            + CGFloat(max(0, shown.count - 1)) * P.rowSpacing
-        let chrome = P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
-        let bodyHeight: CGFloat = if isSearching {
-            P.listTop + rowsHeight + P.listBottom
-        } else {
-            P.recentHeaderHeight + P.recentListTop + rowsHeight + P.listBottom
-        }
-        return min(P.maxHeight, max(P.minHeight, chrome + bodyHeight))
+        let count = CGFloat(displayedItems.count)
+        guard count > 0 else { return P.minHeight }
+        return max(P.minHeight, heightAroundRows + count * P.rowHeight + (count - 1) * P.rowSpacing + P.listBottom)
+    }
+
+    /// The most that fits in `available`. When the rows do not, the last one in view is cut in the middle: a whole one would
+    /// look like the end of the list.
+    func height(fitting available: CGFloat) -> CGFloat {
+        typealias P = Metrics.SearchPanel
+        let available = min(P.maxHeight, available), half = P.rowHeight / 2, pitch = P.rowHeight + P.rowSpacing
+        guard desiredHeight > available, !displayedItems.isEmpty else { return min(desiredHeight, available) }
+        let whole = ((available - heightAroundRows - half) / pitch).rounded(.down)
+        guard whole >= 0 else { return available }
+        return (heightAroundRows + whole * pitch + half).rounded(.down)
     }
 
     private func notifyHeightChange() {
@@ -169,12 +180,21 @@ final class SearchPanelModel {
         return stops
     }
 
+    static let closeTitle = "Fechar"
+    static let clearTitle = "Limpar busca"
+
     func moveFocus(step: Int) {
         let stops = focusOrder
         guard !stops.isEmpty else { return }
         let current = stops.firstIndex(of: focus) ?? 0
         focus = stops[(current + step + stops.count) % stops.count]
         showsFocusRing = true
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
+        switch focus {
+        case .clearSearch: onAnnounce(Self.clearTitle)
+        case .close: onAnnounce(Self.closeTitle)
+        case .field, .list: break
+        }
     }
 
     func hideFocusRing() { showsFocusRing = false }
@@ -258,6 +278,9 @@ final class SearchPanelModel {
 }
 
 /// Full-canvas dimming overlay hosting the centered SwiftUI project search card.
+///
+/// With the keyboard on the list or on a button, the first responder is this view, and `model.focus` says which one. SwiftUI
+/// does not decide it: with keyboard navigation off in macOS, its buttons take no focus and the field would get it back.
 final class SearchPanelHostView: NSView {
     let model: SearchPanelModel
     private let hosting: NSHostingView<SearchPanelView>
@@ -353,24 +376,25 @@ final class SearchPanelHostView: NSView {
         guard model.focus == .field else { return false }
         if let editor = searchField?.currentEditor(), window?.firstResponder === editor { return false }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        guard let chars = event.characters, !chars.isEmpty else { return false }
+        guard let chars = event.characters, !chars.isEmpty, event.isOfText else { return false }
         if chars == "\u{7F}" {
             model.hideFocusRing()
             if !model.query.isEmpty { model.query.removeLast() }
             if let field = searchField { activateField(field) }
             return true
         }
-        let printable = chars.unicodeScalars.allSatisfy { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse: false
-            default: true
-            }
-        }
-        guard printable else { return false }
         model.hideFocusRing()
         model.query += chars
         if let field = searchField { activateField(field) }
         return true
+    }
+
+    /// What is typed on the list or on a button goes on with the text of the field.
+    override func keyDown(with event: NSEvent) {
+        guard event.isOfText else { return super.keyDown(with: event) }
+        model.hideFocusRing()
+        focusSearch()
+        searchField?.typeAtEnd(event)
     }
 
     /// Standard text shortcuts stay inside the search field instead of triggering canvas commands.
@@ -397,7 +421,7 @@ final class SearchPanelHostView: NSView {
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
         let width = min(P.width, max(0, area.width - P.margin * 2))
-        let height = min(model.desiredHeight, max(0, area.height - P.margin * 2))
+        let height = model.height(fitting: max(0, area.height - P.margin * 2))
         let x = ((area.width - width) / 2).rounded()
         let y = max(P.margin, min(P.top, (area.height - P.margin - height).rounded()))
         return CGRect(x: x, y: y, width: width, height: height)
@@ -429,7 +453,6 @@ private struct SearchPanelView: View {
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
     let onTab: (Int) -> Void
-    @FocusState private var focusedButton: SearchPanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
 
@@ -443,15 +466,6 @@ private struct SearchPanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
-        .onChange(of: focusedButton) { _, target in
-            if let target { model.focus = target }
-        }
-        .onChange(of: model.focus) { _, focus in
-            switch focus {
-            case .close, .clearSearch: focusedButton = focus
-            case .field, .list: focusedButton = nil
-            }
-        }
     }
 
     private var header: some View {
@@ -469,9 +483,8 @@ private struct SearchPanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
-            .focused($focusedButton, equals: .close)
             .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel("Fechar")
+            .accessibilityLabel(SearchPanelModel.closeTitle)
         }
         .padding(.leading, P.headerLeading)
         .padding(.trailing, P.closeTrailing)
@@ -562,11 +575,12 @@ private struct SearchPanelView: View {
                 .font(Fonts.searchHint.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
                 .padding(.top, P.sectionHintGap)
-            SwiftUIButton(title: "Limpar busca", style: .normal, tokens: tokens, width: P.clearButtonWidth) {
+            SwiftUIButton(
+                title: SearchPanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
+            ) {
                 model.clearSearch()
                 onClearFocus()
             }
-            .focused($focusedButton, equals: .clearSearch)
             .focusOutline(model.showsFocusRing && model.focus == .clearSearch, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
             .padding(.top, P.clearButtonTop)
         }

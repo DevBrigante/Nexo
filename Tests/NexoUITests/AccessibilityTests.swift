@@ -533,6 +533,165 @@ struct KeyboardAccessibilityTests {
         #expect(scene.window.firstResponder === field || scene.window.firstResponder === field.currentEditor())
     }
 
+    /// What SwiftUI does about a change, such as giving the keyboard to another view, comes in a later turn.
+    private func settle(_ scene: Scene) async {
+        for _ in 0..<5 {
+            scene.window.layoutIfNeeded()
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        }
+        scene.window.layoutIfNeeded()
+    }
+
+    /// Where the buttons of a panel are, in its own points.
+    private func buttons(in panel: NSView) -> [CGRect] {
+        func areas(_ view: NSView) -> [ClickArea] {
+            view.subviews.flatMap { view in (view as? ClickArea).map { [$0] } ?? areas(view) }
+        }
+        return areas(panel).map { panel.convert($0.bounds, from: $0) }
+    }
+
+    /// Whether the ring is drawn at the left of this button.
+    private func hasRing(_ scene: Scene, _ panel: NSView, _ button: CGRect) throws -> Bool {
+        let strip = CGRect(x: button.minX - Metrics.focus, y: button.midY - 4, width: Metrics.focus, height: 8)
+        return try scene.screenshot(panel).has(Tokens.of(.light).blue, in: strip)
+    }
+
+    @Test func `in the search, the ring and the keys stay with what Tab got to`() async throws {
+        let items = ["feat/a", "feat/b"].map { name in
+            SearchItem(
+                target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .branch, title: name,
+                subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: name, path: "~/" + name,
+                action: .area(UUID())
+            )
+        }
+        let scene = Scene()
+        var opened: [SearchItem.Action] = [], closed = 0
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: items, recentItems: items,
+            onOpen: { opened.append($0) }, onClose: { closed += 1 }
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        try #require(await waitUntil { panel.searchField?.currentEditor() != nil })
+        for letter in "fea" { scene.key(String(letter)) }
+        await settle(scene)
+        try #require(model.query == "fea" && model.results.count == 2)
+        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
+
+        scene.key("\t", code: 48)
+        await settle(scene)
+        #expect(model.focus == .list && scene.window.firstResponder === panel)
+        #expect(try !hasRing(scene, panel, close))
+        scene.key("\t", code: 48)
+        await settle(scene)
+        #expect(scene.window.firstResponder === panel && !model.isFieldFocused)
+        #expect(try hasRing(scene, panel, close))
+        for (key, code) in [("\r", 36), (" ", 49)] as [(String, UInt16)] {
+            closed = 0
+            scene.key(key, code: code)
+            await settle(scene)
+            #expect(closed == 1 && opened.isEmpty)
+        }
+
+        // Around to the field, and back to the list: a letter goes on with the text, wherever the ring was.
+        scene.key("\t", code: 48)
+        await settle(scene)
+        #expect(model.isFieldFocused && panel.searchField?.currentEditor() === scene.window.firstResponder)
+        #expect(try !hasRing(scene, panel, close))
+        for (stops, letter) in [(1, "t"), (2, "/")] {
+            for _ in 0..<stops { scene.key("\t", code: 48) }
+            await settle(scene)
+            try #require(scene.window.firstResponder === panel)
+            scene.key(letter)
+            await settle(scene)
+            #expect(model.isFieldFocused && panel.searchField?.currentEditor() === scene.window.firstResponder)
+            #expect(try !hasRing(scene, panel, close))
+        }
+        #expect(model.query == "feat/" && panel.searchField?.stringValue == "feat/")
+        #expect(opened.isEmpty && closed == 1)
+
+        // Without results there is another button.
+        scene.key("x")
+        await settle(scene)
+        try #require(model.results.isEmpty)
+        let clear = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+        scene.key("\t", code: 48)
+        await settle(scene)
+        #expect(scene.window.firstResponder === panel)
+        #expect(try hasRing(scene, panel, clear))
+        scene.key("\r", code: 36)
+        await settle(scene)
+        #expect(model.query.isEmpty && model.isFieldFocused && closed == 1)
+    }
+
+    @Test func `in the panel of the projects, the ring and the keys stay with what Tab got to`() async throws {
+        let projects = ["alfa", "beta"].map { Workspace(id: UUID(), folder: "/private/tmp/" + $0) }
+        let scene = Scene(projects: projects)
+        var selected: [UUID] = [], openedFolder = 0, closed = 0, spoken: [String] = []
+        let model = WorkspacePanelModel(
+            theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/private/tmp",
+            onSelect: { selected.append($0) }, onOpenFolder: { openedFolder += 1 }, onClose: { closed += 1 }
+        )
+        model.onAnnounce = { spoken.append($0) }
+        let panel = WorkspacePanelHostView(model: model)
+        scene.canvas.show(panel: panel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
+        await settle(scene)
+        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
+        let openFolder = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+
+        scene.key("\t", code: 48)
+        await settle(scene)
+        #expect(model.focus == .list && scene.window.firstResponder === panel)
+        for (button, other) in [(openFolder, close), (close, openFolder)] {
+            scene.key("\t", code: 48)
+            await settle(scene)
+            #expect(scene.window.firstResponder === panel && !model.isFilterFocused)
+            #expect(try hasRing(scene, panel, button))
+            #expect(try !hasRing(scene, panel, other))
+            (openedFolder, closed) = (0, 0)
+            for (key, code) in [("\r", 36), (" ", 49)] as [(String, UInt16)] { scene.key(key, code: code) }
+            await settle(scene)
+            #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
+        }
+        #expect(spoken == ["Abrir outra pasta…", "Fechar"])
+
+        // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
+        scene.key("\t", code: 48)
+        for (stops, letter) in [(1, "b"), (2, "e"), (3, "t")] {
+            for _ in 0..<stops { scene.key("\t", code: 48) }
+            await settle(scene)
+            try #require(scene.window.firstResponder === panel)
+            scene.key(letter)
+            await settle(scene)
+            #expect(model.isFilterFocused && panel.filterField?.currentEditor() === scene.window.firstResponder)
+        }
+        #expect(model.query == "bet" && panel.filterField?.stringValue == "bet")
+        #expect(selected.isEmpty && scene.canvas.workspacePanel === panel)
+    }
+
+    @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        scene.controller.openPanel()
+        let panel = try #require(scene.canvas.workspacePanel)
+        try #require(await waitUntil { panel.filterField?.currentEditor() != nil })
+        scene.key("\t", .shift, code: 48)
+        await settle(scene)
+        try #require(panel.model.focus == .close && scene.window.firstResponder === panel)
+        scene.esc()
+        #expect(scene.canvas.workspacePanel == nil)
+
+        try #require(scene.controller.openSearchPanel())
+        let search = try #require(scene.canvas.searchPanel)
+        try #require(await waitUntil { search.searchField?.currentEditor() != nil })
+        scene.key("\t", .shift, code: 48)
+        await settle(scene)
+        try #require(search.model.focus == .close && scene.window.firstResponder === search)
+        scene.esc()
+        #expect(scene.canvas.searchPanel == nil)
+    }
+
     @Test func `worktree panel Tab, Shift+Tab, Return, and Space traverse and activate controls`() throws {
         let commit = String(repeating: "0a", count: 20)
         let main = Worktree(path: "/private/tmp", branch: "main", commit: commit, isMain: true, isCurrent: true)

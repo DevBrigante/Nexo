@@ -365,6 +365,8 @@ final class WorktreeCreator {
                 chooseFolder()
             }
         }
+        // The person asked for the worktree a while ago, and may be anywhere. VoiceOver alone would only read the button.
+        environment().announceError(content.title + ". " + content.text)
     }
 
     /// To where the person asked for it, with everything as it was.

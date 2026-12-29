@@ -1038,12 +1038,11 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
         case (.leftMouseUp, .forwarded(let target)):
-            let wasTerminalDrag = isTerminalDrag
             isTerminalDrag = false
             press = .none
             pointer = bounds.contains(point) ? point : nil
             target?.mouseUp(with: event)
-            updateCursor(endingCanvasGesture: !wasTerminalDrag)
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseUp, .cancelled), (.leftMouseUp, .arrangingCancelled):
             press = .none
             pointer = bounds.contains(point) ? point : nil
@@ -1370,12 +1369,19 @@ final class CanvasView: NSView {
     // MARK: Pointer
 
     /// How the canvas applies a cursor. Tests observe it without relying only on `NSCursor.current`.
-    var applyCursor: (NSCursor) -> Void = { $0.set() }
+    var applyCursor: (NSCursor) -> Void = { cursor in
+        // The app may still have this one while macOS shows its arrow, and setting it again could do nothing.
+        if cursor != .arrow, cursor == .current { NSCursor.arrow.set() }
+        cursor.set()
+    }
     /// The last place of the pointer in the canvas. `nil` when it left.
     private var pointer: CGPoint?
     /// The cursor this view last set while the pointer stayed inside it. `nil` after leaving the canvas or hitting an edge,
     /// where macOS may change the visible cursor without changing `NSCursor.current`.
     private var appliedCursor: NSCursor?
+    /// The moves that still set the cursor again. In the first ones after the canvas gets the pointer back, macOS may put its
+    /// arrow over what was set, and `NSCursor.current` does not tell.
+    private var movesToRepeat = 0
     /// `false` while another app is in front.
     private var isAppActive = true
     /// `true` from a press inside terminal text until its release, so the terminal keeps its cursor across exits.
@@ -1417,11 +1423,12 @@ final class CanvasView: NSView {
             return
         }
         pointer = bounds.contains(point) ? point : nil
-        updateCursor()
+        // A selection of text that ends out of the window also gives the arrow back, or the app would go on with its I-beam.
+        updateCursor(endingCanvasGesture: event.type == .leftMouseUp, isMove: event.type == .mouseMoved)
     }
 
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
-    private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false) {
+    private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false, isMove: Bool = false) {
         guard ownsPointer else {
             arrange.pointerMoved(to: nil)
             appliedCursor = nil
@@ -1441,7 +1448,8 @@ final class CanvasView: NSView {
             appliedCursor = nil
             return
         }
-        if appliedCursor != shown || NSCursor.current != shown { applyCursor(shown) }
+        if appliedCursor == nil { movesToRepeat = 10 } else if isMove { movesToRepeat = max(0, movesToRepeat - 1) }
+        if appliedCursor != shown || NSCursor.current != shown || (isMove && movesToRepeat > 0) { applyCursor(shown) }
         appliedCursor = pointer == nil ? nil : shown
     }
 

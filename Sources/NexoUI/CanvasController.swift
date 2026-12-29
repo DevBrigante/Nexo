@@ -914,12 +914,14 @@ final class CanvasController {
         setCamera(model.cameraShowing(areaIn: place, in: canvasView.bounds.size))
         showAreas()
         onWorktreesChange?()
+        if let shown = canvasView.areaViews.first(where: \.isPreparing) { environment().announce(shown.statusLabel.text) }
     }
 
     /// `nil` when it was not made. Another project may be on the screen by now.
     func finishMaking(_ worktree: Worktree?) {
         guard let making else { return }
         let isInUse = isMakingInUse
+        var ready: UUID?
         self.making = nil
         model.reserved = nil
         if let worktree,
@@ -927,6 +929,7 @@ final class CanvasController {
                for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place,
                origin: making.plan.originBranch
            ) {
+            ready = area
             if making.plan.originBranch == nil, let origin = making.plan.origin { origins[area] = origin }
             if isInUse { model.activate(area) }
             save()
@@ -935,6 +938,9 @@ final class CanvasController {
         showAreas()
         showDestination()
         onWorktreesChange?()
+        // A failure is told by the question about it.
+        let area = ready.flatMap { id in canvasView.areaViews.first { $0.areaID == id } }
+        if let label = area?.accessibilityLabel() { environment().announce(label) }
     }
 
     // MARK: Removing a worktree
@@ -1600,8 +1606,20 @@ final class CanvasController {
         }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
-        else { return }
+        else { return await reopenShells(backIn: folder) }
         await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
+    }
+
+    /// The person gave up showing where this folder is, and meanwhile it may have come back to its place. A shell only opens if the
+    /// service finds there what the terminal had, and not another worktree.
+    func reopenShells(backIn folder: String) async {
+        func waits(_ state: TerminalState) -> Bool {
+            state.situation == .folderMissing && (state.folder == folder || state.folder.hasPrefix(folder + "/"))
+        }
+        guard connection.terminals.contains(where: { $0.project == workspace.id && waits($0) }) else { return }
+        await reopenShells { waits($0) ? $0.folder : nil }
+        // The last reading of the worktrees is from when the folder was missing.
+        if isActive { worktrees.refresh() }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it

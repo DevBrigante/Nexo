@@ -221,6 +221,28 @@ extension NSTextView {
     }
 }
 
+extension NSTextField {
+    /// The field has the keyboard since just before this key, which goes on with its text instead of replacing it.
+    func typeAtEnd(_ event: NSEvent) {
+        guard let editor = currentEditor() as? NSTextView else { return }
+        editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+        editor.keyDown(with: event)
+    }
+}
+
+extension NSEvent {
+    /// Whether this key writes in a text or deletes from it. One that waits for the next, as an accent, has no characters.
+    var isOfText: Bool {
+        guard modifierFlags.isDisjoint(with: [.command, .control]), let characters else { return false }
+        return characters == "\u{7F}" || characters.unicodeScalars.allSatisfy { scalar in
+            switch scalar.properties.generalCategory {
+            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse: false
+            default: true
+            }
+        }
+    }
+}
+
 private extension NSView {
     func drawField(_ rect: CGRect, isWrong: Bool, _ tokens: Tokens) {
         drawCard(
