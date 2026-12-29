@@ -461,11 +461,9 @@ final class WorkspaceController {
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
         guard choice == self.choice, let client, connection.client === client else { return }
-        if let known, isShowing(known.id) {
-            return notices.notifyForAMoment(.alreadyOpen(known.name))
-        }
         guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
         know(report, from: reading, of: workspace.id)
+        if isShowing(workspace.id) { return notices.notifyForAMoment(.alreadyOpen(workspace.name)) }
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         show(workspace.id, readAfter: earlier)
     }
@@ -530,9 +528,11 @@ final class WorkspaceController {
         change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path)
         saidDenied.remove(id)
-        deniedProjects.remove(id)
-        // What was known is of the other folder.
-        newestReadings[id] = nil
+        if path != workspace.folder {
+            // What was known is of the other folder.
+            deniedProjects.remove(id)
+            newestReadings[id] = nil
+        }
         know(report, from: reading, of: id)
         if isShowing(id) {
             note(git, of: id)
@@ -653,7 +653,9 @@ final class WorkspaceController {
         newestReadings[id] = (reading, report)
         switch report {
         case .denied: deniedProjects.insert(id)
-        case .ready: if deniedProjects.remove(id) != nil { canvases[id]?.folderIsBack() }
+        case .ready:
+            // Its shells failed because of that, even if the project never came to the screen.
+            if deniedProjects.remove(id) != nil, let workspace = list.workspace(id) { canvas(of: workspace).folderIsBack() }
         case .missing, .volumeMissing, .notResponding: break
         }
         return report
@@ -675,10 +677,7 @@ final class WorkspaceController {
     /// `path` is as on the disk, and was just opened. The list may have the same folder in another way: only the case of a
     /// name changed, or it came through a link. The last name is the same then, and only the service can tell the rest.
     private func project(in path: String, _ choice: Int) async -> Workspace? {
-        if let exact = list.workspace(at: path) {
-            deniedProjects.remove(exact.id)
-            return exact
-        }
+        if let exact = list.workspace(at: path) { return exact }
         let name = Workspace.name(of: path)
         for candidate in list.workspaces where candidate.name.caseInsensitiveCompare(name) == .orderedSame {
             let report = await inspect(candidate, .git(knownCommit: candidate.firstCommit))
@@ -968,5 +967,12 @@ final class WorkspaceController {
             environment.revealFolder(path)
         default: notices.dismiss(notice)
         }
+    }
+}
+
+extension TerminalState {
+    /// In the folder of this project, or below it.
+    func isInFolder(of workspace: Workspace) -> Bool {
+        folder == workspace.folder || folder.hasPrefix(workspace.folder + "/")
     }
 }

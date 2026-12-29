@@ -483,6 +483,43 @@ struct LastSessionTests {
         #expect(await scene.controller.quit())
     }
 
+    @Test func `a project whose only shell failed for lack of access gets it back on coming to the screen`() async throws {
+        try ["app", "docs"].forEach(create)
+        defer {
+            chmod(folder("app"), 0o700)
+            try? FileManager.default.removeItem(at: folders)
+        }
+        let app = Workspace(id: UUID(), folder: folder("app")), docs = Workspace(id: UUID(), folder: folder("docs"))
+        let first = try await open([folder("app")], in: service, projects: [app, docs])
+        let place = first.canvas.frameViews[0].frame, id = first.canvas.frameViews[0].id
+        await first.controller.enter(docs.id)
+        try #require(first.controller.document.id == docs.id)
+        #expect(await first.controller.quit())
+        try #require(chmod(folder("app"), 0) == 0)
+        service.crash(in: [folder("app")])
+
+        // The project never comes to the screen while its folder is closed.
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        await scene.controller.enter(app.id)
+        _ = try await scene.dialog("Sem acesso à pasta")
+        #expect(scene.controller.document.id == docs.id && service.current.shells.isEmpty)
+        scene.esc()
+
+        try #require(chmod(folder("app"), 0o700) == 0)
+        service.current.refusedFolders = []
+        await scene.controller.enter(app.id)
+        try #require(scene.controller.document.id == app.id)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        let frameView = try #require(scene.canvas.frameViews.first)
+        #expect(frameView.id == id && frameView.frame == place)
+        #expect(await waitUntil { frameView.text.contains(/text 0\s+── Sessão restaurada/) })
+        #expect(service.current.shells.map(\.folder) == [folder("app")] && service.current.shells[0].typed.isEmpty)
+        #expect(scene.canvas.notice == nil && scene.canvas.dialog == nil)
+        #expect(await scene.controller.quit())
+        #expect(service.listed == [folder("app")])
+    }
+
     @Test func `a shell that exits by itself leaves the text and the place, and trying again opens it`() async throws {
         let first = try await open(["/tmp", "/tmp"], in: service)
         let places = first.controller.document

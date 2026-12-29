@@ -616,9 +616,13 @@ final class CanvasController {
         folderCheck = nil
     }
 
-    /// macOS lets Nexo into the folder of the project again, and its shells may open.
+    /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
+    /// when the project comes to the screen.
     func folderIsBack() {
-        if isActive { showSituations(checkingAgain: true) }
+        for state in connection.terminals where state.situation == .shellFailed && state.isInFolder(of: workspace) {
+            badFolders[state.folder] = .denied
+        }
+        if isActive, isSettled { showSituations(checkingAgain: true) }
     }
 
     /// The new place of a folder is the same for every terminal that was in it.
