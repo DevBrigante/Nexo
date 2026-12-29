@@ -580,18 +580,10 @@ final class CanvasController {
         return projectFallbackLabel
     }
 
-    /// What is wrong with the folder of an area. Git may no longer have the worktree of one that still has terminals.
-    private func situation(of area: CanvasArea) -> String? {
-        guard case .repository(let items, let truncated)? = worktrees.report else { return nil }
-        guard let worktree = items.first(where: { $0.path == area.folder }) else {
-            return truncated ? nil : FolderBadge.moved.text
-        }
-        return FolderBadge(worktree.folder)?.text
-    }
-
     private func showAreas() {
         guard isActive else { return }
-        let home = environment().home
+        let home = environment().home, reported: [Worktree]
+        if case .repository(let items, _)? = worktrees.report { reported = items } else { reported = [] }
         /// The one in use and, during a drawing, also the one it is for.
         func isHighlighted(_ area: UUID?) -> Bool {
             if area == model.activeArea { return true }
@@ -601,15 +593,15 @@ final class CanvasController {
         var displays: [AreaDisplay] = []
         if let frame = liveBounds(of: nil), let label = projectAreaLabel {
             displays.append(AreaDisplay(
-                id: nil, title: label, situation: nil, folder: "", areaFrame: frame, isEmpty: false,
-                isHighlighted: isHighlighted(nil)
+                id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
+                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil)
             ))
         }
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
             displays.append(AreaDisplay(
-                id: area.id, title: title, situation: situation(of: area),
+                id: area.id, title: title, isDetached: reported.contains { $0.path == area.folder && $0.branch == nil },
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
                 isHighlighted: isHighlighted(area.id)

@@ -7,8 +7,8 @@ struct AreaDisplay: Equatable {
     /// `nil` is the area of the project.
     let id: UUID?
     let title: String
-    /// What is wrong with its folder, which shows after the title.
-    let situation: String?
+    /// Without a branch: `title` is the start of the commit, and the label says so after it.
+    let isDetached: Bool
     /// Abbreviated path, shown inside an empty area when the terminal tool is off.
     let folder: String
     /// Without the label strip above it.
@@ -37,7 +37,7 @@ final class AreaView: NSView {
     }
 
     private var fullTitle: String
-    private var situation: String?
+    private var isDetached: Bool
     private var fullFolder: String
     private var tokens: Tokens
 
@@ -48,19 +48,17 @@ final class AreaView: NSView {
         isHighlighted = display.isHighlighted
         self.showsEmptyContent = showsEmptyContent
         fullTitle = display.title
-        situation = display.situation
+        isDetached = display.isDetached
         fullFolder = display.folder
         tokens = .of(theme)
-        titleLabel = TextLabel(
-            font: Fonts.areaLabel, color: (display.isHighlighted ? tokens.blue : tokens.secondary).ns,
-            truncation: .byTruncatingMiddle
-        )
+        titleLabel = TextLabel(font: Fonts.areaLabel, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         pathLabel = TextLabel(
             font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
         )
         super.init(frame: Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty))
         addSubview(titleLabel)
         addSubview(pathLabel)
+        titleLabel.color = titleColor
         updateEmptyVisibility()
         placeLabels()
     }
@@ -68,7 +66,11 @@ final class AreaView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var labelColor: NSColor { (isHighlighted ? tokens.blue : tokens.secondary).ns }
+    private static let detachedEnding = "   ·   HEAD destacado"
+
+    private var iconColor: NSColor { (isHighlighted ? tokens.blue : tokens.secondary).ns }
+    /// Without a branch it is a warning, also when the area is the active one, and then the icon says that.
+    private var titleColor: NSColor { isDetached ? tokens.warning.ns : iconColor }
     var showsDashedBox: Bool { isEmpty }
     var showsFolderAndPath: Bool { isEmpty && showsEmptyContent }
 
@@ -77,9 +79,9 @@ final class AreaView: NSView {
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
         fullTitle = display.title
-        situation = display.situation
+        isDetached = display.isDetached
         fullFolder = display.folder
-        titleLabel.color = labelColor
+        titleLabel.color = titleColor
         let targetFrame = Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty)
         if frame != targetFrame { frame = targetFrame }
         updateEmptyVisibility()
@@ -89,7 +91,7 @@ final class AreaView: NSView {
 
     func apply(_ theme: Theme) {
         tokens = .of(theme)
-        titleLabel.color = labelColor
+        titleLabel.color = titleColor
         pathLabel.color = tokens.secondary.ns
         needsDisplay = true
     }
@@ -105,7 +107,7 @@ final class AreaView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         typealias A = Metrics.Area
         Icon.branch.draw(
-            in: CGRect(x: 0, y: A.labelTop, width: A.labelIcon, height: A.labelIcon), color: labelColor
+            in: CGRect(x: 0, y: A.labelTop, width: A.labelIcon, height: A.labelIcon), color: iconColor
         )
         guard isEmpty else { return }
         let inset = Metrics.border / 2
@@ -138,8 +140,8 @@ final class AreaView: NSView {
         typealias A = Metrics.Area
         let titleX = A.labelIcon + A.labelGap
         let titleWidth = max(0, bounds.width - titleX)
-        // The name gives way, and what is wrong stays whole.
-        let ending = situation.map { WorktreePresentation.subtitleSeparator + $0 } ?? ""
+        // The name gives way, and the rest stays whole.
+        let ending = isDetached ? Self.detachedEnding : ""
         let endingWidth = (ending as NSString).size(withAttributes: [.font: titleLabel.font]).width.rounded(.up)
         titleLabel.text = fitMiddle(fullTitle, width: max(0, titleWidth - endingWidth), font: titleLabel.font) + ending
         titleLabel.accessibleText = fullTitle + ending
