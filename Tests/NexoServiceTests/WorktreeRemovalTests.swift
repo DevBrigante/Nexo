@@ -1241,6 +1241,42 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try await slow.expectUntouched()
     }
 
+    /// The journal was read when the removal had just started, and it ended with the worktree nowhere.
+    @Test func `a removal that ends badly while another one comes back stays in the journal`() async throws {
+        let slow = try await RemovalSite(), pointer = Flag(), writing = Flag(), isBack = Flag(), isRead = Flag(), times = Mutex(0)
+        var site = try await RemovalSite()
+        site.service = slow.service
+        try slow.leaveHalfway(isPacked: true, as: UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1)))
+        var journal = site.journal
+        journal.disk.write = { file, data in
+            if times.withLock({ $0 += 1; return $0 }) == 2 {
+                writing.set()
+                while !isRead.isSet { usleep(5000) }
+            }
+            try file.write(contentsOf: data)
+        }
+        let away = site.disk.base + "/away", moves = site.moves { step in
+            guard step == .beforePointerBack else { return }
+            pointer.set()
+            while !isBack.isSet { usleep(5000) }
+        }
+        let maker = site.maker(FolderMoves(rename: moves.rename, trash: { path in
+            try FileManager.default.moveItem(atPath: path, toPath: away)
+            throw NexoError.storageFailed
+        }), journal: journal)
+        let removing = Task { [site] in try await site.remove(maker) }
+        try #require(await waitUntil { writing.isSet })
+        let recovering = Task { await maker.recover() }
+        try #require(await waitUntil { pointer.isSet })
+        isRead.set()
+        guard case .stranded(let folder) = try await removing.value.outcome else { throw NexoError.invalidResponse }
+        #expect(folder.place == nil && folder.mayBeInTrash)
+        isBack.set()
+        #expect(await recovering.value == [folder])
+        #expect(try site.journaled() == folder.id)
+        #expect(await site.maker().recover() == [folder])
+    }
+
     @Test func `one is only forgotten while nothing else changes its repository`() async throws {
         let site = try await RemovalSite(), disk = site.disk, away = disk.base + "/away"
         try site.leaveHalfway(isPacked: true)
@@ -1538,6 +1574,55 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let remove = ["-C", site.project, "worktree", "remove", "--", site.place]
         #expect(try await runToEnd(real, remove, environment: ["HOME": site.disk.base]).code == 0)
         #expect(!isPresent(site.place))
+    }
+
+    /// Before the journal has what it needs to know the folders that it makes, while they are empty.
+    enum Early: CaseIterable { case none, room, both, file, fileInCopy, open, link }
+
+    @Test(arguments: Early.allCases)
+    func `of a removal that stopped before the worktree left, only empty folders go away`(early: Early) async throws {
+        let site = try await RemovalSite(), id = UUID(), room = Departure.room(of: site.place, id), copy = room + "/" + RecordCopy.name
+        let record = try #require(WorktreeRecords.record(of: site.place)), elsewhere = try site.disk.folder("elsewhere")
+        let departure = Departure(id: id, folder: site.place, record: record, moves: FolderMoves())
+        try #require(RemovalJournal(files: site.journal).write(departure))
+        if early == .link { try FileManager.default.createSymbolicLink(atPath: room, withDestinationPath: elsewhere) }
+        if ![.none, .link].contains(early) { try #require(mkdir(room, 0o700) == 0) }
+        if ![.none, .link, .room].contains(early) { try #require(mkdir(copy, 0o700) == 0) }
+        if early == .file { try "mine".write(toFile: room + "/mine", atomically: true, encoding: .utf8) }
+        if early == .fileInCopy { try "mine".write(toFile: copy + "/mine", atomically: true, encoding: .utf8) }
+        if early == .open { try #require(chmod(room, 0o755) == 0) }
+        let trees = site.disk.base + "/trees", before = try RemovalSite.entries(trees)
+        #expect(await site.maker().recover().isEmpty && site.journal.names().isEmpty)
+        if [.none, .room, .both].contains(early) {
+            try await site.expectUntouched()
+        } else {
+            #expect(try RemovalSite.entries(trees) == before && isPresent(elsewhere))
+        }
+    }
+
+    /// Each time that the journal gets something: that there is a removal, what its folders are, and that macOS is taking it.
+    @Test(arguments: [1, 2, 3], [true, false])
+    func `a service that stops at the journal, or cannot write in it, leaves the worktree in its place`(time: Int, stops: Bool) async throws {
+        let site = try await RemovalSite(), reached = Flag(), times = Mutex(0)
+        var journal = site.journal
+        journal.disk.write = { file, data in
+            guard times.withLock({ $0 += 1; return $0 }) == time else { return try file.write(contentsOf: data) }
+            guard stops else { throw CocoaError(.fileWriteOutOfSpace) }
+            reached.set()
+            while true { sleep(1000) }
+        }
+        let maker = site.maker(journal: journal), found = try #require(await site.look().found), (place, claim) = (site.place, site.claim)
+        let removing = Task { await maker.remove(found, place, claim) { _ in nil } }
+        if stops {
+            try #require(await waitUntil { reached.isSet })
+            #expect(try site.rooms().count == (time == 1 ? 0 : 1))
+            // What it was writing.
+            site.journal.removeLeftovers()
+            #expect(await site.maker().recover().isEmpty)
+        } else {
+            #expect(await removing.value.outcome == .refused)
+        }
+        try await site.expectUntouched()
     }
 
     // MARK: What the last service left

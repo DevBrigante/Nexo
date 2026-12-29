@@ -438,8 +438,10 @@ struct WorktreeRemoval: GitWorker {
         guard !stop.isAsked, let repository = WorktreeCreation.Repository(project: claim.project),
               let record = WorktreeRecords.record(of: folder) else { return .changed }
         let departure = Departure(id: id, folder: folder, record: record, moves: moves)
-        guard departure.prepare(found.mark), journal.write(departure) else {
+        // Before there is anything on the disk to take away.
+        guard journal.write(departure), departure.prepare(found.mark), journal.write(departure) else {
             departure.tidy()
+            journal.remove(id)
             return .refused
         }
         func comeBack(_ ending: Ending) -> Ending {

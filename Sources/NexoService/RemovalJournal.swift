@@ -183,12 +183,21 @@ final class Departure {
     }
 
     /// Of one that never left.
-    func tidy() { tidyAfterReturn() }
+    func tidy() { marks == nil ? tidyUnmarked() : tidyAfterReturn() }
+
+    /// The folders of ours, without anything to know them by but their names. Each one leaves only while it is empty, and none
+    /// with something else beside the copy.
+    private func tidyUnmarked() {
+        guard let above, let room = OpenFolder(roomName, in: above), isOnDisk(room), room.info.map({ $0.st_mode & 0o7777 }) == 0o700,
+              let names = room.names({}), names.allSatisfy({ $0 == RecordCopy.name }) else { return }
+        room.removeFolder(RecordCopy.name)
+        above.removeFolder(roomName)
+    }
 
     // MARK: In the next service
 
     enum Recovery: Equatable {
-        /// It is whole in its place, and of Git.
+        /// It is whole in its place, and of Git, or never got to leave.
         case over
         /// `nil` when nobody knows where it is.
         case stranded(place: String?)
@@ -201,7 +210,11 @@ final class Departure {
     ///
     /// `answers` asks Git about the folder, once it is back.
     func recover(_ answers: (_ folder: String) -> Bool) -> Recovery {
-        guard isValid else { return .invalid }
+        guard isWritten else { return .invalid }
+        guard marks != nil else {
+            if find() { tidyUnmarked() }
+            return .over
+        }
         guard find() else { return .stranded(place: nil) }
         let isAway = isWaiting
         // The person may have put it back.
@@ -225,8 +238,10 @@ final class Departure {
         return true
     }
 
-    var isValid: Bool {
-        marks != nil && [folder, record].allSatisfy(GitCommand.isPath) && !name.isEmpty
+    var isValid: Bool { marks != nil && isWritten }
+
+    private var isWritten: Bool {
+        [folder, record].allSatisfy(GitCommand.isPath) && !name.isEmpty
             && folder == (parent == "/" ? "" : parent) + "/" + name
             && !GitCommand.parts(folder).contains { [".", ".."].contains($0) }
     }
@@ -248,7 +263,8 @@ struct RemovalJournal: Sendable {
         var version = 1
         var folder: String
         var record: String
-        var marks: Departure.Marks
+        /// `nil` until the folders where it waits are made.
+        var marks: Departure.Marks?
         var isGoingToTrash: Bool?
     }
 
@@ -263,9 +279,8 @@ struct RemovalJournal: Sendable {
 
     @discardableResult
     func write(_ departure: Departure) -> Bool {
-        guard let marks = departure.marks else { return false }
         let entry = Entry(
-            folder: departure.folder, record: departure.record, marks: marks,
+            folder: departure.folder, record: departure.record, marks: departure.marks,
             isGoingToTrash: departure.isGoingToTrash ? true : nil
         )
         guard let data = try? JSONEncoder().encode(entry) else { return false }
