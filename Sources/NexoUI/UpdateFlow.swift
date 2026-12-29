@@ -1,0 +1,277 @@
+import Foundation
+import NexoProtocol
+import NexoUpdate
+
+/// What would be lost, across all projects. An edit in the same place also invalidates consent.
+struct UpdateLoss: Equatable {
+    struct Conflict: Equatable {
+        let project: UUID
+        let branch: String
+        let choices: [Data: ConflictChoice.Side]
+    }
+
+    var programs: [RunningProgram] = []
+    var conflicts: [Conflict] = []
+    var isEmpty: Bool { programs.isEmpty && conflicts.isEmpty }
+}
+
+@MainActor
+protocol UpdateWindow: AnyObject {
+    var canReviewUpdate: Bool { get }
+    func updateChanged()
+    func updateResult(_ result: UpdateNotice)
+    func inspectUpdateLoss() async -> UpdateLoss?
+    func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult
+    func finishUpdate()
+}
+
+/// One flow per window, independent of the selected project. A task may outlive cancellation, but cannot advance the flow.
+@MainActor
+final class UpdateFlow {
+    struct Package: Equatable {
+        let release: UpdateRelease
+        let id: UUID
+    }
+
+    struct Offer: Equatable {
+        let release: UpdateRelease
+        var retained: UUID?
+    }
+
+    enum Review: Equatable {
+        case automatic, requested, approved(UpdateLoss)
+    }
+
+    enum SaveResult: Equatable {
+        case ended, changed(UpdateLoss), failed(noSpace: Bool)
+    }
+
+    enum State: Equatable {
+        case idle, ask, searching(automatic: Bool)
+        case available(Offer, announce: Bool), found(Offer)
+        case downloading(Package, received: Int64, total: Int64)
+        case checking(Package), waiting(Package, Review), reviewing(Package)
+        case ready(Package), confirm(Package, UpdateLoss), saving(Package)
+        case notSaved(Package, noSpace: Bool)
+        case problem(Offer, UpdateFailure), installationFailed(Offer, UpdateFailure), details(Offer, UpdateFailure)
+        case finished
+    }
+
+    let current: String
+    let folder: String
+    let history: UpdateHistory
+    private let engine: any UpdateEngine
+    weak var window: (any UpdateWindow)?
+    var menuChanged: () -> Void = {}
+    var now: () -> ContinuousClock.Instant = { .now }
+    private var lastEdit: ContinuousClock.Instant?
+    private var task: Task<Void, Never>?
+    private(set) var state = State.idle {
+        didSet {
+            menuChanged()
+            window?.updateChanged()
+        }
+    }
+
+    init(engine: any UpdateEngine, current: String, folder: String, history: UpdateHistory) {
+        self.engine = engine
+        self.current = current
+        self.folder = folder
+        self.history = history
+    }
+
+    func opened() {
+        switch history.takeOutcome(current: current) {
+        case .updated: window?.updateResult(.done(current))
+        case .failed(let release, let failure): state = .installationFailed(Offer(release: release), failure)
+        case nil:
+            if history.automatic == true { search(automatic: true) }
+        }
+    }
+
+    func projectOpened() {
+        if state == .idle, history.automatic == nil { state = .ask }
+    }
+
+    func choose(automatic: Bool) {
+        history.automatic = automatic
+        if state == .ask { state = .idle }
+        if automatic { search(automatic: true) }
+        if !automatic, state == .searching(automatic: true) { cancel() }
+        menuChanged()
+    }
+
+    func edited() { lastEdit = now() }
+
+    var menuTitle: String {
+        switch state {
+        case .searching, .downloading, .checking, .waiting, .reviewing: "Cancelar atualização"
+        case .available(let offer, _), .found(let offer): "Atualizar para o Nexo \(offer.release.version)…"
+        case .ready(let package): "Atualizar para o Nexo \(package.release.version)…"
+        case .problem, .installationFailed, .details: "Ver problema da atualização…"
+        default: "Buscar atualizações…"
+        }
+    }
+
+    var canRunMenu: Bool {
+        switch state {
+        case .ask, .found, .confirm, .saving, .notSaved, .details, .finished: false
+        default: true
+        }
+    }
+
+    func runMenu() {
+        switch state {
+        case .idle: search(automatic: false)
+        case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
+        case .available(let offer, _): state = .found(offer)
+        case .ready(let package): check(package, .requested)
+        case .problem(let offer, let failure), .installationFailed(let offer, let failure): state = .details(offer, failure)
+        default: break
+        }
+    }
+
+    func search(automatic: Bool) {
+        guard state == .idle, !automatic || history.automatic == true else { return }
+        state = .searching(automatic: automatic)
+        task = Task {
+            guard !Task.isCancelled else { return }
+            do throws(UpdateFailure) {
+                let release = try await engine.search()
+                guard !Task.isCancelled else { return }
+                guard let release, release.version != current else {
+                    state = .idle
+                    if !automatic { window?.updateResult(.none(current)) }
+                    return
+                }
+                let offer = Offer(release: release)
+                if automatic {
+                    let announce = history.announced != release.version
+                    history.announced = release.version
+                    state = .available(offer, announce: announce)
+                } else {
+                    state = .found(offer)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                state = .idle
+                if !automatic { window?.updateResult(.offline) }
+            }
+        }
+    }
+
+    func cancel() {
+        let discard: UUID?
+        switch state {
+        case .searching: discard = nil
+        case .downloading(let package, _, _), .checking(let package), .waiting(let package, _), .reviewing(let package):
+            discard = package.id
+        default: return
+        }
+        task?.cancel()
+        state = .idle
+        if let discard { engine.discard(discard) }
+    }
+
+    func answer(_ proceed: Bool) {
+        switch state {
+        case .ask: choose(automatic: proceed)
+        case .found(let offer), .details(let offer, _):
+            if proceed { prepare(offer) } else { state = .available(offer, announce: false) }
+        case .confirm(let package, let loss):
+            if proceed { check(package, .approved(loss)) } else { retain(package) }
+        case .notSaved(let package, _):
+            if proceed { check(package, .requested) } else { retain(package) }
+        default: break
+        }
+    }
+
+    private func retain(_ package: Package) {
+        state = .available(Offer(release: package.release, retained: package.id), announce: false)
+    }
+
+    private func prepare(_ offer: Offer) {
+        let package = Package(release: offer.release, id: offer.retained ?? UUID())
+        if offer.retained != nil { return check(package, .automatic) }
+        state = .downloading(package, received: 0, total: 0)
+        task = Task {
+            guard !Task.isCancelled else { return }
+            do throws(UpdateFailure) {
+                try await engine.download(offer.release, as: package.id) { [weak self] received, total in
+                    guard let self, case .downloading(let current, _, _) = self.state, current.id == package.id,
+                          received >= 0, total > 0, received <= total else { return }
+                    self.state = .downloading(package, received: received, total: total)
+                }
+                guard !Task.isCancelled else { return }
+                state = .checking(package)
+                try await engine.verify(package.id)
+                guard !Task.isCancelled else { return }
+                check(package, .automatic)
+            } catch {
+                guard !Task.isCancelled else { return }
+                engine.discard(package.id)
+                state = .problem(offer, error)
+            }
+        }
+    }
+
+    private func check(_ package: Package, _ review: Review) {
+        state = .checking(package)
+        task = Task {
+            guard !Task.isCancelled else { return }
+            do throws(UpdateFailure) {
+                try await engine.preflight(package.id)
+                guard !Task.isCancelled else { return }
+                state = .waiting(package, review)
+                resume()
+            } catch {
+                guard !Task.isCancelled else { return }
+                let keep = error == .noSpace || error == .noAccess
+                if !keep { engine.discard(package.id) }
+                state = .problem(Offer(release: package.release, retained: keep ? package.id : nil), error)
+            }
+        }
+    }
+
+    /// A question or project switch may have started during the download or even while reading the service.
+    func resume() {
+        guard case .waiting(let package, let review) = state, let window, window.canReviewUpdate else { return }
+        state = .reviewing(package)
+        task = Task {
+            guard !Task.isCancelled else { return }
+            let loss = await window.inspectUpdateLoss()
+            guard !Task.isCancelled else { return }
+            guard window.canReviewUpdate else {
+                state = .waiting(package, review)
+                return
+            }
+            if review == .automatic, let lastEdit, now() - lastEdit < .seconds(3) {
+                state = .ready(package)
+                return
+            }
+            guard let loss else {
+                state = .notSaved(package, noSpace: false)
+                return
+            }
+            if !loss.isEmpty, review != .approved(loss) {
+                state = .confirm(package, loss)
+                return
+            }
+            state = .saving(package)
+            switch await window.saveForUpdate(loss) {
+            case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
+            case .changed(let latest):
+                if latest.isEmpty { check(package, .requested) } else { state = .confirm(package, latest) }
+            case .ended:
+                history.record(from: current, to: package.release.version)
+                do throws(UpdateFailure) {
+                    try await engine.install(package.id)
+                } catch {
+                    history.record(from: current, to: package.release.version, failure: error)
+                }
+                state = .finished
+                window.finishUpdate()
+            }
+        }
+    }
+}
