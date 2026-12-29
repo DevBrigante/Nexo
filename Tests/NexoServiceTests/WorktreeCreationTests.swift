@@ -7,6 +7,9 @@ import Testing
 let patient = WorktreeCreation.Limits(check: .seconds(60), contents: .seconds(60), adding: .seconds(60), files: .seconds(60))
 
 extension Disk {
+    /// In the command that writes the files, and in no other.
+    static let filling = "read-tree -m"
+
     func make(
         _ project: String, _ start: WorktreePlan.Start, at folder: String, git: GitCommand? = nil,
         limits: WorktreeCreation.Limits = patient
@@ -93,6 +96,7 @@ func isPresent(_ path: String) -> Bool {
         guard case .created(let made) = outcome else { throw NexoError.invalidResponse }
         #expect(made.path == place && made.branch == "feat/exportar" && made.commit == commit && made.creation == .done)
         #expect(await disk.worktrees(project).last == made)
+        #expect(!isPresent(project + "/.git/worktrees/exportar/index.lock"))
 
         try await disk.run(project, "worktree", "add", "-b", "common", disk.base + "/common")
         #expect(try disk.files(place) == disk.files(disk.base + "/common"))
@@ -278,7 +282,7 @@ func isPresent(_ path: String) -> Bool {
         #expect(!isPresent(place) && isPresent(lock))
         try FileManager.default.removeItem(atPath: lock)
 
-        let late = try disk.git(at: "reset --hard", ": > '\(project)/.git/worktrees/new/index.lock'")
+        let late = try disk.git(at: Disk.filling, ": > '\(project)/.git/worktrees/new/index.lock'")
         #expect(await disk.make(project, start, at: place, git: late) == .failed(.gitBusy, leavesWorktree: true))
         #expect(isPresent(project + "/.git/worktrees/new/index.lock"))
         await expectUnfinished(disk, project, place)
@@ -286,7 +290,7 @@ func isPresent(_ path: String) -> Bool {
 
     @Test func `with a full disk nothing that was made is taken away`() async throws {
         let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new", before = try disk.files(project)
-        let git = try disk.git(at: "reset --hard", """
+        let git = try disk.git(at: Disk.filling, """
         echo part > '\(place)/a.txt'
         echo "error: unable to write file src/b c.txt" >&2
         exit 128
@@ -335,10 +339,156 @@ func isPresent(_ path: String) -> Bool {
         #expect(try FileManager.default.contentsOfDirectory(atPath: disk.base + "/moved-too") == [".git"])
     }
 
-    /// `hold` runs in the place of the command that writes the files, after the number of the process is in the note.
-    private func hold(_ disk: Disk, _ hold: String) throws -> (git: GitCommand, note: String) {
+    /// Right after Git looked at what is there for the last time before the files.
+    private func afterLook(_ disk: Disk, _ place: String, _ text: String) throws -> GitCommand {
+        try disk.git(at: "--work-tree \(place) config", "git \"$@\" || exit 1\n\(text)\nexit 0")
+    }
+
+    /// To another worktree, and to an empty folder, where nothing would be in the way of the files.
+    @Test(arguments: [true, false])
+    func `a link that comes after the look leads the files nowhere`(isWorktree: Bool) async throws {
+        let disk = try Disk(), project = try await disk.project(), other = try disk.folder("other"), place = disk.base + "/new"
+        if isWorktree {
+            try await disk.run(project, "worktree", "add", "-b", "outra", other)
+            try "mine\n".write(toFile: other + "/a.txt", atomically: true, encoding: .utf8)
+        }
+        let before = try disk.files(other)
+        let git = try afterLook(disk, place, "mv '\(place)' '\(disk.base)/moved'; ln -s '\(other)' '\(place)'")
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: true))
+        #expect(try disk.files(other) == before)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: disk.base + "/moved") == [".git"])
+        #expect(await disk.worktrees(project).first { $0.path == place }?.creation == .unfinished)
+    }
+
+    /// Each one is something in the place of a file or of a folder of the branch.
+    @Test(arguments: [
+        "echo mine > a.txt", "echo a > a.txt", "mkdir src; echo mine > src/x.log", "mkdir a.txt; echo mine > a.txt/x", "echo mine > src",
+        "ln -s ../outside src", "ln -s ../outside/file a.txt",
+    ])
+    func `what comes to the folder before the files stays as it is, and so does everything else`(text: String) async throws {
+        let disk = try Disk(), project = try await disk.project(), outside = try disk.folder("outside"), place = disk.base + "/new"
+        try "outside\n".write(toFile: outside + "/file", atomically: true, encoding: .utf8)
+        // One that Git would take as of no value.
+        try "*.log\n".write(toFile: project + "/.gitignore", atomically: true, encoding: .utf8)
+        try "log\n".write(toFile: project + "/src/x.log", atomically: true, encoding: .utf8)
+        try await disk.run(project, "add", "-f", ".gitignore", "src/x.log")
+        try await disk.run(project, "commit", "-m", "log")
+        let model = try disk.folder("model")
+        _ = try await runToEnd("/bin/sh", ["-c", "cd \"$1\" && \(text)", "sh", model])
+        try #require(try !disk.files(model).isEmpty)
+        for git in [
+            try disk.git(at: "worktree add", "git \"$@\" || exit 1\ncd '\(place)' && \(text)\nexit 0"),
+            try disk.git(at: Disk.filling, "cd '\(place)' && \(text)"),
+        ] {
+            let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+            #expect(outcome == .failed(.other, leavesWorktree: true))
+            #expect(try disk.files(place) == disk.files(model))
+            #expect(try disk.files(outside) == ["file": "100000 outside\n"])
+            await expectUnfinished(disk, project, place)
+            try await disk.run(project, "worktree", "remove", "--force", "--force", place)
+            try await disk.run(project, "branch", "-D", "nova")
+        }
+    }
+
+    @Test func `the lock of somebody else stays, and the worktree is whole`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let lock = project + "/.git/worktrees/new/locked"
+        let git = try disk.git(at: Disk.filling, "git \"$@\" || exit 1\necho 'on another disk' > '\(lock)'\nexit 0")
+        guard case .created(let made) = await disk.make(
+            project, .new(branch: "nova", from: .branch("main")), at: place, git: git
+        ) else { throw NexoError.invalidResponse }
+        #expect(LocalGit.content(of: lock) == "on another disk")
+        #expect(await disk.worktrees(project).last == made)
+        #expect(try disk.files(place) == disk.files(project))
+    }
+
+    @Test func `another worktree that takes the place at the end keeps its lock`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new", record = project + "/.git/worktrees/new"
+        let git = try disk.git(at: Disk.filling, """
+        git "$@" || exit 1
+        git -C '\(project)' worktree remove --force --force '\(place)' || exit 1
+        git -C '\(project)' worktree add --lock --reason '\(WorktreeCreation.lockReason)' -b outra '\(place)' || exit 1
+        exit 0
+        """)
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: true))
+        #expect(LocalGit.content(of: record + "/locked") == WorktreeCreation.lockReason)
+    }
+
+    @Test(arguments: [true, false])
+    func `a failure says what is in the list, also when only the end went wrong`(isUnlocked: Bool) async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let git = try disk.git(at: "worktree unlock", isUnlocked ? "git \"$@\"; exit 1" : "exit 1")
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: !isUnlocked))
+        #expect(await disk.worktrees(project).last?.creation == (isUnlocked ? .done : .unfinished))
+    }
+
+    /// Git may write a path from the record, and the folder may be gone.
+    @Test func `what a failure leaves is told by the record`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        try await disk.run(project, "worktree", "add", "--no-checkout", "--lock", "-b", "nova", place)
+        let record = project + "/.git/worktrees/new", records = try #require(WorktreeRecords(top: project))
+        for path in [place + "/.git", "../../../../new/.git"] {
+            try (path + "\n").write(toFile: record + "/gitdir", atomically: true, encoding: .utf8)
+            try "mine\n".write(toFile: record + "/locked", atomically: true, encoding: .utf8)
+            #expect(records.isLocked(place, for: "mine") && !records.isLocked(place, for: "other"))
+            #expect(!records.isLocked(disk.base + "/ne", for: "mine") && !records.isLocked(project, for: "mine"))
+        }
+        try FileManager.default.removeItem(atPath: place)
+        #expect(records.isLocked(place, for: "mine"))
+    }
+
+    // MARK: More than one
+
+    /// The first one waits right before Git makes its folder, so nothing on the disk tells the others.
+    @Test func `one folder is not given to two, and neither is one inside another`() async throws {
+        let disk = try Disk(), project = try await disk.project(), other = try await disk.project("other")
+        let release = disk.base + "/release", note = disk.base + "/note", place = disk.base + "/trees/Nova"
+        let git = try disk.git(at: "worktree add", """
+        case "$2" in */app) echo $$ > '\(note)'; while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done;; esac
+        """)
+        let maker = WorktreeMaker(git: git, limits: patient)
+        @Sendable func create(_ project: String, _ branch: String, _ folder: String) async -> WorktreeOutcome {
+            await maker.create(WorktreePlan(project: project, start: .new(branch: branch, from: .branch("main")), folder: folder))
+        }
+        let first = Task { await create(project, "nova", place) }
+        _ = try await pid(note)
+        for folder in [place, disk.base + "/trees/nova", disk.base + "/trees", place + "/a/b"] {
+            #expect(await create(other, "nova", folder) == .failed(.folderOccupied, leavesWorktree: false), "\(folder)")
+        }
+        #expect(maker.folders == [place] && !isPresent(disk.base + "/trees"))
+        #expect(try await disk.branches(other) == ["main"])
+        guard case .created = await create(other, "nova", place + "s") else { throw NexoError.invalidResponse }
+        try Data().write(to: URL(filePath: release))
+        guard case .created = await first.value else { throw NexoError.invalidResponse }
+        #expect(maker.folders.isEmpty && !maker.isWorking)
+        #expect(try disk.files(place) == disk.files(project))
+    }
+
+    @Test func `two projects of the same repository make one at a time`() async throws {
+        let disk = try Disk(), project = try await disk.project(), linked = disk.base + "/linked", release = disk.base + "/release"
+        try await disk.run(project, "worktree", "add", "-b", "linked", linked)
+        let (git, note) = try hold(disk, "while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done")
+        let maker = WorktreeMaker(git: git, limits: patient), base = disk.base
+        @Sendable func create(_ project: String, _ branch: String) async -> WorktreeOutcome {
+            await maker.create(WorktreePlan(
+                project: project, start: .new(branch: branch, from: .branch("main")), folder: base + "/" + branch
+            ))
+        }
+        let first = Task { await create(project, "um") }
+        _ = try await pid(note)
+        #expect(await create(linked, "dois") == .failed(.gitBusy, leavesWorktree: false))
+        try Data().write(to: URL(filePath: release))
+        guard case .created = await first.value, case .created = await create(linked, "dois") else { throw NexoError.invalidResponse }
+    }
+
+    /// `hold` runs in the place of the command that writes the files, after the number of the process is in the note. With
+    /// that, what comes in `before` is already done.
+    private func hold(_ disk: Disk, before: String = "", _ hold: String) throws -> (git: GitCommand, note: String) {
         let note = disk.base + "/started-\(UUID().uuidString.prefix(8))"
-        return (try disk.git(at: "reset --hard", "echo $$ >> '\(note)'\n\(hold)"), note)
+        return (try disk.git(at: Disk.filling, "\(before)\necho $$ >> '\(note)'\n\(hold)"), note)
     }
 
     private func pid(_ note: String) async throws -> pid_t {
@@ -349,10 +499,16 @@ func isPresent(_ path: String) -> Bool {
         return try #require(read())
     }
 
-    @Test(arguments: ["exec /bin/sleep 600", "trap '' INT TERM; while :; do /bin/sleep 1; done"])
-    func `stopping in the middle leaves no process, and the worktree says it is not whole`(text: String) async throws {
+    /// The last one says that it has nothing else to say long before it ends.
+    @Test(arguments: [
+        ("", "exec /bin/sleep 600"), ("trap '' INT TERM", "while :; do /bin/sleep 1; done"),
+        ("exec >&- 2>&-", "exec /bin/sleep 600"),
+    ])
+    func `stopping in the middle leaves no process, and the worktree says it is not whole`(
+        before: String, text: String
+    ) async throws {
         let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
-        let (git, note) = try hold(disk, text), maker = WorktreeMaker(git: git, limits: patient)
+        let (git, note) = try hold(disk, before: before, text), maker = WorktreeMaker(git: git, limits: patient)
         let plan = WorktreePlan(project: project, start: .new(branch: "nova", from: .branch("main")), folder: place)
         let making = Task { await maker.create(plan) }
         let process = try await pid(note)
@@ -367,18 +523,42 @@ func isPresent(_ path: String) -> Bool {
         #expect(await maker.check(plan).problem == .interrupted)
     }
 
+    /// The first one ends by itself with the work done, and the others when they are told.
+    @Test(arguments: ["git \"$@\"; exit $?", "exec /bin/sleep 600", "exec >&- 2>&-; exec /bin/sleep 600"])
+    func `what Git started ends with it, also when it does not listen`(text: String) async throws {
+        let disk = try Disk(), project = try await disk.project(), started = disk.base + "/child"
+        let child = try disk.script("child.sh", """
+        trap '' INT TERM
+        echo $$ > '\(started)'
+        while [ -e '\(started)' ]; do /bin/sleep 1; done
+        """)
+        let (git, note) = try hold(disk, before: """
+        '\(child)' > /dev/null 2>&1 < /dev/null &
+        while [ ! -s '\(started)' ]; do /bin/sleep 0.05; done
+        """, text)
+        let maker = WorktreeMaker(git: git, limits: patient), start = WorktreePlan.Start.new(branch: "nova", from: .branch("main"))
+        let making = Task { await maker.create(WorktreePlan(project: project, start: start, folder: disk.base + "/new")) }
+        _ = try await pid(note)
+        let left = try await pid(started)
+        if text.contains("sleep") {
+            maker.stop()
+            #expect(await making.value == .failed(.interrupted, leavesWorktree: true))
+        } else {
+            guard case .created = await making.value else { throw NexoError.invalidResponse }
+        }
+        #expect(await waitUntil { kill(left, 0) != 0 })
+    }
+
     /// The service ignores the usual way to ask, and what it starts does too.
     @Test func `Git is asked to stop in a way it hears`() async throws {
         let disk = try Disk(), project = try await disk.project(), heard = disk.base + "/heard"
         let (git, note) = try hold(
-            disk, "trap '' TERM; trap \"echo yes > '\(heard)'; exit 1\" INT; while :; do /bin/sleep 0.1; done"
+            disk, before: "trap '' TERM; trap \"echo yes > '\(heard)'; exit 1\" INT", "while :; do /bin/sleep 0.1; done"
         )
         let maker = WorktreeMaker(git: git, limits: patient)
         let start = WorktreePlan.Start.new(branch: "nova", from: .branch("main"))
         let making = Task { await maker.create(WorktreePlan(project: project, start: start, folder: disk.base + "/new")) }
         _ = try await pid(note)
-        // The note comes right before the traps.
-        try await Task.sleep(for: .milliseconds(300))
         maker.stop()
         #expect(await making.value == .failed(.interrupted, leavesWorktree: true))
         #expect(isPresent(heard))
@@ -410,6 +590,7 @@ func isPresent(_ path: String) -> Bool {
         #expect(Set(list.map(\.name)) == ["main", "feat/a", "feat/b", "usada"] && list.count == 4)
         #expect(list.filter { $0.worktree != nil }.map(\.name).sorted() == ["main", "usada"])
         #expect(list.first { $0.name == "usada" }?.worktree == disk.base + "/usada")
+        #expect(list.allSatisfy { $0.isInUse == ($0.worktree != nil) })
         let (empty, _) = try await disk.repository("empty", commits: 0)
         #expect(await maker.branches(of: empty) == .branches([], isTruncated: false))
         let plain = try disk.folder("plain")
@@ -426,6 +607,39 @@ func isPresent(_ path: String) -> Bool {
         #expect(list.count == 2000 && list.first?.name == "b0" && list.last?.name == "b1999")
     }
 
+    /// Everything comes from the repository, and the answer still has to fit in one frame.
+    @Test func `long names and folders are cut by their size, and it says so`() async throws {
+        let disk = try Disk(), project = try await disk.project(), output = disk.base + "/output"
+        let commit = String(repeating: "0a", count: 20), git = try disk.git(at: "for-each-ref", "exec /bin/cat '\(output)'")
+        let maker = WorktreeMaker(git: git)
+        func branches(_ name: String, _ folder: String) async throws -> (list: [Branch], isTruncated: Bool) {
+            try (0..<2000).map { "refs/heads/\($0)\(name)\0\(commit)\0\0\(folder)\0\n" }.joined()
+                .write(toFile: output, atomically: true, encoding: .utf8)
+            let report = await maker.branches(of: project)
+            guard case .branches(let list, let isTruncated) = report else { throw NexoError.invalidResponse }
+            #expect(try JSONEncoder().encode(report).count < Frame.serviceToWindowLimit * 3 / 4)
+            return (list, isTruncated)
+        }
+        // The worst that a folder can be in the answer.
+        let long = try await branches("x", "/" + String(repeating: "/\"", count: 511))
+        #expect(long.isTruncated && long.list.count > 1500 && long.list.allSatisfy { $0.worktree != nil })
+        let marks = try await branches("a" + String(repeating: "\u{301}", count: 2000), "")
+        #expect(marks.isTruncated && marks.list.count > 400)
+        // One that cannot be used takes no room, and no branch away.
+        let bad = try await branches("x", "/" + String(repeating: "\u{1}", count: 700))
+        #expect(!bad.isTruncated && bad.list.count == 2000 && bad.list.allSatisfy { $0.isInUse && $0.worktree == nil })
+        let start = WorktreePlan.Start.existing(branch: "0x")
+        let outcome = await disk.make(project, start, at: disk.base + "/new", git: git)
+        #expect(outcome == .failed(.branchInUse(folder: nil), leavesWorktree: false))
+    }
+
+    @Test(arguments: ["relative", "/a\nb", "/a\u{1B}b", "/a\u{85}b", "/" + String(repeating: "a", count: 1024)])
+    func `a branch in a folder that cannot be used is still in use`(folder: String) throws {
+        let commit = String(repeating: "0a", count: 20)
+        let records = try #require(GitCommand.parseBranches(Data("refs/heads/a\0\(commit)\0\0\(folder)\0\n".utf8)))
+        #expect(records == [BranchRecord(name: "a", commit: commit, isInUse: true, worktree: nil, isUsable: true)])
+    }
+
     @Test func `of the branches, only what comes back the same is offered`() throws {
         let commit = String(repeating: "0a", count: 20)
         func line(_ name: String, _ symbolic: String = "", _ folder: String = "") -> Data {
@@ -433,12 +647,17 @@ func isPresent(_ path: String) -> Bool {
         }
         let hidden = "a\u{202E}b", long = String(repeating: "x", count: 256)
         let broken = Data("refs/heads/".utf8) + Data([0xFF]) + Data("\0\(commit)\0\0\0\n".utf8)
-        let data = line("main", "", "/a\nb") + line(hidden) + line(long) + line("alias", "refs/heads/main") + broken + line("-x")
+        let data = line("main", "", "/a b") + line(hidden) + line(long) + line("alias", "refs/heads/main") + broken + line("-x")
         let records = try #require(GitCommand.parseBranches(data))
         #expect(records.map(\.isUsable) == [true, false, false, false, false, true])
-        #expect(records[0] == BranchRecord(name: "main", commit: commit, worktree: "/a\nb", isUsable: true))
+        #expect(records[0] == BranchRecord(name: "main", commit: commit, isInUse: true, worktree: "/a b", isUsable: true))
+        let raw = Data("refs/heads/a\0\(commit)\0\0/".utf8) + Data([0xFF]) + Data("\0\n".utf8)
+        #expect(GitCommand.parseBranches(raw) == [BranchRecord(name: "a", commit: commit, isInUse: true, isUsable: true)])
         // They still take their names.
         #expect(WorktreeCreation.conflict(of: hidden, with: records) == .branchExists)
+        let large = BranchRecord(name: "a/b" + String(repeating: "\u{301}", count: 10_000), commit: commit, isUsable: false)
+        guard case .nameConflict(let shown) = WorktreeCreation.conflict(of: "a", with: [large]) else { throw NexoError.invalidResponse }
+        #expect(shown.hasPrefix("a/") && shown.unicodeScalars.count == 255)
         #expect(GitCommand.parseBranches(Data()) == [])
         #expect(GitCommand.parseBranches(data.dropLast(3)) == nil && GitCommand.parseBranches(Data("fatal".utf8 + [0, 0, 0, 0])) == nil)
         // Two that Swift takes as the same one.

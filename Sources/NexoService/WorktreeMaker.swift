@@ -10,6 +10,23 @@ final class WorktreeMaker: Sendable {
         var repositories: Set<String> = []
         /// Of the ones with something being written.
         var folders: Set<String> = []
+
+        /// Not when another one has it, is inside it or has it inside, also of another repository.
+        mutating func reserve(_ folder: String) -> Bool {
+            guard !folders.contains(where: { Self.overlap($0, folder) }) else { return false }
+            return folders.insert(folder).inserted
+        }
+
+        /// The disk of a Mac does not tell `Feat` from `feat`.
+        private static func overlap(_ one: String, _ other: String) -> Bool {
+            let one = parts(one), other = parts(other)
+            return one.starts(with: other) || other.starts(with: one)
+        }
+
+        /// By the bytes: a mark after a bar makes one character with it.
+        private static func parts(_ path: String) -> [String] {
+            path.lowercased().utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+        }
     }
 
     private let git: GitCommand?
@@ -65,11 +82,12 @@ final class WorktreeMaker: Sendable {
             return .failed(.gitBusy, leavesWorktree: false)
         }
         defer { state.withLock { _ = $0.repositories.remove(key) } }
-        var written: String?
-        defer { if let written { state.withLock { _ = $0.folders.remove(written) } } }
+        var reserved: String?
+        defer { if let reserved { state.withLock { _ = $0.folders.remove(reserved) } } }
         return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end).create(in: repository) { folder in
-            written = folder
-            state.withLock { _ = $0.folders.insert(folder) }
+            guard state.withLock({ $0.reserve(folder) }) else { return false }
+            reserved = folder
+            return true
         }
     }
 }

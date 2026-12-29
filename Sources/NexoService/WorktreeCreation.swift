@@ -50,18 +50,21 @@ struct WorktreeCreation {
         }
     }
 
-    /// `willWrite` gets the folder as Git will have it, right before there is something in it.
-    func create(in repository: Repository, willWrite: (_ folder: String) -> Void) -> WorktreeOutcome {
+    /// `reserve` gets the folder as Git will have it, right before there is something in it. It answers whether nobody else
+    /// has it.
+    func create(in repository: Repository, reserve: (_ folder: String) -> Bool) -> WorktreeOutcome {
         var folder: String?
         do throws(WorktreeProblem) {
             let work = try look(repository)
             try lookAtFiles(work, repository)
+            guard reserve(work.folder) else { throw .folderOccupied }
+            // The files may have taken long, and another worktree may have come in the meantime.
+            guard try place(work.folder, for: work.isNew ? work.branch : nil, repository) == work.folder else { throw .other }
             folder = work.folder
-            willWrite(work.folder)
             return .created(try write(work, repository))
         } catch {
-            var leavesWorktree = false
-            if let folder, case .linked = repository.records.owner(of: folder) { leavesWorktree = true }
+            // As the list will show it.
+            let leavesWorktree = folder.map { repository.records.isLocked($0, for: Self.lockReason) } ?? false
             return .failed(error, leavesWorktree: leavesWorktree)
         }
     }
@@ -96,7 +99,7 @@ struct WorktreeCreation {
         switch plan.start {
         case .existing(let name):
             guard let found = branches.first(where: { $0.isUsable && $0.isNamed(name) }) else { throw .branchMissing }
-            if let folder = found.worktree { throw .branchInUse(folder: folder) }
+            guard !found.isInUse else { throw .branchInUse(folder: found.worktree) }
             (branch, commit, isNew) = (found.name, found.commit, false)
         case .new(let name, let base):
             guard try ask(["check-ref-format", "refs/heads/" + name], in: repository.top, until: deadline).code == 0
@@ -105,7 +108,7 @@ struct WorktreeCreation {
             (branch, commit, isNew) = (name, try start(from: base, branches, repository, deadline), true)
         }
 
-        let folder = try Self.destination(plan.folder, outside: repository.records.common)
+        let folder = try place(plan.folder, for: isNew ? branch : nil, repository)
         let listed = try demand(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
         // Git may still have a worktree in a folder that is gone.
         guard !GitCommand.parseWorktrees(listed.data).worktrees.contains(where: { $0.path.lowercased() == folder.lowercased() })
@@ -140,7 +143,38 @@ struct WorktreeCreation {
             let other = $0.name.lowercased()
             return other.hasPrefix(name + "/") || name.hasPrefix(other + "/")
         }
-        return found.map { .nameConflict(branch: String(CleanName.withoutControls($0.name).prefix(255))) }
+        // By what it is made of: a single character may be of any size.
+        return found.map { found in
+            var name = String.UnicodeScalarView()
+            name.append(contentsOf: CleanName.withoutControls(found.name).unicodeScalars.prefix(255))
+            return .nameConflict(branch: String(name))
+        }
+    }
+
+    /// Where the worktree goes, after a look at every place that Git writes to. `branch` is a new one.
+    private func place(
+        _ folder: String, for branch: String?, _ repository: Repository
+    ) throws(WorktreeProblem) -> String {
+        let common = repository.records.common, folder = try Self.destination(folder, outside: common)
+        guard !Self.hasLink(in: common, to: "worktrees"), !Self.hasLink(in: common, to: "reftable") else { throw .other }
+        if let branch {
+            let reference = "refs/heads/" + branch
+            guard !Self.hasLink(in: common, to: reference), !Self.hasLink(in: common, to: "logs/" + reference)
+            else { throw .other }
+        }
+        return folder
+    }
+
+    /// Whether something on the way from `folder` to `path` leads somewhere else. Git would write there.
+    private static func hasLink(in folder: String, to path: String) -> Bool {
+        var file = folder, info = stat()
+        for part in path.split(separator: "/") {
+            file += "/" + part
+            // What is not there Git makes itself. What cannot be told is as good as a link.
+            guard lstat(file, &info) == 0 else { return errno != ENOENT && errno != ENOTDIR }
+            if info.st_mode & S_IFMT == S_IFLNK { return true }
+        }
+        return false
     }
 
     /// The folder without links, that is empty or does not exist, and where the person may write. `common` is where Git keeps
@@ -148,7 +182,7 @@ struct WorktreeCreation {
     static func destination(_ path: String, outside common: String) throws(WorktreeProblem) -> String {
         var parts = path.split(separator: "/").map(String.init)
         guard GitCommand.isPath(path), !parts.isEmpty, !parts.contains(where: { [".", ".."].contains($0) }),
-              !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+              !GitCommand.hasControls(path)
         else { throw .folderInvalid }
 
         func join(_ parts: [String]) -> String { "/" + parts.joined(separator: "/") }
@@ -208,7 +242,8 @@ struct WorktreeCreation {
 
         let changed = work.programs.changedFiles
         guard !changed.isEmpty else { return }
-        // Git tells the filter of a file by an index and a folder. Those of the person do not have this commit.
+        // Git tells the filter of a file by an index and a folder. Those of the person do not have this commit. The settings
+        // stay the ones of the project: each worktree may have its own, and only the programs of these were found.
         let scratch = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID().uuidString)")
         guard (try? FileManager.default.createDirectory(
             at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
@@ -218,7 +253,7 @@ struct WorktreeCreation {
         guard mkdir(empty, 0o700) == 0 else { throw .other }
 
         let index = scratch.appending(path: "index").path(percentEncoded: false)
-        let place = ["--git-dir", repository.records.common, "--work-tree", empty]
+        let place = ["--git-dir", repository.records.own, "--work-tree", empty]
         try demand(place + ["read-tree", work.commit], in: empty, until: deadline, settings: off, index: index)
         let found = try demand(
             place + ["ls-files", "-z", "--"] + changed, in: empty, until: deadline, limit: 64 << 20, settings: off, index: index
@@ -236,28 +271,45 @@ struct WorktreeCreation {
             ? ["--no-track", "-b", work.branch, "--", folder, work.commit] : ["--", folder, work.branch]
         try demand(arguments, in: top, until: .init(awakeFor: limits.adding), settings: off, isWriting: true)
 
-        let (record, identity) = try confirm(work, repository)
-        // With both folders written here, no setting takes the files anywhere else.
+        guard let made = Self.made(in: folder, repository), made.lock == Self.lockReason else { throw .other }
+        try confirm(work, made)
+        // That took a moment.
+        guard let now = Self.made(in: folder, repository), now == made else { throw .other }
+        // With both folders written here, no setting takes the files anywhere else. And over a file that is already there
+        // Git writes nothing: `reset` and `checkout -f` would.
         try demand(
-            ["--git-dir", record, "--work-tree", folder, "reset", "--hard", "--no-recurse-submodules", "--quiet"],
+            ["--git-dir", made.record, "--work-tree", folder, "read-tree", "-m", "-u", "--no-recurse-submodules", work.commit],
             in: folder, until: .init(awakeFor: limits.files), settings: off, isWriting: true
         )
-        try demand(
-            ["worktree", "unlock", "--", folder], in: top, until: .init(awakeFor: limits.adding), settings: off, isWriting: true
-        )
-        return Worktree(path: folder, branch: work.branch, commit: work.commit, identity: identity)
+
+        guard let whole = Self.made(in: folder, repository), whole.identity == made.identity else { throw .other }
+        // Another lock is of somebody else, and stays.
+        if whole.lock == Self.lockReason {
+            try demand(
+                ["worktree", "unlock", "--", folder], in: top, until: .init(awakeFor: limits.adding), settings: off,
+                isWriting: true
+            )
+        }
+        return Worktree(path: folder, branch: work.branch, commit: work.commit, identity: made.identity)
     }
 
-    /// That Git made what was asked, where it was asked, and that no program is left there.
-    private func confirm(
-        _ work: Work, _ repository: Repository
-    ) throws(WorktreeProblem) -> (record: String, identity: String) {
-        let folder = work.folder, deadline = GitCommand.Deadline(awakeFor: limits.adding)
-        // A link may have come to the place of a folder above it.
-        guard GitCommand.resolved(folder) == folder, case .linked(let identity) = repository.records.owner(of: folder),
-              let record = WorktreeRecords.record(of: folder), LocalGit.content(of: record + "/locked") == Self.lockReason
-        else { throw .other }
+    private struct Made: Equatable {
+        var record: String
+        var identity: String
+        var lock: String?
+    }
 
+    /// The worktree of this repository that is really in the folder. A link may have come to the place of it, or of a folder
+    /// above it.
+    private static func made(in folder: String, _ repository: Repository) -> Made? {
+        guard GitCommand.resolved(folder) == folder, case .linked(let identity) = repository.records.owner(of: folder),
+              let record = WorktreeRecords.record(of: folder) else { return nil }
+        return Made(record: record, identity: identity, lock: LocalGit.content(of: record + "/locked"))
+    }
+
+    /// That it is what was asked, and that no program is left there.
+    private func confirm(_ work: Work, _ made: Made) throws(WorktreeProblem) {
+        let folder = work.folder, record = made.record, deadline = GitCommand.Deadline(awakeFor: limits.adding)
         let place = ["--git-dir", record, "--work-tree", folder]
         func line(_ arguments: [String]) throws(WorktreeProblem) -> String {
             try demand(place + arguments, in: folder, until: deadline).text.trimmingCharacters(in: .newlines)
@@ -270,7 +322,6 @@ struct WorktreeCreation {
             place + GitPrograms.question, in: folder, until: deadline, limit: GitPrograms.limit, settings: work.programs.off
         )
         guard let programs = GitPrograms(settings.data), programs.isOff, !programs.isConditional else { throw .other }
-        return (record, identity)
     }
 
     // MARK: Git

@@ -137,9 +137,10 @@ import Testing
         )
         try expect(BranchReport.unreadable, #"{"unreadable":{}}"#)
         try expect(
-            BranchReport.branches([Branch(name: "a", worktree: nil), Branch(name: "b", worktree: "/b")], isTruncated: true),
-            #"{"branches":{"isTruncated":true,"list":[{"name":"a"},{"name":"b","worktree":"/b"}]}}"#
+            BranchReport.branches([Branch(name: "a"), Branch(name: "b", isInUse: true, worktree: "/b")], isTruncated: true),
+            #"{"branches":{"isTruncated":true,"list":[{"isInUse":false,"name":"a"},{"isInUse":true,"name":"b","worktree":"/b"}]}}"#
         )
+        try expect(WorktreeCheck(problem: .branchInUse(folder: nil)), #"{"problem":{"branchInUse":null}}"#)
         try expect(WorktreeCheck(problem: nil), "{}")
         try expect(WorktreeCheck(problem: .nameConflict(branch: "feat")), #"{"problem":{"nameConflict":"feat"}}"#)
         try expect(

@@ -6,7 +6,9 @@ struct BranchRecord: Equatable {
     /// Without `refs/heads/`.
     var name: String
     var commit: String
-    /// The folder of the worktree that has it.
+    /// A worktree has it.
+    var isInUse = false
+    /// The folder of that one. `nil` also when the repository tells one that cannot be used.
     var worktree: String?
     /// It goes to the screen and comes back the same, and is a branch of its own.
     var isUsable: Bool
@@ -20,15 +22,23 @@ extension GitCommand {
     /// Of a new one. Each part of a name is also the name of a file, with an ending that Git gives it.
     static let branchNameLimit = 200
     private static let branchListLimit = 8 << 20
+    /// Far from what fits in a frame: the names come from the repository, and may be long.
+    private static let branchReportLimit = 4 << 20
 
     /// Blocks its thread until it is done.
     func branches(of folder: String, until deadline: ContinuousClock.Instant) -> BranchReport {
         guard let folder = Self.resolved(folder), case .folder(let top) = Self.repository(around: folder),
               let records = try? branchRecords(of: top, until: Deadline(deadline)) else { return .unreadable }
         let usable = records.filter(\.isUsable)
+        var size = 0
+        let shown = usable.prefix(Self.branchLimit).prefix {
+            // In the answer, a bar or a quote takes two bytes. The rest is for what comes around the two.
+            size += 2 * ($0.name.utf8.count + ($0.worktree?.utf8.count ?? 0)) + 64
+            return size <= Self.branchReportLimit
+        }
         return .branches(
-            usable.prefix(Self.branchLimit).map { Branch(name: $0.name, worktree: $0.worktree) },
-            isTruncated: usable.count > Self.branchLimit
+            shown.map { Branch(name: $0.name, isInUse: $0.isInUse, worktree: $0.worktree) },
+            isTruncated: shown.count < usable.count
         )
     }
 
@@ -55,14 +65,18 @@ extension GitCommand {
             let name = String(decoding: reference.dropFirst(prefix.count), as: UTF8.self)
             let commit = String(decoding: fields[i + 1], as: UTF8.self)
             let shown = String(validating: reference, as: UTF8.self).flatMap(LocalGit.branchName)
-            let worktree = String(decoding: fields[i + 3], as: UTF8.self)
+            let folder = String(validating: fields[i + 3], as: UTF8.self).flatMap { isPath($0) && !hasControls($0) ? $0 : nil }
             records.append(BranchRecord(
-                name: name, commit: commit, worktree: worktree.isEmpty ? nil : worktree,
+                name: name, commit: commit, isInUse: !fields[i + 3].isEmpty, worktree: folder,
                 // A symbolic one is another name for the branch it leads to.
                 isUsable: shown?.utf8.elementsEqual(name.utf8) == true && fields[i + 2].isEmpty && isCommit(commit)
             ))
         }
         return records
+    }
+
+    static func hasControls(_ text: String) -> Bool {
+        text.unicodeScalars.contains { $0.properties.generalCategory == .control }
     }
 
     /// Of a new branch. `check-ref-format` has the last word.

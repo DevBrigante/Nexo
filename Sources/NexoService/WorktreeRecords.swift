@@ -18,12 +18,15 @@ struct WorktreeRecords {
 
     /// Where Git keeps what is of all the worktrees.
     let common: String
+    /// Where Git keeps what is of this one alone, some of its settings too. The same as `common` for the main one.
+    let own: String
 
     /// `top` is a folder with a `.git`, without links. `nil` when that does not lead to a repository.
     init?(top: String) {
         var info = stat()
         guard stat(top + "/.git", &info) == 0,
               let own = LocalGit.gitFolder(top, info.st_mode).flatMap(GitCommand.resolved) else { return nil }
+        self.own = own
         // Only the record of a worktree has this file.
         let pointer = own + "/commondir"
         if lstat(pointer, &info) != 0, errno == ENOENT {
@@ -72,6 +75,17 @@ struct WorktreeRecords {
         var info = stat()
         guard stat(folder + "/.git", &info) == 0 else { return nil }
         return LocalGit.gitFolder(folder, info.st_mode).flatMap(GitCommand.resolved)
+    }
+
+    /// Whether Git has a worktree in this folder with this lock, whatever is in the folder now.
+    func isLocked(_ folder: String, for reason: String) -> Bool {
+        let records = common + "/worktrees", names = (try? FileManager.default.contentsOfDirectory(atPath: records)) ?? []
+        return names.contains {
+            let record = records + "/" + $0
+            guard LocalGit.content(of: record + "/locked") == reason, let back = LocalGit.content(of: record + "/gitdir")
+            else { return false }
+            return URL(filePath: Self.path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
+        }
     }
 
     private static func path(_ path: String, in folder: String) -> String {

@@ -3,11 +3,14 @@ import Foundation
 /// A branch of a repository, by the name that Git has for it.
 public struct Branch: Codable, Equatable, Sendable {
     public var name: String
-    /// The folder of the worktree that has it. No other can have it at the same time.
+    /// A worktree has it, and no other can have it at the same time.
+    public var isInUse: Bool
+    /// The folder of that one. `nil` also when the repository tells one that cannot be used.
     public var worktree: String?
 
-    public init(name: String, worktree: String?) {
+    public init(name: String, isInUse: Bool = false, worktree: String? = nil) {
         self.name = name
+        self.isInUse = isInUse
         self.worktree = worktree
     }
 }
@@ -54,7 +57,8 @@ public enum WorktreeProblem: Error, Equatable, Sendable {
     case nameConflict(branch: String)
     /// The one to start from, or the one to use, is gone.
     case branchMissing
-    case branchInUse(folder: String)
+    /// `nil` when the repository tells a folder that cannot be used.
+    case branchInUse(folder: String?)
     /// Not a full path, or a link, or inside the repository of Git.
     case folderInvalid
     case folderOccupied
@@ -96,7 +100,7 @@ public struct WorktreeCheck: Codable, Equatable, Sendable {
 public enum WorktreeOutcome: Equatable, Sendable {
     case created(Worktree)
     /// Nothing is taken away after a failure. With `leavesWorktree`, there is one in the list that is `unfinished`. Even
-    /// without it, a new branch may have stayed.
+    /// without it, a new branch may have stayed, and also the whole worktree when only the last step went wrong.
     case failed(WorktreeProblem, leavesWorktree: Bool)
 }
 
@@ -191,7 +195,7 @@ extension WorktreeProblem: Codable {
         let name = try container.onlyName()
         switch name {
         case "nameConflict": self = .nameConflict(branch: try container.decode(String.self, forKey: Key(name)))
-        case "branchInUse": self = .branchInUse(folder: try container.decode(String.self, forKey: Key(name)))
+        case "branchInUse": self = .branchInUse(folder: try container.decode(String?.self, forKey: Key(name)))
         default:
             guard let found = Self.plain.first(where: { $0.name == name }) else { throw NexoError.invalidResponse }
             self = found.problem

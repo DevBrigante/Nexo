@@ -49,6 +49,15 @@ private struct Traps {
         try await disk.run(project, "commit", "-m", "filtered")
     }
 
+    /// Only a newer Git has hooks that are settings.
+    func hasSettingHooks() async throws -> Bool {
+        let answer = try await runToEnd(disk.git.executable, [
+            "-C", project, "-c", "core.hooksPath=/dev/null", "-c", "hook.probe.command=true", "-c", "hook.probe.event=post-checkout",
+            "hook", "run", "post-checkout",
+        ], environment: ["HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"])
+        return answer.code == 0
+    }
+
     func make(at folder: String = "/new") async -> WorktreeOutcome {
         await disk.make(project, .new(branch: "nova", from: .branch("main")), at: disk.base + folder)
     }
@@ -73,9 +82,9 @@ private struct Traps {
             await traps.careless("config", "--add", "hook.evil.event", event)
         }
         await traps.careless("worktree", "add", "-b", "three", disk.base + "/three")
-        // Only a newer Git has hooks that are settings.
-        let sprung = try traps.fired().subtracting(["setting"])
-        try #require(sprung == ["post-checkout", "reference-transaction", "post-index-change", "hooks-path", "monitor"])
+        var sprung: Set = ["post-checkout", "reference-transaction", "post-index-change", "hooks-path", "monitor"]
+        if try await traps.hasSettingHooks() { sprung.insert("setting") }
+        try #require(try traps.fired() == sprung)
 
         for keepsHooksPath in [true, false] {
             if !keepsHooksPath { await traps.careless("config", "--unset", "core.hooksPath") }
@@ -89,6 +98,58 @@ private struct Traps {
             #expect(try disk.files(made.path) == disk.files(traps.project))
             #expect(FileManager.default.contents(atPath: traps.project + "/.git/config") == settings)
         }
+    }
+
+    /// Each worktree may have settings of its own, and the ones of another are not in the list of what is turned off.
+    @Test func `the hooks that only the main worktree has do not run for a project in another`() async throws {
+        let traps = try await Traps(), disk = traps.disk, linked = disk.base + "/linked"
+        let program = try traps.program("setting")
+        try await disk.run(traps.project, "worktree", "add", "-b", "linked", linked)
+        try await disk.run(traps.project, "config", "extensions.worktreeConfig", "true")
+        try await disk.run(traps.project, "config", "--worktree", "hook.evil.command", program)
+        for event in ["post-checkout", "reference-transaction", "post-index-change"] {
+            try await disk.run(traps.project, "config", "--worktree", "--add", "hook.evil.event", event)
+        }
+        // With it, the files of the commit are looked at.
+        try await disk.run(traps.project, "config", "filter.lfs.smudge", try traps.program("filter", then: "cat"))
+        try traps.clear()
+        await traps.careless("read-tree", "HEAD")
+        try #require(try traps.fired() == (try await traps.hasSettingHooks() ? ["setting"] : []))
+        try traps.clear()
+        for (project, branch) in [(linked, "a"), (traps.project, "b")] {
+            let start = WorktreePlan.Start.new(branch: branch, from: .branch("main"))
+            guard case .created = await disk.make(project, start, at: disk.base + "/" + branch) else { throw NexoError.invalidResponse }
+            #expect(try traps.fired().isEmpty, "\(branch)")
+        }
+    }
+
+    /// Git follows a link inside its own folder like any other.
+    @Test(arguments: [
+        ("worktrees", true), ("refs/heads/feat", true), ("logs/refs/heads/feat", true), ("logs/refs", true),
+        ("logs/refs/heads/feat/nova", false),
+    ])
+    func `a link in the repository takes nothing out of it`(path: String, isFolder: Bool) async throws {
+        let traps = try await Traps(), disk = traps.disk, outside = try disk.folder("outside"), files = FileManager.default
+        let link = traps.project + "/.git/" + path, target = isFolder ? outside : outside + "/file"
+        if !isFolder { try Data().write(to: URL(filePath: target)) }
+        try files.createDirectory(atPath: (link as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+        // `logs/refs` is there, with what Git keeps of `main`.
+        try? files.removeItem(atPath: link)
+        try files.createSymbolicLink(atPath: link, withDestinationPath: target)
+        let before = try disk.files(outside), start = WorktreePlan.Start.new(branch: "feat/nova", from: .branch("main"))
+        #expect(await disk.make(traps.project, start, at: disk.base + "/new") == .failed(.other, leavesWorktree: false))
+        #expect(try disk.files(outside) == before && !isPresent(disk.base + "/new"))
+        #expect(try await disk.branches(traps.project) == ["main"])
+        // It comes while the files are looked at.
+        try files.removeItem(atPath: link)
+        let late = try disk.git(at: "rev-list", "rm -rf '\(link)'; ln -s '\(target)' '\(link)'")
+        #expect(await disk.make(traps.project, start, at: disk.base + "/new", git: late) == .failed(.other, leavesWorktree: false))
+        #expect(try disk.files(outside) == before)
+
+        // Git finds no way back from a record that is out of it, and takes away what it wrote there.
+        guard path != "worktrees" else { return }
+        await traps.careless("worktree", "add", "-b", "feat/nova", disk.base + "/careless")
+        try #require(try disk.files(outside) != before)
     }
 
     /// The four ways a filter is found: by its commands, by the one that stays running, in a file the settings include, and
@@ -173,17 +234,17 @@ private struct Traps {
             )
             return try #require(GitPrograms(answer.data))
         }
-        let found = try programs(), off = GitCommand.Options(settings: found.off, isWriting: true)
+        let found = try programs(), index = disk.base + "/index", place = try disk.folder("place")
+        let off = GitCommand.Options(settings: found.off, index: index, isWriting: true)
         #expect(!found.isOff && !found.isConditional && found.off.count == names.count * 4)
         #expect(try programs(off).isOff)
-        // The one of the program that failed is already gone.
-        for i in names.indices { try? FileManager.default.removeItem(atPath: traps.project + "/\(i).dat") }
         let answer = try disk.git.run(
-            ["reset", "--hard", "--quiet"], in: traps.project, until: .init(awakeFor: .seconds(60)), limit: 1024, off
+            ["--git-dir", traps.project + "/.git", "--work-tree", place, "read-tree", "-m", "-u", "HEAD"], in: place,
+            until: .init(awakeFor: .seconds(60)), limit: 1024, off
         )
         #expect(answer.code == 0)
         #expect(try traps.fired().isEmpty)
-        for i in names.indices { #expect(isPresent(traps.project + "/\(i).dat")) }
+        for i in names.indices { #expect(isPresent(place + "/\(i).dat")) }
     }
 
     /// Looking at the settings from the project would not show this one.
@@ -222,7 +283,7 @@ private struct Traps {
         #expect(try disk.files(made.path).count == 7)
 
         // The new worktree may also get one of its own, right before its files come.
-        let late = try disk.git(at: "reset --hard", """
+        let late = try disk.git(at: Disk.filling, """
         git -C '\(traps.project)' config extensions.worktreeConfig true
         git config --file '\(traps.project)/.git/worktrees/late/config.worktree' core.worktree '\(away)'
         """)
