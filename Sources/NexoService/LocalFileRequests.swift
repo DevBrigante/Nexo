@@ -142,10 +142,19 @@ final class LocalInspections: Sendable {
         let worker = LocalFileSurvey(git: git, stop: stop, deadline: .init(awakeFor: limits.contents), repository: repository)
         do {
             let destination = try WorktreeCreation.destination(plan.folder, outside: repository.records.common)
-            let survey = try worker.inspect(plan, destination: destination)
+            let survey = try Self.settled { try worker.inspect(plan, destination: destination) }
             return Answer(.ready(survey.preview), number, survey: survey)
         } catch let problem as LocalFilesProblem { return Answer(.blocked(problem), number) }
         catch let problem as WorktreeProblem { return Answer(.git(problem), number) }
         catch { return Answer(.git(.other), number) }
+    }
+
+    /// Agents work in the source during a reading. A change there asks for a new one, up to three times.
+    /// All of them share the deadline of the worker, and no other refusal is worth repeating.
+    private static func settled(_ inspect: () throws -> LocalSurvey) throws -> LocalSurvey {
+        for _ in 0..<3 {
+            do { return try inspect() } catch LocalFilesProblem.reviewRequired {}
+        }
+        return try inspect()
     }
 }
