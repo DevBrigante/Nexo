@@ -807,7 +807,7 @@ struct QuitTests {
         #expect(await scene.controller.quit() == false)
         gate.signal()
         let dialog = try await scene.dialog("Encerrar o Nexo?")
-        #expect(dialog.text.text == "Em execução: claude em filtros e npm em api.")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api")], by: ==))
         scene.click(dialog.cancelButton)
         #expect(await quitting.value == false)
         await start.value
