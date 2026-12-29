@@ -3,6 +3,7 @@ import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
 import NexoStorage
+import NexoTestSupport
 @testable import NexoUI
 import NexoUpdate
 import Synchronization
@@ -546,10 +547,10 @@ struct UpdateWindowTests {
         try #require(await waitUntil { service.requests.contains(.systemExit) && clock.waits == [.milliseconds(1000)] })
         #expect(!ready && scene.canvas.dialog == nil && engine.installed.isEmpty)
         clock.advance(by: .milliseconds(999))
-        await Task.yield()
+        try #require(await waitUntil { clock.waits == [.milliseconds(1)] })
         #expect(!ready)
         clock.advance(by: .milliseconds(1))
-        try #require(await waitUntil { ready })
+        try #require(await waitUntil { clock.waits.isEmpty && ready })
         #expect(scene.canvas.dialog == nil && engine.installed.isEmpty)
     }
 
@@ -653,5 +654,119 @@ struct UpdateWindowTests {
         scene.controller.notices.dismissTemporary()
         _ = try await scene.notice("O Nexo 1.2 está disponível.")
         #expect(engine.steps == [.search])
+    }
+
+    private func dataSnapshot(_ root: URL) throws -> [String: Data] {
+        let base = root.standardizedFileURL.path
+        let keys: [URLResourceKey] = [.isRegularFileKey]
+        guard let items = FileManager.default.enumerator(at: root, includingPropertiesForKeys: keys) else { return [:] }
+        var files: [String: Data] = [:]
+        for case let url as URL in items {
+            guard try url.resourceValues(forKeys: Set(keys)).isRegularFile == true else { continue }
+            let path = url.standardizedFileURL.path
+            let relative = path.hasPrefix(base + "/") ? String(path.dropFirst(base.count + 1)) : path
+            files[relative] = try Data(contentsOf: url)
+        }
+        return files
+    }
+
+    @Test func `data files stay byte identical across camera movement and shutdown after update lock release`() async throws {
+        let engine = TestUpdater(), clock = ManualClock()
+        engine.history.automatic = false
+        let scene = Scene(updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        await scene.controller.start()
+        _ = try await scene.open()
+
+        engine.pause = .install
+        try await begin(engine, in: scene)
+        try #require(await waitUntil { engine.paused })
+
+        let before = try dataSnapshot(scene.base)
+        try #require(!before.isEmpty)
+        scene.controller.environment.cameraSaveClock = clock
+        scene.canvas.onCamera?(.pan(CGSize(width: 120, height: 80)))
+        try #require(await waitUntil { clock.waits == [.milliseconds(500)] && scene.controller.hasPendingCameraSave })
+        clock.advance(by: .milliseconds(500))
+        try #require(await waitUntil { !scene.controller.hasPendingCameraSave })
+        #expect(try dataSnapshot(scene.base) == before)
+
+        scene.controller.shutDown()
+        #expect(try dataSnapshot(scene.base) == before)
+        engine.resume()
+    }
+
+    @Test func `a folder choice arriving after update shutdown neither reconnects nor changes data`() async throws {
+        let engine = TestUpdater(), other = TestFolder.new()
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: other); engine.clean() }
+        engine.history.automatic = false
+        let scene = Scene(updates: engine.flow)
+        defer { scene.controller.shutDown() }
+        await scene.controller.start()
+        _ = try await scene.open()
+
+        scene.picker.isOpen = true
+        scene.picker.answers = [other.path]
+        let choosing = Task { await scene.controller.chooseFolder() }
+        try #require(await waitUntil { !scene.picker.questions.isEmpty })
+
+        let connectionsBefore = scene.service.connections
+        #expect(await scene.controller.saveForUpdate(UpdateLoss()) == .ended)
+        let openItem = try #require(NexoApp.menu().item(withTitle: "Projeto")?.submenu?.item(withTitle: "Abrir pasta…"))
+        #expect(!scene.window.validateMenuItem(openItem))
+        let before = try dataSnapshot(scene.base)
+
+        scene.picker.isOpen = false
+        await choosing.value
+        #expect(await scene.controller.connection.connect() == nil)
+        #expect(scene.service.connections == connectionsBefore)
+        #expect(scene.controller.list.workspaces.map(\.id) == [Scene.project])
+        #expect(try dataSnapshot(scene.base) == before)
+    }
+
+    @Test func `retrying the service after data already opened resumes updates when the project settles`() async throws {
+        let engine = TestUpdater(), service = RestartingService()
+        defer { engine.clean() }
+        service.isDown = true
+        let scene = Scene(service: service.current, timeout: .milliseconds(200), updates: engine.flow, connect: service.connect)
+        defer { scene.controller.shutDown() }
+        await scene.controller.start()
+        let notice = try await scene.notice(CanvasNotice.noService.text)
+        #expect(engine.flow.state == .idle && scene.canvas.dialog == nil)
+        service.isDown = false
+        scene.click(try #require(notice.button))
+        _ = try await scene.dialog("Buscar atualizações automaticamente?")
+        #expect(engine.flow.state == .ask)
+    }
+
+    @Test func `the automatic update preference stays disabled until data opens`() async throws {
+        let engine = TestUpdater(), gate = DispatchSemaphore(value: 0)
+        defer { gate.signal(); engine.clean() }
+        engine.history.automatic = true
+        let menu = try #require(NexoApp.menu(channel: .production, updates: engine.flow).items.first?.submenu)
+        let automatic = menu.items[3]
+        let validator = try #require(automatic.target as? NSMenuItemValidation)
+
+        let scene = Scene(updates: engine.flow)
+        defer { scene.controller.shutDown() }
+        let open = scene.controller.environment.openData
+        scene.controller.environment.openData = { base, version, willCapture in
+            _ = gate.wait(timeout: .now() + .seconds(30))
+            return try open(base, version, willCapture)
+        }
+        let opening = Task { await scene.controller.start() }
+        try #require(await waitUntil { scene.canvas.isOpeningData })
+        #expect(!validator.validateMenuItem(automatic))
+        #expect(automatic.state == .off)
+        engine.flow.choose(automatic: false)
+        #expect(engine.history.automatic == true)
+
+        gate.signal()
+        await opening.value
+        #expect(validator.validateMenuItem(automatic))
+        #expect(automatic.state == .on)
+        menu.performActionForItem(at: 3)
+        #expect(engine.history.automatic == false && automatic.state == .off)
     }
 }

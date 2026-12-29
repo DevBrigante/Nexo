@@ -129,6 +129,7 @@ final class UpdateFlow {
     }
 
     func choose(automatic: Bool) {
+        guard state != .opening else { return }
         history.automatic = automatic
         if state == .ask { state = .idle }
         if automatic { search(automatic: true) }

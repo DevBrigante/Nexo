@@ -23,14 +23,14 @@ final class UpdateMenu: NSObject, NSMenuItemValidation {
     private func refresh() {
         guard let flow else { return }
         command.title = flow.menuTitle
-        automatic.state = flow.history.automatic == true ? .on : .off
+        automatic.state = flow.state != .opening && flow.history.automatic == true ? .on : .off
     }
 
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         guard let flow else { return false }
         if menuItem === command { return flow.canRunMenu }
         switch flow.state {
-        case .ask, .saving, .installing, .leaving, .finished: return false
+        case .opening, .ask, .saving, .installing, .leaving, .finished: return false
         default: return true
         }
     }

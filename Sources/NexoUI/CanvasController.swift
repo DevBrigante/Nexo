@@ -106,6 +106,7 @@ final class CanvasController {
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
+    var hasPendingCameraSave: Bool { cameraSave != nil }
     private var isChoosingFolder = false
     /// The ones the person gave up showing, until their shells are tried again.
     private var foldersGivenUp: Set<String> = []
@@ -2256,9 +2257,12 @@ final class CanvasController {
         model.setCamera(camera, viewport: canvasView.bounds.size)
         canvasView.show(camera)
         cameraSave?.cancel()
+        let clock = environment().cameraSaveClock
         cameraSave = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { self?.saveCamera() }
+            try? await clock.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            self.saveCamera()
+            self.cameraSave = nil
         }
     }
 

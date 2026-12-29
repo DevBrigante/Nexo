@@ -72,6 +72,8 @@ struct WindowEnvironment {
     var systemExitLimit: Duration = .milliseconds(2500)
     /// For system exit timeouts. Continuous time matches the shutdown deadline of macOS.
     var systemExitClock: any Clock<Duration> = ContinuousClock()
+    /// For delayed camera layout saves.
+    var cameraSaveClock: any Clock<Duration> = ContinuousClock()
     /// A service that stops again this soon is not started again by itself.
     var relapse: Duration = .seconds(10)
     /// How long to wait before covering the canvas with the loading screen.

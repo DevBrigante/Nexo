@@ -169,6 +169,7 @@ final class WorkspaceController {
 
     /// The layout of the project on the screen.
     var document: CanvasDocument { active.document }
+    var hasPendingCameraSave: Bool { canvases.values.contains(\.hasPendingCameraSave) }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
     /// A slow check or greeting may finish while the person decides whether to leave anyway.
@@ -379,7 +380,7 @@ final class WorkspaceController {
     /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
-        guard dataAccess != nil else { return }
+        guard dataAccess != nil, !questions.isClosed else { return }
         let choice = startChoice(changingWorkspace: true), earlier = lastReading
         defer { finishWorkspaceChange(of: choice) }
         readListAgain()
@@ -399,8 +400,9 @@ final class WorkspaceController {
             }
             await wakeTerminals(of: id, choice: choice)
         }
-        guard choice == self.choice, await canvas(of: workspace).readLayout(), choice == self.choice,
-              connection.client != nil else { return }
+        guard dataAccess != nil, !questions.isClosed, choice == self.choice, await canvas(of: workspace).readLayout(),
+              dataAccess != nil, !questions.isClosed, choice == self.choice, connection.client != nil
+        else { return }
         show(id, readAfter: earlier)
     }
 
@@ -908,8 +910,9 @@ final class WorkspaceController {
 
     /// The person chooses a folder, which becomes a project. One that already is a project comes to the screen.
     func chooseFolder() async {
-        guard dataAccess != nil else { return }
+        guard dataAccess != nil, !questions.isClosed else { return }
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
+        guard dataAccess != nil, !questions.isClosed else { return }
         let choice = startChoice(changingWorkspace: true)
         defer { finishWorkspaceChange(of: choice) }
         // The project of this folder may be in the list that could not be read.
@@ -919,22 +922,33 @@ final class WorkspaceController {
             $0.ask(.cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
         }
         guard let report = answer else { return }
+        guard dataAccess != nil, !questions.isClosed else {
+            stopOpeningIndicator(of: choice)
+            return
+        }
         func refuse(_ report: FolderReport) {
             stopOpeningIndicator(of: choice)
             ask(report == .denied ? .denied : .cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
         }
         guard case .ready(let path, _) = report else { return refuse(report) }
         let client = connection.client, known = await wait { await self.project(in: path, choice) }
+        guard dataAccess != nil, !questions.isClosed else {
+            stopOpeningIndicator(of: choice)
+            return
+        }
         if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
-        guard choice == self.choice, let client, connection.client === client else { return }
+        guard dataAccess != nil, !questions.isClosed, choice == self.choice, let client, connection.client === client
+        else { return }
         guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
         // Something else may have looked at the folder of this project later, and then that is what counts.
         let current = know(report, from: reading, of: workspace.id)
         guard case .ready = current else { return refuse(current) }
         if isShowing(workspace.id) { return notices.notifyForAMoment(.alreadyOpen(workspace.name)) }
-        guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
+        guard await canvas(of: workspace).readLayout(), dataAccess != nil, !questions.isClosed,
+              choice == self.choice, connection.client != nil
+        else { return }
         show(workspace.id, readAfter: earlier)
     }
 
@@ -1054,7 +1068,7 @@ final class WorkspaceController {
     }
 
     private func pick(message: String, prompt: String, isLocation: Bool = false) async -> String? {
-        guard !isPicking, canvasView.modal == nil, canvasView.openingView == nil else { return nil }
+        guard !isPicking, canvasView.modal == nil, canvasView.loading == nil, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
         if isLocation {

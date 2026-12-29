@@ -21,6 +21,8 @@ final class ServiceConnection {
         case noService
         /// It stays as it is until the person says so.
         case otherVersion
+        /// The service ended for this window, and nothing connects again.
+        case ended
     }
 
     private let environment: () -> WindowEnvironment
@@ -102,7 +104,7 @@ final class ServiceConnection {
     func connect() async -> NexoClient? {
         switch state {
         case .connected(let client): return client
-        case .noService, .otherVersion: return nil
+        case .noService, .otherVersion, .ended: return nil
         case .disconnected: break
         }
         if let attempt { return await attempt.value }
@@ -118,7 +120,7 @@ final class ServiceConnection {
     func retry() async {
         switch state {
         case .noService, .otherVersion: state = .disconnected
-        case .connected, .disconnected: break
+        case .connected, .disconnected, .ended: break
         }
         _ = await connect()
     }
@@ -128,7 +130,7 @@ final class ServiceConnection {
         generation += 1
         cancelAutomaticReopen()
         client?.close()
-        state = .disconnected
+        if case .ended = state {} else { state = .disconnected }
         terminals = []
         onTerminalsChange?()
     }
@@ -649,11 +651,20 @@ final class ServiceConnection {
         _ request: @escaping EndRequest
     ) async -> QuitFlow.EndResult {
         if case .noService = state { return .noService }
+        if case .ended = state { return .ended }
         isEnding = true
         // Taken before the race starts, so that the service gives up first.
         let deadline = ContinuousClock.now + limit
         let result = await Self.race(limit, clock) { await self.requestEnd(request, deadline, reconnecting: reconnecting) } ?? .silent
-        guard result != .ended else { return result }
+        if result == .ended {
+            generation += 1
+            cancelAutomaticReopen()
+            client?.close()
+            state = .ended
+            terminals = []
+            onTerminalsChange?()
+            return .ended
+        }
         isEnding = false
         if case .disconnected = state, attempt == nil { recover() }
         return result
