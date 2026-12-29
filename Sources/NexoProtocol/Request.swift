@@ -31,6 +31,12 @@ public enum Request: Equatable, Sendable {
     /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
     /// meanwhile, also without the window, and one repository makes one at a time.
     case createWorktree(WorktreePlan)
+    /// Whether this worktree can be removed, and what would go with it. Changes nothing. The answer is a `RemovalReport`, and
+    /// may take as long as looking at every file does.
+    case inspectRemoval(folder: String, worktree: WorktreeClaim)
+    /// Looks at everything again, and takes the folder to the Trash only if it is still what `inspectRemoval` told. The branch
+    /// stays. The answer is a `RemovalOutcome`, and everything else goes on meanwhile, as with `createWorktree`.
+    case removeWorktree(ticket: UUID)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -152,6 +158,14 @@ extension Request: Codable {
             self = .checkWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
         case "createWorktree":
             self = .createWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
+        case "inspectRemoval":
+            let payload = try payload()
+            self = .inspectRemoval(
+                folder: try payload.decode(String.self, forKey: Key("folder")),
+                worktree: try payload.decode(WorktreeClaim.self, forKey: Key("worktree"))
+            )
+        case "removeWorktree":
+            self = .removeWorktree(ticket: try payload().decode(UUID.self, forKey: Key("ticket")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -232,6 +246,13 @@ extension Request: Codable {
         case .createWorktree(let plan):
             var payload = payload("createWorktree")
             try payload.encode(plan, forKey: Key("plan"))
+        case .inspectRemoval(let folder, let worktree):
+            var payload = payload("inspectRemoval")
+            try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(worktree, forKey: Key("worktree"))
+        case .removeWorktree(let ticket):
+            var payload = payload("removeWorktree")
+            try payload.encode(ticket, forKey: Key("ticket"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

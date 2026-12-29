@@ -1,0 +1,399 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import NexoTestSupport
+import Synchronization
+import Testing
+
+/// What a window may do to remove a worktree, and what the terminals have to say about it. With the Git of this Mac, fake
+/// shells and a folder in the place of the Trash.
+///
+/// One at a time: the time limit of a test also counts its wait for the others.
+@Suite(.serialized, .timeLimit(.minutes(2))) final class WorktreeRemovalSessionTests {
+    private let store = StoreFolder()
+
+    deinit { store.cleanUp() }
+
+    /// Closed, whoever comes waits until it opens.
+    private final class Gate: Sendable {
+        private let isClosed = Mutex(false), waiting = Mutex(0)
+        var arrivals: Int { waiting.withLock { $0 } }
+        func close() { isClosed.withLock { $0 = true } }
+        func open() { isClosed.withLock { $0 = false } }
+        /// Blocks the thread of who moves the folders.
+        func pass() {
+            guard isClosed.withLock({ $0 }) else { return }
+            waiting.withLock { $0 += 1 }
+            while isClosed.withLock({ $0 }) { usleep(5000) }
+        }
+        func passSoon() async {
+            guard isClosed.withLock({ $0 }) else { return }
+            waiting.withLock { $0 += 1 }
+            while isClosed.withLock({ $0 }) { try? await Task.sleep(for: .milliseconds(5)) }
+        }
+    }
+
+    /// One life of the service.
+    private struct Life {
+        let core: ServiceCore
+        let client: NexoClient
+        let shells: Factory
+        let site: RemovalSite
+        /// Where the Trash waits, and where whoever asks for a folder does.
+        let trash = Gate(), folders = Gate()
+
+        init(
+            _ site: RemovalSite, store: URL? = nil, timing: ServiceCore.Timing = .init(listLimit: .seconds(60)), opens: Bool = true,
+            refusesTrash: Bool = false, pause: @escaping @Sendable () -> Void = {}, onFinish: @escaping @Sendable () -> Void = {},
+            step: @escaping @Sendable (RemovalSite.Step, Factory) -> Void = { _, _ in }
+        ) throws {
+            let shells = Factory(), reader = WorktreeReader(git: nil, timeout: .seconds(30)), (trash, folders) = (trash, folders)
+            let inspector = FolderInspector(git: nil, presenceTimeout: .seconds(60))
+            let moves = site.moves({
+                step($0, shells)
+                if $0 == .beforeTrash { trash.pass() }
+            }, refusesTrash: refusesTrash)
+            core = ServiceCore(
+                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store.map { TerminalStore(folder: $0, pause: pause) },
+                idleTimeout: .milliseconds(100), timing: timing, onFinish: onFinish, git: LocalGit(timeout: .seconds(30)),
+                power: FakePower(),
+                opener: { _, folder, _, queue throws(NexoError) in
+                    if !opens { throw .shellFailedToOpen }
+                    return shells.create(queue, folder: folder)
+                },
+                inspectFolder: { folder, check in
+                    let report = await inspector.inspect(folder, check)
+                    await folders.passSoon()
+                    return report
+                },
+                lookInto: { await inspector.look(into: $0) }, checkWorktree: { await reader.isStill($0, $1) },
+                findPlace: { await reader.place(of: $0, in: $1) }, maker: site.maker(moves)
+            )
+            (client, _) = try window(core)
+            (self.shells, self.site) = (shells, site)
+        }
+
+        func open(_ folder: String, _ claim: WorktreeClaim? = nil, project: UUID = UUID()) async throws -> TerminalID {
+            let id = TerminalID()
+            _ = try await client.request(.open(
+                id: id, project: project, folder: folder, expectedBranch: nil, worktree: claim, grid: defaultGrid
+            ), as: TerminalState.self)
+            return id
+        }
+
+        func look(_ client: NexoClient? = nil) async throws -> RemovalReport {
+            try await (client ?? self.client).request(.inspectRemoval(folder: site.place, worktree: site.claim), as: RemovalReport.self)
+        }
+
+        func ticket(_ client: NexoClient? = nil) async throws -> UUID {
+            guard case .clean(let preview) = try await look(client) else { throw NexoError.invalidResponse }
+            return preview.ticket
+        }
+
+        func remove(_ ticket: UUID, _ client: NexoClient? = nil) async throws -> RemovalOutcome {
+            try await (client ?? self.client).request(.removeWorktree(ticket: ticket), as: RemovalOutcome.self)
+        }
+
+        func list() async throws -> Session { try await client.request(.list, as: Session.self) }
+    }
+
+    private let removed = RemovalOutcome.removed(branch: "feat/exportar")
+    private func blocked(_ problem: RemovalProblem) -> RemovalReport { .blocked(problem, branch: "feat/exportar") }
+
+    // MARK: The ticket
+
+    @Test func `a ticket is good once, and only for the window that asked`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), (other, _) = try window(life.core)
+        guard case .clean(let preview) = try await life.look() else { throw NexoError.invalidResponse }
+        #expect(preview.branch == "feat/exportar" && preview.ignored == [".env", "node_modules/", "src/ação 1.log"])
+        #expect(try await life.remove(preview.ticket, other) == .expired)
+        #expect(try await life.remove(UUID()) == .expired)
+        // That one took the place of the good one.
+        #expect(try await life.remove(preview.ticket) == .expired)
+        let old = try await life.ticket(), ticket = try await life.ticket()
+        #expect(try await life.remove(old) == .expired)
+        #expect(try await life.remove(ticket) == .expired)
+        // The person was told no after this one.
+        let early = try await life.ticket()
+        _ = try site.disk.folder("trees/exportar/new")
+        try Data().write(to: URL(filePath: site.place + "/new/file"))
+        #expect(try await life.look() == blocked(.changes(files: 0, untracked: 1)))
+        try FileManager.default.removeItem(atPath: site.place + "/new")
+        #expect(try await life.remove(early) == .expired)
+        try await site.expectUntouched()
+
+        let last = try await life.ticket()
+        #expect(try await life.remove(last) == removed)
+        #expect(try await life.remove(last) == .expired)
+        #expect(try site.whole() == [.trash])
+        #expect(try await life.look() == .blocked(.gone, branch: nil))
+    }
+
+    @Test func `a ticket that is too old is good for nothing`() async throws {
+        let site = try await RemovalSite(), life = try Life(site, timing: .init(ticketLimit: .zero))
+        #expect(try await life.remove(try await life.ticket()) == .expired)
+        try await site.expectUntouched()
+        #expect(ServiceCore.Timing().ticketLimit == .seconds(60))
+    }
+
+    @Test func `with something new since the question, the window gets it with another ticket`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), ticket = try await life.ticket()
+        try Data().write(to: URL(filePath: site.place + "/new.log"))
+        guard case .changed(.clean(let preview)) = try await life.remove(ticket) else { throw NexoError.invalidResponse }
+        #expect(preview.ticket != ticket && preview.ignored == [".env", "new.log", "node_modules/", "src/ação 1.log"])
+        try Data().write(to: URL(filePath: site.place + "/new"))
+        #expect(try await life.remove(preview.ticket) == .changed(blocked(.changes(files: 0, untracked: 1))))
+        try FileManager.default.removeItem(atPath: site.place + "/new")
+        #expect(try await life.remove(try await life.ticket()) == removed)
+    }
+
+    // MARK: Terminals
+
+    @Test func `every terminal that has to do with the worktree is counted once, and no other is`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), outside = try site.disk.folder("fora")
+        let (other, _) = try window(life.core)
+        _ = try site.disk.folder("trees/exportar-2")
+        _ = try await life.open(outside)
+        _ = try await life.open(site.project)
+        _ = try await life.open(site.disk.base + "/trees/exportar-2")
+        _ = try await life.ticket()
+        // Still, in a folder inside, of another project and without the area.
+        let first = try await life.open(site.place + "/src")
+        #expect(try await life.look() == blocked(.terminals(1)))
+        #expect(try await life.look(other) == blocked(.terminals(1)))
+        // Opened there, and its shell went away.
+        let second = try await life.open(site.place, site.claim)
+        try #require(life.shells.created.last).folder = outside
+        // Opened outside, and its shell went in.
+        life.shells.created[0].folder = site.place
+        #expect(try await life.look() == blocked(.terminals(3)))
+        // Only a program of it is there.
+        life.shells.created[0].folder = outside
+        life.shells.created[0].programFolders = [site.place + "/src"]
+        #expect(try await life.look() == blocked(.terminals(3)))
+        life.shells.created[0].programFolders = []
+        for id in [first, second] {
+            #expect(try await life.look() != blocked(.terminals(0)))
+            _ = try await life.client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
+        }
+        #expect(try await life.remove(try await life.ticket()) == removed)
+        #expect(life.shells.created[0].terminated == false)
+    }
+
+    @Test func `a doubt about any program is a reason to stay`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), outside = try site.disk.folder("fora")
+        _ = try await life.open(outside)
+        let ticket = try await life.ticket(), shell = life.shells.created[0]
+        shell.programFolders = nil
+        #expect(try await life.look() == blocked(.terminalsUnknown))
+        shell.programFolders = []
+        let next = try await life.ticket()
+        shell.programFolders = nil
+        #expect(try await life.remove(ticket) == .expired)
+        shell.programFolders = []
+        let last = try await life.ticket()
+        #expect(next != last)
+        shell.programFolders = nil
+        #expect(try await life.remove(last) == .changed(blocked(.terminalsUnknown)))
+        try await site.expectUntouched()
+    }
+
+    /// The shell got the signal, and is still there.
+    @Test func `a terminal that was closed and is still ending holds the worktree for a moment`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), id = try await life.open(site.place, site.claim)
+        life.shells.created[0].ignoresHangUp = true
+        _ = try await life.client.request(.close(id, evenIfRunning: true), as: CloseResult.self)
+        #expect(try await life.look() == blocked(.terminalsUnknown))
+        life.shells.created[0].ignoresHangUp = false
+        _ = try await life.ticket()
+    }
+
+    @Test(arguments: [true, false])
+    func `a terminal that only shows its text also counts`(isOfArea: Bool) async throws {
+        let site = try await RemovalSite(), first = try Life(site, store: store.url)
+        _ = try await first.open(site.place, isOfArea ? site.claim : nil)
+        try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        let second = try Life(site, store: store.url, opens: false)
+        // Before the window asks for the list too.
+        #expect(try await second.look() == blocked(.terminals(1)))
+        #expect(try await second.list().terminals.map(\.situation) == [.shellFailed])
+        #expect(try await second.look() == blocked(.terminals(1)))
+    }
+
+    @Test(arguments: [true, false])
+    func `with a session that could not be read, nobody knows whose the worktree is`(isNewer: Bool) async throws {
+        let site = try await RemovalSite()
+        try FileManager.default.createDirectory(at: store.url, withIntermediateDirectories: true)
+        try Data(#"{"version":99,"terminals":[]}"#.utf8).write(to: store.list)
+        if !isNewer { try #require(chmod(store.list.path, 0) == 0) }
+        defer { chmod(store.list.path, 0o600) }
+        #expect(try await Life(site, store: store.url).look() == blocked(.terminalsUnknown))
+    }
+
+    // MARK: At the same time
+
+    /// Its folder was found before the removal, and the shell comes after.
+    @Test func `a shell on its way when the removal starts is waited for, and holds the worktree`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), ticket = try await life.ticket()
+        life.folders.close()
+        let opening = Task { try await life.open(site.place, site.claim) }
+        try #require(await waitUntil { life.folders.arrivals == 1 })
+        let removing = Task { try await life.remove(ticket) }
+        // More than it takes without the shell.
+        try await Task.sleep(for: .milliseconds(1500))
+        #expect(try site.whole() == [.home] && site.journal.names().isEmpty)
+        life.folders.open()
+        _ = try await opening.value
+        #expect(try await removing.value == .changed(blocked(.terminals(1))))
+        #expect(life.shells.created.map(\.folder) == [site.place])
+        try await site.expectUntouched()
+    }
+
+    @Test func `a shell that never comes does not hold the answer forever`() async throws {
+        let site = try await RemovalSite(), life = try Life(site, timing: .init(openingLimit: .milliseconds(200)))
+        life.folders.close()
+        defer { life.folders.open() }
+        let opening = Task { try await life.open(site.disk.base) }
+        try #require(await waitUntil { life.folders.arrivals == 1 })
+        #expect(try await life.look() == blocked(.terminalsUnknown))
+        life.folders.open()
+        _ = try await opening.value
+    }
+
+    /// By its own area, by the panel of macOS and by the list of the last session.
+    @Test func `while the worktree leaves, no shell opens in it, and the others go on`() async throws {
+        let site = try await RemovalSite(), life = try Life(site), outside = try site.disk.folder("fora")
+        let (other, _) = try window(life.core)
+        let link = site.disk.base + "/atalho"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: site.disk.base + "/trees")
+        let id = try await life.open(outside), ticket = try await life.ticket()
+        life.trash.close()
+        let removing = Task { try await life.remove(ticket) }
+        try #require(await waitUntil { life.trash.arrivals == 1 })
+        #expect(try site.whole() == [.waiting])
+        // Somebody makes the folder again, so that only the removal tells.
+        _ = try site.disk.folder("trees/exportar/src")
+        for folder in [site.place, site.place + "/src", link + "/exportar/src"] {
+            await #expect(throws: NexoError.invalidFolder) { try await life.open(folder) }
+        }
+        #expect(life.shells.created.count == 1)
+        other.sendInput(id, Data("echo ok".utf8))
+        #expect(await waitUntil { life.shells.created[0].typed == "echo ok" })
+        _ = try await life.open(site.project)
+        // The repository makes no other one meanwhile, and nobody else makes one there.
+        func make(_ project: String, _ folder: String) async throws -> WorktreeOutcome {
+            let plan = WorktreePlan(project: project, start: .new(branch: "nova", from: .branch("main")), folder: folder)
+            return try await other.request(.createWorktree(plan), as: WorktreeOutcome.self)
+        }
+        #expect(try await make(site.project, site.disk.base + "/nova") == .failed(.gitBusy, leavesWorktree: false))
+        let second = try await site.disk.project("second")
+        #expect(try await make(second, site.place + "/nova") == .failed(.folderOccupied, leavesWorktree: false))
+        try FileManager.default.removeItem(atPath: site.place)
+        life.trash.open()
+        #expect(try await removing.value == removed)
+        guard case .created = try await make(site.project, site.place) else { throw NexoError.invalidResponse }
+        _ = try await life.open(site.place)
+    }
+
+    /// The terminal belongs to a folder that is there again, and only the removal says no.
+    @Test func `neither the list nor the person gets a shell in a worktree that is leaving`() async throws {
+        let site = try await RemovalSite(), outside = site.disk.base + "/fora", first = try Life(site, store: store.url)
+        _ = try site.disk.folder("fora")
+        let id = try await first.open(outside)
+        try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        try FileManager.default.removeItem(atPath: outside)
+
+        let second = try Life(site, store: store.url, refusesTrash: true)
+        #expect(try await second.list().terminals.map(\.situation) == [.folderMissing])
+        let ticket = try await second.ticket()
+        second.trash.close()
+        let removing = Task { try await second.remove(ticket) }
+        try #require(await waitUntil { second.trash.arrivals == 1 })
+        // Where the terminal waits now leads to the worktree.
+        _ = try site.disk.folder("trees/exportar")
+        try FileManager.default.createSymbolicLink(atPath: outside, withDestinationPath: site.place)
+        #expect(try await second.list().terminals.map(\.situation) == [.folderMissing])
+        for isChosen in [false, true] {
+            await #expect(throws: NexoError.invalidFolder) {
+                try await second.client.request(.reopen(id, folder: site.place, isChosen: isChosen), as: TerminalState.self)
+            }
+        }
+        #expect(second.shells.created.isEmpty)
+        try FileManager.default.removeItem(atPath: site.place)
+        second.trash.open()
+        #expect(try await removing.value == .refused)
+        try await site.expectUntouched()
+        #expect(try await second.list().terminals.map(\.situation) == [.live])
+    }
+
+    @Test func `a shell that goes in at the last moment brings the worktree back`() async throws {
+        let site = try await RemovalSite(), trees = site.disk.base + "/trees", outside = try site.disk.folder("fora")
+        let life = try Life(site, step: { step, shells in
+            guard step == .afterLeaving else { return }
+            let room = (try? FileManager.default.contentsOfDirectory(atPath: trees))?.first { $0.hasPrefix(".nexo-removing-") } ?? ""
+            // macOS tells the folder of a process by where it is now.
+            shells.created[0].programFolders = [trees + "/" + room + "/exportar/src"]
+        })
+        _ = try await life.open(outside)
+        guard case .changed = try await life.remove(try await life.ticket()) else { throw NexoError.invalidResponse }
+        try await site.expectUntouched()
+    }
+
+    @Test func `a window that leaves does not stop it, and the service waits for it`() async throws {
+        let site = try await RemovalSite(), finished = Flag(), life = try Life(site, onFinish: { finished.set() })
+        let ticket = try await life.ticket()
+        life.trash.close()
+        let removing = Task { try? await life.remove(ticket) }
+        try #require(await waitUntil { life.trash.arrivals == 1 })
+        life.client.close()
+        _ = await removing.value
+        // Several times what an empty service waits.
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!finished.isSet)
+        life.trash.open()
+        #expect(await waitUntil { finished.isSet })
+        #expect(try site.whole() == [.trash] && site.journal.names().isEmpty)
+    }
+
+    // MARK: The next service
+
+    @Test func `the list puts back what the last service left, and tells every time what it could not`() async throws {
+        let site = try await RemovalSite(), id = UUID(), room = site.disk.base + "/trees/.nexo-removing-" + id.uuidString.lowercased()
+        var info = stat()
+        try #require(lstat(site.place, &info) == 0)
+        #expect(site.journal.names().isEmpty)
+        let departure = Departure(id: id, folder: site.place, moves: site.moves())
+        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        _ = try site.disk.folder("trees/exportar")
+        let life = try Life(site), stranded = [StrandedFolder(folder: site.place, place: room + "/exportar")]
+        for _ in 0..<2 { #expect(try await life.list().stranded == stranded) }
+        try FileManager.default.removeItem(atPath: site.place)
+        #expect(try await life.list().stranded.isEmpty)
+        try await site.expectUntouched()
+    }
+
+    @Test func `a terminal whose worktree is on its way back gets its shell in the first list`() async throws {
+        let site = try await RemovalSite(), first = try Life(site, store: store.url)
+        _ = try await first.open(site.place, site.claim)
+        try #require(try await first.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        let departure = Departure(id: UUID(), folder: site.place, moves: site.moves())
+        var info = stat()
+        try #require(lstat(site.place, &info) == 0)
+        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        // A disk that takes its time.
+        let second = try Life(site, store: store.url, step: { step, _ in if step == .beforeLeaving { usleep(300_000) } })
+        #expect(try await second.list().terminals.map(\.situation) == [.live])
+        #expect(second.shells.created.map(\.folder) == [site.place])
+    }
+
+    @Test func `the service puts it back also without any window`() async throws {
+        let site = try await RemovalSite(), departure = Departure(id: UUID(), folder: site.place, moves: site.moves())
+        var info = stat()
+        try #require(lstat(site.place, &info) == 0)
+        try #require(RemovalJournal(files: site.journal).add(departure, UInt64(info.st_ino)) && departure.leave())
+        let life = try Life(site)
+        await life.core.start()
+        #expect(await waitUntil { site.journal.names().isEmpty })
+        try await site.expectUntouched()
+    }
+}

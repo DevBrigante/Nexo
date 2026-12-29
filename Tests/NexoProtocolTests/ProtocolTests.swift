@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 17 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 19 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -55,6 +55,8 @@ import Testing
             )),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .new(branch: "a", from: .commit("0a")), folder: "/wt/a")),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .existing(branch: "--detach"), folder: "/wt/a")),
+            .inspectRemoval(folder: "/wt/naïve folder", worktree: WorktreeClaim(project: "/tmp/a", identity: "a@1.2")),
+            .removeWorktree(ticket: UUID()),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),
@@ -165,6 +167,34 @@ import Testing
         try expect(WorktreeOutcome.failed(problem, leavesWorktree: true), #"{"failed":{"leavesWorktree":true,"problem":{"\#(name)":{}}}}"#)
     }
 
+    @Test func `the format of what it takes to remove a worktree does not change`() throws {
+        let id = "0A1B2C3D-0000-4000-8000-000000000000", ticket = try #require(UUID(uuidString: id))
+        try expect(
+            RemovalReport.clean(RemovalPreview(ticket: ticket, branch: "b", ignored: [".env", "a \"1\"\n.log", "node_modules/"])),
+            #"{"clean":{"branch":"b","ignored":[".env","a \"1\"\n.log","node_modules/"],"ticket":"\#(id)"}}"#
+        )
+        try expect(RemovalReport.blocked(.gone, branch: nil), #"{"blocked":{"problem":{"gone":{}}}}"#)
+        for (outcome, json) in [
+            (.removed(branch: "b"), #"{"removed":"b"}"#), (.trashed(branch: "b"), #"{"trashed":"b"}"#), (.expired, #"{"expired":{}}"#),
+            (.changed(.blocked(.terminals(2), branch: "b")), #"{"changed":{"blocked":{"branch":"b","problem":{"terminals":2}}}}"#),
+            (.refused, #"{"refused":{}}"#),
+            (.stranded(StrandedFolder(folder: "/b", place: "/.b/b")), #"{"stranded":{"folder":"/b","place":"/.b/b"}}"#),
+        ] as [(RemovalOutcome, String)] { try expect(outcome, json) }
+    }
+
+    @Test(arguments: [
+        (RemovalProblem.terminals(3), #"{"terminals":3}"#), (.changes(files: 2, untracked: 1), #"{"changes":{"files":2,"untracked":1}}"#),
+        (.git(.branchInUse(folder: "/b")), #"{"git":{"branchInUse":"/b"}}"#), (.git(.gitBusy), #"{"git":{"gitBusy":{}}}"#),
+        (.terminalsUnknown, #"{"terminalsUnknown":{}}"#), (.operationUnderway, #"{"operationUnderway":{}}"#),
+        (.hiddenFiles, #"{"hiddenFiles":{}}"#), (.mainWorktree, #"{"mainWorktree":{}}"#), (.projectWorktree, #"{"projectWorktree":{}}"#),
+        (.locked, #"{"locked":{}}"#), (.detached, #"{"detached":{}}"#), (.gone, #"{"gone":{}}"#), (.linked, #"{"linked":{}}"#),
+        (.hasSubmodule, #"{"hasSubmodule":{}}"#), (.hasRepository, #"{"hasRepository":{}}"#), (.hasDisk, #"{"hasDisk":{}}"#),
+        (.tooManyIgnored, #"{"tooManyIgnored":{}}"#),
+    ])
+    func `every reason not to remove a worktree arrives as it left`(problem: RemovalProblem, json: String) throws {
+        try expect(RemovalReport.blocked(problem, branch: "b"), #"{"blocked":{"branch":"b","problem":\#(json)}}"#)
+    }
+
     @Test func `what the service answers and tells comes back equal after encoding`() throws {
         let id = TerminalID()
         let state = TerminalState(
@@ -175,7 +205,7 @@ import Testing
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
         }
         for previous in [Session.Previous.ok, .unreadable, .newerVersion] {
-            let session = Session(terminals: [state], previous: previous, lost: 2)
+            let session = Session(terminals: [state], previous: previous, lost: 2, stranded: [StrandedFolder(folder: "/b", place: "/.b/b")])
             #expect(try roundTrip(session) == session)
         }
         for result in [QuitResult.ended, .busy([
