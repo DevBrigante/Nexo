@@ -1,0 +1,148 @@
+import AppKit
+
+/// Lines of code that scroll both ways. Only the ones in view are made, so that a file with tens of thousands of them opens as
+/// fast as a small one.
+final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDelegate {
+    struct Look {
+        let font: NSFont
+        let lineHeight: CGFloat
+        let textInset: CGFloat
+        /// From the middle of the line to the middle of the text.
+        let textOffset: CGFloat
+    }
+
+    let table = CodeTable(frame: .zero)
+    private let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("line"))
+    private(set) var rows: [CodeRow] = []
+    private var look: Look
+    private var textWidth: CGFloat = 0
+    /// Goes to the middle as soon as there is a size.
+    private var firstRow: Int?
+    private var tokens: Tokens
+
+    init(look: Look, theme: Theme) {
+        self.look = look
+        tokens = .of(theme)
+        super.init(frame: .zero)
+        borderType = .noBorder
+        drawsBackground = false
+        hasVerticalScroller = true
+        hasHorizontalScroller = true
+        autohidesScrollers = true
+        automaticallyAdjustsContentInsets = false
+        table.style = .plain
+        table.headerView = nil
+        table.intercellSpacing = .zero
+        table.gridStyleMask = []
+        table.selectionHighlightStyle = .none
+        table.columnAutoresizingStyle = .noColumnAutoresizing
+        table.usesAutomaticRowHeights = false
+        table.refusesFirstResponder = true
+        column.minWidth = 0
+        column.maxWidth = .greatestFiniteMagnitude
+        table.addTableColumn(column)
+        table.dataSource = self
+        table.delegate = self
+        documentView = table
+        showColors()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// `fit` comes after it. Starts at the top, or with `firstRow` in the middle when it would not be in view.
+    func show(_ rows: [CodeRow], columns: Int, look: Look, firstRow: Int = 0) {
+        self.rows = rows
+        self.look = look
+        self.firstRow = firstRow
+        let letter = ("0" as NSString).size(withAttributes: [.font: look.font]).width
+        textWidth = (letter * CGFloat(columns)).rounded(.up) + look.textInset * 2
+        table.rowHeight = look.lineHeight
+        table.reloadData()
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        showColors()
+        table.reloadData()
+    }
+
+    private func showColors() {
+        table.backgroundColor = tokens.dialogBackground.ns
+    }
+
+    /// With the final size. Every line is at least as wide as what is in view.
+    func fit() {
+        guard contentSize.height > 0 else { return }
+        table.tile()
+        tile()
+        let width = max(contentSize.width, textWidth)
+        if column.width != width { column.width = width }
+        guard let row = firstRow else { return }
+        firstRow = nil
+        let height = look.lineHeight, end = CGFloat(rows.count) * height - contentSize.height
+        let isInView = CGFloat(row + 1) * height <= contentSize.height
+        let middle = CGFloat(row) * height + height / 2 - contentSize.height / 2
+        contentView.scroll(to: CGPoint(x: 0, y: isInView ? 0 : max(0, min(middle, end))))
+        reflectScrolledClipView(contentView)
+    }
+
+    // MARK: Rows
+
+    func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+
+    func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool { false }
+
+    func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        guard rows.indices.contains(row) else { return nil }
+        let line = tableView.makeView(withIdentifier: column.identifier, owner: nil) as? CodeLine ?? CodeLine()
+        line.identifier = column.identifier
+        line.show(rows[row], look: look, tokens: tokens)
+        return line
+    }
+}
+
+/// Only shows. The keyboard and the clicks are for whoever has it.
+final class CodeTable: NSTableView {
+    override var acceptsFirstResponder: Bool { false }
+    override func mouseDown(with event: NSEvent) { nextResponder?.mouseDown(with: event) }
+}
+
+final class CodeLine: NSView {
+    let label = TextLabel(font: Fonts.diffCode, color: Tokens.of(.light).text.ns)
+    private var background: NSColor?
+    private var look: CodeLinesView.Look?
+
+    init() {
+        super.init(frame: .zero)
+        addSubview(label)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ row: CodeRow, look: CodeLinesView.Look, tokens: Tokens) {
+        self.look = look
+        label.text = row.text
+        label.font = look.font
+        label.color = row.foreground(tokens).ns
+        background = row.background(tokens).ns
+        needsLayout = true
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        guard let look else { return }
+        label.place(
+            x: look.textInset, midY: bounds.midY + look.textOffset, width: max(0, bounds.width - look.textInset * 2), isExact: true
+        )
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        background?.setFill()
+        bounds.fill()
+    }
+}
