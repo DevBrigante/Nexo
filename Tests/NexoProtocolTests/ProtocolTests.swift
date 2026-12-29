@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 9 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 10 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded

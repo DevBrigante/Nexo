@@ -266,6 +266,27 @@ struct ServiceStopTests {
         #expect(next.connections == 1)
     }
 
+    /// The end of a connection comes in two ways: as its last notice, and to who waits for it.
+    @Test func `a service that stops is lost once, and one that the window leaves is not lost`() async throws {
+        let scene = try await open(["/tmp"], in: service)
+        let connection = scene.controller.connection, tell = connection.onLost, losses = Mutex(0)
+        connection.onLost = {
+            losses.withLock { $0 += 1 }
+            tell?()
+        }
+        let first = try #require(connection.client)
+        service.crash()
+        await first.waitUntilClosed()
+        try #require(await waitUntil { connection.client != nil && connection.client !== first })
+        let second = try #require(connection.client)
+        #expect(await !waitUntil(.milliseconds(200)) { losses.withLock { $0 } != 1 || connection.client !== second })
+
+        scene.controller.shutDown()
+        await second.waitUntilClosed()
+        #expect(await !waitUntil(.milliseconds(200)) { losses.withLock { $0 } != 1 || connection.client != nil })
+        #expect(service.services.count == 2 && service.current.connections == 1)
+    }
+
     @Test func `a stop long after the last one is recovered again`() async throws {
         let scene = Scene(relapse: .milliseconds(100), connect: service.connect)
         await scene.controller.start()

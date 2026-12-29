@@ -258,6 +258,50 @@ struct OtherBuildTests {
         scene.controller.shutDown()
     }
 
+    /// The real service of the tests always has the number of the window.
+    @Test(arguments: [
+        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (protocolVersion + 1, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+    ])
+    func `a service that checks its windows ends by the signal, whatever its number`(version: Int, ending: String) async throws {
+        let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"]), fresh = TestService(), shells = Shells()
+        shells.set(["npm"])
+        let process = ProcessToken(pid: program.pid, version: 0)
+        let connections = Mutex(0), requests = Mutex<[Request?]>([])
+        let scene = Scene(service: fresh) {
+            let number = connections.withLock { value in
+                value += 1
+                return value
+            }
+            // The first one finds it, and the second one asks it to end.
+            if number > 2 { return try fresh.connect() }
+            let (window, far) = try TestService.pair(otherProcess: process)
+            Task {
+                while let frame = try? await far.next(), let call = try? Message.readCall(frame.body) {
+                    requests.withLock { $0.append(call.request) }
+                    let hello = Result<HelloResponse, NexoError>.success(HelloResponse(version: version, terminals: []))
+                    if let answer = try? Message.encode(hello, n: call.n) { far.send(answer) }
+                }
+            }
+            return window
+        }
+        scene.controller.environment.runningShells = shells.read
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        #expect(dialog.text.text == "Encerrar vai parar: npm em api." && dialog.secondary.text == ending)
+        #expect(program.exitCode() == nil)
+
+        scene.click(dialog.buttons[1])
+        await start.value
+        #expect(program.exitCode() == -SIGUSR1)
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(fresh.connections == 1)
+        // Nothing else was asked of it.
+        let hello = Request.hello(version: protocolVersion), asked = requests.withLock { $0 }
+        #expect(asked == [hello, hello])
+        scene.controller.shutDown()
+    }
+
     @Test func `when the system does not say what is open, nothing ends`() async throws {
         let home = try home()
         defer { try? FileManager.default.removeItem(at: home) }

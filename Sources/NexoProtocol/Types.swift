@@ -13,10 +13,10 @@ import Foundation
 /// terminal.
 /// 9: window and service answer only to each other's build, and `SIGUSR1` is how a window of another one ends the service.
 /// The state of a terminal has `hidesInput`, and `textRemoval` tells of the text of a closed terminal still on the disk.
-public let protocolVersion = 9
+/// 10: a session that cannot be read now stays on the disk as it is, and comes back in the next service that can read it.
+public let protocolVersion = 10
 
-/// From this one on, the service tells a window of another build nothing about its terminals. If the number above goes up
-/// before this one is in use, both go up together.
+/// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
 
 /// The services before this one keep no text, and what is open in them does not come back.

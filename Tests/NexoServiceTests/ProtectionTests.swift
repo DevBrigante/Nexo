@@ -48,7 +48,7 @@ import Testing
         try #"""
         #include <stdio.h>
         int main(void) {
-            const char *hello = "{\"body\":{\"ok\":{\"terminals\":[],\"version\":9}},\"n\":1}";
+            const char *hello = "{\"body\":{\"ok\":{\"terminals\":[],\"version\":\#(protocolVersion)}},\"n\":1}";
             puts(hello);
             for (int i = 0; i < 2; i++) puts("{\"body\":{\"error\":\"versionMismatch\"},\"n\":1}");
             puts("closed");
@@ -249,7 +249,8 @@ import Testing
                 recv(peer, header, sizeof header, MSG_WAITALL);
                 recv(peer, body, header[3], MSG_WAITALL);
                 if (header[4] == 2) { \#(keys.rawValue) }
-                const char *answer = strstr(body, "hello") ? "{\"body\":{\"ok\":{\"terminals\":[],\"version\":9}},\"n\":1}"
+                const char *answer = strstr(body, "hello")
+                    ? "{\"body\":{\"ok\":{\"terminals\":[],\"version\":\#(protocolVersion)}},\"n\":1}"
                     : "{\"body\":{\"error\":\"versionMismatch\"},\"n\":1}";
                 unsigned char size[5] = {0, 0, 0, (unsigned char)strlen(answer), 1};
                 write(peer, size, sizeof size);
