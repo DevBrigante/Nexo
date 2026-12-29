@@ -115,6 +115,8 @@ final class WorktreeMaker: Sendable {
     private let moves: FolderMoves
     private let programs: @Sendable () -> Set<String>?
     private let inspections = LocalInspections()
+    // A speculative count never takes a place from a list the person has asked for.
+    private let counts = LocalInspections(queue: DispatchQueue(label: "nexo.local-files.count"))
     private let writes: LocalWrites
     private let unfinished: FreshReadings<String, Bool>
 
@@ -152,6 +154,7 @@ final class WorktreeMaker: Sendable {
     }
 
     var folders: Set<String> { state.withLock { $0.folders } }
+    var pendingCounts: Int { counts.count }
     var isWorking: Bool { state.withLock { !$0.repositories.isEmpty } }
     /// Something is being written, whatever it is, and the service has to wait for it.
     var isWriting: Bool { state.withLock { $0.repositories.values.contains(true) } }
@@ -202,7 +205,7 @@ final class WorktreeMaker: Sendable {
     }
 
     func countLocalFiles(project: String, branch: String, stop: GitCommand.Stop) async -> LocalFileCountReport {
-        await inspections.count(project: project, branch: branch, stop: stop, git: git, limit: limits.contents)
+        await counts.count(project: project, branch: branch, stop: stop, git: git, limit: limits.contents)
     }
 
     func inspectLocalFiles(_ plan: WorktreePlan, _ number: Int, _ stop: GitCommand.Stop) async -> LocalInspections.Answer {

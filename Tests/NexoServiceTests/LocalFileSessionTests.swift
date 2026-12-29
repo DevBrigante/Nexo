@@ -35,21 +35,86 @@ import Testing
         guard case .created = result.outcome else { throw NexoError.invalidResponse }
     }
 
-    @Test func countingHasADeadlineAndNeverReservesTheRepository() async throws {
-        let site = try await LocalSite(), flag = site.disk.base + "/counting"
-        let git = try site.disk.git(at: "ls-files -v", """
-        touch '\(flag)'
-        exec /bin/sleep 120
+    private func blockedGit(_ site: LocalSite, _ flag: String) throws -> GitCommand {
+        try site.disk.git(at: "worktree list", """
+        if test ! -f '\(flag)'; then
+            echo $$ > '\(flag)'
+            exec /bin/sleep 120
+        fi
         """)
+    }
+
+    private func started(_ flag: String) async throws -> Int32 {
+        try #require(await waitUntil { (try? String(contentsOfFile: flag, encoding: .utf8).isEmpty) == false })
+        return try #require(Int32(try String(contentsOfFile: flag, encoding: .utf8).trimmingCharacters(in: .newlines)))
+    }
+
+    @Test func countingStopsGitAtItsDeadline() async throws {
+        let site = try await LocalSite(), flag = site.disk.base + "/counting"
         var limits = patient
         limits.contents = .seconds(3)
-        let maker = WorktreeMaker(git: git, limits: limits)
-        async let count = maker.countLocalFiles(project: site.project, branch: "main", stop: .init())
-        try #require(await waitUntil { isPresent(flag) })
+        let maker = try WorktreeMaker(git: blockedGit(site, flag), limits: limits)
+        let answer = await maker.countLocalFiles(project: site.project, branch: "main", stop: .init())
+        #expect(answer == .git(.tooSlow))
+        let pid = try await started(flag)
+        #expect(await waitUntil { kill(pid, 0) != 0 && errno == ESRCH })
+    }
+
+    @Test func aBlockedCountNeverReservesTheRepository() async throws {
+        let site = try await LocalSite(), flag = site.disk.base + "/counting"
+        let maker = try site.maker(blockedGit(site, flag)), stop = GitCommand.Stop()
+        async let count = maker.countLocalFiles(project: site.project, branch: "main", stop: stop)
+        defer { stop.ask() }
+        let pid = try await started(flag)
         #expect(!maker.isWorking && !maker.isWriting)
         guard case .created = await maker.create(site.plan) else { throw NexoError.invalidResponse }
+        #expect(kill(pid, 0) == 0)
+        stop.ask()
         let answer = await count
-        #expect(answer == .git(.tooSlow))
+        #expect(answer == .git(.interrupted))
+    }
+
+    @Test func aFullCountQueueStillAdmitsListsAndReplacesSupersededBranches() async throws {
+        let site = try await LocalSite(), flag = site.disk.base + "/counting"
+        let maker = try site.maker(blockedGit(site, flag)), core = ServiceCore(power: FakePower(), maker: maker)
+        let (first, _) = try window(core), (second, _) = try window(core), (third, _) = try window(core)
+        defer { first.close(); second.close(); third.close() }
+        let counting = Task { try await first.countLocalFiles(project: site.project, branch: "main") }
+        let pid = try await started(flag)
+        var queued = Task { try await second.countLocalFiles(project: site.project, branch: "other") }
+        try #require(await waitUntil { maker.pendingCounts == 2 })
+        for index in 1...20 {
+            let branch = index == 20 ? "main" : "other-\(index)"
+            let next = Task { try await second.countLocalFiles(project: site.project, branch: branch) }
+            #expect(try await queued.value == .git(.interrupted))
+            queued = next
+        }
+        #expect(maker.pendingCounts == 2)
+        #expect(try await third.countLocalFiles(project: site.project, branch: "main") == .git(.gitBusy))
+        _ = try await preview(site.plan, third)
+        #expect(kill(pid, 0) == 0)
+        // The list itself cancels the count in its window, even without a cancellation from the client.
+        _ = try await preview(site.plan, first)
+        #expect(try await counting.value == .git(.interrupted))
+        #expect(await waitUntil { kill(pid, 0) != 0 && errno == ESRCH })
+        #expect(try await queued.value == .ready(.init(folder: site.project, available: 0)))
+    }
+
+    @Test func aCountHeardBeforeTheListIsCancelledStillAnswers() async throws {
+        let site = try await LocalSite(), flag = site.disk.base + "/listing"
+        let core = try ServiceCore(power: FakePower(), maker: site.maker(blockedGit(site, flag)))
+        let (client, _) = try window(core)
+        defer { client.close() }
+        let list = Task { try await client.inspectLocalFiles(site.plan) }
+        let pid = try await started(flag)
+        #expect(
+            try await client.countLocalFiles(project: site.project, branch: "main")
+                == .ready(.init(folder: site.project, available: 0))
+        )
+        #expect(kill(pid, 0) == 0)
+        list.cancel()
+        await #expect(throws: CancellationError.self) { try await list.value }
+        #expect(await waitUntil { kill(pid, 0) != 0 && errno == ESRCH })
     }
 
     @Test func invalidOrUnavailableSourcesCannotBeCounted() async throws {
@@ -202,8 +267,7 @@ import Testing
             if action == "list" { _ = try await client.inspectLocalFiles(site.plan) }
             else { _ = try await client.countLocalFiles(project: site.project, branch: "main") }
         }
-        try #require(await waitUntil { (try? String(contentsOfFile: flag, encoding: .utf8).isEmpty) == false })
-        let pid = try #require(Int32(try String(contentsOfFile: flag, encoding: .utf8).trimmingCharacters(in: .newlines)))
+        let pid = try await started(flag)
         _ = try await other.request(.clock, as: Int.self)
         client.sendInput(terminal.id, Data("ping".utf8))
         let shell = try #require(shells.created.first)

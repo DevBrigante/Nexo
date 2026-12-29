@@ -166,6 +166,12 @@ public actor ServiceCore {
         /// A count can be cancelled independently of the list the person has already chosen from.
         var fileCount: (number: Int, stop: GitCommand.Stop)?
 
+        func cancelFileCount(number: Int? = nil) {
+            if let number, fileCount?.number != number { return }
+            fileCount?.stop.ask()
+            fileCount = nil
+        }
+
         struct Removal {
             let ticket: UUID
             let request: RemovalRequest
@@ -217,7 +223,7 @@ public actor ServiceCore {
 
         channel.close()
         window.integrations.forEach { $0.ask() }
-        window.fileCount?.stop.ask()
+        window.cancelFileCount()
         localFiles.cancel(channel)
         windows[key] = nil
         comparer.cancel(connection: key)
@@ -335,7 +341,8 @@ public actor ServiceCore {
                 }
             }
         case .countLocalFiles(let project, let branch):
-            window.fileCount?.stop.ask()
+            // Even during a list: the form counts again when the person leaves the list, and may be heard before its cancellation.
+            window.cancelFileCount()
             let stop = GitCommand.Stop()
             window.fileCount = (call.n, stop)
             Task {
@@ -347,6 +354,7 @@ public actor ServiceCore {
                 send(.success(result), call.n, window)
             }
         case .inspectLocalFiles(let plan):
+            window.cancelFileCount()
             guard let stop = localFiles.start(window.channel, number: call.n) else {
                 return send(.success(LocalFilesReport.git(.gitBusy)), call.n, window)
             }
@@ -364,10 +372,7 @@ public actor ServiceCore {
                 }
             }
         case .cancelLocalFiles(let number):
-            if window.fileCount?.number == number {
-                window.fileCount?.stop.ask()
-                window.fileCount = nil
-            }
+            window.cancelFileCount(number: number)
             localFiles.cancel(window.channel, number: number)
             send(.success(Done()), call.n, window)
         case .createWorktreeWithFiles(let plan, let ticket, let ids):
@@ -1552,7 +1557,7 @@ public actor ServiceCore {
         comparer.stop()
         integrator.stop()
         for window in windows.values {
-            window.fileCount?.stop.ask()
+            window.cancelFileCount()
             localFiles.cancel(window.channel)
         }
         for terminal in terminals.values {
