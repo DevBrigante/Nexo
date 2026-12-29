@@ -11,46 +11,93 @@ final class LocalGit: Sendable {
 
     private let timeout: Duration
     private let read: @Sendable (String) -> String?
-    private let queue = DispatchQueue(label: "nexo.git", attributes: .concurrent)
-    /// One reading per folder. Those that ask for a folder still being read wait for the same one, so a stuck disk never
-    /// holds more than one thread for each folder.
-    private let readings = Mutex<[String: Task<String?, Never>]>([:])
+    private let queue: DispatchQueue
+    private let folders = Mutex<[String: Folder]>([:])
 
-    init(timeout: Duration = .seconds(1), read: @escaping @Sendable (String) -> String? = LocalGit.readHead) {
+    enum Answer: Equatable {
+        /// `nil` outside Git and on any failure.
+        case branch(String?)
+        /// The disk took too long, and nothing is known.
+        case late
+    }
+
+    private enum Step {
+        case started, ended(String?)
+    }
+
+    /// A folder with a thread of its own, which goes through one reading at a time. So a stuck disk never holds more than one.
+    private struct Folder {
+        /// Who gets the next reading. The one going on may have looked before the branch changed, and is not for those who
+        /// ask later.
+        var waiting: [UUID: AsyncStream<Step>.Continuation] = [:]
+        var isReading = false
+    }
+
+    init(
+        timeout: Duration = .seconds(1), queue: DispatchQueue = DispatchQueue(label: "nexo.git", attributes: .concurrent),
+        read: @escaping @Sendable (String) -> String? = LocalGit.readHead
+    ) {
         self.timeout = timeout
+        self.queue = queue
         self.read = read
     }
 
     /// The branch, or the start of the commit when there is none. `nil` outside Git, on any failure and past the timeout.
     func head(of folder: String) async -> String? {
-        let reading = reading(folder)
-        let (answers, answer) = AsyncStream.makeStream(of: String?.self)
-        // Not a task group: it would wait for the stuck reading.
-        let waiting = Task { answer.yield(await reading.value) }
-        let limit = Task { [timeout] in
-            try? await Task.sleep(for: timeout)
-            answer.yield(nil)
-        }
-        defer {
-            waiting.cancel()
-            limit.cancel()
-        }
-        for await branch in answers { return branch }
-        return nil
+        if case .branch(let branch) = await look(at: folder) { branch } else { nil }
     }
 
-    private func reading(_ folder: String) -> Task<String?, Never> {
-        readings.withLock { readings in
-            if let current = readings[folder] { return current }
-            let task = Task { [self] in
-                let branch = await withCheckedContinuation { continuation in
-                    queue.async { [read] in continuation.resume(returning: read(folder)) }
+    /// Always from a reading that starts after this. The timeout is for the disk: on a busy Mac a thread may take long to come,
+    /// and that says nothing about the folder.
+    func look(at folder: String) async -> Answer {
+        let id = UUID(), (steps, step) = AsyncStream.makeStream(of: Step.self)
+        ask(folder, id, step)
+        var limit: Task<Void, Never>?
+        defer {
+            limit?.cancel()
+            folders.withLock { _ = $0[folder]?.waiting.removeValue(forKey: id) }
+        }
+        for await next in steps {
+            switch next {
+            case .ended(let branch): return .branch(branch)
+            case .started:
+                guard limit == nil else { continue }
+                limit = Task { [timeout] in
+                    try? await Task.sleep(for: timeout)
+                    step.finish()
                 }
-                self.readings.withLock { $0[folder] = nil }
-                return branch
             }
-            readings[folder] = task
-            return task
+        }
+        return .late
+    }
+
+    private func ask(_ folder: String, _ id: UUID, _ step: AsyncStream<Step>.Continuation) {
+        let isNew = folders.withLock { folders in
+            let isNew = folders[folder] == nil
+            folders[folder, default: Folder()].waiting[id] = step
+            // Whoever waits for the reading before this one is already waiting for the disk.
+            if folders[folder]?.isReading == true { step.yield(.started) }
+            return isNew
+        }
+        guard isNew else { return }
+        queue.async { [self] in
+            while let waiting = startReading(folder) {
+                waiting.forEach { $0.yield(.started) }
+                let branch = read(folder)
+                waiting.forEach { $0.yield(.ended(branch)) }
+            }
+        }
+    }
+
+    /// Who the reading is for. With nobody left, the folder no longer needs its thread.
+    private func startReading(_ folder: String) -> [AsyncStream<Step>.Continuation]? {
+        folders.withLock { folders in
+            guard let waiting = folders[folder]?.waiting, !waiting.isEmpty else {
+                folders[folder] = nil
+                return nil
+            }
+            folders[folder] = Folder(isReading: true)
+            return Array(waiting.values)
         }
     }
 

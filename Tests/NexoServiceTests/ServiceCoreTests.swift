@@ -600,6 +600,26 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         #expect(try await opening.value.folder == "/private/tmp")
     }
 
+    @Test func `a disk that takes too long does not take away the branch already known of the folder`() async throws {
+        let isStuck = Flag(), wasAsked = Flag(), gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<8 { gate.signal() } }
+        let git = LocalGit(timeout: .milliseconds(100)) { _ in
+            guard isStuck.isSet else { return "main" }
+            wasAsked.set()
+            gate.wait()
+            return "main"
+        }
+        let (client, inbox) = try window(core(git: git))
+        let id = try await open(client).id
+        try #require(await waitUntil { await inbox.states(id).last?.branch == "main" })
+        isStuck.set()
+        try #require(await waitUntil { wasAsked.isSet })
+        // Well past the time of the reading.
+        try? await Task.sleep(for: .seconds(1))
+        #expect(try await client.request(.list, as: Session.self).terminals.first?.branch == "main")
+        #expect(await inbox.states(id).allSatisfy { $0.branch == "main" })
+    }
+
     @Test func `opening on a branch that changed creates no process`() async throws {
         let branches = FakeBranches(["/private/tmp": "main"])
         let (client, _) = try window(core(git: branches.git()))

@@ -694,9 +694,11 @@ public actor ServiceCore {
         guard terminal.readingBranchOf != folder else { return }
         terminal.readingBranchOf = folder
         Task {
-            let branch = await git.head(of: folder)
+            let answer = await git.look(at: folder)
             guard let terminal = terminals[id], terminal.readingBranchOf == folder else { return }
             terminal.readingBranchOf = nil
+            // A disk that took too long says nothing against what is known of this same folder.
+            guard case .branch(let branch) = answer else { return }
             guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
             terminal.state.branch = branch
             notify(.changed(terminal.state))
