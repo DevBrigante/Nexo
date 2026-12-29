@@ -35,10 +35,14 @@ public enum Request: Equatable, Sendable {
     case compareWorktree(WorktreeCompareRequest)
     /// Lightweight diff counts for a worktree against a target branch. Read-only. Answers `WorktreeDiffSummaryReport`.
     case worktreeDiffSummary(WorktreeCompareRequest)
-    /// Checks everything again, and takes the branch of a worktree into another one when there is no conflict. The answer is an
-    /// `IntegrationOutcome`. One repository has one operation at a time. The window that leaves cancels it, but only before
-    /// anything is written.
+    /// Checks everything again, and takes the branch of a worktree into another one when there is no conflict. When there is, it
+    /// only tells the files. The answer is an `IntegrationOutcome`. One repository has one operation at a time. The window that
+    /// leaves cancels it, but only before anything is written.
     case startIntegration(WorktreeIntegrationPlan)
+    /// What is in a file in conflict. Read-only. Answers `ConflictReport`.
+    case readConflict(ConflictQuery)
+    /// The same as `startIntegration`, from the start, with a choice for each file in conflict.
+    case finishIntegration(ResolvedIntegration)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -166,6 +170,10 @@ extension Request: Codable {
             self = .worktreeDiffSummary(try payload().decode(WorktreeCompareRequest.self, forKey: Key("request")))
         case "startIntegration":
             self = .startIntegration(try payload().decode(WorktreeIntegrationPlan.self, forKey: Key("plan")))
+        case "readConflict":
+            self = .readConflict(try payload().decode(ConflictQuery.self, forKey: Key("query")))
+        case "finishIntegration":
+            self = .finishIntegration(try payload().decode(ResolvedIntegration.self, forKey: Key("resolved")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -255,6 +263,12 @@ extension Request: Codable {
         case .startIntegration(let plan):
             var payload = payload("startIntegration")
             try payload.encode(plan, forKey: Key("plan"))
+        case .readConflict(let query):
+            var payload = payload("readConflict")
+            try payload.encode(query, forKey: Key("query"))
+        case .finishIntegration(let resolved):
+            var payload = payload("finishIntegration")
+            try payload.encode(resolved, forKey: Key("resolved"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

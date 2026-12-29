@@ -306,7 +306,7 @@ struct Pair {
         let pair = try await Pair()
         try await pair.commit(source, in: pair.source)
         try await pair.commit(target, in: pair.project)
-        try await pair.expectRefusal(.hasConflicts)
+        try await pair.expectRefusal(.unsupportedConflict)
     }
 
     /// `git merge` in the folder of the target would go by these too.

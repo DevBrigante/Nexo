@@ -17,7 +17,11 @@ import Testing
             (.merged(result), #"{"merged":{"commit":"\#(Self.commit)","sourceBranch":"feat/a","targetBranch":"main","wasFastForward":false}}"#),
             (.headChanged(branch: "main", currentCommit: Self.commit), #"{"headChanged":{"branch":"main","currentCommit":"\#(Self.commit)"}}"#),
             (.sourceChanged(branch: "feat/a", currentCommit: Self.commit), #"{"sourceChanged":{"branch":"feat/a","currentCommit":"\#(Self.commit)"}}"#),
-            (.problem(.hasConflicts), #"{"problem":"hasConflicts"}"#),
+            (.problem(.unsupportedConflict), #"{"problem":"unsupportedConflict"}"#),
+            (
+                .conflicts([ConflictFile(path: "src/a.txt", kind: .contents), ConflictFile(path: "b?", rawPath: Data([0x62, 0xFF]), kind: .deletedInSource)]),
+                #"{"conflicts":[{"kind":"contents","path":"src/a.txt"},{"kind":"deletedInSource","path":"b?","rawPath":"Yv8="}]}"#
+            ),
         ]
         for (outcome, text) in outcomes {
             #expect(try encoded(outcome) == text)
@@ -29,7 +33,7 @@ import Testing
         }
     }
 
-    @Test(arguments: [#"{"conflicts":{}}"#, #"{"problem":"new"}"#, #"{"headChanged":{"branch":"main"}}"#, "{}"])
+    @Test(arguments: [#"{"conflicts":{}}"#, #"{"conflicts":[]}"#, #"{"problem":"hasConflicts"}"#, #"{"problem":"new"}"#, #"{"headChanged":{"branch":"main"}}"#, "{}"])
     func `an outcome that this version does not know is an error`(text: String) {
         #expect(throws: (any Error).self) { try JSONDecoder().decode(IntegrationOutcome.self, from: Data(text.utf8)) }
     }

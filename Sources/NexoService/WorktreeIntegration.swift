@@ -466,7 +466,7 @@ struct WorktreeIntegration {
         )
         switch answer.code {
         case 0: break
-        case 1: throw .problem(.hasConflicts)
+        case 1: throw .problem(.unsupportedConflict)
         // It does not know the option.
         case 129: throw .problem(.gitTooOld)
         default: throw Self.refusal(answer)
