@@ -3,7 +3,7 @@ import NexoProtocol
 import Synchronization
 
 /// The `git` of this Mac. It runs nothing the repository asks for, and neither uses the network nor asks for a password.
-/// Only `WorktreeCreation` changes anything with it.
+/// Only `WorktreeCreation` and `WorktreeIntegration` change anything with it.
 ///
 /// `LocalGit` tells the branch of a terminal without it. This is for what only Git knows: which repository a folder is of,
 /// and which worktrees it has.

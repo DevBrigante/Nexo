@@ -260,7 +260,7 @@ struct WorktreeCreation {
     }
 
     /// Whether something on the way from `folder` to `path` leads somewhere else. Git would write there.
-    private static func hasLink(in folder: String, to path: String) -> Bool {
+    static func hasLink(in folder: String, to path: String) -> Bool {
         var file = folder, info = stat()
         for part in GitCommand.parts(path) {
             file += "/" + part

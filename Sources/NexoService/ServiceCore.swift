@@ -24,6 +24,7 @@ public actor ServiceCore {
     private let findPlace: FolderPlacing
     private let maker: WorktreeMaker
     private let comparer: WorktreeComparer
+    private let integrator: WorktreeIntegrator
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -99,7 +100,8 @@ public actor ServiceCore {
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
         maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
-        comparer: WorktreeComparer = WorktreeComparer(git: GitCommand())
+        comparer: WorktreeComparer = WorktreeComparer(git: GitCommand()),
+        integrator: WorktreeIntegrator? = nil
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -114,6 +116,7 @@ public actor ServiceCore {
         self.findPlace = findPlace
         self.maker = maker
         self.comparer = comparer
+        self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -137,6 +140,8 @@ public actor ServiceCore {
         /// Attached, but without output until their snapshot goes out. One at a time and in this order, so that none waits
         /// forever, no matter how many there are or how much they print.
         var awaitingSnapshot: [TerminalID] = []
+        /// The window cancels these when it leaves, unless they are already writing.
+        var integrations: [GitCommand.Stop] = []
 
         init(channel: Channel) {
             self.channel = channel
@@ -179,6 +184,7 @@ public actor ServiceCore {
         }
 
         channel.close()
+        window.integrations.forEach { $0.ask() }
         windows[key] = nil
         checkIdle()
     }
@@ -283,6 +289,17 @@ public actor ServiceCore {
             Task { send(.success(await comparer.compare(request)), call.n, window) }
         case .worktreeDiffSummary(let request):
             Task { send(.success(await comparer.summary(request)), call.n, window) }
+        case .startIntegration(let plan):
+            // As with a worktree being made, the service stays until this is done.
+            pendingOpens += 1
+            let stop = GitCommand.Stop()
+            window.integrations.append(stop)
+            Task {
+                let outcome = await integrator.integrate(plan, stop: stop) { [weak self] in self?.busyFolders() ?? [] }
+                window.integrations.removeAll { $0 === stop }
+                send(.success(outcome), call.n, window)
+                didFinishOpening()
+            }
         case .reopen(let id, let folder, let isChosen):
             pendingOpens += 1
             Task {
@@ -766,6 +783,19 @@ public actor ServiceCore {
         return name ?? ""
     }
 
+    /// Where a program is running now: the folder it is in, and the one of the worktree its terminal was opened in. Never from
+    /// the queue of the terminals, which it waits for.
+    private nonisolated func busyFolders() -> [String] {
+        queue.sync {
+            assumeIsolated { core in
+                core.check(core.terminals.keys)
+                return core.terminals.values.filter { core.programToEnd(in: $0) != nil }.flatMap {
+                    [$0.state.folder] + ($0.origin.map { [$0.folder] } ?? [])
+                }
+            }
+        }
+    }
+
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
@@ -1213,6 +1243,7 @@ public actor ServiceCore {
         phase = .ending
         maker.stop()
         comparer.stop()
+        integrator.stop()
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()
@@ -1223,11 +1254,11 @@ public actor ServiceCore {
     }
 
     /// Until no process is left, also of the terminals closed just before and of a worktree, and the windows got their
-    /// responses.
+    /// responses. An integration that is already writing goes to its end, however long it takes.
     private func waitToExit() async {
         let deadline = ContinuousClock.now + timing.endLimit
-        while ContinuousClock.now < deadline,
-              !terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
+        while integrator.isWriting || ContinuousClock.now < deadline
+              && (!terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 })) {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
