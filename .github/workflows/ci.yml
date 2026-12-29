@@ -82,7 +82,7 @@ jobs:
         if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: Nexo-macos-${{ github.sha }}
+          name: Nexo-macos-${{ github.event_name == 'pull_request' && format('pr{0}-{1}-merge-{2}', github.event.number, github.event.pull_request.head.sha, github.sha) || github.sha }}
           path: ${{ runner.temp }}/Nexo.tar.gz
           if-no-files-found: error
           compression-level: 0
