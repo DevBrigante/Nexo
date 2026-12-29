@@ -16,6 +16,8 @@ final class CardView: ElementFrameView {
 
     let text = CardText()
     let removeButton: IconButton
+    /// What it knew of its place when it was made.
+    let node: CanvasNode
     private(set) var gestures = 0
     private(set) var scrolled = CGSize.zero
     private(set) var shownTheme: Theme
@@ -25,6 +27,7 @@ final class CardView: ElementFrameView {
     init(_ node: CanvasNode, _ theme: Theme) {
         removeButton = IconButton(.frameClose, size: 8, label: "Tirar o cartão", theme: theme)
         shownTheme = theme
+        self.node = node
         super.init(Self.element, id: node.id, content: text, headerHeight: Self.bar, radius: 6, theme: theme)
         addSubview(text)
         addSubview(removeButton)
@@ -137,6 +140,15 @@ private extension Scene {
         canvas.convert(CGPoint(x: card.bounds.width / 3, y: CardView.bar / 2), from: card)
     }
 
+    /// A card with this place in the document.
+    func draw(_ area: CGRect) {
+        let start = shown(area.minX, area.minY), end = shown(area.maxX, area.maxY)
+        canvas.toggleTool(CardView.element)
+        mouse(.leftMouseDown, start.x, start.y)
+        mouse(.leftMouseDragged, end.x, end.y)
+        mouse(.leftMouseUp, end.x, end.y)
+    }
+
     func select(_ points: CGPoint...) {
         click(at: grid)
         for point in points {
@@ -193,6 +205,30 @@ struct CanvasElementTests {
         scene.mouse(.leftMouseDragged, end.x, end.y)
         scene.release(end)
         #expect(scene.cards.map(\.frame) == [CGRect(x: 300, y: 260, width: 60, height: 40)])
+    }
+
+    @Test func `drawn over the area of a worktree it is born in that area, and the file is written once`() async throws {
+        let area = CanvasArea(
+            folder: "/wt/exportar", branch: "feat/exportar", identity: "exportar@1",
+            frame: CGRect(x: 300, y: 260, width: 560, height: 334)
+        )
+        let first = Scene(service: TestService(readWorktrees: { _ in .unreadable }), elementTypes: [CardView.type])
+        await first.controller.start()
+        let scene = try await first.reopen(with: CanvasDocument(
+            id: Scene.project,
+            nodes: [CanvasNode(id: UUID(), kind: CardView.element.kind, frame: CGRect(x: 40, y: 120, width: 120, height: 70))],
+            camera: SavedCamera(camera: Camera(), viewport: Metrics.window), areas: [area]
+        ))
+        try #require(scene.controller.document.activeArea == nil && scene.controller.document.areas == [area])
+        let before = try Data(contentsOf: scene.json), place = CGRect(x: 400, y: 300, width: 120, height: 70)
+        scene.draw(place)
+
+        let card = try #require(scene.cards.last)
+        #expect(scene.cards.count == 2 && card.isFocused && card.node.frame == place && card.node.area == area.id)
+        #expect(scene.controller.document.activeArea == area.id)
+        #expect(scene.layoutFile.read() == .current(scene.controller.document) && scene.savedNodes.last == card.node)
+        // The copy is of before the stroke.
+        #expect(try Data(contentsOf: URL(filePath: scene.json.path + ".previous")) == before)
     }
 
     @Test func `one tool takes the place of the other, and Esc turns it off`() async throws {

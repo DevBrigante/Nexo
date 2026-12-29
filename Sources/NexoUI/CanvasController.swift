@@ -393,8 +393,8 @@ final class CanvasController {
             let destination = self.drawing ?? self.destination(in: self.model.activeArea)
             let branch = self.strokeBranch
             self.strokeBranch = nil
-            self.keyboardChoice += 1
             guard element == .terminal else { return self.addElement(element, at: frame, in: destination.area) }
+            self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
             // From now on: a reading of the worktrees may come before the task starts.
@@ -1467,15 +1467,20 @@ final class CanvasController {
     /// the layout is put together, the file stays as it is, and nothing can be added to it.
     private func addElement(_ element: CanvasElement, at frame: CGRect, in area: UUID?) {
         guard isSettled else { return }
-        let node = CanvasNode(id: UUID(), kind: element.kind, frame: frame)
-        model.add(node.id, as: element, at: frame, in: area)
+        keyboardChoice += 1
+        areaChoice = keyboardChoice
+        model.add(UUID(), as: element, at: frame, in: area)
+        model.activate(area)
+        // With the area the model gave it.
+        guard let node = model.document.nodes.last else { return }
         showElement(node)
         reorder()
-        // The area may be another one, and then it says so.
-        focus(node.id)
         showAreas()
+        showDestination()
         onWorktreesChange?()
+        // Only once: a second time would put this layout in the place of the previous copy.
         save()
+        if let view = canvasView.elementView(node.id) { giveKeyboard(view) }
     }
 
     /// Only once, and only of the types that the service knows nothing about.
