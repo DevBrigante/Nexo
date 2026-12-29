@@ -18,6 +18,10 @@ struct WorktreeCompareState: Equatable {
     var content: Content
     /// File indices where revealing failed because neither the file nor its worktree folder exists anymore.
     var unavailableRevealIndices: Set<Int> = []
+    /// The service is integrating what this shows, and the modal waits for its answer.
+    var isIntegrating = false
+    /// The service still has an integration of this project, maybe of another comparison.
+    var isUnanswered = false
 
     var diff: WorktreeDiff? {
         if case .diff(let diff, _) = content { diff } else { nil }
@@ -56,6 +60,13 @@ struct WorktreeCompareState: Equatable {
         return problem == .timedOut || problem == .failed
     }
 
+    /// The commits to integrate are the ones of the diff. A single binary file has "Ver arquivo" in the place of the button.
+    /// When nobody could tell whether there are changes without a commit, the service looks again.
+    var canIntegrate: Bool {
+        guard let diff, diff.totalFiles > 0, diff.header.sourceStatus != .dirty else { return false }
+        return !isSingleBinary && !isIntegrating && !isUnanswered
+    }
+
     /// Single availability rule for "Ver arquivo" in both single-binary and multi-file layouts.
     func canRevealFile(at index: Int) -> Bool {
         guard let diff, diff.files.indices.contains(index) else { return false }
@@ -79,11 +90,12 @@ struct WorktreeCompareState: Equatable {
     }
 }
 
-/// Modal card for read-only worktree comparison: loading, diff, identical, binary, and error states.
+/// Modal card for the comparison of a worktree: loading, diff, identical, binary, and error states. A diff can be integrated.
 final class WorktreeCompareView: CardModalView {
     enum Action: Equatable {
         case close
         case retry
+        case integrate
         case selectFile(Int)
         case revealFile(Int)
     }
@@ -112,6 +124,7 @@ final class WorktreeCompareView: CardModalView {
 
     let model: Model
     let revealButton: ActionButton
+    let integrateButton: ActionButton
     private let bottomLine = LineView()
     private let hosting: NSHostingView<WorktreeCompareBodyView>
     private let onAction: (Action) -> Void
@@ -127,6 +140,12 @@ final class WorktreeCompareView: CardModalView {
         hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box))
         revealButton = ActionButton("Ver arquivo", style: .normal, theme: theme)
         revealButton.label.font = Fonts.panelButton
+        // With the wider of its two fonts, so that the name stays the same when the button becomes available.
+        integrateButton = ActionButton(WorktreePresentation.fittingBranch(
+            state.targetBranch, between: "Integrar em ", and: "",
+            width: Metrics.Diff.actionWidth - Metrics.Dialog.buttonPadding * 2, font: Fonts.unavailableButton
+        ), style: .primary, theme: theme)
+        integrateButton.setAccessibilityLabel("Integrar em \(state.targetBranch)")
         super.init(title: "Comparar alterações", back: "Fechar", confirm: "Tentar de novo", theme: theme) {
             onAction(.close)
         }
@@ -134,8 +153,9 @@ final class WorktreeCompareView: CardModalView {
             self?.clearButtonFocus()
             onAction(action)
         }
-        for view in [hosting, bottomLine, revealButton] { card.addSubview(view) }
+        for view in [hosting, bottomLine, revealButton, integrateButton] { card.addSubview(view) }
         confirmButton.onClick = { onAction(.retry) }
+        integrateButton.onClick = { onAction(.integrate) }
         revealButton.onClick = { [weak self] in
             guard let self else { return }
             onAction(.revealFile(self.state.selectedIndex))
@@ -152,7 +172,13 @@ final class WorktreeCompareView: CardModalView {
         let showsFooterReveal = state.isSingleBinary
         revealButton.isHidden = !showsFooterReveal
         revealButton.isEnabled = showsFooterReveal && state.canRevealSelectedFile
-        revealButton.label.font = revealButton.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        integrateButton.isHidden = showsFooterReveal || state.canRetry
+        integrateButton.isEnabled = state.canIntegrate
+        backButton.isEnabled = !state.isIntegrating
+        closeButton.isEnabled = !state.isIntegrating
+        for button in [revealButton, integrateButton, backButton] {
+            button.label.font = button.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        }
         if hadFiles && !state.showsFileList {
             model.isFilesFocused = false
         }
@@ -160,7 +186,7 @@ final class WorktreeCompareView: CardModalView {
             model.isInlineRevealFocused = false
             if state.showsFileList { model.isFilesFocused = model.showsFocusRing }
         }
-        if hasKeyboard(revealButton), !revealButton.acceptsFirstResponder {
+        if [revealButton, integrateButton, backButton].contains(where: { hasKeyboard($0) && !$0.acceptsFirstResponder }) {
             takeKeyboard()
         }
         needsLayout = true
@@ -170,6 +196,7 @@ final class WorktreeCompareView: CardModalView {
         super.apply(theme)
         model.theme = theme
         revealButton.apply(theme)
+        integrateButton.apply(theme)
         showColors()
     }
 
@@ -196,11 +223,10 @@ final class WorktreeCompareView: CardModalView {
 
         let buttonY = height - D.buttonsBottom - M.buttonHeight
         let rightX = width - D.buttonsRight - D.actionWidth
-        let rightButton: ActionButton? = !revealButton.isHidden ? revealButton : (!confirmButton.isHidden ? confirmButton : nil)
-        if let rightButton {
+        // Only one of them is there at a time.
+        for rightButton in [revealButton, integrateButton, confirmButton] {
             rightButton.frame = CGRect(x: rightX, y: buttonY, width: D.actionWidth, height: M.buttonHeight)
         }
-        // "Fechar" stays aligned with the left footer slot (x = 639 at 1120x780), keeping the future right slot empty.
         backButton.frame = CGRect(
             x: rightX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
         )
@@ -213,6 +239,7 @@ final class WorktreeCompareView: CardModalView {
         case inlineReveal
         case back
         case reveal
+        case integrate
         case confirm
     }
 
@@ -224,6 +251,7 @@ final class WorktreeCompareView: CardModalView {
         if state.showsInlineReveal, state.canRevealSelectedFile { result.append(.inlineReveal) }
         if backButton.acceptsFirstResponder { result.append(.back) }
         if !revealButton.isHidden, revealButton.acceptsFirstResponder { result.append(.reveal) }
+        if !integrateButton.isHidden, integrateButton.acceptsFirstResponder { result.append(.integrate) }
         if !confirmButton.isHidden, confirmButton.acceptsFirstResponder { result.append(.confirm) }
         return result
     }
@@ -233,6 +261,7 @@ final class WorktreeCompareView: CardModalView {
         if state.showsFileList { result.append(self) }
         result.append(backButton)
         if !revealButton.isHidden, revealButton.isEnabled { result.append(revealButton) }
+        if !integrateButton.isHidden, integrateButton.isEnabled { result.append(integrateButton) }
         if !confirmButton.isHidden, confirmButton.isEnabled { result.append(confirmButton) }
         return result
     }
@@ -244,11 +273,20 @@ final class WorktreeCompareView: CardModalView {
         window?.makeFirstResponder(self)
     }
 
+    /// Back from the question about an integration, to the button that asked for it.
+    func returnToIntegrate() {
+        guard integrateButton.acceptsFirstResponder else { return }
+        model.isFilesFocused = false
+        model.isInlineRevealFocused = false
+        window?.makeFirstResponder(integrateButton)
+    }
+
     override func leaveConfirm() { takeKeyboard() }
 
     private var currentFocusStop: FocusStop? {
         if hasKeyboard(backButton) { return .back }
         if hasKeyboard(revealButton) { return .reveal }
+        if hasKeyboard(integrateButton) { return .integrate }
         if hasKeyboard(confirmButton) { return .confirm }
         if model.isInlineRevealFocused { return .inlineReveal }
         if state.showsFileList, hasKeyboard(self) { return .files }
@@ -272,6 +310,7 @@ final class WorktreeCompareView: CardModalView {
         case .files, .inlineReveal: window?.makeFirstResponder(self)
         case .back: window?.makeFirstResponder(backButton)
         case .reveal: window?.makeFirstResponder(revealButton)
+        case .integrate: window?.makeFirstResponder(integrateButton)
         case .confirm: window?.makeFirstResponder(confirmButton)
         }
     }
@@ -285,7 +324,7 @@ final class WorktreeCompareView: CardModalView {
         model.hideFocusRing()
         model.isFilesFocused = false
         model.isInlineRevealFocused = false
-        if hasKeyboard(backButton) || hasKeyboard(revealButton) || hasKeyboard(confirmButton) {
+        if [backButton, revealButton, integrateButton, confirmButton].contains(where: { hasKeyboard($0) }) {
             window?.makeFirstResponder(self)
         }
     }
@@ -293,7 +332,7 @@ final class WorktreeCompareView: CardModalView {
     override func keyDown(with event: NSEvent) {
         guard let chars = event.charactersIgnoringModifiers else { return }
         if event.isARepeat, ["\u{1B}", "\r", "\u{03}", " "].contains(chars) { return }
-        let buttons: [ActionButton] = [backButton, revealButton, confirmButton]
+        let buttons: [ActionButton] = [backButton, revealButton, integrateButton, confirmButton]
         switch chars {
         case Direction.down.key:
             moveSelection(by: 1)
@@ -316,12 +355,21 @@ final class WorktreeCompareView: CardModalView {
         }
     }
 
+    /// The arrows are for the list, whatever had the keyboard. The outline goes there with it.
+    private func focusFiles() {
+        if !hasKeyboard(self) {
+            window?.makeFirstResponder(self)
+            model.showsFocusRing = true
+        }
+        model.isInlineRevealFocused = false
+        model.isFilesFocused = model.showsFocusRing
+    }
+
     private func moveSelection(by delta: Int) {
         guard case .diff(let diff, let index) = state.content, state.showsFileList, !diff.files.isEmpty else { return }
+        focusFiles()
         let next = min(max(index + delta, 0), diff.files.count - 1)
         guard next != index else { return }
-        model.isInlineRevealFocused = false
-        if model.showsFocusRing { model.isFilesFocused = true }
         model.scrollCount += 1
         onAction(.selectFile(next))
         onAnnounce(WorktreePresentation.spokenFile(diff.files[next]))
@@ -400,6 +448,56 @@ private struct DiffLabel: NSViewRepresentable {
     func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
         let width = box.label.naturalWidth
         return CGSize(width: min(width, proposal.width ?? width), height: height)
+    }
+}
+
+/// `DestinationNote` in the width there is, in one line or two.
+private struct DestinationNoteLabel: NSViewRepresentable {
+    let note: DestinationNote
+    let color: ColorValue
+
+    final class Box: NSView {
+        var note: DestinationNote { didSet { needsLayout = true } }
+        let lines: [TextLabel]
+
+        init(_ note: DestinationNote, color: NSColor) {
+            self.note = note
+            lines = (0..<2).map { _ in TextLabel(font: Fonts.secondaryText, color: color) }
+            super.init(frame: .zero)
+            lines.forEach(addSubview)
+            // The first one says it all.
+            lines[1].setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            let height = Metrics.Diff.noteHeight, texts = note.lines(width: bounds.width, font: Fonts.secondaryText)
+            lines[0].accessibleText = note.whole
+            for (index, label) in lines.enumerated() {
+                label.isHidden = index >= texts.count
+                label.text = index < texts.count ? texts[index] : ""
+                label.place(x: 0, midY: height / 2 + height * CGFloat(index), width: bounds.width, isExact: true)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Box { Box(note, color: color.ns) }
+
+    func updateNSView(_ box: Box, context: Context) {
+        box.note = note
+        box.lines.forEach { $0.color = color.ns }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
+        // Without a width to fit in, all of it in one line.
+        let whole = TextLabel(note.whole, font: Fonts.secondaryText, color: color.ns).naturalWidth
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? whole
+        return CGSize(width: width, height: Metrics.Diff.noteHeight * CGFloat(box.lines.count))
     }
 }
 
@@ -733,23 +831,14 @@ private struct WorktreeCompareBodyView: View {
     }
 
     private func noteLine(for diff: WorktreeDiff) -> some View {
-        let text: String = switch diff.header.sourceStatus {
-        case .clean:
-            "O destino é \(state.targetBranch). A worktree será mantida."
-        case .dirty:
-            "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
-        case .unknown:
-            "Não foi possível conferir alterações sem commit."
-        }
-        return DiffLabel(
-            text: text, font: Fonts.secondaryText, color: tokens.secondary,
-            height: D.noteHeight, truncation: .byTruncatingTail
-        )
-        .padding(.leading, D.contentLeading + D.contentHeaderLeading)
-        .padding(.trailing, D.contentTrailing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, D.noteToDivider - D.noteHeight / 2)
-        .accessibilityLabel(text)
+        let note = DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch)
+        // The second line has its place below the first, which never moves.
+        return DestinationNoteLabel(note: note, color: tokens.secondary)
+            .padding(.leading, D.contentLeading + D.contentHeaderLeading)
+            .padding(.trailing, D.contentTrailing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, D.noteToDivider - D.noteHeight / 2 - D.noteHeight)
+            .accessibilityLabel(note.whole)
     }
 
     private struct LineRow {

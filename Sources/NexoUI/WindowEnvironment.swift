@@ -30,6 +30,8 @@ struct WindowEnvironment {
     var typingPause: Duration = .milliseconds(300)
     /// Between one look at the worktrees and the next, while one of them is being made.
     var creationCheck: Duration = .seconds(2)
+    /// For the answer of an integration. The service gives up at 10 minutes and says so.
+    var integrationLimit: Duration = .seconds(660)
     /// To VoiceOver.
     var announce: @MainActor (String) -> Void = { text in
         Self.postAnnouncement(text, priority: .medium)

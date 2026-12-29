@@ -64,13 +64,15 @@ struct GitPrograms {
                 if !["system", "global"].contains(String(decoding: scope, as: UTF8.self)) { isConditional = true }
                 continue
             }
-            if section == "extensions" && variable == "partialclone" || section == "remote" && variable == "promisor" {
+            // There are many ways of writing a yes, and nothing after the name is one of them.
+            let isYes = key.count == line.count || !["", "false", "no", "off", "0"].contains(text.lowercased())
+            if section == "extensions" && variable == "partialclone"
+                || section == "remote" && first < last && variable == "promisor" && isYes {
                 isPartialClone = true
                 continue
             }
             if section == "core", variable == "sparsecheckout" {
-                // Without anything after the name it is a yes.
-                isSparse = key.count == line.count || !["", "0", "no", "off", "false"].contains(text.lowercased())
+                isSparse = isYes
                 continue
             }
             if section == "diff", first == last, variable == "external" {

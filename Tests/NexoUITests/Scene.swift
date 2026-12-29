@@ -373,10 +373,13 @@ final class FakeFolderPicker: FolderPicker {
     private(set) var questions: [String] = []
     /// What happens on the disk while the person chooses.
     var whilePicking: (() throws -> Void)?
+    /// The person takes this long to choose.
+    var isOpen = false
 
     func pick(message: String, prompt: String) async -> String? {
         questions.append(message)
         do { try whilePicking?() } catch { Issue.record("the disk did not change") }
+        while isOpen { try? await Task.sleep(for: .milliseconds(10)) }
         return answers.isEmpty ? nil : answers.removeFirst()
     }
 }

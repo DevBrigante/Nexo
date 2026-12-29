@@ -27,7 +27,8 @@ import Foundation
 /// 18: `compareWorktree` and `worktreeDiffSummary`, read-only commit comparison between a worktree and its target branch.
 /// 19: `inspectRemoval`, `removeWorktree` and `dismissStranded`, and `list` tells of a worktree whose folder could not go back to
 /// its place.
-public let protocolVersion = 19
+/// 21: `startIntegration`, which takes the branch of a worktree into another one when there is no conflict.
+public let protocolVersion = 21
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

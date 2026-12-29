@@ -80,6 +80,14 @@ final class WorktreeMaker: Sendable {
     var folders: Set<String> { state.withLock { $0.folders } }
     var isWorking: Bool { state.withLock { !$0.repositories.isEmpty } }
 
+    /// Nobody makes a worktree in this repository, nor changes it in any other way here, while `work` goes on. `nil` when
+    /// somebody already does. `common` is where Git keeps it.
+    func holding<Value>(_ common: String, _ work: () -> Value) -> Value? {
+        guard state.withLock({ $0.repositories.insert(common).inserted }) else { return nil }
+        defer { state.withLock { _ = $0.repositories.remove(common) } }
+        return work()
+    }
+
     /// For good. What is being made stays as it is, and is `unfinished`.
     func stop() { end.ask() }
 

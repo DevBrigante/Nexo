@@ -45,6 +45,10 @@ public enum Request: Equatable, Sendable {
     /// The person was told of the `StrandedFolder` with this `id` and does not want to hear of it again, also from the next
     /// service. Does nothing to one that still waits where Nexo put it. Answers `Done` only when the disk has it no more.
     case dismissStranded(UUID)
+    /// Checks everything again, and takes the branch of a worktree into another one when there is no conflict. The answer is an
+    /// `IntegrationOutcome`. One repository has one operation at a time. The window that leaves cancels it, but only before
+    /// anything is written.
+    case startIntegration(WorktreeIntegrationPlan)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -181,6 +185,8 @@ extension Request: Codable {
             self = .removeWorktree(ticket: try payload().decode(UUID.self, forKey: Key("ticket")))
         case "dismissStranded":
             self = .dismissStranded(try payload().decode(UUID.self, forKey: Key("id")))
+        case "startIntegration":
+            self = .startIntegration(try payload().decode(WorktreeIntegrationPlan.self, forKey: Key("plan")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -278,6 +284,9 @@ extension Request: Codable {
         case .dismissStranded(let id):
             var payload = payload("dismissStranded")
             try payload.encode(id, forKey: Key("id"))
+        case .startIntegration(let plan):
+            var payload = payload("startIntegration")
+            try payload.encode(plan, forKey: Key("plan"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

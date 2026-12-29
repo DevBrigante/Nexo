@@ -69,7 +69,7 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, protocolVersion] {
+        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
         let requests: [Request] = [
@@ -86,6 +86,10 @@ import Testing
             )),
             .worktreeDiffSummary(WorktreeCompareRequest(
                 project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
+            )),
+            .startIntegration(WorktreeIntegrationPlan(
+                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main",
+                expectedSourceCommit: "", expectedTargetCommit: ""
             )),
         ]
         for request in requests {

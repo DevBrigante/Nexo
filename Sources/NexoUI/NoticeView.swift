@@ -79,12 +79,14 @@ enum CanvasNotice: Equatable, Sendable {
     /// Nobody can put it back but the person.
     case removalStopped(StrandedFolder)
     case layout(LayoutMessage)
+    case merged(WorktreeCompareRequest)
 
     var text: String { text(nameLetters: .max) }
 
     /// With no more than this many letters of the name of the project, which may be long and has words after it.
     func text(nameLetters: Int) -> String {
         func short(_ name: String) -> String { truncateMiddle(CleanName.clean(name), to: nameLetters) }
+        func branch(_ name: String) -> String { truncateMiddle(WorktreePresentation.cleanBranch(name), to: nameLetters) }
         return switch self {
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
@@ -118,6 +120,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .removalStopped(let stranded):
             "A remoção de \(short(ProgramList.name(ofFolder: stranded.folder, home: ""))) parou no meio\(stranded.state.text)"
         case .layout(let message): message.text
+        case .merged(let request):
+            "\(branch(request.sourceBranch)) integrada em \(branch(request.targetBranch))."
         }
     }
 
@@ -127,7 +131,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .folderMissing, .destinationChanged, .removalStopped: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing: .neutral
-        case .folderLocated, .areaRemoved: .success
+        case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
@@ -137,17 +141,17 @@ enum CanvasNotice: Equatable, Sendable {
     /// The design draws these with larger corners.
     var isRounder: Bool {
         switch self {
-        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved,
+        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
              .layout(.undone), .layout(.redone), .layout(.done(.align, _)), .layout(.done(.distribute, _)): true
         case .layout(.done(_, let count)): count > 1
         default: false
         }
     }
 
-    /// About the folder of a project. The design gives these a stronger outline and no minimum width.
-    var isAboutFolder: Bool {
+    /// Notices with a stronger outline and no minimum width.
+    var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated: true
+        case .alreadyOpen, .folderLocated, .merged: true
         default: false
         }
     }
@@ -165,6 +169,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .folderLocated: "Ver pasta"
         case .areaRemoved: "Ver branches"
         case .removalStopped(let stranded): stranded.state == .waiting ? "Ver pasta" : "Dispensar"
+        case .merged: "Comparar"
         case .layout(let message): message.action
         }
     }
@@ -198,12 +203,14 @@ extension StrandedFolder {
 final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
+    /// The one that leaves by itself did, or something took it away.
+    var onTemporaryGone: (() -> Void)?
     private let canvasView: CanvasView
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
     /// These leave by themselves. Only one at a time.
-    private var temporary: CanvasNotice?
+    private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
@@ -254,15 +261,15 @@ final class NoticeBoard {
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
         show()
+        guard let temporary, !has(temporary) else { return }
+        self.temporary = nil
+        temporaryEnd?.cancel()
+        temporaryEnd = nil
+        onTemporaryGone?()
     }
 
     func dismissTemporary() {
-        temporaryEnd?.cancel()
-        temporaryEnd = nil
-        if let notice = temporary {
-            temporary = nil
-            dismiss(notice)
-        }
+        if let temporary { dismiss(temporary) }
     }
 
     // MARK: Message about the layout
@@ -357,7 +364,7 @@ final class NoticeView: NSView {
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
             ? text.naturalWidth + A.margin * 2
-            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.isAboutFolder ? 0 : A.minWidth)
+            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.hasStrongOutline ? 0 : A.minWidth)
         let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
@@ -387,7 +394,7 @@ final class NoticeView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         drawCard(
             bounds, radius: notice.isRounder ? Metrics.Notice.largeRadius : Metrics.Notice.radius,
-            background: tokens.toolbarBackground.ns, border: (notice.isAboutFolder ? tokens.frameBorder : tokens.toolbarBorder).ns
+            background: tokens.toolbarBackground.ns, border: (notice.hasStrongOutline ? tokens.frameBorder : tokens.toolbarBorder).ns
         )
     }
 }

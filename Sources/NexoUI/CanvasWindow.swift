@@ -46,11 +46,17 @@ class CanvasWindow: NSWindow {
         ))
         center()
         keepMacButtonsInPlace()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: self
+        )
         for (name, action) in [
             (NSApplication.didBecomeActiveNotification, #selector(appBecameActive)),
             (NSApplication.didResignActiveNotification, #selector(appResignedActive)),
         ] { notifications.addObserver(self, selector: action, name: name, object: nil) }
     }
+
+    /// Whoever asked for the sheet may have its answer before the sheet leaves.
+    @objc private func sheetEnded() { canvasView.onIdle?() }
 
     // MARK: Keyboard
 

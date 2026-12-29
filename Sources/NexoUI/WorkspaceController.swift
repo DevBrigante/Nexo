@@ -14,7 +14,7 @@ final class WorkspaceController {
     private let shared: Shared
     /// For those that may still be waiting for something when the window is gone.
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
-    private lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
+    private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
     private lazy var questions = QuestionBoard(canvasView: canvasView)
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
@@ -109,6 +109,7 @@ final class WorkspaceController {
         }
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
+        notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
         active.takeCanvas()
     }
 
@@ -239,6 +240,8 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        // Whoever waits for the service hears that it is gone, and has nobody to tell.
+        questions.isClosed = true
         startChoice()
         closePanel()
         closeWorktreePanel()
@@ -936,6 +939,7 @@ final class WorkspaceController {
         defer {
             isPicking = false
             isPickingLocation = false
+            active.tellFailureLater()
         }
         return await environment.folderPicker.pick(message: message, prompt: prompt)
     }
@@ -1208,8 +1212,12 @@ final class WorkspaceController {
     func quit(systemExit: Bool = false) async -> Bool {
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
-        if connection.isOfOtherVersion || isChoosingLayout { return true }
+        if connection.isOfOtherVersion || isChoosingLayout {
+            questions.isClosed = true
+            return true
+        }
         if systemExit {
+            questions.isClosed = true
             questions.answer(nil)
             _ = saveEverything()
             // Nobody can give up on this one, so it may also arrive late.
@@ -1243,6 +1251,8 @@ final class WorkspaceController {
             active.tellFailure()
             return false
         }
+        // The app is going, and whatever still arrives has nobody to be told to.
+        questions.isClosed = true
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
@@ -1394,6 +1404,9 @@ final class WorkspaceController {
         case .removalStopped(let stranded):
             connection.dismiss(stranded)
             if stranded.state == .waiting, let place = stranded.place { environment.revealFolder(place) }
+        case .merged(let request):
+            notices.dismiss(notice)
+            active.comparer.open(request)
         default: notices.dismiss(notice)
         }
     }

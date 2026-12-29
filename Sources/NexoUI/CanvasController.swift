@@ -62,7 +62,7 @@ final class CanvasController {
     }()
     private(set) lazy var comparer: WorktreeCompareController = {
         let comparer = WorktreeCompareController(
-            canvasView: canvasView, connection: connection, questions: questions, environment: environment
+            canvasView: canvasView, connection: connection, notices: notices, questions: questions, environment: environment
         )
         comparer.canvas = self
         return comparer
@@ -400,6 +400,7 @@ final class CanvasController {
             self?.tellFailureLater()
         }
         canvasView.onWorktreePanelGone = { [weak self] in self?.remover.cancel() }
+        canvasView.onIdle = { [weak self] in self?.tellFailureLater() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
@@ -460,11 +461,11 @@ final class CanvasController {
         lastWorktreeReadFailed = false
         stopSummaries(clearing: false)
         worktrees.leave()
-        // The ones about the terminals and the layout of this project come back with it.
+        // The ones about the terminals and the layout of this project come back with it. The one of an integration does not.
         notices.dismiss {
             switch $0 {
             case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
-                 .areaRemoved: true
+                 .areaRemoved, .merged: true
             default: false
             }
         }
@@ -972,10 +973,11 @@ final class CanvasController {
     func tellFailure() {
         creator.tellFailure()
         remover.tellOutcome()
+        comparer.tellOutcome()
     }
 
     /// Not now: whatever was over the canvas is still leaving.
-    private func tellFailureLater() {
+    func tellFailureLater() {
         Task { [weak self] in self?.tellFailure() }
     }
 
@@ -1603,6 +1605,7 @@ final class CanvasController {
         defer {
             isChoosingFolder = false
             resumeMissingReopen()
+            tellFailureLater()
         }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")

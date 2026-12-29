@@ -288,6 +288,14 @@ struct TextPositionTests {
             let source = try position("feat/filtros", expected: line(177, 15))
             let destination = try position("main", expected: line(177, 15))
             #expect(source.x == 145 && abs(destination.x - 296) <= 2)
+            let action = state.isSingleBinary ? modal.revealButton : modal.integrateButton
+            for (button, title, place) in [
+                (modal.backButton, "Fechar", CGRect(x: 639, y: 607, width: 140, height: 32)),
+                (action, state.isSingleBinary ? "Ver arquivo" : "Integrar em main", CGRect(x: 792, y: 607, width: 183, height: 32)),
+            ] {
+                #expect(button.label.text == title && modal.convert(button.bounds, from: button) == place, "\(title)")
+                #expect(isClose(modal.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: 623, 13)))
+            }
             var image = try scene.screenshot(pixelsPerPoint: pixels)
             func expect(_ name: String, in area: CGRect, at expected: CGRect, where matches: (ColorValue) -> Bool) throws {
                 let found = try place(in: area, image, where: matches)
@@ -338,6 +346,36 @@ struct TextPositionTests {
                 }
             }
         }
+    }
+
+    @Test func `the merged notice and changed branch dialog match the integration designs`() throws {
+        let request = WorktreeCompareRequest(
+            project: "/project", sourcePath: "/worktree", sourceBranch: "feat/filtros", targetBranch: "main"
+        )
+        let notice = NoticeView(.merged(request), theme: .light) {}
+        notice.place(in: CGRect(origin: .zero, size: Metrics.window))
+        notice.layoutSubtreeIfNeeded()
+        let action = try #require(notice.button)
+        #expect(isClose(notice.frame.minX, 365.2) && notice.frame.minY == 654)
+        #expect(isClose(notice.frame.width, 389.6) && notice.frame.height == 46)
+        #expect(isClose(notice.frame.minX + notice.text.frame.minX, 382.2))
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(668, 13)))
+        let actionX = notice.frame.minX + action.frame.midX - action.label.naturalWidth / 2
+        #expect(isClose(actionX, 668.8) && isClose(notice.frame.minY + action.label.baseline, line(668, 13)))
+        #expect(notice.text.color == Tokens.of(.light).success.ns && action.label.font == Fonts.noticeAction)
+
+        let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }
+        dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+        dialog.layoutSubtreeIfNeeded()
+        let card = dialog.card.frame
+        #expect(card == CGRect(x: 315, y: 251, width: 490, height: 258))
+        #expect(card.minX + dialog.title.frame.minX == 337 && card.minY + dialog.title.frame.minY == 269)
+        #expect(card.minX + dialog.text.frame.minX == 338 && card.minY + dialog.text.frame.minY == 337)
+        #expect(card.minX + dialog.secondary.frame.minX == 338 && card.minY + dialog.secondary.frame.minY == 367)
+        #expect(dialog.buttons.map { $0.frame.offsetBy(dx: card.minX, dy: card.minY) } == [
+            CGRect(x: 454, y: 444, width: 110, height: 32), CGRect(x: 576, y: 444, width: 204, height: 32),
+        ])
+        #expect(dialog.buttons.allSatisfy { isClose(card.minY + $0.frame.minY + $0.label.baseline, line(middle: 460, 13)) })
     }
 
     @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
