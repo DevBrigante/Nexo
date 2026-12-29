@@ -471,18 +471,25 @@ final class CanvasController {
         let destination = drawing ?? self.destination(in: model.activeArea)
         let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(destination.folder, home: environment().home))
         let info = inspected.flatMap { $0.folder == destination.folder ? $0.info : nil }
-        // The service opens the terminal only on the branch it told when the stroke began. Until then, and when it could not
-        // tell, the stroke shows no other.
-        let isStroke = drawing != nil
         if destination.area != nil {
-            let branch = info?.branch ?? (isStroke ? nil : model.area(destination.area)?.branch)
+            let branch = info?.branch ?? (drawing == nil ? model.area(destination.area)?.branch : nil)
             return canvasView.setPreviewDestination(folder: folder, branch: branch.map(CleanName.withoutControls))
         }
         // The reading of the terminals only looks at a file. It may have a newer name for the branch, but Git is who says
         // that there is one: the file is there even when Git cannot be read, and without a branch it has the commit.
         let isOnBranch = ![nil, WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(gitLabel)
-        let known = !isStroke ? gitLabel : info?.usesGit == false ? WorkspacePanelModel.noGit : nil
-        canvasView.setPreviewDestination(folder: folder, branch: isOnBranch ? info?.branch ?? known : gitLabel)
+        let label = drawing != nil ? strokeLabel(info) : isOnBranch ? info?.branch ?? gitLabel : gitLabel
+        canvasView.setPreviewDestination(folder: folder, branch: label)
+    }
+
+    /// The service opens the terminal only on the branch it told when the stroke began. Until then, and when it could not
+    /// tell, the stroke shows no other, whatever was true before.
+    private func strokeLabel(_ info: FolderInfo?) -> String? {
+        guard gitLabel != nil, let info else { return nil }
+        if info.usesGit == false { return WorkspacePanelModel.noGit }
+        // Of a detached HEAD, the files tell the start of the commit.
+        let isCommit = info.branch.map { $0.count == 7 && $0.allSatisfy(\.isHexDigit) } ?? false
+        return isCommit && gitLabel == WorkspacePanelModel.detachedHead ? gitLabel : info.branch
     }
 
     private func toolChanged(_ active: Bool) {

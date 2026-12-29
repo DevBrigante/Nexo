@@ -397,6 +397,23 @@ struct WorktreeAreaTests {
         #expect(await waitUntil { scene.service.shells.map(\.folder) == [folder] })
     }
 
+    /// What was known of the folder of the project is from before the drawing.
+    @Test(arguments: [GitState.none, .repository(branch: nil, hasCommits: true, firstCommit: nil)], ["main", nil])
+    func `a drawing in the project shows what it found, and not what was known`(known: GitState, found: String?) async throws {
+        let git = LocalGit(timeout: .seconds(30)) { _ in found }
+        let scene = Scene(service: TestService(
+            git: git, inspectFolder: { folder, _ in .ready(path: folder, git: known) }, readWorktrees: { _ in .noRepository }
+        ))
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(await waitUntil { scene.canvas.previewBranch == (known == .none ? "Sem Git" : "HEAD destacado") })
+        scene.mouse(.leftMouseDown, 100, 100)
+        scene.mouse(.leftMouseDragged, 640, 442)
+        #expect(scene.canvas.preview != nil)
+        #expect(await waitUntil { scene.canvas.previewBranch == found ?? "Sem Git" })
+        scene.esc()
+    }
+
     // MARK: Enlarged
 
     @Test func `a new branch while the terminal is enlarged leaves the area where the terminal is`() async throws {
