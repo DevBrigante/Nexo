@@ -70,21 +70,21 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
     @Test func drawingOrderAndRemoval() {
         let m = model([terminalRect(0, 62), terminalRect(20, 82), terminalRect(40, 102)])
-        let ids = m.document.nodes.map(\.terminal)
+        let ids = m.document.nodes.map(\.id)
         let alreadyInFront = m.bringToFront(ids[2])
         let unknown = m.bringToFront(UUID())
         let changed = m.bringToFront(ids[0])
         #expect(!alreadyInFront && !unknown && changed)
-        #expect(m.document.nodes.map(\.terminal) == [ids[1], ids[2], ids[0]])
+        #expect(m.document.nodes.map(\.id) == [ids[1], ids[2], ids[0]])
         let removed = m.remove(ids[2])
         let removedAgain = m.remove(ids[2])
         #expect(removed && !removedAgain)
-        #expect(m.document.nodes.map(\.terminal) == [ids[1], ids[0]])
+        #expect(m.document.nodes.map(\.id) == [ids[1], ids[0]])
     }
 
     @Test func reconcileRemovesTheDeadAndKeepsTheLiving() {
         let m = model([terminalRect(0, 62), terminalRect(560, 62)])
-        let ids = m.document.nodes.map(\.terminal)
+        let ids = m.document.nodes.map(\.id)
         let noChange = m.reconcile(alive: ids.reversed().map { ($0, defaultSize) }, visibleArea: screen)
         #expect(!noChange)
         let changed = m.reconcile(alive: [(ids[1], defaultSize)], visibleArea: screen)
@@ -94,25 +94,43 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
 
     @Test func placesOfTerminalsThatMayStillComeBackWaitInTheFile() {
         let m = model([terminalRect(0, 62), terminalRect(600, 62)])
-        let saved = m.document, ids = saved.nodes.map(\.terminal), new = UUID()
+        let saved = m.document, ids = saved.nodes.map(\.id), new = UUID()
         let isChanged = m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
         #expect(!isChanged && m.document.nodes.isEmpty && m.contentBounds() == nil)
         #expect(m.savedDocument == saved)
         m.add(new, at: terminalRect(20, 500))
-        #expect(m.savedDocument.nodes.map(\.terminal) == ids + [new])
+        #expect(m.savedDocument.nodes.map(\.id) == ids + [new])
 
         // The first one is back, and the other did not close either.
         m.reconcile(alive: [(ids[0], defaultSize), (new, defaultSize)], visibleArea: screen, keepingPlaces: true)
-        #expect(m.document.nodes.map(\.terminal) == [ids[0], new] && m.document.nodes[0].frame == terminalRect(0, 62))
-        #expect(Set(m.savedDocument.nodes.map(\.terminal)) == Set(ids + [new]))
+        #expect(m.document.nodes.map(\.id) == [ids[0], new] && m.document.nodes[0].frame == terminalRect(0, 62))
+        #expect(Set(m.savedDocument.nodes.map(\.id)) == Set(ids + [new]))
         // The service now knows all there is.
         m.reconcile(alive: [(ids[0], defaultSize), (new, defaultSize)], visibleArea: screen)
-        #expect(m.savedDocument == m.document && m.document.nodes.map(\.terminal) == [ids[0], new])
+        #expect(m.savedDocument == m.document && m.document.nodes.map(\.id) == [ids[0], new])
+    }
+
+    /// The service only knows of terminals.
+    @Test(arguments: [false, true])
+    func reconcileLeavesWhatIsNotATerminal(keepingPlaces: Bool) {
+        let note = CanvasNode(id: UUID(), kind: .other("note"), frame: terminalRect(600, 62)), terminal = UUID()
+        let m = CanvasModel(document: CanvasDocument(id: UUID(), nodes: [
+            note, CanvasNode(terminal: terminal, frame: terminalRect(0, 62)),
+        ]))
+        let isChanged = m.reconcile(alive: [], visibleArea: screen, keepingPlaces: keepingPlaces)
+        #expect(isChanged == !keepingPlaces && Set(m.savedDocument.nodes.map(\.id)) == (keepingPlaces ? [note.id, terminal] : [note.id]))
+        #expect(m.document.nodes == [note] && m.contentBounds() == note.frame)
+        // Neither does the end of a terminal, nor the keys that go from one to another.
+        let isRemoved = m.remove(note.id)
+        #expect(!isRemoved && m.document.nodes == [note])
+        #expect(m.next(after: nil, forward: true, viewport: screen.size) == nil)
+        m.select([note.id])
+        #expect(m.selection.isEmpty)
     }
 
     @Test func aPlaceThatWaitsGoesAwayWithItsTerminal() {
         let m = model([terminalRect(0, 62), terminalRect(600, 62)])
-        let ids = m.document.nodes.map(\.terminal)
+        let ids = m.document.nodes.map(\.id)
         m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
         let removed = m.remove(ids[0]), removedAgain = m.remove(ids[0])
         #expect(removed && !removedAgain)
@@ -163,7 +181,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
     @Test func withoutRoomFallsIntoTheCascadeSkippingTaken() {
         let area = CGRect(x: 0, y: 62, width: 600, height: 388)
         let m = model([terminalRect(0, 62)])
-        let alive = m.document.nodes.map { ($0.terminal, defaultSize) } + (0..<4).map { _ in (UUID(), defaultSize) }
+        let alive = m.document.nodes.map { ($0.id, defaultSize) } + (0..<4).map { _ in (UUID(), defaultSize) }
         m.reconcile(alive: alive, visibleArea: area)
         // Three positions fit (up to y 102); the fourth one uses the start again.
         #expect(m.document.nodes.dropFirst().map(\.frame) == [

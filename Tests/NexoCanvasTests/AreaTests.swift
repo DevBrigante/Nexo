@@ -1,0 +1,390 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import NexoCanvas
+
+private let window = CGSize(width: 1120, height: 780)
+/// Of the default window at 100%, below the strip at the top.
+private let screen = CGRect(x: 0, y: 62, width: 1120, height: 718)
+
+private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 560, _ height: CGFloat = 334) -> CGRect {
+    CGRect(x: x, y: y, width: width, height: height)
+}
+
+private func area(_ folder: String, _ frame: CGRect = rect(0, 0), branch: String? = nil) -> CanvasArea {
+    CanvasArea(folder: folder, branch: branch, frame: frame)
+}
+
+@MainActor
+private func model(
+    _ nodes: [(CGRect, UUID?)] = [], _ areas: [CanvasArea] = [], active: UUID? = nil, camera: Camera = Camera()
+) -> (CanvasModel, [UUID]) {
+    let nodes = nodes.map { CanvasNode(terminal: UUID(), frame: $0.0, area: $0.1) }
+    let document = CanvasDocument(
+        id: UUID(), nodes: nodes, camera: SavedCamera(camera: camera, viewport: window), areas: areas, activeArea: active
+    )
+    return (CanvasModel(document: document), nodes.map(\.id))
+}
+
+@MainActor
+@Suite struct AreaTests {
+    // MARK: A new one
+
+    @Test func `it comes to the right of everything, or in the middle of an empty canvas`() {
+        for (nodes, areas, origin) in [
+            ([], [], CGPoint(x: 280, y: 254)),
+            ([(rect(100, 80, 600, 400), nil)], [], CGPoint(x: 840, y: 80)),
+            ([(rect(100, 80, 600, 400), nil)], [area("/busca", rect(840, 200))], CGPoint(x: 1540, y: 80)),
+        ] as [([(CGRect, UUID?)], [CanvasArea], CGPoint)] {
+            let (m, _) = model(nodes, areas), before = m.document
+            let new = [ListedWorktree(folder: "/exportar", title: "feat/exportar")]
+            let isAdded = m.addAreas(new, visibleArea: screen)
+            #expect(isAdded && m.document.areas.dropLast() == areas[...] && m.document.nodes == before.nodes)
+            let added = m.area(of: "/exportar")
+            #expect(added?.frame == rect(origin.x, origin.y) && added?.branch == "feat/exportar")
+            #expect(m.camera == before.camera?.camera && m.activeArea == nil)
+            // The same worktree has one place.
+            let isAddedAgain = m.addAreas(new, visibleArea: screen)
+            #expect(!isAddedAgain && m.document.areas.count == areas.count + 1 && !m.canUndo)
+        }
+    }
+
+    @Test func `several that arrive together are close to a square, and none covers another`() {
+        let (m, _) = model([(rect(100, 80, 600, 400), nil)])
+        m.addAreas((0..<5).map { ListedWorktree(folder: "/\($0)", title: "\($0)") }, visibleArea: screen)
+        #expect(m.document.areas.map(\.frame) == [
+            rect(840, 80), rect(1540, 80), rect(2240, 80), rect(840, 554), rect(1540, 554),
+        ])
+        #expect(m.document.areas.map(\.folder) == ["/0", "/1", "/2", "/3", "/4"])
+        // The next one does not go over these.
+        m.addAreas([ListedWorktree(folder: "/5", title: "5")], visibleArea: screen)
+        #expect(m.area(of: "/5")?.frame == rect(2940, 80))
+    }
+
+    @Test func `the one of the project and one without its folder get no place`() {
+        let (m, _) = model()
+        let isAdded = m.addAreas([
+            ListedWorktree(folder: "/app", title: "main", isCurrent: true), ListedWorktree(folder: "/gone", title: "gone", isReady: false),
+            ListedWorktree(folder: "relative", title: "relative"),
+        ], visibleArea: screen)
+        #expect(!isAdded && m.document.areas.isEmpty)
+    }
+
+    @Test func `it never goes where the file would refuse it`() {
+        let (m, _) = model([(rect(999_900, -1_000_000, 50_000), nil)])
+        m.addAreas([ListedWorktree(folder: "/far", title: "far")], visibleArea: screen)
+        #expect(m.document.areas.map(\.frame) == [rect(1_000_000, -1_000_000)])
+    }
+
+    @Test func `the camera moves only as far as it takes, and gets farther only when it has to`() {
+        let terminal = rect(100, 80, 600, 400)
+        let (m, _) = model([(terminal, nil)], [area("/exportar", rect(840, 80))]), id = m.document.areas[0].id
+        let shown = m.cameraShowing(id, in: window)
+        #expect(shown == Camera(origin: CGPoint(x: 300, y: -14)))
+        m.setCamera(shown, viewport: window)
+        #expect(m.cameraShowing(id, in: window) == shown)
+
+        // In view without any margin is in view.
+        let near = Camera(origin: CGPoint(x: 840, y: -14))
+        m.setCamera(near, viewport: window)
+        #expect(m.cameraShowing(id, in: window) == near)
+
+        let small = CGSize(width: 640, height: 480)
+        m.setCamera(Camera(scale: 1.56), viewport: small)
+        let far = m.cameraShowing(id, in: small), view = far.toView(rect(840, 48, 560, 366))
+        #expect(abs(far.scale - 356.0 / 366) < 0.0001)
+        #expect(CGRect(x: 20, y: 62, width: 600, height: 356).insetBy(dx: -0.01, dy: -0.01).contains(view))
+        m.setCamera(far, viewport: small)
+        #expect(m.cameraShowing(id, in: small) == far)
+    }
+
+    @Test func `the project has nothing to show without terminals`() {
+        let (m, _) = model([], [area("/a", rect(5000, 5000))])
+        #expect(m.bounds(of: nil) == nil && m.cameraShowing(nil, in: window) == m.camera)
+    }
+
+    // MARK: Where a drawing goes
+
+    @Test func `a drawing belongs to the terminal under it, then to the smallest area, then to the active one`() {
+        let export = area("/exportar", rect(900, 120)), timeout = area("/timeout")
+        let (m, _) = model([
+            (rect(1300, 300, 300, 200), nil), (rect(840, 500, 300, 200), timeout.id), (rect(1500, 60, 300, 200), timeout.id),
+        ], [timeout, export], active: timeout.id)
+        #expect(m.destination(from: CGPoint(x: 1350, y: 350)) == nil)
+        #expect(m.destination(from: CGPoint(x: 950, y: 150)) == export.id)
+        #expect(m.destination(from: CGPoint(x: 100, y: 900)) == timeout.id)
+        // Between the two terminals of an area.
+        #expect(m.destination(from: CGPoint(x: 1200, y: 600)) == timeout.id)
+        m.activate(nil)
+        #expect(m.destination(from: CGPoint(x: 100, y: 900)) == nil)
+        #expect(m.destination(from: CGPoint(x: 1200, y: 600)) == timeout.id)
+    }
+
+    @Test func `the terminal in front decides, whatever is behind it`() {
+        let export = area("/exportar")
+        let (m, ids) = model([(rect(0, 0, 300, 200), nil), (rect(100, 100, 300, 200), export.id)], [export])
+        #expect(m.destination(from: CGPoint(x: 150, y: 150)) == export.id)
+        m.bringToFront(ids[0])
+        #expect(m.destination(from: CGPoint(x: 150, y: 150)) == nil)
+    }
+
+    // MARK: Its limits
+
+    @Test func `they follow the terminals, and come back to the empty size where the last one was`() {
+        let export = area("/exportar", rect(840, 80)), a = UUID(), b = UUID()
+        let (m, _) = model([], [export])
+        #expect(m.bounds(of: export.id) == rect(840, 80))
+        m.add(a, at: rect(900, 120, 300, 200), in: export.id)
+        m.add(b, at: rect(1300, 200, 300, 200), in: export.id)
+        #expect(m.bounds(of: export.id) == rect(900, 120, 700, 280))
+        #expect(m.apply([b: rect(1400, 200, 300, 200)], as: .move) != nil)
+        #expect(m.bounds(of: export.id) == rect(900, 120, 800, 280))
+        #expect(m.apply([b: rect(1400, 200, 400, 300)], as: .resize) != nil)
+        #expect(m.bounds(of: export.id) == rect(900, 120, 900, 380))
+        m.remove(a)
+        #expect(m.bounds(of: export.id) == rect(1400, 200, 400, 300))
+        m.remove(b)
+        #expect(m.isEmpty(export.id) && m.bounds(of: export.id) == rect(1400, 200))
+        #expect(m.undo() == nil && m.document.nodes.isEmpty && m.bounds(of: export.id) == rect(1400, 200))
+    }
+
+    @Test func `an empty area counts for what is on the canvas, and one with terminals only through them`() {
+        let export = area("/exportar", rect(3000, 100)), used = area("/used", rect(-9000, -9000))
+        let (m, _) = model([(rect(100, 100, 300, 200), used.id)], [export, used])
+        #expect(m.contentBounds() == rect(100, 100, 3460, 334))
+        #expect(m.cameraShowingAll(in: window)?.shows(rect(3000, 100), in: window) == true)
+        #expect(model([], [export]).0.contentBounds() == rect(3000, 100))
+    }
+
+    @Test func `a terminal of an area that is not on the canvas is of the project`() {
+        let (m, _) = model(), terminal = UUID()
+        m.add(terminal, at: rect(0, 0), in: UUID())
+        m.activate(UUID())
+        #expect(m.document.nodes.map(\.area) == [nil] && m.activeArea == nil)
+    }
+
+    // MARK: Terminals without a place
+
+    @Test func `they go to the innermost worktree around their folder`() {
+        let app = area("/w/app"), export = area("/w/app/exportar"), similar = area("/w/app/export")
+        func place(_ folder: String, project: String) -> UUID? {
+            let (m, _) = model([], [export, app, similar]), terminal = UUID()
+            m.reconcile(alive: [(terminal, CGSize(width: 300, height: 200))], visibleArea: screen, folders: [terminal: folder], project: project)
+            return m.document.nodes.first?.area
+        }
+        #expect(place("/w/app/exportar/src", project: "/p") == export.id)
+        #expect(place("/w/app/exportar", project: "/p") == export.id)
+        #expect(place("/w/app/other", project: "/p") == app.id)
+        #expect(place("/elsewhere", project: "/p") == nil)
+        #expect(place("/p/src", project: "/p") == nil)
+        // The project may be a worktree inside another.
+        #expect(place("/w/app/inner/src", project: "//w/app/inner/") == nil)
+        #expect(place("/w/app/exportar/src", project: "/w") == export.id)
+    }
+
+    @Test func `when the service no longer has them, the area stays where the last one was`() {
+        let export = area("/exportar")
+        let (m, _) = model([(rect(500, 600, 300, 200), export.id)], [export], active: export.id)
+        #expect(m.reconcile(alive: [], visibleArea: screen))
+        #expect(m.document.areas.map(\.frame) == [rect(500, 600)] && m.activeArea == export.id)
+    }
+
+    /// The list of terminals could not be read, and they may come back in the next service.
+    @Test func `while they may still come back, the area stays where they were, and Git does not take it away`() {
+        let export = area("/exportar"), frame = rect(500, 600, 300, 200)
+        let (m, ids) = model([(frame, export.id)], [export], active: export.id), saved = m.document
+        var isChanged = m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        #expect(!isChanged && m.savedDocument == saved)
+        #expect(m.isEmpty(export.id) && m.bounds(of: export.id) == frame && m.contentBounds() == frame)
+        isChanged = m.update(with: [], isComplete: true, project: "/app")
+        #expect(!isChanged && m.savedDocument == saved)
+        isChanged = m.reconcile(alive: [(ids[0], frame.size)], visibleArea: screen)
+        #expect(!isChanged && m.document == saved && m.bounds(of: export.id) == frame)
+    }
+
+    @Test func `the area of one that was waiting and closed is where it was`() {
+        let export = area("/exportar")
+        let (m, ids) = model([(rect(500, 600, 300, 200), export.id)], [export])
+        m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        m.remove(ids[0])
+        #expect(m.savedDocument.nodes.isEmpty && m.document.areas.map(\.frame) == [rect(500, 600)])
+    }
+
+    // MARK: What Git says
+
+    @Test func `an empty area leaves only after a complete reading without its worktree`() {
+        let export = area("/exportar"), filters = area("/filtros"), search = area("/busca", branch: "feat/busca")
+        let (m, _) = model([(rect(0, 0), filters.id)], [export, filters, search], active: export.id)
+        let before = m.document, list = [ListedWorktree(folder: "/busca", title: "feat/busca")]
+        #expect(!m.update(with: list, isComplete: false, project: "/app"))
+        #expect(!m.update(with: list, isComplete: true, busy: [export.id], project: "/app"))
+        #expect(m.document == before)
+        #expect(m.update(with: list, isComplete: true, project: "/app"))
+        #expect(m.document.areas == [filters, search] && m.activeArea == nil && m.document.nodes == before.nodes)
+        let newer = [
+            ListedWorktree(folder: "/busca", title: "outra", isReady: false),
+            ListedWorktree(folder: "/filtros", title: "0a0a0a0", isDetached: true),
+        ]
+        #expect(m.update(with: newer, isComplete: false, project: "/app"))
+        #expect(m.document.areas.map(\.branch) == ["0a0a0a0", "outra"])
+    }
+
+    @Test func `one that Git moved keeps its place and its terminals in the new folder`() {
+        let export = area("/exportar", branch: "feat/exportar"), search = area("/busca", rect(900, 0), branch: "feat/busca")
+        let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document
+        let list = [ListedWorktree(folder: "/novo", title: "feat/exportar"), ListedWorktree(folder: "/outro", title: "feat/busca")]
+        // Without all of them, the old folder may be among those that did not come. In use, it waits.
+        #expect(!m.update(with: list, isComplete: false, project: "/app"))
+        #expect(!m.update(with: list, isComplete: true, busy: [export.id, search.id], project: "/app"))
+        #expect(m.update(with: list, isComplete: true, project: "/app"))
+        #expect(m.document.areas.map(\.folder) == ["/novo", "/outro"] && m.document.areas.map(\.id) == [export.id, search.id])
+        #expect(m.document.areas.map(\.frame) == before.areas.map(\.frame) && m.document.nodes == before.nodes)
+        #expect(m.activeArea == export.id)
+        let isAdded = m.addAreas(list, visibleArea: screen)
+        #expect(!isAdded)
+    }
+
+    @Test func `a commit without a branch, the project and a folder that cannot be used do not pass for one that moved`() {
+        let export = area("/exportar", branch: "feat/exportar"), review = area("/revisao", rect(900, 0), branch: "0a0a0a0")
+        let nodes: [(CGRect, UUID?)] = [(rect(0, 0), export.id), (rect(900, 0), review.id)]
+        for other in [
+            ListedWorktree(folder: "/app", title: "feat/exportar", isCurrent: true),
+            ListedWorktree(folder: "/novo", title: "feat/exportar", isReady: false),
+            ListedWorktree(folder: "/novo", title: "0a0a0a0", isDetached: true),
+        ] {
+            let (m, _) = model(nodes, [export, review])
+            #expect(!m.update(with: [other], isComplete: true, project: "/app"))
+            #expect(m.document.areas == [export, review])
+        }
+    }
+
+    /// The person showed the project in the folder of one of its worktrees.
+    @Test func `the area of the worktree the project went to becomes the one of the project`() {
+        let export = area("/exportar"), search = area("/busca", rect(900, 0))
+        let (m, ids) = model([(rect(0, 0), export.id), (rect(900, 0), search.id)], [export, search], active: export.id)
+        let list = [
+            ListedWorktree(folder: "/exportar", title: "feat/exportar", isCurrent: true), ListedWorktree(folder: "/busca", title: "feat/busca"),
+        ]
+        #expect(m.update(with: list, isComplete: true, project: "/exportar"))
+        #expect(m.document.areas.map(\.id) == [search.id] && m.activeArea == nil)
+        #expect(m.document.nodes.map(\.id) == ids && m.document.nodes.map(\.area) == [nil, search.id])
+    }
+
+    @Test func `the worktrees inside a project that moved go with it, and stay while Git has the old path`() {
+        let inside = area("/old/app/wt/exportar"), outside = area("/fora/busca"), similar = area("/old/app-2/x")
+        let (m, _) = model([], [inside, outside, similar])
+        #expect(m.moveAreas(from: "//old/app/", to: "/new/app"))
+        #expect(m.document.areas.map(\.folder) == ["/new/app/wt/exportar", "/fora/busca", "/old/app-2/x"])
+        #expect(m.document.areas.map(\.id) == [inside.id, outside.id, similar.id])
+        #expect(!m.moveAreas(from: "/old/app", to: "/new/app"))
+
+        let list = [
+            ListedWorktree(folder: "/fora/busca", title: "busca"), ListedWorktree(folder: "/old/app-2/x", title: "x"),
+        ]
+        let gone = ListedWorktree(folder: "/old/app/wt/exportar", title: "exportar", isReady: false)
+        #expect(m.update(with: list + [gone], isComplete: true, project: "/new/app"))
+        #expect(m.document.areas.count == 3)
+        #expect(m.update(with: list, isComplete: true, project: "/new/app"))
+        #expect(m.document.areas.map(\.folder) == ["/fora/busca", "/old/app-2/x"])
+    }
+
+    @Test func `a path is inside another only from a slash on`() {
+        #expect(FolderPath.rest(of: "/a/b/c", in: "/a/b") == "/c")
+        #expect(FolderPath.rest(of: "/a/b", in: "//a/b/") == "")
+        #expect(FolderPath.rest(of: "/a/bc", in: "/a/b") == nil)
+        #expect(FolderPath.rest(of: "/a", in: "/") == "/a")
+        #expect(FolderPath.joining("/", "/a") == "/a" && FolderPath.joining("/n/", "/a") == "/n/a")
+    }
+}
+
+/// The areas in the layout file, which had none before.
+@Suite struct AreaFileTests {
+    private let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    private let id = UUID()
+    private var file: LayoutFile { LayoutFile(base: base, id: id) }
+    private var url: URL { base.appendingPathComponent("projects/\(id.uuidString.lowercased()).json") }
+
+    private func write(_ fields: String) throws {
+        try FileManager.default.createDirectory(at: base.appendingPathComponent("projects"), withIntermediateDirectories: true)
+        try Data(#"{"version":1,"id":"\#(id.uuidString)",\#(fields)}"#.utf8).write(to: url)
+    }
+
+    private func cleanUp() { try? FileManager.default.removeItem(at: base) }
+
+    private func uuid(_ last: Int) -> UUID { UUID(uuidString: "00000000-0000-0000-0000-00000000000\(last)")! }
+
+    private func item(_ last: Int, _ key: String, _ rest: String, width: String = "300") -> String {
+        #"{"\#(key)":"\#(uuid(last).uuidString)",\#(rest)"x":\#(last * 10),"y":80,"width":\#(width),"height":200}"#
+    }
+
+    private func place(_ last: Int, _ area: Int? = nil) -> CanvasNode {
+        CanvasNode(terminal: uuid(last), frame: rect(CGFloat(last * 10), 80, 300, 200), area: area.map(uuid))
+    }
+
+    @Test func `they come back as they were, in closed files`() throws {
+        defer { cleanUp() }
+        let export = area("/wt/-açaí \"2\"", rect(840, 80), branch: "feat/exportar"), search = area("/wt/busca")
+        let document = CanvasDocument(
+            id: id, nodes: [place(1), CanvasNode(terminal: uuid(2), frame: rect(0, 0), area: export.id)],
+            areas: [export, search], activeArea: search.id
+        )
+        try file.write(document)
+        #expect(file.read() == .current(document))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        #expect(json["version"] as? Int == 2 && json["activeArea"] as? String == search.id.uuidString)
+        for (path, mode) in [(url.path, 0o600), (url.deletingLastPathComponent().path, 0o700)] {
+            #expect(try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int == mode)
+        }
+    }
+
+    @Test func `a file from before them opens the same`() throws {
+        defer { cleanUp() }
+        try write(
+            #""nodes":[\#(item(1, "terminal", "")),\#(item(2, "terminal", ""))],"#
+                + #""camera":{"x":5,"y":6,"scale":0.8,"width":1120,"height":780}"#
+        )
+        #expect(file.read() == .current(CanvasDocument(
+            id: id, nodes: [place(1), place(2)],
+            camera: SavedCamera(camera: Camera(origin: CGPoint(x: 5, y: 6), scale: 0.8), viewport: window)
+        )))
+    }
+
+    @Test func `a bad area takes only itself away, and its terminals stay in their places`() throws {
+        defer { cleanUp() }
+        let good = item(5, "id", #""folder":"/wt/a","branch":"a","#)
+        let areas = [
+            good, good, item(6, "id", #""folder":"/wt/a","#), item(7, "id", #""folder":"/wt/b","#, width: "\"wide\""),
+            item(8, "id", #""folder":"relative","#), item(9, "id", #""folder":"/wt/c","#, width: "NaN"), "7",
+        ]
+        let nodes = [(1, 5), (2, 6), (3, 7), (4, 8)].map { node, area in
+            item(node, "terminal", #""area":"\#(uuid(area).uuidString)","#)
+        } + [item(5, "terminal", #""area":7,"#)]
+        try write(#""nodes":[\#(nodes.joined(separator: ","))],"areas":[\#(areas.joined(separator: ","))],"activeArea":"\#(uuid(7).uuidString)""#)
+        let expected = CanvasDocument(
+            id: id, nodes: [place(1, 5), place(2), place(3), place(4), place(5)],
+            areas: [CanvasArea(id: uuid(5), folder: "/wt/a", branch: "a", frame: rect(50, 80, 300, 200))]
+        )
+        #expect(file.read() == .current(expected))
+        try file.write(expected)
+        #expect(file.read() == .current(expected))
+    }
+
+    @Test(arguments: [#""areas":7"#, #""areas":null,"activeArea":[]"#, #""areas":{"a":1},"activeArea":"x""#])
+    func `areas that are not a list leave the terminals`(bad: String) throws {
+        defer { cleanUp() }
+        try write(#""nodes":[\#(item(1, "terminal", ""))],\#(bad)"#)
+        #expect(file.read() == .current(CanvasDocument(id: id, nodes: [place(1)])))
+    }
+
+    @Test func `what it would not read does not replace a good file`() throws {
+        defer { cleanUp() }
+        let good = CanvasDocument(id: id, areas: [area("/wt/a")])
+        try file.write(good)
+        for bad in [
+            CanvasDocument(id: id, areas: [area("relative")]), CanvasDocument(id: id, areas: [area("/a"), area("/a")]),
+            CanvasDocument(id: id, nodes: [place(1, 2)]), CanvasDocument(id: id, activeArea: UUID()),
+            CanvasDocument(id: id, areas: [area("/" + String(repeating: "a", count: 1024))]),
+        ] { #expect(throws: LayoutError.noPermissionOrSpace) { try file.write(bad) } }
+        #expect(file.read() == .current(good))
+    }
+}

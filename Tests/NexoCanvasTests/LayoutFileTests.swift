@@ -141,6 +141,41 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         #expect(try FileManager.default.contentsOfDirectory(atPath: c.folder.path).count == 1)
     }
 
+    /// So that a Nexo from before the areas, which reads up to version 1, leaves the file as it is.
+    @Test func whatWasOfTheFirstVersionBecomesOfTheSecondOnlyWhenWritten() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let text = c.json(version: 1, nodes: [node(1), node(2, x: "600")])
+        try c.write(text)
+        guard case .current(let read) = c.layoutFile.read() else {
+            Issue.record("the layout was lost")
+            return
+        }
+        #expect(read.nodes.map(\.frame.minX) == [0, 600] && read.nodes.allSatisfy(\.isTerminal))
+        #expect(read.areas.isEmpty && read.activeArea == nil)
+        #expect(try String(contentsOf: c.current, encoding: .utf8) == text)
+        try c.layoutFile.write(read)
+        #expect(c.layoutFile.read() == .current(read))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
+        #expect(json["version"] as? Int == 2)
+        // The one of before is still next to it.
+        #expect(try String(contentsOf: c.previous, encoding: .utf8) == text)
+    }
+
+    @Test func whatIsNotATerminalKeepsItsPlace() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        var d = c.document()
+        d.nodes.append(CanvasNode(id: UUID(), kind: .other("note"), frame: CGRect(x: 40, y: 90, width: 200, height: 120)))
+        try c.layoutFile.write(d)
+        #expect(c.layoutFile.read() == .current(d))
+        let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
+        let nodes = try #require(json["nodes"] as? [[String: Any]])
+        #expect(nodes.map { Set($0.keys) } == [
+            ["terminal", "x", "y", "width", "height"], ["id", "kind", "x", "y", "width", "height"],
+        ])
+    }
+
     @Test func aNewerPreviousCopyCountsAsNewer() throws {
         let c = Fixture()
         defer { c.cleanUp() }
@@ -243,7 +278,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(d)
         #expect(c.layoutFile.read() == .current(d))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 1)
+        #expect(json["version"] as? Int == 2)
         #expect(json["camera"] as? [String: Double] == ["x": -50.5, "y": 30, "scale": 0.42, "width": 1120, "height": 780])
     }
 
