@@ -41,6 +41,10 @@ import Testing
             .inspect(folder: "/tmp/naïve folder"),
             .open(id: id, project: UUID(), folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
             .open(id: id, project: UUID(), folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
+            .open(
+                id: id, project: UUID(), folder: "/wt/a", expectedBranch: "a",
+                worktree: WorktreeClaim(project: "/tmp/naïve folder", identity: "a@1.2"), grid: Grid(columns: 2, rows: 1)
+            ),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"), .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
@@ -78,15 +82,17 @@ import Testing
 
     @Test(arguments: [
         (WorktreeReport.noRepository, #"{"noRepository":{}}"#), (.unreadable, #"{"unreadable":{}}"#),
-        (.repository([], truncated: true), #"{"repository":{"truncated":true,"worktrees":[]}}"#),
+        (.repository([], .truncated), #"{"repository":{"extent":"truncated","worktrees":[]}}"#),
         (
             .repository([
                 Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
                 Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
-            ], truncated: false),
-            #"{"repository":{"truncated":false,"worktrees":["#
+                Worktree(path: "/c", branch: "c", commit: "0c", identity: "c@1.2"),
+            ], .partial),
+            #"{"repository":{"extent":"partial","worktrees":["#
                 + #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"\/a"},"#
-                + #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"\/b"}]}}"#
+                + #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"\/b"},"#
+                + #"{"branch":"c","commit":"0c","folder":"ready","identity":"c@1.2","isCurrent":false,"isMain":false,"path":"\/c"}]}}"#
         ),
     ])
     func `the format of the worktrees does not change`(report: WorktreeReport, json: String) throws {

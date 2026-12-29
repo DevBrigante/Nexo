@@ -41,18 +41,19 @@ public struct ListedWorktree: Equatable, Sendable {
     public var folder: String
     /// The branch or, with a detached HEAD, the start of the commit.
     public var title: String
-    public var isDetached: Bool
     /// The one of the project, which has no area of its own.
     public var isCurrent: Bool
     /// Whether its folder can be used now.
     public var isReady: Bool
+    /// The same wherever Git moves it. `nil` when nobody could tell.
+    public var identity: String?
 
-    public init(folder: String, title: String, isDetached: Bool = false, isCurrent: Bool = false, isReady: Bool = true) {
+    public init(folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil) {
         self.folder = folder
         self.title = title
-        self.isDetached = isDetached
         self.isCurrent = isCurrent
         self.isReady = isReady
+        self.identity = identity
     }
 }
 
@@ -239,36 +240,39 @@ public final class CanvasModel {
         )
         if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
         origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
-        let new = CanvasArea(folder: worktree.folder, branch: worktree.title, frame: CGRect(origin: origin, size: size))
+        let new = CanvasArea(
+            folder: worktree.folder, branch: worktree.title, identity: worktree.identity,
+            frame: CGRect(origin: origin, size: size)
+        )
         // What the file would refuse would stop everything else from being saved.
         guard new.isValid else { return nil }
         document.areas.append(new)
         return new.id
     }
 
-    /// What Git said of the worktrees. The place of one that went to another folder goes along with it. An empty area whose
-    /// worktree is no longer there leaves, but only when the reading is complete, and never one that is in `busy` or that
-    /// still has terminals. Returns `true` if something in the file changed.
+    /// What Git said of the worktrees. Only a complete reading takes something from one place to another: the area of one that
+    /// Git moved goes along to its new folder, the one the project is in now becomes the one of the project, and an empty one
+    /// whose worktree is no longer there leaves. Never one that is in `busy`, nor one that still has terminals, which stays
+    /// where it is. Returns `true` if something in the file changed.
     @discardableResult
     public func update(
         with worktrees: [ListedWorktree], isComplete: Bool, busy: Set<UUID> = [], project: String
     ) -> Bool {
-        let before = savedDocument, taken = Set(before.areas.map(\.folder))
-        // With the same branch in another folder: Git does not let two worktrees have one.
-        let newcomers = worktrees.filter { $0.isReady && !$0.isDetached && !$0.isCurrent && !taken.contains($0.folder) }
-        var moved = Dictionary(newcomers.map { ($0.title, $0) }, uniquingKeysWith: { first, _ in first })
-        let used = Set(before.nodes.compactMap(\.area))
+        let before = savedDocument, used = Set(before.nodes.compactMap(\.area))
+        let moved = isComplete ? moves(to: worktrees, busy: busy) : [:]
         for (i, area) in before.areas.enumerated().reversed() {
-            if let worktree = worktrees.first(where: { $0.folder == area.folder }) {
+            if let worktree = moved[area.id] ?? worktrees.first(where: { $0.folder == area.folder }) {
+                document.areas[i].folder = worktree.folder
                 document.areas[i].branch = worktree.title
-                if worktree.isCurrent { mergeIntoProject(at: i) }
+                // Another one may be in the place of the one of this area, which goes to its new folder when it can.
+                let isElsewhere = worktrees.contains { $0.identity == area.identity && $0.folder != worktree.folder }
+                if area.identity == nil || isComplete && !isElsewhere {
+                    document.areas[i].identity = worktree.identity ?? area.identity
+                }
+                if worktree.isCurrent, isComplete { mergeIntoProject(at: i) }
                 continue
             }
             guard isComplete, !busy.contains(area.id) else { continue }
-            if let worktree = area.branch.flatMap({ moved.removeValue(forKey: $0) }) {
-                document.areas[i].folder = worktree.folder
-                continue
-            }
             guard !used.contains(area.id) else { continue }
             // After the project moves, Git goes on with the old path of what was inside until someone repairs it.
             let hasOldPath = FolderPath.rest(of: area.folder, in: project).map { rest in
@@ -281,6 +285,26 @@ public final class CanvasModel {
             if document.activeArea == area.id { document.activeArea = nil }
         }
         return savedDocument != before
+    }
+
+    /// The worktrees that are now in another folder, by their areas. The branch does not tell them: it goes from one to
+    /// another. No two areas come to have the same folder.
+    private func moves(to worktrees: [ListedWorktree], busy: Set<UUID>) -> [UUID: ListedWorktree] {
+        var known: [String: ListedWorktree] = [:], moves: [UUID: ListedWorktree] = [:]
+        for worktree in worktrees where worktree.isReady && !worktree.isCurrent {
+            if let identity = worktree.identity { known[identity] = worktree }
+        }
+        for area in document.areas where !busy.contains(area.id) {
+            guard let worktree = area.identity.flatMap({ known.removeValue(forKey: $0) }), worktree.folder != area.folder
+            else { continue }
+            moves[area.id] = worktree
+        }
+        // One that cannot go stays in its folder, and may be in the way of another.
+        while true {
+            let taken = Set(document.areas.filter { moves[$0.id] == nil }.map(\.folder))
+            guard let blocked = moves.first(where: { taken.contains($0.value.folder) }) else { return moves }
+            moves[blocked.key] = nil
+        }
     }
 
     /// The project is now in the worktree of this area. Its terminals stay where they are.

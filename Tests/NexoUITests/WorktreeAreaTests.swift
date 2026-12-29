@@ -11,23 +11,30 @@ private let home = "/private/tmp"
 private let main = Worktree(path: home, branch: "main", commit: commit, isMain: true, isCurrent: true)
 
 private func worktree(_ name: String, _ folder: Worktree.Folder = .ready) -> Worktree {
-    Worktree(path: "/wt/" + name, branch: "feat/" + name, commit: commit, folder: folder)
+    Worktree(
+        path: "/wt/" + name, branch: "feat/" + name, commit: commit, folder: folder,
+        identity: folder == .ready ? name + "@1" : nil
+    )
 }
 
 private func repository(_ names: String...) -> WorktreeReport {
-    .repository([main] + names.map { worktree($0) }, truncated: false)
+    .repository([main] + names.map { worktree($0) }, .complete)
 }
 
 /// Stands for the disk and for Git: every folder is there, on the branch it says.
 private final class FakeGit: @unchecked Sendable {
     private let lock = NSLock()
-    private var _report = WorktreeReport.repository([main], truncated: false)
+    private var _report = WorktreeReport.repository([main], .complete)
     private var _readings = 0
-    private var _isHeld = false
+    private var _holdsReadings = false
+    private var _held: [(CheckedContinuation<WorktreeReport, Never>, WorktreeReport)] = []
+    private var _looks: [String: Int] = [:]
+    private var _gates: [String: DispatchSemaphore] = [:]
     private var _branches: [String: String] = [
         home: "main", "/wt/exportar": "feat/exportar", "/wt/timeout": "feat/timeout", "/wt/busca": "feat/busca",
     ]
     private var _missing: Set<String> = []
+    private var _replaced: Set<String> = []
 
     /// What the next reading says, of the folder of the project.
     var report: WorktreeReport {
@@ -35,28 +42,62 @@ private final class FakeGit: @unchecked Sendable {
         set { lock.withLock { _report = newValue } }
     }
     var readings: Int { lock.withLock { _readings } }
-    /// While held, a reading does not end.
-    var isHeld: Bool {
-        get { lock.withLock { _isHeld } }
-        set { lock.withLock { _isHeld = newValue } }
+    /// A reading that starts now has its answer, but only gives it at `releaseReadings`. The ones after `false` do not wait.
+    var holdsReadings: Bool {
+        get { lock.withLock { _holdsReadings } }
+        set { lock.withLock { _holdsReadings = newValue } }
+    }
+    func releaseReadings() {
+        let held = lock.withLock {
+            defer { _held = [] }
+            return _held
+        }
+        for (reading, report) in held { reading.resume(returning: report) }
+    }
+
+    /// How many times the branch of this folder was read.
+    func looks(_ folder: String) -> Int { lock.withLock { _looks[folder, default: 0] } }
+    /// The next one finds the branch of its start, and only tells it after the signal.
+    func holdLook(_ folder: String) -> DispatchSemaphore {
+        let gate = DispatchSemaphore(value: 0)
+        lock.withLock { _gates[folder] = gate }
+        return gate
     }
     func change(_ folder: String, to branch: String) { lock.withLock { _branches[folder] = branch } }
     func remove(_ folder: String) { lock.withLock { _ = _missing.insert(folder) } }
+    /// Something else is in this folder, on a branch with the same name.
+    func replace(_ folder: String) { lock.withLock { _ = _replaced.insert(folder) } }
+
+    private func look(_ folder: String) -> String? {
+        let (branch, gate) = lock.withLock {
+            _looks[folder, default: 0] += 1
+            return (_branches[folder], _gates.removeValue(forKey: folder))
+        }
+        gate?.wait()
+        return branch
+    }
 
     func service() -> TestService {
         TestService(
-            git: LocalGit(timeout: .seconds(30)) { [self] folder in lock.withLock { _branches[folder] } },
+            git: LocalGit(timeout: .seconds(30)) { [self] in look($0) },
             inspectFolder: { [self] folder, _ in
                 if lock.withLock({ _missing.contains(folder) }) { return .missing }
                 return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
             },
             readWorktrees: { [self] folder in
-                let report = lock.withLock {
-                    _readings += 1
-                    return folder == home ? _report : .noRepository
+                await withCheckedContinuation { reading in
+                    let answer: WorktreeReport? = lock.withLock {
+                        _readings += 1
+                        let report = folder == home ? _report : .noRepository
+                        guard _holdsReadings else { return report }
+                        _held.append((reading, report))
+                        return nil
+                    }
+                    if let answer { reading.resume(returning: answer) }
                 }
-                while isHeld { try? await Task.sleep(for: .milliseconds(10)) }
-                return report
+            },
+            checkWorktree: { [self] folder, claim in
+                claim.project == home && !lock.withLock { _replaced.contains(folder) }
             }
         )
     }
@@ -112,16 +153,18 @@ struct WorktreeAreaTests {
             first.drawArea(rect(20, 100, 300, 200))
             try #require(await waitUntil { first.canvas.frameViews.count == index + 1 })
         }
-        var areas = empty.map { CanvasArea(folder: "/wt/" + $0, branch: "feat/" + $0, frame: $1) }
+        var areas = empty.map { CanvasArea(folder: "/wt/" + $0, branch: "feat/" + $0, identity: $0 + "@1", frame: $1) }
         for name in Set(terminals.compactMap { $0.1 }).sorted() {
-            areas.append(CanvasArea(folder: "/wt/" + name, branch: "feat/" + name, frame: rect(0, 0, 560, 334)))
+            areas.append(CanvasArea(
+                folder: "/wt/" + name, branch: "feat/" + name, identity: name + "@1", frame: rect(0, 0, 560, 334)
+            ))
         }
         func id(_ name: String?) -> UUID? { name.flatMap { name in areas.first { $0.folder == "/wt/" + name }?.id } }
         let nodes = zip(first.canvas.frameViews, terminals).map {
             CanvasNode(terminal: $0.id.value, frame: $1.0, area: id($1.1))
         }
         let known = areas.map { String($0.folder.dropFirst("/wt/".count)) }
-        git.report = .repository([main] + (known + listed).map { worktree($0) }, truncated: false)
+        git.report = .repository([main] + (known + listed).map { worktree($0) }, .complete)
         let scene = try await first.reopen(with: CanvasDocument(
             id: Scene.project, nodes: nodes, camera: SavedCamera(camera: camera, viewport: Metrics.window), areas: areas,
             activeArea: id(active)
@@ -156,14 +199,14 @@ struct WorktreeAreaTests {
         git.report = .unreadable
         let scene = try await start()
         let detached = Worktree(path: "/wt/revisao", branch: nil, commit: commit)
-        try await scene.read(.repository([main, detached, worktree("exportar", .volumeMissing)], truncated: false), git)
+        try await scene.read(.repository([main, detached, worktree("exportar", .volumeMissing)], .complete), git)
         scene.project.choose(worktree("exportar", .volumeMissing))
         #expect(scene.controller.document.areas.isEmpty && !scene.canvas.emptyCanvasView.isHidden)
         scene.project.choose(detached)
         #expect(scene.controller.document.areas.map(\.frame) == [rect(280, 254, 560, 334)])
         #expect(scene.canvas.emptyCanvasView.isHidden && scene.canvas.camera == Camera())
         // The disk is back.
-        try await scene.read(.repository([main, detached, worktree("exportar")], truncated: false), git)
+        try await scene.read(.repository([main, detached, worktree("exportar")], .complete), git)
         scene.project.choose(worktree("exportar"))
         #expect(scene.area("exportar")?.frame == rect(980, 254, 560, 334))
     }
@@ -269,7 +312,7 @@ struct WorktreeAreaTests {
         #expect(scene.layoutFile.read() == .current(scene.controller.document))
     }
 
-    enum Interruption: CaseIterable { case esc, folderGone, branchChanged }
+    enum Interruption: CaseIterable { case esc, folderGone, folderReplaced, branchChanged }
 
     @Test(arguments: Interruption.allCases)
     func `a drawing that opens nothing leaves everything as it was`(what: Interruption) async throws {
@@ -285,6 +328,7 @@ struct WorktreeAreaTests {
         switch what {
         case .esc: scene.esc()
         case .folderGone: git.remove("/wt/exportar")
+        case .folderReplaced: git.replace("/wt/exportar")
         case .branchChanged: git.change("/wt/exportar", to: "outra")
         }
         scene.mouse(.leftMouseUp, 720, 520)
@@ -302,6 +346,9 @@ struct WorktreeAreaTests {
         #expect(scene.canvas.notice?.button?.label.text == "Voltar")
         #expect(scene.service.shells.isEmpty && scene.canvas.frameViews.isEmpty)
         #expect(scene.controller.document.areas == before.areas && scene.activeFolder == nil)
+        // What is saved of it can still be reached.
+        scene.project.choose(worktree("exportar"))
+        #expect(scene.activeFolder == "/wt/exportar")
     }
 
     // MARK: Enlarged
@@ -318,7 +365,7 @@ struct WorktreeAreaTests {
         try #require(scene.canvas.enlarged === terminal && terminal.frame != frame)
 
         git.report = .repository(
-            [main, Worktree(path: "/wt/exportar", branch: "feat/nova", commit: commit)], truncated: false
+            [main, Worktree(path: "/wt/exportar", branch: "feat/nova", commit: commit)], .complete
         )
         // `git switch` in the terminal, which is in the folder of the project.
         git.change(home, to: "outra")
@@ -339,11 +386,12 @@ struct WorktreeAreaTests {
         let areas = scene.controller.document.areas, pid = scene.canvas.frameViews[0].state.pid
         var readings = git.readings
         // More than one turn of what looks at the terminals.
-        try await Task.sleep(for: .seconds(5))
+        let looks = git.looks(home)
+        try #require(await waitUntil { git.looks(home) >= looks + 3 })
         #expect(git.readings == readings)
 
         for report in [
-            WorktreeReport.unreadable, .repository([main], truncated: true), .repository([main, worktree("busca")], truncated: false),
+            WorktreeReport.unreadable, .repository([main], .truncated), .repository([main, worktree("busca")], .complete),
         ] {
             #expect(scene.controller.document.areas == areas && scene.activeFolder == "/wt/exportar")
             git.report = report
@@ -352,7 +400,7 @@ struct WorktreeAreaTests {
             try #require(await waitUntil { git.readings == readings })
             try await scene.settleReadings()
             if report == .unreadable {
-                guard case .repository(let worktrees, false)? = scene.project.worktrees.report else {
+                guard case .repository(let worktrees, .complete)? = scene.project.worktrees.report else {
                     Issue.record("the last good list was lost")
                     return
                 }
@@ -380,9 +428,12 @@ struct WorktreeAreaTests {
         let scene = try await scene([(frame, "exportar")], empty: [("busca", rect(500, 100, 560, 334))], active: "exportar")
         let before = scene.controller.document, pid = scene.canvas.frameViews[0].state.pid
         git.change("/novo/exportar", to: "feat/exportar")
-        try await scene.read(.repository([
-            main, Worktree(path: "/novo/exportar", branch: "feat/exportar", commit: commit), worktree("busca"),
-        ], truncated: false), git)
+        // Another one has the branch now, and it does not take the terminals.
+        let moved = Worktree(path: "/novo/exportar", branch: "feat/exportar", commit: commit, identity: "exportar@1")
+        let other = Worktree(path: "/wt/outra", branch: "feat/exportar", commit: commit, identity: "outra@1")
+        try await scene.read(.repository([main, other, worktree("busca")], .partial), git)
+        #expect(scene.controller.document == before)
+        try await scene.read(.repository([main, moved, worktree("busca")], .complete), git)
         #expect(scene.controller.document.areas.map(\.id) == before.areas.map(\.id))
         #expect(Set(scene.controller.document.areas.map(\.folder)) == ["/novo/exportar", "/wt/busca"])
         #expect(scene.controller.document.nodes == before.nodes && scene.controller.document.activeArea == before.activeArea)
@@ -400,7 +451,7 @@ struct WorktreeAreaTests {
         let scene = try await scene([(rect(100, 100, 300, 200), "exportar")], active: "exportar")
         let document = scene.controller.document, pid = scene.canvas.frameViews[0].state.pid
         let label = try #require(scene.canvas.areaViews.first).titleLabel
-        try await scene.read(.repository([main] + (folder.map { [worktree("exportar", $0)] } ?? []), truncated: false), git)
+        try await scene.read(.repository([main] + (folder.map { [worktree("exportar", $0)] } ?? []), .complete), git)
         #expect(scene.project.worktrees.report == git.report)
         #expect(label.text == "feat/exportar" && label.accessibleText == "feat/exportar")
         #expect(scene.controller.document == document && scene.canvas.frameViews.map(\.state.pid) == [pid])
@@ -421,19 +472,19 @@ struct WorktreeAreaTests {
         #expect(labels.map(\.color) == [tokens.blue.ns, tokens.secondary.ns])
 
         let review = Worktree(path: "/wt/exportar", branch: nil, commit: commit)
-        try await scene.read(.repository([main, review], truncated: false), git)
+        try await scene.read(.repository([main, review], .complete), git)
         #expect(labels.map(\.text) == ["main", warned] && labels.map(\.accessibleText) == ["main", warned])
         #expect(labels.map(\.color) == [tokens.blue.ns, tokens.warning.ns])
         scene.project.choose(review)
         #expect(scene.highlighted == [warned] && labels.map(\.color) == [tokens.secondary.ns, tokens.warning.ns])
 
         let project = Worktree(path: home, branch: nil, commit: commit, isMain: true, isCurrent: true)
-        try await scene.read(.repository([project, worktree("exportar")], truncated: false), git)
+        try await scene.read(.repository([project, worktree("exportar")], .complete), git)
         #expect(labels.map(\.text) == [warned, "feat/exportar"])
         #expect(labels.map(\.color) == [tokens.warning.ns, tokens.blue.ns])
     }
 
-    @Test func `an answer that arrives with another project on the screen changes nothing`() async throws {
+    @Test func `an answer from before the project left the screen changes nothing after it is back`() async throws {
         let first = Workspace(id: Scene.project, folder: Scene.home), second = Workspace(id: UUID(), folder: "/other")
         git.report = repository("exportar")
         let scene = Scene(service: git.service(), projects: [first, second])
@@ -445,20 +496,26 @@ struct WorktreeAreaTests {
 
         // Without the worktree, a complete reading would take its area away.
         let good = git.report, readings = git.readings
-        git.isHeld = true
-        git.report = .repository([main], truncated: false)
+        git.holdsReadings = true
+        git.report = .repository([main], .complete)
         scene.project.worktrees.refresh()
         try #require(await waitUntil { git.readings == readings + 1 })
-        let late = scene.project.worktrees
+        git.holdsReadings = false
         git.report = good
+        let project = scene.project
         await scene.controller.enter(second.id)
+        try await scene.settleReadings()
         #expect(scene.controller.document.id == second.id && scene.controller.document.areas.isEmpty)
-        git.isHeld = false
-        try #require(await waitUntil { !late.isReading })
-        try await scene.settleReadings()
-        #expect(scene.controller.document.areas.isEmpty)
+        #expect(!project.worktrees.isReading)
+
         await scene.controller.enter(first.id)
+        // The one of this visit does not wait for the old one.
         try await scene.settleReadings()
+        #expect(scene.project === project && project.worktrees.report == good && scene.controller.document.areas == areas)
+        git.releaseReadings()
+        // By the end of these, the old answer is here too. A new one would not bring the area back.
+        for _ in 0..<3 { try await scene.read(good, git) }
+        #expect(project.worktrees.report == good)
         #expect(scene.controller.document.areas == areas && scene.activeFolder == "/wt/exportar")
     }
 }

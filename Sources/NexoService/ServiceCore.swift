@@ -19,6 +19,7 @@ public actor ServiceCore {
     private let opener: ProcessOpener
     private let inspectFolder: FolderInspecting
     private let readWorktrees: WorktreeReading
+    private let checkWorktree: WorktreeChecking
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -88,7 +89,8 @@ public actor ServiceCore {
         power: any PowerSystem,
         opener: sending @escaping ProcessOpener = PTYProcess.init,
         inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
-        readWorktrees: @escaping WorktreeReading = WorktreeReader.local()
+        readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
+        checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -98,6 +100,7 @@ public actor ServiceCore {
         self.opener = opener
         self.inspectFolder = inspectFolder
         self.readWorktrees = readWorktrees
+        self.checkWorktree = checkWorktree
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -208,10 +211,10 @@ public actor ServiceCore {
         case .inspect(let folder):
             // Reading the branch may take its time, and what the person types meanwhile must go on.
             Task { send(await inspect(folder), call.n, window) }
-        case .open(let id, let project, let folder, let expectedBranch, let grid):
+        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid):
             pendingOpens += 1
             Task {
-                let answer = await open(id, project, folder, expecting: expectedBranch, grid)
+                let answer = await open(id, project, folder, expecting: expectedBranch, worktree, grid)
                 send(answer, call.n, window)
                 didFinishOpening()
             }
@@ -369,22 +372,27 @@ public actor ServiceCore {
 
     private func inspect(_ folder: String) async -> Result<FolderInfo, NexoError> {
         guard await isPresent(folder) else { return .failure(.invalidFolder) }
-        return .success(FolderInfo(branch: await git.head(of: folder)))
+        guard case .branch(let branch) = await git.look(at: folder) else { return .success(FolderInfo(branch: nil)) }
+        return .success(FolderInfo(branch: branch, usesGit: branch != nil))
     }
 
     private func open(
-        _ id: TerminalID, _ project: UUID, _ folder: String, expecting branch: String?, _ grid: Grid
+        _ id: TerminalID, _ project: UUID, _ folder: String, expecting branch: String?, _ worktree: WorktreeClaim?,
+        _ grid: Grid
     ) async -> Result<TerminalState, NexoError> {
         restoreSession()
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
         guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        // Another repository may have come to the place of the worktree, on a branch with the same name.
+        var isSame = true
+        if let worktree { isSame = await checkWorktree(folder, worktree) }
         let current = branch == nil ? nil : await git.head(of: folder)
         // Everything may have been saved and closed meanwhile, and nobody would be left to end the shell.
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         // The same id may have opened meanwhile, and then there is nothing left to check.
         if let existing = terminals[id] { return .success(existing.state) }
-        guard current == branch else { return .failure(.destinationChanged) }
+        guard isSame, current == branch else { return .failure(.destinationChanged) }
         return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid))
     }
 

@@ -33,7 +33,11 @@ struct GitCommand: Sendable {
 
     /// Blocks its thread until it is done, up to `timeout` for everything. `folder` is absolute.
     func state(of folder: String, knownCommit: String?, timeout: Duration) -> GitState {
-        guard Self.repositoryFolder(around: folder) != nil else { return .none }
+        switch Self.repository(around: folder) {
+        case .folder: break
+        case .none: return .none
+        case .unreadable: return .unreadable
+        }
         let deadline = ContinuousClock.now + timeout
         func git(_ arguments: String...) -> Answer? { run(arguments, in: folder, until: deadline, limit: 64 << 10) }
 
@@ -59,16 +63,26 @@ struct GitCommand: Sendable {
         )
     }
 
-    /// The one with a `.git`: this or the nearest above. Starts no process.
-    static func repositoryFolder(around folder: String) -> String? {
+    enum Repository: Equatable {
+        /// The one with a `.git`: the folder itself or the nearest above.
+        case folder(String)
+        case none
+        /// The disk or macOS refused, and there may be one.
+        case unreadable
+    }
+
+    /// Starts no process.
+    static func repository(around folder: String) -> Repository {
         var url = URL(filePath: folder, directoryHint: .isDirectory)
         while true {
             var info = stat()
-            if lstat(url.appending(path: ".git").path(percentEncoded: false), &info) == 0 {
+            let found = lstat(url.appending(path: ".git").path(percentEncoded: false), &info), reason = errno
+            if found == 0 {
                 let path = url.path(percentEncoded: false)
-                return path != "/" && path.hasSuffix("/") ? String(path.dropLast()) : path
+                return .folder(path != "/" && path.hasSuffix("/") ? String(path.dropLast()) : path)
             }
-            guard url.pathComponents.count > 1 else { return nil }
+            guard reason == ENOENT || reason == ENOTDIR else { return .unreadable }
+            guard url.pathComponents.count > 1 else { return .none }
             url.deleteLastPathComponent()
         }
     }
@@ -94,6 +108,7 @@ struct GitCommand: Sendable {
     func run(
         _ arguments: [String], in folder: String, until deadline: ContinuousClock.Instant, limit: Int
     ) -> Answer? {
+        guard ContinuousClock.now < deadline else { return nil }
         let process = Process(), output = Pipe(), ended = DispatchSemaphore(value: 0)
         process.executableURL = URL(filePath: executable)
         // The configuration of the repository may name a program for Git to run even in a reading, and a folder inside it

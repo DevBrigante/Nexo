@@ -82,6 +82,8 @@ final class CanvasController {
     private struct Destination {
         var area: UUID?
         var folder: String
+        /// Of the worktree of the area.
+        var identity: String?
     }
 
     /// Of the drawing going on, from its start to its end.
@@ -435,7 +437,7 @@ final class CanvasController {
 
     private func destination(in area: UUID?) -> Destination {
         let area = model.area(area)
-        return Destination(area: area?.id, folder: area?.folder ?? workspace.folder)
+        return Destination(area: area?.id, folder: area?.folder ?? workspace.folder, identity: area?.identity)
     }
 
     /// The project or the worktree may have gone to another folder since then.
@@ -539,9 +541,9 @@ final class CanvasController {
         } else if case .repository(let worktrees, _) = report, let current = worktrees.first(where: \.isCurrent) {
             lastKnownProjectBranch = current.title
         }
-        guard isActive, isSettled, case .repository(let worktrees, let truncated) = report else { return }
+        guard isActive, isSettled, case .repository(let worktrees, let extent) = report else { return }
         let busy = Set((Array(opening.values) + [drawing].compactMap { $0 }).compactMap(\.area))
-        if model.update(with: worktrees.map(listed), isComplete: !truncated, busy: busy, project: workspace.folder) {
+        if model.update(with: worktrees.map(listed), isComplete: extent == .complete, busy: busy, project: workspace.folder) {
             save()
             showDestination()
         }
@@ -549,8 +551,8 @@ final class CanvasController {
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
         ListedWorktree(
-            folder: worktree.path, title: worktree.title, isDetached: worktree.branch == nil, isCurrent: worktree.isCurrent,
-            isReady: worktree.folder == .ready
+            folder: worktree.path, title: worktree.title, isCurrent: worktree.isCurrent, isReady: worktree.folder == .ready,
+            identity: worktree.identity
         )
     }
 
@@ -629,6 +631,7 @@ final class CanvasController {
 
         let request = Request.open(
             id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,
+            worktree: destination.area.map { _ in WorktreeClaim(project: workspace.folder, identity: destination.identity) },
             grid: TerminalFrameView.grid(for: frame.size)
         )
         do {

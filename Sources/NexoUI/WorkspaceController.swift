@@ -466,9 +466,9 @@ final class WorkspaceController {
         }
         panelModel.terminalCounts = counts
         panelModel.runningProjects = running
-        if isShowingProject, case .repository(let items, let truncated)? = active.worktrees.report {
+        if isShowingProject, case .repository(let items, let extent)? = active.worktrees.report {
             panelModel.worktrees = WorktreePresentation.beyondMain(items)
-            panelModel.worktreesTruncated = truncated
+            panelModel.worktreesTruncated = extent == .truncated
         } else {
             panelModel.worktrees = []
             panelModel.worktreesTruncated = false

@@ -69,18 +69,21 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
     public var folder: String
     /// The last one Git told. With a detached HEAD, the start of the commit.
     public var branch: String?
+    /// Which worktree it is of, wherever Git moves it. `nil` while nobody could tell.
+    public var identity: String?
     /// While it is empty. With terminals, it takes the place of all of them: see `CanvasModel.bounds`.
     public var frame: CGRect
 
-    public init(id: UUID = UUID(), folder: String, branch: String?, frame: CGRect) {
+    public init(id: UUID = UUID(), folder: String, branch: String?, identity: String? = nil, frame: CGRect) {
         self.id = id
         self.folder = folder
         self.branch = branch
+        self.identity = identity
         self.frame = frame
     }
 
     private enum Key: String, CodingKey {
-        case id, folder, branch
+        case id, folder, branch, identity
     }
 
     public init(from decoder: any Decoder) throws {
@@ -88,6 +91,7 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
         id = try container.decode(UUID.self, forKey: .id)
         folder = try container.decode(String.self, forKey: .folder)
         branch = try? container.decodeIfPresent(String.self, forKey: .branch)
+        identity = try? container.decodeIfPresent(String.self, forKey: .identity)
         frame = try CGRect(flat: decoder)
     }
 
@@ -96,6 +100,7 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
         try container.encode(id, forKey: .id)
         try container.encode(folder, forKey: .folder)
         try container.encodeIfPresent(branch, forKey: .branch)
+        try container.encodeIfPresent(identity, forKey: .identity)
         try frame.encodeFlat(to: encoder)
     }
 

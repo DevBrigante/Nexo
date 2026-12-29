@@ -11,8 +11,10 @@ private func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat = 560, _ height: 
     CGRect(x: x, y: y, width: width, height: height)
 }
 
-private func area(_ folder: String, _ frame: CGRect = rect(0, 0), branch: String? = nil) -> CanvasArea {
-    CanvasArea(folder: folder, branch: branch, frame: frame)
+private func area(
+    _ folder: String, _ frame: CGRect = rect(0, 0), branch: String? = nil, identity: String? = nil
+) -> CanvasArea {
+    CanvasArea(folder: folder, branch: branch, identity: identity, frame: frame)
 }
 
 @MainActor
@@ -213,38 +215,76 @@ private func model(
         #expect(m.document.areas == [filters, search] && m.activeArea == nil && m.document.nodes == before.nodes)
         let newer = [
             ListedWorktree(folder: "/busca", title: "outra", isReady: false),
-            ListedWorktree(folder: "/filtros", title: "0a0a0a0", isDetached: true),
+            ListedWorktree(folder: "/filtros", title: "0a0a0a0", identity: "f@1"),
         ]
         #expect(m.update(with: newer, isComplete: false, project: "/app"))
-        #expect(m.document.areas.map(\.branch) == ["0a0a0a0", "outra"])
+        #expect(m.document.areas.map(\.branch) == ["0a0a0a0", "outra"] && m.document.areas.map(\.identity) == ["f@1", nil])
     }
 
     @Test func `one that Git moved keeps its place and its terminals in the new folder`() {
-        let export = area("/exportar", branch: "feat/exportar"), search = area("/busca", rect(900, 0), branch: "feat/busca")
+        let export = area("/exportar", identity: "e@1"), search = area("/busca", rect(900, 0), identity: "b@1")
         let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document
-        let list = [ListedWorktree(folder: "/novo", title: "feat/exportar"), ListedWorktree(folder: "/outro", title: "feat/busca")]
+        // Also when its branch is another one now.
+        let list = [
+            ListedWorktree(folder: "/novo", title: "outra", identity: "e@1"),
+            ListedWorktree(folder: "/outro", title: "feat/busca", identity: "b@1"),
+        ]
         // Without all of them, the old folder may be among those that did not come. In use, it waits.
         #expect(!m.update(with: list, isComplete: false, project: "/app"))
         #expect(!m.update(with: list, isComplete: true, busy: [export.id, search.id], project: "/app"))
         #expect(m.update(with: list, isComplete: true, project: "/app"))
         #expect(m.document.areas.map(\.folder) == ["/novo", "/outro"] && m.document.areas.map(\.id) == [export.id, search.id])
         #expect(m.document.areas.map(\.frame) == before.areas.map(\.frame) && m.document.nodes == before.nodes)
-        #expect(m.activeArea == export.id)
+        #expect(m.document.areas.map(\.branch) == ["outra", "feat/busca"] && m.activeArea == export.id)
         #expect(list.map { m.addArea(for: $0, visibleArea: screen) } == [export.id, search.id])
     }
 
-    @Test func `a commit without a branch, the project and a folder that cannot be used do not pass for one that moved`() {
-        let export = area("/exportar", branch: "feat/exportar"), review = area("/revisao", rect(900, 0), branch: "0a0a0a0")
+    @Test func `the branch, the project and a folder that cannot be used do not pass for one that moved`() {
+        let export = area("/exportar", branch: "feat/exportar", identity: "e@1"), review = area("/revisao", rect(900, 0), branch: "feat/b")
         let nodes: [(CGRect, UUID?)] = [(rect(0, 0), export.id), (rect(900, 0), review.id)]
         for other in [
-            ListedWorktree(folder: "/app", title: "feat/exportar", isCurrent: true),
+            ListedWorktree(folder: "/app", title: "feat/exportar", isCurrent: true, identity: "e@1"),
             ListedWorktree(folder: "/novo", title: "feat/exportar", isReady: false),
-            ListedWorktree(folder: "/novo", title: "0a0a0a0", isDetached: true),
+            // The old one was removed, and its branch is now in another.
+            ListedWorktree(folder: "/novo", title: "feat/exportar", identity: "n@1"),
+            ListedWorktree(folder: "/novo", title: "feat/b", identity: "n@1"),
         ] {
             let (m, _) = model(nodes, [export, review])
             #expect(!m.update(with: [other], isComplete: true, project: "/app"))
             #expect(m.document.areas == [export, review])
         }
+    }
+
+    @Test func `two that trade places take their areas along, and one that cannot go stays`() {
+        let a = area("/a", branch: "a", identity: "a@1"), b = area("/b", rect(900, 0), branch: "b", identity: "b@1")
+        let nodes: [(CGRect, UUID?)] = [(rect(0, 0), a.id), (rect(900, 0), b.id)]
+        let list = [ListedWorktree(folder: "/b", title: "a", identity: "a@1"), ListedWorktree(folder: "/a", title: "b", identity: "b@1")]
+        let (m, _) = model(nodes, [a, b])
+        #expect(m.update(with: list, isComplete: true, project: "/app"))
+        #expect(m.document.areas.map(\.id) == [a.id, b.id] && m.document.areas.map(\.folder) == ["/b", "/a"])
+        #expect(m.document.areas.map(\.branch) == ["a", "b"] && m.document.areas.map(\.identity) == ["a@1", "b@1"])
+
+        // A terminal is about to open in the second one, and no two areas have the same folder.
+        let (waiting, _) = model(nodes, [a, b])
+        waiting.update(with: list, isComplete: true, busy: [b.id], project: "/app")
+        #expect(waiting.document.areas.map(\.folder) == ["/a", "/b"])
+        #expect(waiting.document.areas.map(\.identity) == ["a@1", "b@1"])
+        waiting.update(with: list, isComplete: true, project: "/app")
+        #expect(waiting.document.areas.map(\.folder) == ["/b", "/a"])
+    }
+
+    @Test func `an incomplete reading takes nothing from one place to another`() {
+        let export = area("/exportar", branch: "feat/exportar", identity: "e@1"), search = area("/busca", rect(900, 0), identity: "b@1")
+        let (m, _) = model([(rect(0, 0), export.id)], [export, search], active: export.id), before = m.document
+        let list = [
+            ListedWorktree(folder: "/exportar", title: "nova", isCurrent: true, identity: "x@1"),
+            ListedWorktree(folder: "/novo", title: "b", identity: "b@1"),
+        ]
+        #expect(m.update(with: list, isComplete: false, project: "/exportar"))
+        // The name is what Git says of this folder now.
+        #expect(m.document.areas.map(\.branch) == ["nova", nil] && m.document.areas.map(\.identity) == ["e@1", "b@1"])
+        #expect(m.document.areas.map(\.folder) == ["/exportar", "/busca"] && m.document.nodes == before.nodes)
+        #expect(m.activeArea == export.id)
     }
 
     /// The person showed the project in the folder of one of its worktrees.
@@ -312,7 +352,7 @@ private func model(
 
     @Test func `they come back as they were, in closed files`() throws {
         defer { cleanUp() }
-        let export = area("/wt/-açaí \"2\"", rect(840, 80), branch: "feat/exportar"), search = area("/wt/busca")
+        let export = area("/wt/-açaí \"2\"", rect(840, 80), branch: "feat/exportar", identity: "a@1.2"), search = area("/wt/busca")
         let document = CanvasDocument(
             id: id, nodes: [place(1), CanvasNode(terminal: uuid(2), frame: rect(0, 0), area: export.id)],
             areas: [export, search], activeArea: search.id

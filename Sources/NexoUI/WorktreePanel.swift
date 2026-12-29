@@ -62,7 +62,7 @@ final class WorktreePanelModel {
 
     var content: Content {
         switch report {
-        case .repository(let items, let truncated): .list(WorktreePresentation.ordered(items), truncated: truncated)
+        case .repository(let items, let extent): .list(WorktreePresentation.ordered(items), truncated: extent == .truncated)
         case .noRepository: .noRepository
         // Also when there was nobody to ask.
         case .unreadable, nil: isReading ? .loading : .unreadable

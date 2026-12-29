@@ -17,9 +17,12 @@ public struct Worktree: Equatable, Sendable {
     /// The innermost one that has the folder that was asked about.
     public var isCurrent: Bool
     public var folder: Folder
+    /// Which worktree this is, wherever Git moves it. `nil` when nobody could tell, and in the main one.
+    public var identity: String?
 
     public init(
-        path: String, branch: String?, commit: String, isMain: Bool = false, isCurrent: Bool = false, folder: Folder = .ready
+        path: String, branch: String?, commit: String, isMain: Bool = false, isCurrent: Bool = false, folder: Folder = .ready,
+        identity: String? = nil
     ) {
         self.path = path
         self.branch = branch
@@ -27,16 +30,38 @@ public struct Worktree: Equatable, Sendable {
         self.isMain = isMain
         self.isCurrent = isCurrent
         self.folder = folder
+        self.identity = identity
     }
 
     /// The branch or, without one, the start of the commit: what `TerminalState.branch` says of a terminal in it.
     public var title: String { branch ?? String(commit.prefix(7)) }
 }
 
+/// What the folder of an area has to be for a terminal to open there: a worktree of the repository of this project.
+public struct WorktreeClaim: Codable, Hashable, Sendable {
+    /// The folder of the project.
+    public var project: String
+    /// `Worktree.identity`, when it is known.
+    public var identity: String?
+
+    public init(project: String, identity: String?) {
+        self.project = project
+        self.identity = identity
+    }
+}
+
 /// Response to `worktrees`.
 public enum WorktreeReport: Equatable, Sendable {
-    /// `truncated` when there are more than these.
-    case repository([Worktree], truncated: Bool)
+    /// How much of what Git has is in a list. Only from a complete one does it follow that what is not there is gone.
+    public enum Extent: String, Codable, Sendable {
+        case complete
+        /// There are more than these.
+        case truncated
+        /// Part of it could not be understood, or none of these is the one of the project.
+        case partial
+    }
+
+    case repository([Worktree], Extent)
     /// The folder is not in a repository.
     case noRepository
     /// Without Git on this Mac, or with one that failed, took too long or said too much. It says nothing about the folder.
@@ -52,6 +77,7 @@ extension Worktree: Codable {
         isMain = try container.decode(Bool.self, forKey: Key("isMain"))
         isCurrent = try container.decode(Bool.self, forKey: Key("isCurrent"))
         folder = try container.decode(Folder.self, forKey: Key("folder"))
+        identity = try container.decodeIfPresent(String.self, forKey: Key("identity"))
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -62,6 +88,7 @@ extension Worktree: Codable {
         try container.encode(isMain, forKey: Key("isMain"))
         try container.encode(isCurrent, forKey: Key("isCurrent"))
         try container.encode(folder, forKey: Key("folder"))
+        try container.encodeIfPresent(identity, forKey: Key("identity"))
     }
 }
 
@@ -73,7 +100,7 @@ extension WorktreeReport: Codable {
             let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key("repository"))
             self = .repository(
                 try payload.decode([Worktree].self, forKey: Key("worktrees")),
-                truncated: try payload.decode(Bool.self, forKey: Key("truncated"))
+                try payload.decode(Extent.self, forKey: Key("extent"))
             )
         case "noRepository": self = .noRepository
         case "unreadable": self = .unreadable
@@ -87,10 +114,10 @@ extension WorktreeReport: Codable {
             container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
         }
         switch self {
-        case .repository(let worktrees, let truncated):
+        case .repository(let worktrees, let extent):
             var payload = payload("repository")
             try payload.encode(worktrees, forKey: Key("worktrees"))
-            try payload.encode(truncated, forKey: Key("truncated"))
+            try payload.encode(extent, forKey: Key("extent"))
         case .noRepository: _ = payload("noRepository")
         case .unreadable: _ = payload("unreadable")
         }

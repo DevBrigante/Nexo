@@ -83,9 +83,9 @@ struct WorktreeScreensTests {
             Worktree(path: "/wt/rev-b", branch: nil, commit: detachedCommit),
             Worktree(path: "/wt/rev-a", branch: nil, commit: detachedCommit),
         ]
-        git.set(.repository(worktrees, truncated: false), for: homePath)
+        git.set(.repository(worktrees, .complete), for: homePath)
         git.set(
-            .repository([Worktree(path: single.folder, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)], truncated: false),
+            .repository([Worktree(path: single.folder, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)], .complete),
             for: single.folder
         )
 
@@ -155,7 +155,7 @@ struct WorktreeScreensTests {
             Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true),
             Worktree(path: "/wt/busca", branch: "feat/busca", commit: detachedCommit),
             Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit),
-        ], truncated: false), for: homePath)
+        ], .complete), for: homePath)
         let scene = Scene(service: git.service())
         await scene.controller.start()
         try await scene.settleReadings()
@@ -198,7 +198,7 @@ struct WorktreeScreensTests {
         let other = Worktree(path: "/wt/b", branch: "b", commit: detachedCommit)
         var chosen: [String] = []
         let model = WorktreePanelModel(
-            theme: .light, report: .repository([main, other, gone], truncated: false), isReading: false, activeFolder: nil,
+            theme: .light, report: .repository([main, other, gone], .complete), isReading: false, activeFolder: nil,
             onCanvasFolders: [], onSelect: { chosen.append($0.path) }, onRetry: {}, onClose: {}
         )
         #expect(model.selectedPath == homePath)
@@ -212,7 +212,7 @@ struct WorktreeScreensTests {
         model.confirmSelection()
         #expect(chosen == [other.path])
         // The chosen row is gone, and the selection goes back to the one in use.
-        model.report = .repository([main, gone], truncated: false)
+        model.report = .repository([main, gone], .complete)
         #expect(model.selectedPath == homePath)
     }
 
@@ -242,7 +242,7 @@ struct WorktreeScreensTests {
         for i in 3..<200 {
             many.append(Worktree(path: "/wt/w\(i)", branch: "b\(i)", commit: detachedCommit))
         }
-        git.set(.repository(many, truncated: true), for: homePath)
+        git.set(.repository(many, .truncated), for: homePath)
 
         let scene = Scene(service: git.service())
         await scene.controller.start()
@@ -294,7 +294,7 @@ struct WorktreeScreensTests {
 
         git.set(.noRepository, for: plain.folder)
         git.set(
-            .repository([Worktree(path: emptyRepo.folder, branch: "main", commit: String(repeating: "0", count: 40), isMain: true, isCurrent: true)], truncated: false),
+            .repository([Worktree(path: emptyRepo.folder, branch: "main", commit: String(repeating: "0", count: 40), isMain: true, isCurrent: true)], .complete),
             for: emptyRepo.folder
         )
         git.setFolder(.ready(path: emptyRepo.folder, git: .repository(branch: "main", hasCommits: false, firstCommit: nil)), for: emptyRepo.folder)
@@ -338,7 +338,7 @@ struct WorktreeScreensTests {
             Worktree(path: "/wt/a", branch: "feat/a", commit: detachedCommit),
             Worktree(path: "/wt/b", branch: "feat/b", commit: detachedCommit),
         ]
-        git.set(.repository(recovered, truncated: false), for: broken.folder)
+        git.set(.repository(recovered, .complete), for: broken.folder)
         scene.canvas.worktreePanel?.model.onRetry()
         try await scene.settleReadings()
         #expect(scene.canvas.worktreePanel?.model.worktrees.count == 3)
@@ -365,7 +365,7 @@ struct WorktreeScreensTests {
         let git = ScreenGit()
         let main = Worktree(path: homePath, branch: "main", commit: detachedCommit, isMain: true, isCurrent: true)
         let exportar = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: detachedCommit)
-        git.set(.repository([main, exportar], truncated: false), for: homePath)
+        git.set(.repository([main, exportar], .complete), for: homePath)
         git.setBranch("main", for: homePath)
         git.setBranch("feat/exportar", for: exportar.path)
 
@@ -460,7 +460,7 @@ struct WorktreeScreensTests {
         let longWT = Worktree(path: "/wt/longo", branch: longBranch, commit: detachedCommit)
         var list = [main, exportar, longWT]
         for i in 1...27 { list.append(Worktree(path: "/wt/extra-\(i)", branch: "feat/extra-\(i)", commit: detachedCommit)) }
-        git.set(.repository(list, truncated: false), for: homePath)
+        git.set(.repository(list, .complete), for: homePath)
 
         let scene = Scene(service: git.service())
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)

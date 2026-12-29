@@ -2095,7 +2095,7 @@ struct WorkspaceScreensTests {
         let tokens = Tokens.of(theme), scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let panel = WorktreePanelHostView(model: WorktreePanelModel(
-            theme: theme, report: .repository(Self.worktrees, truncated: false), isReading: false, activeFolder: "/tmp/feat/filtros",
+            theme: theme, report: .repository(Self.worktrees, .complete), isReading: false, activeFolder: "/tmp/feat/filtros",
             onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
         ))
         scene.canvas.show(worktreePanel: panel)

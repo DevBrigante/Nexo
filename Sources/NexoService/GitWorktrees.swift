@@ -2,14 +2,24 @@ import Foundation
 import NexoProtocol
 
 typealias WorktreeReading = @Sendable (_ folder: String) async -> WorktreeReport
+typealias WorktreeChecking = @Sendable (_ folder: String, _ claim: WorktreeClaim) async -> Bool
 
 /// Reads the worktrees of a project, away from the queue of the terminals.
 struct WorktreeReader: Sendable {
+    /// For everything, from the request on.
+    static let limit = Duration.seconds(5)
+
+    private struct Check: Hashable {
+        var folder: String
+        var claim: WorktreeClaim
+    }
+
     private let git: GitCommand?
     private let timeout: Duration
-    private let work = SlowWork<String, WorktreeReport>(label: "nexo.worktrees")
+    private let lists = SlowWork<String, WorktreeReport>(label: "nexo.worktrees")
+    private let checks = SlowWork<Check, Bool>(label: "nexo.worktree")
 
-    init(git: GitCommand?, timeout: Duration = .seconds(5)) {
+    init(git: GitCommand?, timeout: Duration = WorktreeReader.limit) {
         self.git = git
         self.timeout = timeout
     }
@@ -20,10 +30,25 @@ struct WorktreeReader: Sendable {
         return { await reader.read($0) }
     }
 
+    /// The disk of this Mac, which is all it takes.
+    static func localCheck() -> WorktreeChecking {
+        let reader = WorktreeReader(git: nil)
+        return { await reader.isStill($0, $1) }
+    }
+
     func read(_ folder: String) async -> WorktreeReport {
         guard let git, GitCommand.isPath(folder) else { return .unreadable }
-        return await work.perform(folder, within: timeout, late: .unreadable) { [timeout] in
-            git.worktrees(of: folder, timeout: timeout)
+        let deadline = ContinuousClock.now + timeout
+        return await lists.perform(folder, within: timeout, late: .unreadable, isFresh: true) {
+            git.worktrees(of: folder, until: deadline)
+        }
+    }
+
+    /// Whether the folder is what the person chose. Not when nobody can tell.
+    func isStill(_ folder: String, _ claim: WorktreeClaim) async -> Bool {
+        guard GitCommand.isPath(folder), GitCommand.isPath(claim.project) else { return false }
+        return await checks.perform(Check(folder: folder, claim: claim), within: timeout, late: false, isFresh: true) {
+            GitCommand.isWorktree(folder, claim)
         }
     }
 }
@@ -38,61 +63,92 @@ extension GitCommand {
         path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= pathLimit
     }
 
-    /// Blocks its thread until it is done, up to `timeout` for everything.
+    /// Blocks its thread until it is done, and starts nothing after `deadline`.
     ///
     /// `worktree list` only reads: it runs no hook and no filter, and `run` turns off the rest that a repository may ask for.
-    func worktrees(of folder: String, timeout: Duration) -> WorktreeReport {
-        let deadline = ContinuousClock.now + timeout
+    func worktrees(of folder: String, until deadline: ContinuousClock.Instant) -> WorktreeReport {
         // Through a link, the repository is above the real folder, and not above the link.
         guard let folder = Self.resolved(folder) else { return .unreadable }
-        guard let top = Self.repositoryFolder(around: folder) else { return .noRepository }
+        let top: String
+        switch Self.repository(around: folder) {
+        case .folder(let found): top = found
+        case .none: return .noRepository
+        case .unreadable: return .unreadable
+        }
         guard let answer = run(["worktree", "list", "--porcelain", "-z"], in: folder, until: deadline, limit: Self.listLimit),
-              answer.code == 0
+              answer.code == 0, let records = WorktreeRecords(top: top)
         else { return .unreadable }
 
-        var worktrees = Self.parseWorktrees(answer.data), current: (index: Int, depth: Int)?
+        let parsed = Self.parseWorktrees(answer.data)
+        var worktrees = parsed.worktrees
         // Of a submodule, Git tells where it keeps the repository, and not where the files are.
-        if let main = worktrees.first, main.isMain, let kept = Self.gitFolder(of: top), kept == Self.resolved(main.path) {
+        if let main = worktrees.first, main.isMain, main.path != top, records.owner(of: top) == .main,
+           Self.resolved(main.path) == records.common {
             worktrees[0].path = top
         }
-        for i in worktrees.indices {
-            worktrees[i].folder = Self.condition(of: worktrees[i].path)
-            guard let path = Self.resolved(worktrees[i].path) else { continue }
-            let depth = path.utf8.count
-            if Self.contains(path, folder), depth > current?.depth ?? 0 { current = (i, depth) }
+        var current = worktrees.firstIndex { $0.path == top }
+        let isTruncated = worktrees.count > Self.worktreeLimit
+        // Before the disk is asked about each one. The main one is the first, and the one of the project always has a place.
+        if isTruncated {
+            let last = Self.worktreeLimit - 1
+            if let found = current, found > last {
+                worktrees[last] = worktrees[found]
+                current = last
+            }
+            worktrees.removeLast(worktrees.count - Self.worktreeLimit)
         }
-        if let current { worktrees[current.index].isCurrent = true }
-        guard worktrees.count > Self.worktreeLimit else { return .repository(worktrees, truncated: false) }
-        var first = Array(worktrees.prefix(Self.worktreeLimit))
-        // The one of the project always has a place. The main one is the first.
-        if let current, current.index >= Self.worktreeLimit { first[Self.worktreeLimit - 1] = worktrees[current.index] }
-        return .repository(first, truncated: true)
+        for i in worktrees.indices {
+            guard ContinuousClock.now < deadline else { return .unreadable }
+            if current == nil, Self.resolved(worktrees[i].path) == top { current = i }
+            (worktrees[i].folder, worktrees[i].identity) = Self.look(at: worktrees[i].path, records)
+        }
+        if let current { worktrees[current].isCurrent = true }
+        return .repository(worktrees, isTruncated ? .truncated : parsed.isWhole && current != nil ? .complete : .partial)
+    }
+
+    /// Whether this folder is the worktree of the claim. Starts no process.
+    static func isWorktree(_ folder: String, _ claim: WorktreeClaim) -> Bool {
+        guard let project = resolved(claim.project), case .folder(let top) = repository(around: project),
+              let records = WorktreeRecords(top: top) else { return false }
+        return switch records.owner(of: folder) {
+        case .main: claim.identity == nil
+        case .linked(let identity): claim.identity == nil || claim.identity == identity
+        case .other, .unreadable: false
+        }
     }
 
     /// Each value ends in a zero byte, and so does each worktree. A repository may come from anyone: one with a path that
-    /// cannot be used is left out, and takes no other with it.
-    static func parseWorktrees(_ data: Data) -> [Worktree] {
+    /// cannot be used is left out, and takes no other with it. `isWhole` is false then, and also when the text ends too soon.
+    static func parseWorktrees(_ data: Data) -> (worktrees: [Worktree], isWhole: Bool) {
         var worktrees: [Worktree] = [], values: [Data.SubSequence] = [], isFirst = true
+        var isWhole = data.suffix(2).elementsEqual([0, 0])
         for value in data.split(separator: 0, omittingEmptySubsequences: false) {
             guard value.isEmpty else {
                 values.append(value)
                 continue
             }
             guard !values.isEmpty else { continue }
-            if let worktree = parseWorktree(values, isMain: isFirst) { worktrees.append(worktree) }
+            if let worktree = parseWorktree(values, isMain: isFirst) {
+                worktrees.append(worktree)
+            } else if !(isFirst && isBare(values)) {
+                isWhole = false
+            }
             // Git tells the main one first, also when it is not a folder one can work in.
             isFirst = false
             values = []
         }
-        return worktrees
+        return (worktrees, isWhole)
     }
+
+    /// Instead of the main worktree, the entry of a repository that has none.
+    private static func isBare(_ values: [Data.SubSequence]) -> Bool { values.contains { $0.elementsEqual("bare".utf8) } }
 
     private static func parseWorktree(_ values: [Data.SubSequence], isMain: Bool) -> Worktree? {
         func value(_ name: String) -> Data.SubSequence? {
             let prefix = Data((name + " ").utf8)
             return values.first { $0.starts(with: prefix) }?.dropFirst(prefix.count)
         }
-        guard !values.contains(where: { $0.elementsEqual("bare".utf8) }),
+        guard !isBare(values),
               let path = value("worktree").flatMap({ String(validating: $0, as: UTF8.self) }), isPath(path),
               let commit = value("HEAD").map({ String(decoding: $0, as: UTF8.self) }), isCommit(commit)
         else { return nil }
@@ -100,14 +156,23 @@ extension GitCommand {
         return Worktree(path: path, branch: branch, commit: commit, isMain: isMain)
     }
 
-    /// Whether a shell can go in. Looks at the folder without opening it, so that macOS has nothing to ask the person.
-    private static func condition(of path: String) -> Worktree.Folder {
+    /// Whether a shell can go in, and which worktree it finds there.
+    private static func look(at path: String, _ records: WorktreeRecords) -> (Worktree.Folder, identity: String?) {
         var info = stat()
-        if stat(path, &info) == 0 {
-            guard info.st_mode & S_IFMT == S_IFDIR else { return .missing }
-            if access(path, X_OK) == 0 { return .ready }
+        guard stat(path, &info) == 0 else { return (problem(errno, path), nil) }
+        guard info.st_mode & S_IFMT == S_IFDIR else { return (.missing, nil) }
+        guard access(path, X_OK) == 0 else { return (problem(errno, path), nil) }
+        return switch records.owner(of: path) {
+        case .main: (.ready, nil)
+        case .linked(let identity): (.ready, identity)
+        // Something else came to the place of the one Git still has here.
+        case .other: (.missing, nil)
+        case .unreadable(let reason): (problem(reason, path), nil)
         }
-        return switch FolderInspector.problem(errno, path) {
+    }
+
+    private static func problem(_ reason: Int32, _ path: String) -> Worktree.Folder {
+        switch FolderInspector.problem(reason, path) {
         case .ready, .missing: .missing
         case .volumeMissing: .volumeMissing
         case .denied: .denied
@@ -115,20 +180,10 @@ extension GitCommand {
         }
     }
 
-    private static func gitFolder(of top: String) -> String? {
-        var info = stat()
-        guard stat(top + "/.git", &info) == 0 else { return nil }
-        return LocalGit.gitFolder(top, info.st_mode).flatMap(resolved)
-    }
-
     /// Without links.
-    private static func resolved(_ path: String) -> String? {
+    static func resolved(_ path: String) -> String? {
         guard let resolved = realpath(path, nil) else { return nil }
         defer { free(resolved) }
         return String(cString: resolved)
-    }
-
-    private static func contains(_ folder: String, _ path: String) -> Bool {
-        path == folder || path.hasPrefix(folder == "/" ? folder : folder + "/")
     }
 }

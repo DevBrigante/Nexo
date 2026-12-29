@@ -28,9 +28,9 @@ private func record(_ path: String, _ rest: String = "branch refs/heads/main") -
     Data("worktree \(path)\0HEAD \(commit)\0\(rest)\0\0".utf8)
 }
 
-private func listed(_ report: WorktreeReport) throws -> [Worktree] {
-    guard case .repository(let worktrees, false) = report else {
-        Issue.record("not a complete list")
+private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = .complete) throws -> [Worktree] {
+    guard case .repository(let worktrees, extent) = report else {
+        Issue.record("not a list, or not this much of it")
         throw NexoError.invalidResponse
     }
     return worktrees
@@ -50,11 +50,14 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         let worktrees = try listed(await disk.read(folder))
         #expect(worktrees.first == Worktree(path: folder, branch: "main", commit: head, isMain: true, isCurrent: true))
         #expect(worktrees.count == 4)
-        for other in [
-            Worktree(path: disk.base + "/two\nlines", branch: "feat/exportar", commit: head),
-            Worktree(path: disk.base + "/revisão", branch: nil, commit: head),
-            Worktree(path: disk.base + "/gone", branch: "gone", commit: head, folder: .missing),
-        ] { #expect(worktrees.contains(other), "\(other.title)") }
+        for (name, branch, folder) in [
+            ("two\nlines", "feat/exportar", .ready), ("revisão", nil, .ready), ("gone", "gone", .missing),
+        ] as [(String, String?, Worktree.Folder)] {
+            let found = try #require(worktrees.first { $0.path == disk.base + "/" + name })
+            let expected = Worktree(path: found.path, branch: branch, commit: head, folder: folder, identity: found.identity)
+            #expect(found == expected && (found.identity == nil) == (folder == .missing), "\(expected.title)")
+        }
+        #expect(Set(worktrees.compactMap(\.identity)).count == 2)
         #expect(worktrees.map(\.title).contains(String(head.prefix(7))))
     }
 
@@ -128,16 +131,100 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         #expect(!worktrees.contains { $0.isMain })
     }
 
+    // MARK: Which worktree a folder is
+
+    @Test func `a worktree is the same after Git moves it, and another one in its place is not`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app")
+        let before = disk.base + "/exportar", after = disk.base + "/novo"
+        func identity(_ path: String) async throws -> String? {
+            try listed(await disk.read(folder)).first { $0.path == path }?.identity
+        }
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", before)
+        let first = try #require(try await identity(before))
+        try await disk.run(folder, "worktree", "move", before, after)
+        #expect(try await identity(after) == first)
+        // A new one gets the record with the same name only after this one is gone.
+        try await disk.run(folder, "worktree", "remove", after)
+        try await disk.run(folder, "worktree", "add", before, "feat/exportar")
+        let second = try #require(try await identity(before))
+        #expect(second != first)
+
+        func isStill(_ path: String, _ identity: String?) -> Bool {
+            GitCommand.isWorktree(path, WorktreeClaim(project: folder, identity: identity))
+        }
+        #expect(isStill(before, second) && isStill(before, nil))
+        #expect(!isStill(before, first) && !isStill(after, first) && !isStill(after, nil))
+        #expect(isStill(folder, nil) && !isStill(folder, second))
+        // From a project that is itself a worktree, and by a link to it.
+        let link = disk.base + "/shortcut"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: before)
+        #expect(GitCommand.isWorktree(before, WorktreeClaim(project: link, identity: second)))
+        #expect(!GitCommand.isWorktree(before, WorktreeClaim(project: disk.base, identity: second)))
+    }
+
+    enum Intruder: CaseIterable { case nothing, repository, link, linkToSibling, copyOfSibling }
+
+    @Test(arguments: Intruder.allCases)
+    func `a folder that gave its place to something else is not its worktree any more`(intruder: Intruder) async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), files = FileManager.default
+        let (other, _) = try await disk.repository("other"), place = disk.base + "/exportar", sibling = disk.base + "/busca"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/busca", sibling)
+        let identity = try #require(try listed(await disk.read(folder)).first { $0.path == place }?.identity)
+        try files.removeItem(atPath: place)
+        switch intruder {
+        case .nothing: _ = try disk.folder("exportar")
+        case .repository: try files.moveItem(atPath: other, toPath: place)
+        case .link: try files.createSymbolicLink(atPath: place, withDestinationPath: other)
+        case .linkToSibling: try files.createSymbolicLink(atPath: place, withDestinationPath: sibling)
+        case .copyOfSibling: try files.copyItem(atPath: sibling, toPath: place)
+        }
+        let worktrees = try listed(await disk.read(folder))
+        #expect(worktrees.first { $0.path == place }?.folder == .missing)
+        #expect(worktrees.first { $0.path == sibling }?.folder == .ready)
+        let reader = WorktreeReader(git: nil, timeout: .seconds(30))
+        #expect(await !reader.isStill(place, WorktreeClaim(project: folder, identity: identity)))
+        #expect(await !reader.isStill(place, WorktreeClaim(project: folder, identity: nil)))
+        #expect(await reader.isStill(sibling, WorktreeClaim(project: folder, identity: nil)))
+    }
+
+    /// The folder was moved by hand, and a link was left where it was.
+    @Test func `a worktree behind a link to its own folder is still the same`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        try FileManager.default.moveItem(atPath: place, toPath: disk.base + "/novo")
+        try FileManager.default.createSymbolicLink(atPath: place, withDestinationPath: disk.base + "/novo")
+        #expect(try listed(await disk.read(folder)).map(\.folder) == [.ready, .ready])
+        #expect(GitCommand.isWorktree(place, WorktreeClaim(project: folder, identity: nil)))
+    }
+
+    @Test func `a worktree with a path written from the record is as good as any other`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        func write(_ text: String, _ path: String) throws {
+            try text.write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        try write("gitdir: ../app/.git/worktrees/exportar\n", place + "/.git")
+        try write("../../../../exportar/.git\n", folder + "/.git/worktrees/exportar/gitdir")
+        #expect(GitCommand.isWorktree(place, WorktreeClaim(project: folder, identity: nil)))
+        #expect(!GitCommand.isWorktree(folder + "/src", WorktreeClaim(project: folder, identity: nil)))
+    }
+
+    @Test func `a disk that refuses to answer does not say that there is no Git`() async throws {
+        let disk = try Disk(), inside = try disk.folder("closed/inside"), plain = try disk.folder("plain")
+        #expect(GitCommand.repository(around: inside) == .none && GitCommand.repository(around: plain + "/absent") == .none)
+        try #require(chmod(disk.base + "/closed", 0) == 0)
+        #expect(GitCommand.repository(around: inside) == .unreadable)
+        #expect(disk.git.state(of: inside, knownCommit: nil, timeout: .seconds(30)) == .unreadable)
+    }
+
     // MARK: What Git may say
 
     @Test func `of too many worktrees, the main one and the one of the project always come`() async throws {
         let disk = try Disk(), project = try disk.marked("project")
         var output = Data()
         for i in 0..<250 { output += record(i == 240 ? project : "/nexo-absent/\(i)", "branch refs/heads/b\(i)") }
-        guard case .repository(let worktrees, true) = await disk.read(project, try disk.saying(output)) else {
-            Issue.record("the list is not cut")
-            return
-        }
+        let worktrees = try listed(await disk.read(project, try disk.saying(output)), .truncated)
         #expect(worktrees.count == 200)
         #expect(worktrees.first?.branch == "b0" && worktrees.first?.isMain == true)
         #expect(worktrees.filter(\.isCurrent).map(\.branch) == ["b240"])
@@ -153,9 +240,23 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         output += Data("\0HEAD \(commit)\0detached\0\0".utf8)
         output += record(String(long.dropLast()), "detached")
         output += Data("worktree /no-commit\0\0".utf8)
-        let worktrees = try listed(await disk.read(project, try disk.saying(output)))
+        let worktrees = try listed(await disk.read(project, try disk.saying(output)), .partial)
         #expect(worktrees.map(\.path) == [project, String(long.dropLast())])
         #expect(worktrees.map(\.isMain) == [true, false])
+    }
+
+    /// What is not in the list is not gone.
+    @Test func `a list with something missing says so, and shows the rest`() async throws {
+        let disk = try Disk(), project = try disk.marked("project")
+        let other = record("/nexo-absent/a", "branch refs/heads/a"), bare = Data("worktree /b\0bare\0\0".utf8)
+        for (output, count) in [
+            (Data(), 0), (record("/nexo-absent/b") + other, 2), (record(project) + other.dropLast(), 2),
+            (record(project) + record("relative"), 1), (record(project) + bare, 1),
+        ] as [(Data, Int)] {
+            #expect(try listed(await disk.read(project, try disk.saying(output)), .partial).count == count)
+        }
+        // Only in the place of the main one.
+        #expect(try listed(await disk.read(project, try disk.saying(bare + record(project)))).map(\.isCurrent) == [true])
     }
 
     @Test func `the name of a branch arrives without controls and with a limit`() async throws {
@@ -186,9 +287,41 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         try #require(output.count == (1 << 20) + extra)
         let report = await disk.read(project, try disk.saying(output))
         let expected = WorktreeReport.repository(
-            [Worktree(path: project, branch: nil, commit: commit, isMain: true, isCurrent: true)], truncated: false
+            [Worktree(path: project, branch: nil, commit: commit, isMain: true, isCurrent: true)], .complete
         )
         #expect(report == (extra == 0 ? expected : .unreadable))
+    }
+
+    @Test func `the time counts from the request, and past it Git does not even start`() async throws {
+        #expect(WorktreeReader.limit == .seconds(5))
+        let disk = try Disk(), project = try disk.marked("project"), note = disk.base + "/started"
+        let git = GitCommand(executable: try disk.script("git", "/usr/bin/touch '\(note)'\nexit 1"), home: disk.base)
+        #expect(git.worktrees(of: project, until: ContinuousClock.now) == .unreadable)
+        #expect(!FileManager.default.fileExists(atPath: note))
+        #expect(git.worktrees(of: project, until: ContinuousClock.now + .seconds(60)) == .unreadable)
+        #expect(FileManager.default.fileExists(atPath: note))
+    }
+
+    @Test func `whoever asks during a reading gets what the next one finds, and it is one for all of them`() async throws {
+        let work = SlowWork<String, Int>(label: "nexo.test"), started = Turns(), gate = DispatchSemaphore(value: 0)
+        /// Each one waits for the test to let it go.
+        @Sendable func read(_ limit: Duration = .seconds(60)) async -> Int {
+            await work.perform("a", within: limit, late: -1, isFresh: true) {
+                let turn = started.next()
+                gate.wait()
+                return turn
+            }
+        }
+        let first = Task { await read() }
+        try #require(await waitUntil { started.count == 1 })
+        let later = (0..<3).map { _ in Task.immediate { await read() } }
+        // It gets in line after them and gives up at once, so they are all there before the first one ends.
+        #expect(await read(.zero) == -1)
+        gate.signal()
+        #expect(await first.value == 1)
+        gate.signal()
+        for reading in later { #expect(await reading.value == 2) }
+        #expect(started.count == 2)
     }
 
     /// On a busy machine the limit may pass before Git even starts, which proves nothing: then it is done again.
@@ -292,14 +425,15 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
     // MARK: In the service
 
     @Test func `the window gets the list, and the terminals go on while Git does not answer`() async throws {
-        let factory = Factory(), released = Flag()
-        let report = WorktreeReport.repository([Worktree(path: "/a", branch: "main", commit: commit)], truncated: false)
+        let factory = Factory(), wasAsked = Flag(), released = Flag()
+        let report = WorktreeReport.repository([Worktree(path: "/a", branch: "main", commit: commit)], .complete)
         let core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, power: FakePower(),
             opener: { _, _, _, queue throws(NexoError) in factory.create(queue) },
             inspectFolder: { folder, _ in .ready(path: folder, git: .none) },
             readWorktrees: { folder in
                 guard folder == "/slow" else { return .noRepository }
+                wasAsked.set()
                 while !released.isSet { try? await Task.sleep(for: .milliseconds(10)) }
                 return report
             }
@@ -307,6 +441,7 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         let (client, inbox) = try window(core)
         let id = try await open(client).id
         let slow = Task { try await client.request(.worktrees(folder: "/slow"), as: WorktreeReport.self) }
+        try #require(await waitUntil { wasAsked.isSet })
         #expect(try await client.request(.worktrees(folder: "/other"), as: WorktreeReport.self) == .noRepository)
         client.sendInput(id, Data("echo ok".utf8))
         #expect(await waitUntil { factory.created[0].typed == "echo ok" })
@@ -314,5 +449,42 @@ private func listed(_ report: WorktreeReport) throws -> [Worktree] {
         #expect(await waitUntil { await inbox.text[id]?.hasSuffix("ok") == true })
         released.set()
         #expect(try await slow.value == report)
+    }
+
+    @Test func `a terminal opens in a worktree only while its folder is still the one that was chosen`() async throws {
+        let disk = try Disk(), (folder, _) = try await disk.repository("app"), place = disk.base + "/exportar"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", place)
+        let identity = try listed(await disk.read(folder)).last?.identity
+        let factory = Factory(), core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, git: LocalGit(timeout: .seconds(30)), power: FakePower(),
+            opener: { _, _, _, queue throws(NexoError) in factory.create(queue) }
+        )
+        let (client, _) = try window(core)
+        func open() async throws -> TerminalState {
+            try await client.request(.open(
+                id: TerminalID(), project: UUID(), folder: place, expectedBranch: "feat/exportar",
+                worktree: WorktreeClaim(project: folder, identity: identity), grid: defaultGrid
+            ), as: TerminalState.self)
+        }
+        #expect(try await open().folder == place)
+        // On a branch with the same name, in another repository.
+        try FileManager.default.removeItem(atPath: place)
+        let (other, _) = try await disk.repository("other", branch: "feat/exportar")
+        try FileManager.default.createSymbolicLink(atPath: place, withDestinationPath: other)
+        await #expect(throws: NexoError.destinationChanged) { try await open() }
+        #expect(factory.created.count == 1)
+    }
+}
+
+/// Counts the turns, from any thread.
+private final class Turns: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _count = 0
+    var count: Int { lock.withLock { _count } }
+    func next() -> Int {
+        lock.withLock {
+            _count += 1
+            return _count
+        }
     }
 }

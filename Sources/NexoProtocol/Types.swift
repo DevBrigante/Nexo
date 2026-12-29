@@ -205,9 +205,12 @@ public enum QuitResult: Codable, Equatable, Sendable {
 /// Response to `inspect`.
 public struct FolderInfo: Codable, Equatable, Sendable {
     public var branch: String?
+    /// `nil` when nobody could tell: the disk refused or took too long.
+    public var usesGit: Bool?
 
-    public init(branch: String?) {
+    public init(branch: String?, usesGit: Bool? = nil) {
         self.branch = branch
+        self.usesGit = branch == nil ? usesGit : true
     }
 }
 

@@ -49,7 +49,7 @@ final class ScriptedService: Sendable {
             for event in script.aheadOfList { send(event, channel) }
             send(Session(terminals: script.terminals), call.n, channel)
             for event in script.behindList { send(event, channel) }
-        case .open(let id, let project, let folder, _, let grid):
+        case .open(let id, let project, let folder, _, _, let grid):
             script.withLock { $0.isOpening = true }
             Task {
                 while script.withLock({ $0.holdsOpening }) { try? await Task.sleep(for: .milliseconds(10)) }

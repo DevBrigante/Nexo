@@ -57,7 +57,7 @@ struct PanelAccessibilityTests {
         let scene = Scene(), commit = String(repeating: "0a", count: 20)
         let worktrees = ["feat/a", "feat/b"].map { Worktree(path: "/wt/\($0.suffix(1))", branch: $0, commit: commit) }
         let panel = WorktreePanelHostView(model: WorktreePanelModel(
-            theme: .light, report: .repository(worktrees, truncated: false), isReading: false, activeFolder: "/wt/a",
+            theme: .light, report: .repository(worktrees, .complete), isReading: false, activeFolder: "/wt/a",
             onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: { scene.canvas.show(worktreePanel: nil) }
         ))
         scene.canvas.show(worktreePanel: panel)
