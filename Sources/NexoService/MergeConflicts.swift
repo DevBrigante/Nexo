@@ -87,7 +87,7 @@ struct MergeConflicts {
     private static func kinds(_ fields: ArraySlice<Data>) -> [Data: Reason]? {
         var found: [Data: Reason] = [:], fields = fields
         while let first = fields.popFirst() {
-            guard let count = Int(String(decoding: first, as: UTF8.self)), count > 0, fields.count >= count + 2 else { return nil }
+            guard let count = Int(String(decoding: first, as: UTF8.self)), count > 0, count <= fields.count - 2 else { return nil }
             let paths = fields.prefix(count), kind = String(decoding: fields.dropFirst(count).first ?? Data(), as: UTF8.self)
             fields = fields.dropFirst(count + 2)
             let reason: Reason

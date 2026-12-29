@@ -334,6 +334,8 @@ extension Pair {
     @Test(arguments: [
         // The tree of the other side, a file that is not in conflict, one more, one less and a mode.
         "git merge-tree --write-tree -z -X theirs main feat/a; exit $?", "echo z > same.txt", "echo z > z", "rm same.txt", "chmod +x f",
+        // The right one, and Git says that the conflict is still there.
+        "git merge-tree --write-tree -X ours main feat/a | tr -d '\\n'; git merge-tree --write-tree -z main feat/a | tail -c +41; exit 1",
         // Something in the file that no side has, and what the person sees nothing of.
         "echo z > f", "printf 'm\\nz\\n' > f",
     ])

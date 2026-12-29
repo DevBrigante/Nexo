@@ -6,7 +6,7 @@ public enum ConflictLimits {
     public static let files = 200
     /// Of the path of one file, from the top of the repository. A Mac does not open a longer one.
     public static let pathBytes = 1024
-    /// Of each version of one file.
+    /// Of one file, as each choice leaves it.
     public static let versionBytes = 1 << 20
     public static let versionLines = 20_000
     /// Of a whole `ConflictText`. What is not in conflict comes from both versions.

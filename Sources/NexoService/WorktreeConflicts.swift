@@ -88,7 +88,7 @@ extension WorktreeIntegration {
             }
             sides.withLock { $0[i] = answer }
         }
-        var trees: [String] = [], changes: [[TreeChange]] = []
+        var changes: [[TreeChange]] = []
         for side in sides.withLock({ $0 }) {
             let answer: GitCommand.Answer
             switch side {
@@ -100,7 +100,6 @@ extension WorktreeIntegration {
             if answer.code == 129 { throw .problem(.gitTooOld) }
             guard answer.isYesOrNo else { throw Self.refusal(answer) }
             guard let left = MergeConflicts(answer.data), left.areDeletions(of: found) else { throw .problem(.unsupportedConflict) }
-            trees.append(left.tree)
             changes.append(try self.changes(from: found.tree, to: left.tree, ends.target, until: deadline))
         }
 
