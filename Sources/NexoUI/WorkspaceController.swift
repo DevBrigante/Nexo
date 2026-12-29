@@ -1,6 +1,7 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import NexoStorage
 
 /// The projects the person opened, and which one is on the screen. Going to another stops nothing: the programs live in the
 /// service, and each project keeps its own camera and places.
@@ -20,6 +21,7 @@ final class WorkspaceController {
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
     )
+    private var dataAccess: FileHandle?
     private let file: WorkspaceFile
     private(set) var list = WorkspaceList()
     /// What is in the file. `nil` while it does not have a good list.
@@ -110,7 +112,7 @@ final class WorkspaceController {
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
-        active.takeCanvas()
+        canvasView.isOpeningData = true
     }
 
     @MainActor
@@ -147,8 +149,40 @@ final class WorkspaceController {
     var document: CanvasDocument { active.document }
     private var activeWorkspaceID: UUID? { isShowingProject ? active.workspace.id : nil }
 
+    private func openData() async -> Bool {
+        var mayReplace = true
+        while !questions.isClosed {
+            let open = environment.openData, base = environment.base, version = environment.appVersion
+            do {
+                let access = try await Task.detached { try open(base, version) }.value
+                guard !questions.isClosed else { return false }
+                dataAccess = access
+                return true
+            } catch DataStore.Problem.serviceRunning {
+                guard !questions.isClosed else { return false }
+                guard mayReplace else {
+                    notices.notify(.otherVersion)
+                    return false
+                }
+                guard await connection.replaceBeforeOpening() else { return false }
+                mayReplace = false
+            } catch {
+                let problem = error as? DataStore.Problem ?? .other
+                guard let answer = await questions.ask(.openingData(problem)) else { return false }
+                if answer == 0 {
+                    environment.quit()
+                    return false
+                }
+            }
+        }
+        return false
+    }
+
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
+        guard await openData() else { return }
+        canvasView.isOpeningData = false
+        active.takeCanvas()
         file.removeLeftovers()
         layoutFile(of: firstProject).removeLeftovers()
         let readResult = file.read()
@@ -242,6 +276,12 @@ final class WorkspaceController {
     func shutDown() {
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
+        defer { dataAccess = nil }
+        guard dataAccess != nil else {
+            connection.close()
+            questions.answer(nil)
+            return
+        }
         startChoice()
         closePanel()
         closeWorktreePanel()
@@ -261,6 +301,7 @@ final class WorkspaceController {
     /// Goes to this project. Of several choices in a row, the last one counts. With a problem in its folder, and nothing
     /// alive in it, the canvas stays as it is, with the reason on it.
     func enter(_ id: UUID) async {
+        guard dataAccess != nil else { return }
         let choice = startChoice(changingWorkspace: true), earlier = lastReading
         defer { finishWorkspaceChange(of: choice) }
         readListAgain()
@@ -782,6 +823,7 @@ final class WorkspaceController {
 
     /// The person chooses a folder, which becomes a project. One that already is a project comes to the screen.
     func chooseFolder() async {
+        guard dataAccess != nil else { return }
         guard let folder = await pick(message: "Escolha a pasta do projeto.", prompt: "Abrir") else { return }
         let choice = startChoice(changingWorkspace: true)
         defer { finishWorkspaceChange(of: choice) }
@@ -1212,6 +1254,11 @@ final class WorkspaceController {
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
+        guard dataAccess != nil else {
+            questions.isClosed = true
+            questions.answer(nil)
+            return true
+        }
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
         if connection.isOfOtherVersion || isChoosingLayout {
@@ -1385,6 +1432,11 @@ final class WorkspaceController {
         case .noService, .otherVersion:
             notices.dismiss(notice)
             Task {
+                guard dataAccess != nil else {
+                    connection.retryOpening()
+                    await start()
+                    return
+                }
                 await connection.retry()
                 if isShowingProject { await settle() }
             }

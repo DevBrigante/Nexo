@@ -4,6 +4,7 @@ import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
+import NexoStorage
 @testable import NexoUI
 import Synchronization
 import Testing
@@ -978,6 +979,83 @@ struct OtherVersionSwitchTests {
     private func start(_ scene: Scene) async throws -> DialogView {
         Task { await scene.controller.start() }
         return try await scene.dialog(Self.title)
+    }
+
+    @Test(arguments: ["return", "space", "escape", "close", "button"])
+    func newerData(action: String) async throws {
+        let service = FakeOtherVersionService(version: protocolVersion + 1, terminals: [.init(program: "demo", folder: "/demo")])
+        let scene = Scene { try await service.connect() }
+        let folder = PrivateFolder(scene.base)
+        try folder.write("data-version.json", Data(#"{"version":99}"#.utf8))
+        try folder.write("workspaces.json", Data([0xff]))
+        try folder.write(".pending.tmp", Data([1]))
+        let before = Set(folder.names())
+        let starting = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog("Estes dados são de uma versão mais nova")
+        #expect(scene.canvas.frameViews.isEmpty && scene.canvas.toolbar.isHidden)
+        #expect(dialog.buttons.map(\.label.text) == ["Encerrar"])
+        #expect(scene.window.firstResponder === dialog.buttons[0])
+        switch action {
+        case "return": scene.key("\r", code: 36)
+        case "space": scene.key(" ", code: 49)
+        case "escape": scene.esc()
+        case "close": scene.click(dialog.closeButton)
+        default: scene.click(dialog.buttons[0])
+        }
+        await starting.value
+        #expect(scene.quitRequests == 1)
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        #expect(await service.requests.isEmpty)
+        #expect(await service.running.count == 1)
+        #expect(Set(folder.names()) == before)
+        #expect(folder.read("workspaces.json", limit: 4) == .data(Data([0xff])))
+    }
+
+    @Test func dataOpeningRetry() async throws {
+        let scene = Scene()
+        let problems = Mutex<[DataStore.Problem]>([.noSpace, .noAccess, .other])
+        scene.controller.environment.openData = { base, version in
+            if let problem = problems.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { throw problem }
+            return try DataStore(base: base, appVersion: version).openWindow()
+        }
+        let starting = Task { await scene.controller.start() }
+        for (text, note) in [
+            ("Falta espaço neste Mac.", "Libere espaço e tente de novo."),
+            ("O Nexo não tem acesso à pasta dos dados.", "Confira a permissão da pasta e tente de novo."),
+            ("Os dados continuam como estavam.", "Tente de novo."),
+        ] {
+            let dialog = try await scene.dialog("Não foi possível guardar uma cópia dos dados")
+            #expect(scene.service.connections == 0 && scene.canvas.frameViews.isEmpty)
+            #expect(dialog.text.text == text && dialog.note?.text == note)
+            #expect(dialog.buttons.map(\.label.text) == ["Encerrar", "Tentar de novo"])
+            #expect(scene.window.firstResponder === dialog.cancelButton)
+            scene.click(dialog.confirmButton)
+        }
+        await starting.value
+        #expect(scene.service.connections == 1 && scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(scene.quitRequests == 0)
+    }
+
+    @Test func serviceBeforeUpgrade() async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "demo", folder: "/demo")])
+        let scene = Scene()
+        let folder = PrivateFolder(scene.base)
+        let lock = try DataStore(base: scene.base, appVersion: "0.1.0").openService()
+        scene.controller.environment.openData = { base, _ in
+            try DataStore(base: base, appVersion: "0.2.0", format: 2).openWindow()
+        }
+        scene.controller.environment.connectIfRunning = { try await old.connect() }
+        try folder.write(".pending.tmp", Data())
+        let starting = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        #expect(scene.service.connections == 0 && folder.names().contains(".pending.tmp"))
+        #expect(await old.requests == [.hello(version: protocolVersion)])
+        try lock.close()
+        scene.click(dialog.confirmButton)
+        await starting.value
+        #expect(await old.requests.endings > 0)
+        #expect(scene.service.connections == 1 && !folder.names().contains(".pending.tmp"))
     }
 
     @Test func `S11a empty old-version service is replaced without asking`() async throws {

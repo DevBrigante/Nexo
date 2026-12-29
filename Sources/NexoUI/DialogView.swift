@@ -1,7 +1,7 @@
 import AppKit
 import NexoProtocol
 
-/// A question with two or three answers.
+/// A question with one to three answers.
 final class DialogView: ModalView {
     let terminal: TerminalID?
     let card: DialogCard
@@ -129,6 +129,7 @@ final class DialogView: ModalView {
     /// terminal could close it by accident.
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
+        case "\r" where buttons.count == 1 && !event.isARepeat: onAnswer(0)
         case "\u{1B}": onAnswer(0)
         case "\t": moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
         // Shift+Tab.

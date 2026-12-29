@@ -310,8 +310,10 @@ final class CanvasView: NSView {
         placeEnlargedLabel()
     }
 
+    var isOpeningData = false { didSet { updateChromeVisibility() } }
+
     private func updateChromeVisibility() {
-        let showCanvasChrome = welcomeView == nil && enlarged == nil
+        let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
         toolbar.isHidden = !showCanvasChrome
         workspaceBar.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
