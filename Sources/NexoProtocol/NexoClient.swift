@@ -48,10 +48,13 @@ public actor NexoClient {
         return try Message.readResponse(body, as: type)
     }
 
+    /// Who the service is, when it was not confirmed to be of the same build.
+    public nonisolated var otherProcess: ProcessToken? { channel.otherProcess }
+
     /// Program names and folders may come from a service of another version: they arrive without controls, and the names
-    /// short.
-    public func hello() async throws -> HelloResponse {
-        var response = try await request(.hello(version: protocolVersion), as: HelloResponse.self)
+    /// short. A service takes from a window that says another version only what every version has.
+    public func hello(as version: Int = protocolVersion) async throws -> HelloResponse {
+        var response = try await request(.hello(version: version), as: HelloResponse.self)
         for i in response.terminals.indices {
             response.terminals[i].program = response.terminals[i].program.map(CleanName.clean)
             response.terminals[i].folder = CleanName.withoutControls(response.terminals[i].folder)
@@ -65,10 +68,14 @@ public actor NexoClient {
     public func quit(
         confirmed: [TerminalID], saving: Bool, before deadline: ContinuousClock.Instant
     ) async throws -> QuitResult {
-        let clock = try await request(.clock, as: Int.self)
-        let left = ContinuousClock.now.duration(to: deadline)
-        let until = clock + Int((left / .milliseconds(1)).rounded(.down))
+        let until = try await serviceClock(at: deadline)
         return try await request(.quit(confirmed: confirmed, saving: saving, until: until), as: QuitResult.self)
+    }
+
+    /// What the clock of the service will say at `deadline`, or a little before.
+    public func serviceClock(at deadline: ContinuousClock.Instant) async throws -> Int {
+        let clock = try await request(.clock, as: Int.self)
+        return clock + Int((ContinuousClock.now.duration(to: deadline) / .milliseconds(1)).rounded(.down))
     }
 
     /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.

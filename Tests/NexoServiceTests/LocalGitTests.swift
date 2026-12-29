@@ -150,7 +150,7 @@ final class TestRepositories {
         let device = try repositories.create("device")
         try Data("gitdir: /dev\n".utf8).write(to: URL(filePath: device + "/.git"))
         for path in [pipe, gitPipe, locked, folder, nowhere, device] {
-            let time = await ContinuousClock().measure { #expect(await git.head(of: path) == nil) }
+            let time = await SuspendingClock().measure { #expect(await git.head(of: path) == nil) }
             #expect(time < .seconds(20))
         }
     }

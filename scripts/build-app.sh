@@ -35,11 +35,21 @@ cp "$license" "$app/Contents/Resources/Fonts/SwiftTerm-LICENSE.txt"
 # Removes the linker signature before signing.
 codesign --remove-signature "$app/Contents/MacOS/nexo-service"
 codesign --remove-signature "$app/Contents/MacOS/Nexo"
-codesign -s - "$app/Contents/MacOS/nexo-service"
-codesign -s - "$app"
+# With the hardened runtime and no entitlement, macOS keeps the libraries of others out of both.
+codesign -s - --options runtime "$app/Contents/MacOS/nexo-service"
+codesign -s - --options runtime "$app"
 codesign --verify --strict "$app"
 
 "$app/Contents/MacOS/Nexo" --check-resources || fail "missing resources in the assembled app"
+checked=0
+bash scripts/check-protection.sh "$app" || checked=$?
+case "$checked" in
+    0) ;;
+    75) fail "the socket of the assembled app could not be checked here; the previous one was kept" ;;
+    *) fail "the assembled app is not protected; the previous one was kept" ;;
+esac
+bash scripts/check-signals.sh "$app" ||
+    fail "the service of the assembled app does not end when asked to; the previous one was kept"
 
 target="dist/Nexo.app"
 if [ -e "$target" ]; then

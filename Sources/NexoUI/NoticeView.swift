@@ -57,6 +57,8 @@ enum CanvasNotice: Equatable, Sendable {
     /// Of a project that is not the one on the screen.
     case otherLayoutNotSaved(Workspace)
     case textNotSaved
+    /// Of a terminal that was closed. The service goes on trying, and it leaves by itself when that works.
+    case textNotRemoved
     case newerLayout
     case listNotSaved
     case newerList
@@ -94,6 +96,7 @@ enum CanvasNotice: Equatable, Sendable {
         case .alreadyOpen(let name): "\(short(name)) já está aberto."
         case .folderLocated(_, let restored): restored ? "Pasta localizada. Layout restaurado." : "Pasta localizada."
         case .textNotSaved: "Não foi possível salvar o texto dos terminais neste Mac."
+        case .textNotRemoved: "Não foi possível apagar o texto de um terminal fechado."
         case .newerLayout: "Este layout é de uma versão mais nova do Nexo."
         case .damagedLayout: "Não foi possível recuperar o layout. Os terminais ganharam lugares novos."
         case .placesLost(1): "Não foi possível recuperar o lugar de 1 terminal."
@@ -114,7 +117,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .reconnecting, .layout, .alreadyOpen: .neutral
         case .folderLocated: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
-             .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .newerLayout, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+             .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
+             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
         }
     }
 
@@ -125,8 +129,8 @@ enum CanvasNotice: Equatable, Sendable {
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .newerLayout, .newerList, .listFull, .damagedLayout,
-             .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList, .listFull,
+             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
         case .layout(let message): message.action

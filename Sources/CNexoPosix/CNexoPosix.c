@@ -8,7 +8,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
+#include <sys/proc.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -81,6 +85,11 @@ int nexo_resize_pty(int master, uint16_t columns, uint16_t rows) {
     return ioctl(master, TIOCSWINSZ, &size);
 }
 
+int nexo_hides_input(int master) {
+    struct termios mode;
+    return tcgetattr(master, &mode) == 0 && (mode.c_lflag & ICANON) != 0 && (mode.c_lflag & ECHO) == 0;
+}
+
 int nexo_spawn_detached(const char *path, char *const argv[], char *const envp[],
                         const int *inherited, int count, pid_t *pid) {
     // To high numbers first: an inherited descriptor may sit exactly where another one has to go.
@@ -122,6 +131,109 @@ int nexo_peer_uid(int descriptor, uid_t *uid) {
     return getpeereid(descriptor, uid, &group);
 }
 
+int nexo_peer_token(int descriptor, audit_token_t *token) {
+    socklen_t size = sizeof *token;
+    if (getsockopt(descriptor, SOL_LOCAL, LOCAL_PEERTOKEN, token, &size) != 0) return -1;
+    return size == sizeof *token ? 0 : -1;
+}
+
+// libproc answers how much it read, and zero for an error. Part of a record is an error too, and must not leave in errno the
+// reason of an older one, which could say that something is gone.
+static int whole_record(int size, size_t expected) {
+    if (size == (int)expected) return 0;
+    if (size > 0 || errno == 0) errno = EIO;
+    return -1;
+}
+
+static int socket_record(pid_t pid, int descriptor, struct socket_fdinfo *info) {
+    errno = 0;
+    return whole_record(proc_pidfdinfo(pid, descriptor, PROC_PIDFDSOCKETINFO, info, sizeof *info), sizeof *info);
+}
+
+int nexo_peer_opened_socket(int descriptor, pid_t peer) {
+    struct socket_fdinfo info;
+    if (socket_record(getpid(), descriptor, &info) != 0 || info.psi.soi_kind != SOCKINFO_UN) return 0;
+    uint64_t other = info.psi.soi_proto.pri_un.unsi_conn_so;
+    if (other == 0) return 0;
+
+    int bytes = proc_pidinfo(peer, PROC_PIDLISTFDS, 0, NULL, 0);
+    if (bytes <= 0) return 0;
+    // Slack for descriptors opened between the two calls. A full list may be missing some.
+    int capacity = bytes + 64 * (int)sizeof(struct proc_fdinfo);
+    struct proc_fdinfo *list = malloc((size_t)capacity);
+    if (!list) return 0;
+    bytes = proc_pidinfo(peer, PROC_PIDLISTFDS, 0, list, capacity);
+    int found = 0, opened = bytes > 0 && bytes < capacity;
+    for (int i = 0; opened && i < bytes / (int)sizeof *list; i++) {
+        if (list[i].proc_fdtype != PROX_FDTYPE_SOCKET) continue;
+        if (socket_record(peer, list[i].proc_fd, &info) != 0) {
+            // Closed in the meantime.
+            if (errno != EBADF) opened = 0;
+        } else if (info.psi.soi_so == other) {
+            found = 1;
+            if ((info.pfi.fi_status & PROC_FP_CLEXEC) == 0) opened = 0;
+        }
+    }
+    free(list);
+    return found && opened;
+}
+
+// Works for the processes of any user, as `ps` does.
+static int process_record(pid_t pid, struct kinfo_proc *info) {
+    int query[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    size_t size = sizeof *info;
+    if (sysctl(query, 4, info, &size, NULL, 0) != 0) return -1;
+    if (size == sizeof *info) return 0;
+    // Nothing at all is how the system says that there is no such process.
+    errno = size == 0 ? ESRCH : EIO;
+    return -1;
+}
+
+int nexo_is_traced(pid_t pid) {
+    struct kinfo_proc info;
+    return process_record(pid, &info) != 0 || (info.kp_proc.p_flag & P_TRACED) != 0;
+}
+
+int nexo_drop_standard_sockets(void) {
+    for (int descriptor = 0; descriptor < 3; descriptor++) {
+        struct stat info;
+        if (fstat(descriptor, &info) != 0 || !S_ISSOCK(info.st_mode)) continue;
+        int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+        if (null < 0) return -1;
+        int result = dup2(null, descriptor);
+        close(null);
+        if (result < 0) return -1;
+    }
+    return 0;
+}
+
+int nexo_children(pid_t parent, pid_t *children, int capacity) {
+    // `proc_listpids` answers zero both for no children and for an error: only errno tells.
+    errno = 0;
+    int bytes = proc_listpids(PROC_PPID_ONLY, (uint32_t)parent, children, capacity * (int)sizeof(pid_t));
+    if (bytes < 0 || (bytes == 0 && errno != 0)) return -1;
+    int count = bytes / (int)sizeof(pid_t), alive = 0;
+    if (count >= capacity) {
+        errno = E2BIG;
+        return -1;
+    }
+    for (int i = 0; i < count; i++) {
+        struct kinfo_proc info;
+        if (children[i] <= 0) continue;
+        if (process_record(children[i], &info) != 0) {
+            if (errno == ESRCH) continue;
+            return -1;
+        }
+        if (info.kp_proc.p_stat != SZOMB) children[alive++] = children[i];
+    }
+    return alive;
+}
+
+pid_t nexo_foreground_group_of(pid_t pid) {
+    struct kinfo_proc info;
+    return process_record(pid, &info) == 0 ? info.kp_eproc.e_tpgid : -1;
+}
+
 pid_t nexo_foreground_group(int master) {
     return tcgetpgrp(master);
 }
@@ -133,7 +245,8 @@ int nexo_group_members(pid_t group, pid_t *members, int capacity) {
 
 pid_t nexo_parent(pid_t pid) {
     struct proc_bsdshortinfo info;
-    if (proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) return -1;
+    errno = 0;
+    if (whole_record(proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info), sizeof info) != 0) return -1;
     return (pid_t)info.pbsi_ppid;
 }
 

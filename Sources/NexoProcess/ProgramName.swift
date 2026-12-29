@@ -3,7 +3,7 @@ import Foundation
 import NexoProtocol
 
 /// The name a person recognizes: `claude`, never `2.1.356`, which is what its executable is called on disk.
-enum ProgramName {
+public enum ProgramName {
     /// `invocation` is the process arguments, starting with the name used to launch it.
     static func choose(invocation: [String], systemName: String?) -> String? {
         let invokedName = name(invocation.first ?? "")
@@ -26,11 +26,11 @@ enum ProgramName {
 
     /// What is in the process the shell opened in. `exec` puts a program there, and the process stays the same. Another
     /// shell is still a shell: a profile may end with `exec fish`.
-    static func occupant(of pid: pid_t, openedAs shell: String) -> Foreground {
+    public static func occupant(of pid: pid_t, openedAs shell: String) -> Foreground {
         let (read, systemName) = lookUp(pid)
         // It is exiting, and runs nothing anymore. The system still knows a process that only does not let itself be read,
         // such as the one of `exec sudo`.
-        if read == nil, getpgid(pid) < 0 { return .shell }
+        if read == nil, hasExited(pid) { return .shell }
         let invocation = read ?? [systemName ?? ""]
         if isShell(invocation: invocation, openedAs: shell) { return .shell }
         if let agent = AgentRecognizer.recognize(SeenProcess.members(of: pid), invokedName: invokedName) {
@@ -38,6 +38,9 @@ enum ProgramName {
         }
         return .program(name: choose(invocation: invocation, systemName: systemName), agent: nil)
     }
+
+    /// False also when the system does not tell.
+    static func hasExited(_ pid: pid_t) -> Bool { getpgid(pid) < 0 && errno == ESRCH }
 
     /// On macOS, `python3` replaces itself with the executable inside its framework, called `Python`. Nobody typed that.
     private static func typed(_ name: String) -> String {

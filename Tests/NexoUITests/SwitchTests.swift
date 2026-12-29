@@ -1,7 +1,9 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -118,7 +120,7 @@ private actor Gate {
 
 /// Real folders with the names of the examples.
 private struct Folders {
-    let base = FileManager.default.temporaryDirectory.appending(path: "nexo-projects-\(UUID())", directoryHint: .isDirectory)
+    let base = TestFolder.new("projects")
 
     func project(_ name: String) throws -> Workspace {
         let folder = base.appending(path: name)

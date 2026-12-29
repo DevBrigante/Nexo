@@ -1,8 +1,10 @@
 import Foundation
 import IOKit.ps
 import IOKit.pwr_mgt
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Testing
 
 /// A Mac whose power the test decides. It starts on battery.
@@ -100,7 +102,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
             return power.changedAt - start
         }
         // As in the test of folder and program changes: the heavy tests can hold every thread for seconds.
-        let deadline = ContinuousClock.now + .seconds(45)
+        let deadline = SuspendingClock.now + .seconds(45)
         var held: Duration, released: Duration
         repeat {
             held = try await delay(.program(name: "sleep", agent: nil), 1)
@@ -109,7 +111,7 @@ final class FakePower: PowerSystem, @unchecked Sendable {
             // The same one goes on: it is not created again at each check.
             #expect(power.requests == requests && power.active == 1)
             released = try await delay(.shell, 0)
-        } while max(held, released) >= .seconds(3) && ContinuousClock.now < deadline
+        } while max(held, released) >= .seconds(3) && SuspendingClock.now < deadline
         #expect(held < .seconds(3))
         #expect(released < .seconds(3))
         client.close()
@@ -272,7 +274,7 @@ struct PowerWithRealShellTests {
     }
 
     @Test func `the second program of a line holds the Mac awake after the window closed`() async throws {
-        let file = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
+        let file = TestFolder.new("power")
         defer { try? FileManager.default.removeItem(at: file) }
         let first = Connection(try connect(core))
         let state = try await open(first.client)
@@ -359,7 +361,7 @@ struct MacPowerTests {
 
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
     func `the service has a single assertion for two terminals, and none is left when it is killed`() async throws {
-        let base = FileManager.default.temporaryDirectory.appending(path: "nexo-power-\(UUID().uuidString)")
+        let base = TestFolder.new("power")
         defer { try? FileManager.default.removeItem(at: base) }
         let (windowSide, serviceSide) = try socketPair()
         let service = try RealService(channels: [serviceSide], options: ["--plugged-in"])

@@ -16,6 +16,7 @@ final class WorkspaceController {
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
     private lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
     private lazy var questions = QuestionBoard(canvasView: canvasView)
+    private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
         environment: settings, theme: { [canvasView] in canvasView.theme }, notices: notices, questions: questions
     )
@@ -65,6 +66,7 @@ final class WorkspaceController {
         canvasView.onTogglePanel = { [weak self] in self?.togglePanel() }
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
+        connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.syncWorkspaceUI() }
         connection.onNotice = { [weak self] in self?.active.receive($0) }
@@ -641,7 +643,7 @@ final class WorkspaceController {
         if let canvas = canvases[workspace.id] { return canvas }
         let canvas = CanvasController(
             workspace: workspace, canvasView: canvasView, connection: connection, notices: notices, questions: questions,
-            layoutFile: layoutFile(of: workspace.id), environment: settings
+            secureInput: secureInput, layoutFile: layoutFile(of: workspace.id), environment: settings
         )
         canvas.onOpenFailed = { [weak self] in await self?.openFailed(in: workspace.id) }
         canvas.onLocateProject = { [weak self] in await self?.locate(workspace.id) }

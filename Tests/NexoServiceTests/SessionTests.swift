@@ -1,6 +1,8 @@
 import Foundation
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Synchronization
 import Testing
 
@@ -8,7 +10,7 @@ import Testing
 @Suite(.timeLimit(.minutes(2))) final class SessionTests {
     private let folder = StoreFolder()
     /// Two folders the terminals may be in, and that a test may rename or delete.
-    private let place = FileManager.default.temporaryDirectory.appending(path: "nexo-place-\(UUID())", directoryHint: .isDirectory)
+    private let place = TestFolder.new("place")
     private var api: String { place.appending(path: "api").path }
     private var docs: String { place.appending(path: "docs").path }
 
@@ -487,6 +489,259 @@ import Testing
         #expect(try await quit(client) == .ended)
     }
 
+    // MARK: Ending for a window of another build
+
+    enum ReplacementChange: CaseIterable {
+        case newProgram, changedGroup, changedWhileReading, newTerminal, unknownBefore, unknownAfter, unchanged, programEnded
+    }
+
+    /// The system does not tell the name of some programs, such as `sudo`.
+    @Test(arguments: ReplacementChange.allCases, [Foreground.program(name: "sleep", agent: nil), .unknown])
+    func `another build ends only what was open at its hello`(change: ReplacementChange, program: Foreground) async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await emit("important", shell, inbox, id)
+        if change != .newProgram {
+            shell.inForeground = program
+            shell.group = change == .unknownBefore ? nil : 600
+        }
+        // One group before the look at the program, and another after it.
+        if change == .changedWhileReading { shell.answerGroups([600, 601]) }
+        let snapshot = await service.core.replacementSnapshot()
+
+        switch change {
+        case .newProgram:
+            shell.inForeground = program
+            shell.group = 600
+        case .changedGroup: shell.group = 601
+        case .newTerminal: _ = try await open(client, docs)
+        case .unknownBefore: shell.group = 600
+        case .unknownAfter: shell.group = nil
+        case .changedWhileReading, .unchanged: break
+        case .programEnded:
+            shell.inForeground = .shell
+            shell.group = shell.pid
+        }
+
+        let result = await service.core.endForReplacement(authorizedBy: { [snapshot] })
+        if change == .unchanged || change == .programEnded {
+            #expect(result == .ended)
+            #expect(shell.terminated)
+            #expect(folder.text(id) == "important")
+            await service.hasEnded()
+        } else {
+            #expect(result == .notAuthorized)
+            #expect(service.shells.created.allSatisfy { !$0.terminated })
+            #expect(try await list(client).terminals.contains { $0.id == id })
+        }
+    }
+
+    enum MeanwhileSaving: CaseIterable { case newProgram, windowGaveUp }
+
+    /// Saving may take a while, and the answer from before is not enough.
+    @Test(arguments: MeanwhileSaving.allCases)
+    func `what happens while the disk is busy stops the end for another build`(change: MeanwhileSaving) async throws {
+        let service = Service(folder), core = service.core, gate = StrangerGate(limit: .seconds(120))
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try await emit("important", shell, inbox, id)
+
+        let (windowSide, serviceSide) = try socketPair()
+        let other = Channel(descriptor: windowSide, inputLimit: Frame.serviceToWindowLimit)
+        defer { other.close() }
+        Task { await gate.serve(Channel(descriptor: serviceSide, inputLimit: Frame.windowToServiceLimit), at: core) }
+        other.send(try Message.encode(.hello(version: 8), n: 1))
+        try #require(try await other.next() != nil)
+        try #require(gate.snapshots().count == 1)
+
+        let disk = DispatchSemaphore(value: 0)
+        service.store.save(text: Data(), of: id) { _ in disk.wait() }
+        // The service has compared with the hello by the first time it asks. From there to the disk nothing else runs in it, so
+        // the next look at the program is the one right before saving.
+        let checksAtFirst = Mutex<Int?>(nil)
+        let ending = Task {
+            await core.endForReplacement(authorizedBy: {
+                checksAtFirst.withLock { $0 = $0 ?? shell.checks }
+                return gate.snapshots()
+            })
+        }
+        let isSaving = await waitUntil {
+            guard let checks = checksAtFirst.withLock({ $0 }) else { return false }
+            return shell.checks > checks
+        }
+        switch change {
+        case .newProgram:
+            shell.inForeground = .program(name: "sleep", agent: nil)
+            shell.group = 600
+        case .windowGaveUp:
+            other.close()
+            #expect(await waitUntil { gate.snapshots().isEmpty })
+        }
+        disk.signal()
+
+        #expect(isSaving)
+        #expect(await ending.value == .notAuthorized)
+        #expect(!shell.terminated)
+        #expect(try await list(client).terminals.map(\.id) == [id])
+        #expect(folder.text(id) == "important")
+        #expect(await !inbox.events.contains(.storage(saved: false)))
+    }
+
+    /// It has no process yet, and is in no snapshot.
+    @Test func `a terminal on its way stops the end for another build`() async throws {
+        let disk = StuckDisk()
+        defer { disk.isStuck = false }
+        let service = Service(folder, inspectFolder: disk.inspecting(docs))
+        let (client, _) = try service.window()
+        _ = try await open(client, api)
+        let snapshot = await service.core.replacementSnapshot()
+
+        disk.isStuck = true
+        let late = TerminalID()
+        let request = Request.open(id: late, project: UUID(), folder: docs, expectedBranch: nil, grid: defaultGrid)
+        let opening = Task { try await client.request(request, as: TerminalState.self) }
+        try #require(await waitUntil { disk.asked == 1 })
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notAuthorized)
+        #expect(!service.shells.created[0].terminated)
+
+        disk.isStuck = false
+        #expect(try await opening.value.id == late)
+        let updated = await service.core.replacementSnapshot()
+        #expect(await service.core.endForReplacement(authorizedBy: { [updated] }) == .ended)
+        #expect(service.shells.created.count == 2 && service.shells.created.allSatisfy { $0.terminated })
+    }
+
+    @Test func `another terminal with the same id is not the one from the hello`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let id = TerminalID()
+        let request = Request.open(id: id, project: UUID(), folder: api, expectedBranch: nil, grid: defaultGrid)
+        _ = try await client.request(request, as: TerminalState.self)
+        let snapshot = await service.core.replacementSnapshot()
+        #expect(try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        _ = try await client.request(request, as: TerminalState.self)
+        try #require(service.shells.created.count == 2)
+
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notAuthorized)
+        #expect(!service.shells.created[1].terminated)
+        let updated = await service.core.replacementSnapshot()
+        #expect(await service.core.endForReplacement(authorizedBy: { [updated] }) == .ended)
+        #expect(service.shells.created[1].terminated)
+    }
+
+    @Test func `for another build, a refusal saves nothing, and a failure to save is another answer`() async throws {
+        let service = Service(folder, timing: .init(firstSave: .seconds(60), retry: .seconds(60)))
+        let (client, inbox) = try service.window()
+        let id = try await open(client)
+        let shell = service.shells.created[0]
+        try #require(await waitUntil { self.folder.text(id) == "" && self.folder.listed == [id] })
+        let snapshot = await service.core.replacementSnapshot()
+        try await emit("important", shell, inbox, id)
+
+        // It is refused before anything goes to the disk.
+        shell.inForeground = .program(name: "sleep", agent: nil)
+        shell.group = 600
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notAuthorized)
+        #expect(folder.text(id) == "")
+
+        shell.inForeground = .shell
+        shell.group = shell.pid
+        folder.setWritable(false)
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notSaved)
+        #expect(!shell.terminated)
+        #expect(try await list(client).terminals.map(\.id) == [id])
+
+        folder.setWritable(true)
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .ended)
+        #expect(shell.terminated)
+        #expect(folder.text(id) == "important")
+        await service.hasEnded()
+    }
+
+    @Test func `a terminal closed right before the end for another build does not come back`() async throws {
+        let service = Service(folder, timing: .init(exitDelay: .seconds(60), listLimit: .seconds(60)))
+        let (client, inbox) = try service.window()
+        let closed = try await open(client), stays = try await open(client)
+        let snapshot = await service.core.replacementSnapshot()
+        service.shells.created[0].exit()
+        try #require(await waitUntil { await inbox.events.contains(.ended(closed)) })
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .ended)
+        await service.hasEnded()
+        #expect(folder.listed == [stays])
+        #expect(!folder.exists(folder.textFile(closed)))
+    }
+
+    // MARK: Text of closed terminals
+
+    private func removals(_ inbox: Inbox) async -> [Bool] {
+        await inbox.events.compactMap { if case .textRemoval(let done) = $0 { done } else { nil } }
+    }
+
+    private func setTextsWritable(_ writable: Bool) { chmod(folder.texts.path, writable ? 0o700 : 0o500) }
+
+    @Test func `a text that cannot be deleted is told for each terminal, and once more when none is left`() async throws {
+        let service = Service(folder, timing: .init(retry: .milliseconds(300)))
+        let (client, inbox) = try service.window()
+        let ids = [try await open(client), try await open(client), try await open(client)]
+        try #require(await waitUntil { ids.allSatisfy { folder.exists(folder.textFile($0)) } })
+        setTextsWritable(false)
+        for (count, id) in ids.prefix(2).enumerated() {
+            #expect(try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+            #expect(await waitUntil { await removals(inbox).count == count + 1 })
+        }
+        // Another window hears of it right after the list, and the attempts in between say nothing.
+        let (other, told) = try service.window()
+        _ = try await list(other)
+        #expect(await waitUntil { await removals(told) == [false] })
+        try await Task.sleep(for: .milliseconds(900))
+        #expect(await removals(inbox) == [false, false])
+
+        setTextsWritable(true)
+        #expect(await waitUntil(.seconds(12)) { await removals(inbox) == [false, false, true] })
+        #expect(await waitUntil { await removals(told) == [false, true] })
+        #expect(folder.exists(folder.textFile(ids[2])))
+        for id in ids.prefix(2) { #expect(!folder.exists(folder.textFile(id))) }
+        // It is over: a later window hears nothing.
+        let (late, silent) = try service.window()
+        _ = try await list(late)
+        _ = try await list(late)
+        #expect(await removals(silent).isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `leaving with a text still to delete works, with one last attempt, and the next opening deletes it`(lastWorks: Bool) async throws {
+        let first = Service(folder, timing: .init(retry: .seconds(60)))
+        let (client, inbox) = try first.window()
+        let closed = try await open(client), stays = try await open(client)
+        try #require(await waitUntil { [closed, stays].allSatisfy { folder.exists(folder.textFile($0)) } })
+        setTextsWritable(false)
+        #expect(try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(await waitUntil { await removals(inbox) == [false] })
+        if lastWorks { setTextsWritable(true) }
+        #expect(try await quit(client) == .ended)
+        await first.hasEnded()
+        #expect(folder.exists(folder.textFile(closed)) == !lastWorks)
+
+        // Still without permission, the next one says so.
+        if !lastWorks {
+            let second = Service(folder, timing: .init(retry: .seconds(60)))
+            let (window, told) = try second.window()
+            #expect(try await list(window).terminals.map(\.id) == [stays])
+            #expect(await waitUntil { await removals(told) == [false] })
+            setTextsWritable(true)
+            #expect(try await quit(window) == .ended)
+            await second.hasEnded()
+        }
+        let last = Service(folder)
+        let (window, told) = try last.window()
+        #expect(try await list(window).terminals.map(\.id) == [stays])
+        #expect(!folder.exists(folder.textFile(closed)) && folder.exists(folder.textFile(stays)))
+        #expect(await removals(told).isEmpty)
+    }
+
     @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {
         let service = Service(folder, timing: .init(retry: .milliseconds(50)))
         let (client, inbox) = try service.window()
@@ -878,6 +1133,10 @@ import Testing
         _ = try await client.request(.close(closed, evenIfRunning: true), as: CloseResult.self)
         try await emit("new", service.shells.created[1], inbox, id)
         try await Task.sleep(for: .milliseconds(200))
+        // Another build would promise that they come back.
+        let snapshot = await service.core.replacementSnapshot()
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notSaved)
+        #expect(!service.shells.created[1].terminated)
         #expect(try await quit(client) == .ended)
         #expect(try Data(contentsOf: folder.list) == newer)
         #expect(try Data(contentsOf: text) == Data("old".utf8))

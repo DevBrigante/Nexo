@@ -1,9 +1,10 @@
 import Foundation
 @testable import NexoCanvas
+import NexoTestSupport
 import Testing
 
 private struct Fixture {
-    let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    let base = TestFolder.new()
     var file: WorkspaceFile { WorkspaceFile(base: base) }
     var current: URL { base.appendingPathComponent("workspaces.json") }
     var previous: URL { URL(filePath: current.path + ".previous") }

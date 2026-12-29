@@ -1,7 +1,9 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -17,7 +19,7 @@ private final class Disk: @unchecked Sendable {
     private var _asked: [String] = []
 
     init(gitTimeout: Duration = .seconds(30)) throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-disk-\(UUID())")
+        let folder = TestFolder.new("disk")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }

@@ -1,14 +1,16 @@
 import AppKit
 import CoreServices
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
 /// The service of one folder. When it stops, the next connection starts another, as in the app.
 final class RestartingService: @unchecked Sendable {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    let folder = TestFolder.new()
     private let lock = NSLock()
     private var _services: [TestService] = []
     private var _isDown = false
@@ -20,7 +22,13 @@ final class RestartingService: @unchecked Sendable {
     /// The service stops reading at this point, and goes on from there when it is `nil` again.
     enum Stall: CaseIterable { case everything, quit }
 
-    init() { _services = [TestService(folder: folder)] }
+    private let timing: ServiceCore.Timing
+
+    init(timing: ServiceCore.Timing = .init()) {
+        self.timing = timing
+        _services = [TestService(folder: folder, timing: timing)]
+    }
+
     deinit {
         chmod(folder.path, 0o700)
         chmod(folder.appending(path: "text").path, 0o700)
@@ -68,7 +76,7 @@ final class RestartingService: @unchecked Sendable {
 
     /// The service dies, and the next one reads the disk.
     func crash(refusingToOpen: Bool = false) {
-        let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1))
+        let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1), timing: timing)
         next.refusesToOpen = refusingToOpen
         let old = lock.withLock {
             _services.append(next)
@@ -259,11 +267,14 @@ struct QuitFlowTests {
         (5, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (9, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        // Another build with the same number.
+        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (10, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 8)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 9)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)
@@ -645,13 +656,14 @@ struct QuitTests {
         let (scene, service, shells) = try await busyScene()
         service.isMute = true
         let limit = scene.controller.environment.systemExitLimit, start = ContinuousClock.now
-        // On a slow machine this wakes up as late as the timer of the app. What is left is the time the app takes.
+        // On a slow machine this wakes up as late as the timer of the app. What is left is the time the app takes, without
+        // the time the Mac is asleep.
         let alarm = Task.detached {
             try? await Task.sleep(until: start + limit, clock: .continuous)
-            return await MainActor.run { ContinuousClock.now }
+            return await MainActor.run { SuspendingClock.now }
         }
         #expect(await scene.controller.quit(systemExit: true))
-        let end = ContinuousClock.now
+        let end = SuspendingClock.now
         #expect(limit + (end - (await alarm.value)) < .seconds(3))
         #expect(scene.canvas.dialog == nil)
         #expect(shells.allSatisfy { !$0.terminated })

@@ -1,6 +1,7 @@
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Testing
 
 /// Temporary folders and repositories, with a Git that does not know the settings of whoever runs the tests.
@@ -10,7 +11,7 @@ private final class Disk {
     let git: GitCommand
 
     init() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-folders-\(UUID())")
+        let folder = TestFolder.new("folders")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }

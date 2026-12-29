@@ -1,7 +1,9 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -233,8 +235,7 @@ struct ServiceStopTests {
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct LastSessionTests {
     private let service = RestartingService()
-    private let folders = FileManager.default.temporaryDirectory.resolvingSymlinksInPath()
-        .appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    private let folders = TestFolder.new().resolvingSymlinksInPath()
 
     private func folder(_ name: String) -> String { folders.appending(path: name).path }
     private func create(_ name: String) throws {
@@ -506,12 +507,16 @@ struct OtherVersionTests {
         private(set) var requests: [Request] = []
         let version: Int
         var terminals: [HelloResponse.Summary]
+        /// Of `terminals`, in the same order.
+        let ids = (0..<8).map { _ in TerminalID() }
         var failsToSave = false
+        /// It takes `clock` and `quit` only after a hello of its own version.
+        private var isMismatched = true
         private(set) var isGone = false
         private var channels: [Channel] = []
         nonisolated let next: TestService
 
-        init(version: Int = protocolVersion + 1, _ terminals: [HelloResponse.Summary], next: TestService) {
+        init(version: Int = 8, _ terminals: [HelloResponse.Summary], next: TestService) {
             self.version = version
             self.terminals = terminals
             self.next = next
@@ -535,17 +540,41 @@ struct OtherVersionTests {
         }
 
         private func answer(_ call: Message.Call) -> Frame? {
-            guard call.request == .shutdownService else {
+            switch call.request {
+            case .hello(let asked):
+                isMismatched = asked != version
                 let hello = HelloResponse(version: version, terminals: terminals)
                 return try? Message.encode(Result<HelloResponse, NexoError>.success(hello), n: call.n)
+            case .clock where !isMismatched:
+                return try? Message.encode(Result<Int, NexoError>.success(0), n: call.n)
+            case .quit(let confirmed, _, _) where !isMismatched:
+                let running = running
+                guard running.allSatisfy({ confirmed.contains($0.id) }) else {
+                    return try? Message.encode(Result<QuitResult, NexoError>.success(.busy(running)), n: call.n)
+                }
+                return try? Message.encode(end().map { QuitResult.ended }, n: call.n)
+            case .shutdownService:
+                return try? Message.encode(end().map { Done() }, n: call.n)
+            default:
+                return try? Message.encode(Result<Done, NexoError>.failure(.versionMismatch), n: call.n)
             }
-            if failsToSave { return try? Message.encode(Result<Done, NexoError>.failure(.storageFailed), n: call.n) }
+        }
+
+        /// The ones with a program, with the names as they are.
+        var running: [RunningProgram] {
+            zip(ids, terminals).compactMap { id, terminal in
+                terminal.program.map { RunningProgram(id: id, program: $0, folder: terminal.folder) }
+            }
+        }
+
+        private func end() -> Result<Void, NexoError> {
+            if failsToSave { return .failure(.storageFailed) }
             Task {
                 try? await Task.sleep(for: .milliseconds(200))
                 isGone = true
                 channels.forEach { $0.close() }
             }
-            return try? Message.encode(Result<Done, NexoError>.success(Done()), n: call.n)
+            return .success(())
         }
     }
 
@@ -556,14 +585,14 @@ struct OtherVersionTests {
         .init(program: "npm", folder: "/tmp/api"),
     ]
 
-    @Test(arguments: [1, 4])
+    @Test(arguments: [7, 8])
     func `the list of what will stop is confirmed before ending anything`(version: Int) async throws {
         let other = Other(version: version, busy, next: TestService())
         let scene = Scene { try await other.connect() }
         let start = Task { await scene.controller.start() }
         var dialog = try await scene.dialog(Self.title)
         #expect(dialog.text.text == "Encerrar vai parar: claude em filtros e npm em api.")
-        #expect(dialog.secondary.text == "Essa versão não guardava o texto, e os terminais abertos não voltam.")
+        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
         #expect(await other.requests == [Self.hello])
 
@@ -572,16 +601,60 @@ struct OtherVersionTests {
         try #require(await waitUntil { scene.canvas.dialog != nil })
         dialog = try await scene.dialog(Self.title)
         #expect(dialog.text.text == "Nenhum programa está rodando.")
-        #expect(await other.requests == [Self.hello, Self.hello])
+        #expect(await waitUntil { await other.requests == [Self.hello, .hello(version: version), Self.hello] })
 
         scene.click(dialog.buttons[1])
         await start.value
         // It waited for the old one to be gone.
-        #expect(await other.requests == [Self.hello, Self.hello, Self.hello, .shutdownService])
+        #expect(await other.requests.withoutDeadlines
+            == [Self.hello, .hello(version: version), Self.hello] + requestsToEnd(version, running: []))
         #expect(other.next.connections == 1)
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
         scene.drawArea()
         #expect(await waitUntil { scene.canvas.frameViews.count == 1 && other.next.shells.count == 1 })
+    }
+
+    /// The only request they have for it ends whatever is open by the time they read it. A version this window does not know
+    /// counts as one of them.
+    @Test(arguments: [
+        (1, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (4, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
+        (protocolVersion + 1, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+    ])
+    func `a service that cannot check what it ends only gets the request with nothing open`(
+        version: Int, ending: String
+    ) async throws {
+        let other = Other(version: version, busy, next: TestService())
+        let scene = Scene { try await other.connect() }
+        var expected: [Request] = []
+        for (terminals, text) in [
+            (busy, "Encerrar vai parar: claude em filtros e npm em api."),
+            ([.init(program: nil, folder: "/tmp")], "Nenhum programa está rodando."),
+        ] as [([HelloResponse.Summary], String)] {
+            await other.change(terminals)
+            if let button = scene.canvas.notice?.button {
+                scene.click(button)
+            } else {
+                Task { await scene.controller.start() }
+            }
+            let dialog = try await scene.dialog(Self.title)
+            #expect(dialog.text.text == text && dialog.secondary.text == ending)
+            scene.click(dialog.buttons[1])
+            try #require(await waitUntil { scene.canvas.notice != nil })
+            #expect(scene.canvas.dialog == nil)
+            #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+            #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
+            expected += [Self.hello, Self.hello]
+            #expect(await other.requests == expected)
+        }
+
+        // The person closed them, and there is nothing to ask.
+        await other.change([])
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { other.next.connections == 1 && scene.canvas.notice == nil })
+        #expect(scene.canvas.dialog == nil)
+        #expect(await other.requests == expected + [Self.hello, Self.hello, .shutdownService])
     }
 
     enum Leaving: CaseIterable { case button, esc, quit, systemExit }
@@ -615,7 +688,7 @@ struct OtherVersionTests {
         let scene = Scene { try await other.connect() }
         await scene.controller.start()
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
-        #expect(await other.requests == [Self.hello, .shutdownService])
+        #expect(await other.requests.withoutDeadlines == [Self.hello] + requestsToEnd(8, running: []))
         #expect(other.next.connections == 1)
     }
 
@@ -661,6 +734,24 @@ struct OtherVersionTests {
         #expect(other.next.connections == 1)
     }
 
+    @Test func `without terminals, going back after it cannot save asks before trying again`() async throws {
+        let other = Other([], next: TestService())
+        await other.setFailsToSave(true)
+        let scene = Scene { try await other.connect() }
+        let start = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog("Não foi possível salvar o texto dos terminais").buttons[0])
+        let question = try await scene.dialog(Self.title)
+        #expect(question.text.text == "Nenhum programa está rodando.")
+        let failed = [Self.hello] + requestsToEnd(8, running: []) + [Self.hello]
+        #expect(await waitUntil { await other.requests.withoutDeadlines == failed })
+
+        await other.setFailsToSave(false)
+        scene.click(question.buttons[1])
+        await start.value
+        #expect(await other.requests.withoutDeadlines == failed + requestsToEnd(8, running: []))
+        #expect(other.next.connections == 1)
+    }
+
     @Test func `trying again after a full disk asks first about what started meanwhile`() async throws {
         let other = Other(busy, next: TestService())
         await other.setFailsToSave(true)
@@ -671,11 +762,11 @@ struct OtherVersionTests {
         // While the person makes room, another program starts.
         await other.change(busy + [.init(program: "vim", folder: "/tmp/docs")])
         await other.setFailsToSave(false)
-        let ends = await other.requests.count { $0 == .shutdownService }
+        let ends = await other.requests.endings
         scene.click(full.buttons[1])
         let again = try await scene.dialog(Self.title)
         #expect(again.text.text == "Encerrar vai parar: claude em filtros, npm em api e vim em docs.")
-        #expect(await other.requests.count { $0 == .shutdownService } == ends)
+        #expect(await other.requests.endings == ends)
         #expect(other.next.connections == 0)
         scene.click(again.buttons[1])
         await start.value
@@ -689,6 +780,6 @@ struct OtherVersionTests {
         #expect(await scene.startQuitting().value)
         await start.value
         #expect(scene.canvas.dialog == nil)
-        #expect(await !other.requests.contains(.shutdownService))
+        #expect(await other.requests.endings == 0)
     }
 }

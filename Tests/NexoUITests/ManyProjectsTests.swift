@@ -1,7 +1,9 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -9,7 +11,7 @@ import Testing
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct ManyProjectsTests {
-    private let place = FileManager.default.temporaryDirectory.appending(path: "nexo-many-\(UUID())", directoryHint: .isDirectory)
+    private let place = TestFolder.new("many")
 
     private func project(_ name: String) throws -> Workspace {
         let folder = place.appending(path: name)

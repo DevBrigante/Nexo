@@ -7,6 +7,9 @@ import Foundation
 public final class Channel: @unchecked Sendable {
     private static let readAhead = 1 << 20
 
+    /// Who is on the other side, when it was not confirmed to be of the same build.
+    public let otherProcess: ProcessToken?
+
     private let descriptor: Int32
     private let queue = DispatchQueue(label: "nexo.channel")
 
@@ -37,8 +40,9 @@ public final class Channel: @unchecked Sendable {
     }
 
     /// Takes ownership of the descriptor. `inputLimit` is the largest body accepted from the other side.
-    public init(descriptor: Int32, inputLimit: Int) {
+    public init(descriptor: Int32, inputLimit: Int, otherProcess: ProcessToken? = nil) {
         self.descriptor = descriptor
+        self.otherProcess = otherProcess
         reader = FrameReader(limit: inputLimit)
 
         _ = fcntl(descriptor, F_SETFD, FD_CLOEXEC)
@@ -216,6 +220,34 @@ public final class Channel: @unchecked Sendable {
 
     // MARK: Close
 
+    /// Asks the system now, because the end of the other side may still be waiting to be read. A signal in the middle is no
+    /// answer: taken for the end, it would leave out who is still there.
+    package var peerIsConnected: Bool {
+        lock.withLock {
+            guard !closed else { return false }
+            // With something still to read, the end of the other side shows only here.
+            var status = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
+            var found: Int32
+            repeat { found = poll(&status, 1, 0) } while found < 0 && errno == EINTR
+            guard found >= 0, status.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0 else { return false }
+            var byte: UInt8 = 0
+            var count: Int
+            repeat { count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) } while count < 0 && errno == EINTR
+            return count > 0 || (count < 0 && errno == EAGAIN)
+        }
+    }
+
+    /// By the time this returns, the other side already finds the connection over. What is still in the queue is lost: for who
+    /// has nothing more to say, and cannot have the other side act for it later.
+    package func closeNow() {
+        lock.withLock {
+            // Until `closed`, which this lock guards, nobody lets go of the descriptor: the number is still of this socket.
+            if !closed { _ = Darwin.shutdown(descriptor, SHUT_RDWR) }
+        }
+        close()
+    }
+
+    /// What was sent before still goes out, as far as the other side has room for it.
     public func close() {
         queue.async {
             self.shutDown(.success(()))

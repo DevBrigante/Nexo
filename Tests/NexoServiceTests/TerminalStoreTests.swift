@@ -1,11 +1,13 @@
 import Foundation
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
+import Synchronization
 import Testing
 
 /// The `service` folder of a test, with no service.
 struct StoreFolder {
-    let url = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+    let url = TestFolder.new()
     var texts: URL { url.appending(path: "text", directoryHint: .isDirectory) }
     var list: URL { url.appending(path: "terminals.json") }
     var previous: URL { url.appending(path: "terminals.json.previous") }
@@ -21,6 +23,9 @@ struct StoreFolder {
         guard let data = try? Data(contentsOf: list) else { return [] }
         return (try? JSONDecoder().decode(Contents.self, from: data))?.terminals.map(\.id) ?? []
     }
+
+    /// The mark Time Machine looks for in the folder of the service, which takes everything inside along.
+    var isOutOfBackup: Bool { getxattr(url.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) > 0 }
 
     func setWritable(_ writable: Bool) {
         for folder in [url, texts] { chmod(folder.path, writable ? 0o700 : 0o500) }
@@ -67,7 +72,7 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(try permissions(folder.texts) == 0o700)
         for file in [folder.list, folder.previous, folder.textFile(a.id)] { #expect(try permissions(file) == 0o600) }
         // The mark Time Machine looks for. A sandbox may refuse the question whether it is excluded, but not this.
-        #expect(getxattr(folder.texts.path, "com.apple.metadata:com_apple_backup_excludeItem", nil, 0, 0, 0) > 0)
+        #expect(folder.isOutOfBackup)
 
         // Nothing that could run.
         let json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.list)) as? [String: Any])
@@ -227,6 +232,75 @@ private func permissions(_ url: URL) throws -> Int {
         store.remove(id)
         #expect(store.text(id) == nil)
         #expect(folder.exists(folder.texts) && !folder.exists(folder.textFile(id)))
+    }
+
+    /// A folder from before the mark, both when the session is read and when only the list is saved.
+    @Test(arguments: [true, false])
+    func `a folder that was in the backup leaves it`(bySaving: Bool) throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        try FileManager.default.createDirectory(at: folder.url, withIntermediateDirectories: true)
+        try #require(!folder.isOutOfBackup)
+        let store = TerminalStore(folder: folder.url)
+        if bySaving { try store.saveAll([entry()], texts: [:]) } else { _ = store.load() }
+        #expect(folder.isOutOfBackup)
+    }
+
+    @Test func `a text that cannot be deleted is tried twice at once, and again when asked`() async throws {
+        let folder = StoreFolder(), attempts = Mutex<[String]>([]), id = TerminalID()
+        defer { folder.cleanUp() }
+        let store = TerminalStore(folder: folder.url) { place, name in
+            attempts.withLock { $0.append(name) }
+            return place.remove(name)
+        }
+        func remove() async -> Bool { await withCheckedContinuation { c in store.remove(id) { c.resume(returning: $0) } } }
+        func retry() async -> Bool { await withCheckedContinuation { c in store.retryRemovals { c.resume(returning: $0) } } }
+        let file = folder.textFile(id).lastPathComponent
+
+        // Missing is as good as deleted.
+        #expect(await remove())
+        #expect(attempts.withLock { $0 } == [file])
+
+        try store.saveAll([], texts: [id: Data("text".utf8)])
+        folder.setWritable(false)
+        attempts.withLock { $0 = [] }
+        #expect(await !remove())
+        #expect(attempts.withLock { $0 } == [file, file])
+        #expect(await !retry())
+        #expect(folder.text(id) == "text")
+
+        folder.setWritable(true)
+        #expect(await retry())
+        #expect(!folder.exists(folder.textFile(id)))
+        attempts.withLock { $0 = [] }
+        #expect(await retry())
+        #expect(attempts.withLock { $0 }.isEmpty)
+    }
+
+    @Test func `a terminal opened again with the same id keeps its new text`() async throws {
+        let folder = StoreFolder(), id = TerminalID()
+        defer { folder.cleanUp() }
+        let store = TerminalStore(folder: folder.url)
+        try store.saveAll([], texts: [id: Data("old".utf8)])
+        folder.setWritable(false)
+        #expect(await !withCheckedContinuation { c in store.remove(id) { c.resume(returning: $0) } })
+        folder.setWritable(true)
+        try store.saveAll([], texts: [id: Data("new".utf8)])
+        #expect(await withCheckedContinuation { c in store.retryRemovals { c.resume(returning: $0) } })
+        #expect(folder.text(id) == "new")
+    }
+
+    @Test func `a link in the place of the folder of texts is not followed to delete`() async throws {
+        let folder = StoreFolder(), id = TerminalID()
+        defer { folder.cleanUp() }
+        let bait = folder.url.appending(path: "bait", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: bait, withIntermediateDirectories: true)
+        let file = bait.appending(path: folder.textFile(id).lastPathComponent)
+        try Data("untouched".utf8).write(to: file)
+        try FileManager.default.createSymbolicLink(atPath: folder.url.path + "/text", withDestinationPath: bait.path)
+        let store = TerminalStore(folder: folder.url)
+        #expect(await !withCheckedContinuation { c in store.remove(id) { c.resume(returning: $0) } })
+        #expect(try String(contentsOf: file, encoding: .utf8) == "untouched")
     }
 
     @Test func `the same text is not written again, and a link or a large file is not text`() throws {

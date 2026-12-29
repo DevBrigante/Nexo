@@ -1,4 +1,5 @@
 import Foundation
+import NexoTestSupport
 import Testing
 
 /// One at a time: each one copies the sources and starts dozens of programs.
@@ -11,7 +12,7 @@ struct BoundaryTests {
     /// no processor for the other tests.
     private func copy(_ names: [String]) throws -> URL {
         let fileManager = FileManager.default
-        let destination = fileManager.temporaryDirectory.appending(path: "nexo-boundaries-\(UUID().uuidString)")
+        let destination = TestFolder.new("boundaries")
         try fileManager.createDirectory(at: destination, withIntermediateDirectories: true)
         for name in names {
             try fileManager.copyItem(at: Self.root.appending(path: name), to: destination.appending(path: name))
@@ -19,22 +20,23 @@ struct BoundaryTests {
         return destination
     }
 
-    private func run(_ folder: URL) async throws -> (code: Int32, output: String) {
-        let script = folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)
-        return try await runToEnd("/bin/bash", [script], withErrors: true)
+    private func check(_ folder: URL) async throws -> (code: Int32, output: String) {
+        try await run("/bin/bash", [folder.appending(path: "scripts/check-boundaries.sh").path(percentEncoded: false)])
     }
 
     @Test("an intact copy passes")
     func intact() async throws {
         let folder = try copy(["Sources", "scripts", "Package.swift"])
         defer { try? FileManager.default.removeItem(at: folder) }
-        let result = try await run(folder)
+        let result = try await check(folder)
         #expect(result.code == 0, "\(result.output)")
     }
 
     @Test("every violation is reported", arguments: [
         ("Sources/NexoService/Violation.swift", "import AppKit"),
         ("Sources/NexoStorage/Violation.swift", "import AppKit"),
+        ("Sources/NexoProcess/Violation.swift", "import AppKit"),
+        ("Sources/NexoProcess/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoCanvas/Violation.swift", "@preconcurrency import SwiftUI"),
         ("Sources/NexoService/Violation.swift", "import SwiftTerm"),
         ("Sources/NexoService/Violation.swift", "let port = socket(AF_INET, SOCK_STREAM, 0)"),
@@ -65,7 +67,7 @@ struct BoundaryTests {
         try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         try "// header\n\(line)\n".write(to: target, atomically: true, encoding: .utf8)
 
-        let result = try await run(folder)
+        let result = try await check(folder)
         #expect(result.code != 0)
         #expect(result.output.contains("\(file):2:"), "\(result.output)")
         #expect(!result.output.contains(line))

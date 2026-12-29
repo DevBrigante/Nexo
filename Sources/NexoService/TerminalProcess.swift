@@ -1,5 +1,6 @@
 import CNexoPosix
 import Foundation
+import NexoProcess
 import NexoProtocol
 
 /// A shell and its PTY. Everything runs on the `ServiceCore` queue, callbacks included.
@@ -10,6 +11,10 @@ protocol TerminalProcess: AnyObject {
     func send(_ bytes: Data)
     func resize(_ grid: Grid)
     func foreground() -> Foreground
+    /// The process group in front. `nil` when the system does not tell.
+    func foregroundGroup() -> pid_t?
+    /// Whether what is typed now is a line the program does not show.
+    func hidesInput() -> Bool
     func currentFolder() -> String?
     /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
     /// the system does not tell.
@@ -18,6 +23,11 @@ protocol TerminalProcess: AnyObject {
     var isGone: Bool { get }
     /// Asks the shell and the program to exit and, after the delay, kills whatever is left.
     func terminate()
+}
+
+/// For who has none to tell.
+extension TerminalProcess {
+    func foregroundGroup() -> pid_t? { nil }
 }
 
 typealias ProcessOpener = (UserShell, _ folder: String, Grid, DispatchQueue) throws(NexoError) -> any TerminalProcess
@@ -145,17 +155,16 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     }
 
     func foreground() -> Foreground {
-        for attempt in 0..<3 {
-            // The program may have just exited, and the shell takes the terminal back in a moment.
-            if attempt > 0 { usleep(1000) }
-            let group = nexo_foreground_group(master)
-            if group == pid { return occupant() }
-            let found = Foreground.decide(group: group, shell: pid, members: SeenProcess.members(of: group))
-            if found != .unknown { return found }
-        }
-        // A shell on its way out runs nothing anymore.
-        return getpgid(pid) < 0 ? .shell : .unknown
+        Foreground.read(shell: pid, openedAs: shellName) { nexo_foreground_group(master) }
     }
+
+    func foregroundGroup() -> pid_t? {
+        guard !released else { return nil }
+        let group = nexo_foreground_group(master)
+        return group > 0 ? group : nil
+    }
+
+    func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
 
     /// The shell, or the program that took its place.
     private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }

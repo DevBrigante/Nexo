@@ -1,4 +1,5 @@
 import Foundation
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
 import Synchronization
@@ -14,8 +15,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _typed = Data()
     private var _terminated = false
     private var _inForeground = Foreground.shell
+    private var _foregroundGroup: pid_t?
+    private var _nextGroups: [pid_t] = []
     private var _inBackground = false
     private var _ignoresHangUp = false
+    private var _hidesInput = false
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
@@ -24,6 +28,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
+        _foregroundGroup = pid
         _folder = folder
         self.queue = queue
     }
@@ -40,6 +45,13 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             }
         }
     }
+    /// The process group in the foreground, which does not follow `inForeground` by itself.
+    var group: pid_t? {
+        get { lock.withLock { _foregroundGroup } }
+        set { lock.withLock { _foregroundGroup = newValue } }
+    }
+    /// The next answers about the group, one each, before `group` again.
+    func answerGroups(_ groups: [pid_t]) { lock.withLock { _nextGroups = groups } }
     /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
     var inBackground: Bool {
         get { lock.withLock { _inBackground } }
@@ -49,6 +61,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     var ignoresHangUp: Bool {
         get { lock.withLock { _ignoresHangUp } }
         set { lock.withLock { _ignoresHangUp = newValue } }
+    }
+    /// As a program that asks for a password.
+    var hidingInput: Bool {
+        get { lock.withLock { _hidesInput } }
+        set { lock.withLock { _hidesInput = newValue } }
     }
     var folder: String {
         get { lock.withLock { _folder } }
@@ -83,7 +100,14 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _inForeground
         }
     }
+    func foregroundGroup() -> pid_t? {
+        lock.withLock {
+            if _nextGroups.isEmpty { return _foregroundGroup }
+            return _nextGroups.removeFirst()
+        }
+    }
     func currentFolder() -> String? { folder }
+    func hidesInput() -> Bool { hidingInput }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
@@ -135,29 +159,30 @@ actor Inbox {
 
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
 /// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
+/// The time the Mac spends asleep does not count: nothing runs then, and everything waiting would fail at once.
 func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async throws -> Bool) async rethrows -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    let deadline = SuspendingClock.now + timeout
+    while SuspendingClock.now < deadline {
         if try await condition() { return true }
         try? await Task.sleep(for: .milliseconds(20))
     }
     return try await condition()
 }
 
-/// Runs a program to its end and returns what it said. Waits outside the threads the async tests share. There are as many
+/// Runs a program to its end and returns what it said. Waits in a thread of its own. Those the async tests share are as many
 /// as processors, and tests that block all of them stop every other one, even one that has nothing to do with them.
 func runToEnd(
-    _ executable: String, _ arguments: [String], environment: [String: String]? = nil, withErrors: Bool = false
+    _ executable: String, _ arguments: [String], environment: [String: String]? = nil
 ) async throws -> (code: Int32, output: String) {
     try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
+        DispatchQueue(label: "nexo.run-to-end").async {
             continuation.resume(with: Result {
                 let process = Process(), output = Pipe()
                 process.executableURL = URL(filePath: executable)
                 process.arguments = arguments
                 if let environment { process.environment = environment }
                 process.standardOutput = output
-                process.standardError = withErrors ? output : FileHandle.nullDevice
+                process.standardError = FileHandle.nullDevice
                 try process.run()
                 let data = try output.fileHandleForReading.readToEnd() ?? Data()
                 process.waitUntilExit()
@@ -255,6 +280,43 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         #expect(first.shell == "zsh")
         #expect(factory.created.count == 1)
         #expect(try await client.request(.list, as: Session.self).terminals.count == 1)
+    }
+
+    @Test func `the window hears that a program hides what is typed, with the output and without it`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client), other = try await open(client), shell = factory.created[0]
+        #expect(!state.hidesInput)
+        func hides() async -> Bool? { await inbox.states(state.id).last?.hidesInput }
+
+        shell.hidingInput = true
+        shell.emit("Senha:")
+        #expect(await waitUntil(.milliseconds(500)) { await hides() == true })
+        shell.hidingInput = false
+        shell.emit("\r\nfim\r\n")
+        #expect(await waitUntil(.milliseconds(500)) { await hides() == false })
+
+        // With no output at all, the regular look finds it.
+        for value in [true, false] {
+            try await Task.sleep(for: .milliseconds(700))
+            shell.hidingInput = value
+            #expect(await waitUntil(.milliseconds(2500)) { await hides() == value })
+        }
+        #expect(await inbox.states(state.id).map(\.hidesInput) == [true, false, true, false])
+        #expect(await inbox.states(other.id).isEmpty)
+    }
+
+    /// The question goes out before the program hides the answer, while another check was already on its way.
+    @Test func `a change right after the last output does not wait for the regular look`() async throws {
+        let (client, inbox) = try window(core())
+        let state = try await open(client), shell = factory.created[0]
+        try await Task.sleep(for: .milliseconds(100))
+        shell.emit("one")
+        try await Task.sleep(for: .milliseconds(250))
+        shell.emit("Senha:")
+        try #require(await waitUntil { await inbox.text[state.id]?.contains("Senha:") == true })
+        try await Task.sleep(for: .milliseconds(100))
+        shell.hidingInput = true
+        #expect(await waitUntil(.milliseconds(500)) { await inbox.states(state.id).last?.hidesInput == true })
     }
 
     @Test func `what is typed or printed in one terminal does not reach the other`() async throws {
@@ -385,13 +447,13 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         _ = try await change(to: "npm")
         // The heavy tests share this process, unlike in the app, and can hold every thread for seconds. Another try finds
         // them done, but does not help a service that takes too long by itself.
-        let deadline = ContinuousClock.now + .seconds(45)
+        let deadline = SuspendingClock.now + .seconds(45)
         var attempts = 0
         var delay: Duration
         repeat {
             attempts += 1
             delay = try await change(to: "program-\(attempts)")
-        } while delay >= .seconds(3) && ContinuousClock.now < deadline
+        } while delay >= .seconds(3) && SuspendingClock.now < deadline
         #expect(delay < .seconds(3))
     }
 

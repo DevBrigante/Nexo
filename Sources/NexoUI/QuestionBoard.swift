@@ -35,6 +35,7 @@ final class QuestionBoard {
         canvas?.questionOpened(over: frameView)
         self.onAnswer = onAnswer
         canvasView.show(dialog: DialogView(content, theme: canvasView.theme) { [weak self] in self?.answer($0) })
+        canvas?.keyboardMoved()
     }
 
     func answer(_ button: Int?) {

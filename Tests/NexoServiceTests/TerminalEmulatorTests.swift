@@ -1,7 +1,9 @@
 import CNexoPosix
 import Foundation
+@testable import NexoProcess
 import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 import Testing
 
 let light = Palette(
@@ -653,7 +655,7 @@ let dark = Palette(
     }
 
     @Test func `reads the real process by the name of the link, not of the executable`() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())")
+        let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let executable = folder.appending(path: "2.1.356"), link = folder.appending(path: "claude")
@@ -672,7 +674,7 @@ let dark = Palette(
     /// On macOS, `python3` replaces itself with an executable called `Python`.
     @Test(arguments: ["/usr/bin/python3", "/opt/homebrew/bin/python3"].filter(FileManager.default.isExecutableFile))
     func `a real Python goes by the script`(python: String) async throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())")
+        let folder = TestFolder.new()
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let script = "import sys, time; open(sys.argv[1], 'w').close(); time.sleep(30)"

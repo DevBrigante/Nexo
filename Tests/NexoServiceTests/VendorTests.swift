@@ -1,4 +1,5 @@
 import Foundation
+import NexoTestSupport
 import Testing
 
 /// The copy of SwiftTerm must always be easy to compare with the official one, and to leave behind.
@@ -8,7 +9,7 @@ import Testing
 
     @Test func `undoing the patch gives back the original files, and the notes name each of them`() throws {
         let fileManager = FileManager.default
-        let copy = fileManager.temporaryDirectory.appending(path: "nexo-vendor-\(UUID().uuidString)")
+        let copy = TestFolder.new("vendor")
         defer { try? fileManager.removeItem(at: copy) }
         try fileManager.copyItem(at: Self.library, to: copy)
 

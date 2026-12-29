@@ -1,7 +1,9 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -15,7 +17,7 @@ private final class ScreenDisk: @unchecked Sendable {
     private var _asked: [(folder: String, check: FolderCheck)] = []
 
     init() throws {
-        let folder = FileManager.default.temporaryDirectory.appending(path: "nexo-screens-\(UUID())")
+        let folder = TestFolder.new("screens")
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let resolved = try #require(realpath(folder.path, nil))
         defer { free(resolved) }

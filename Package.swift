@@ -21,33 +21,44 @@ let package = Package(
         ),
         .target(name: "NexoStorage"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
+        .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
             dependencies: [
-                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm"),
+                "CNexoPosix", "NexoStorage", "NexoProtocol", "NexoProcess", "NexoTerminal",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),
         .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoProtocol", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
-        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage"]),
+        .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
-        .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol"]),
+        // Stands for the window or the service in the tests of the check between them, and never goes into the app either.
+        .executableTarget(name: "fake-peer", dependencies: ["NexoProtocol"]),
+        .target(name: "NexoTestSupport", dependencies: ["CNexoPosix", "NexoProtocol", "NexoService"], path: "Tests/NexoTestSupport"),
+        .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol", "NexoTestSupport", "fake-peer"]),
         .testTarget(
             name: "NexoServiceTests",
-            dependencies: ["NexoService", "NexoProtocol", "CNexoPosix", "nexo-service", "fake-agent"]
+            dependencies: [
+                "NexoService", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service", "fake-agent",
+                "fake-peer",
+            ]
         ),
-        .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas"]),
+        .testTarget(name: "NexoCanvasTests", dependencies: ["NexoCanvas", "NexoTestSupport"]),
         .testTarget(
             name: "NexoUITests",
-            dependencies: ["NexoUI", "NexoService", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")]
+            dependencies: [
+                "NexoUI", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
+            ]
         ),
     ],
     swiftLanguageModes: [.v6]

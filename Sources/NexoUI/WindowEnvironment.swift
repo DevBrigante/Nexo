@@ -1,4 +1,5 @@
 import AppKit
+import NexoProcess
 import NexoProtocol
 
 /// What the window needs from outside, and how long it waits for each thing.
@@ -10,6 +11,8 @@ struct WindowEnvironment {
     var base: URL
     var home: String
     var clipboard: any Clipboard
+    /// Without a default, so that no test holds the keyboard of the real Mac.
+    var secureInput: any SecureInputSystem
     var folderPicker: any FolderPicker
     var revealFolder: @MainActor (String) -> Void = {
         NSWorkspace.shared.activateFileViewerSelecting([URL(filePath: $0)])
@@ -31,6 +34,8 @@ struct WindowEnvironment {
     }
     /// For all that is asked of a service of another version after the person agrees to end it.
     var versionSwitchTimeout: Duration = .seconds(10)
+    /// What is open in a service that tells this window nothing.
+    var runningShells: @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary] = RunningShells.of
     /// macOS waits 3 s at the most when it is shutting down.
     var systemExitLimit: Duration = .milliseconds(2500)
     /// A service that stops again this soon is not started again by itself.

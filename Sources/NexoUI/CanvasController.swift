@@ -23,6 +23,8 @@ final class CanvasController {
     private let connection: ServiceConnection
     private let notices: NoticeBoard
     private let questions: QuestionBoard
+    /// Of the window, whatever the project.
+    private let secureInput: SecureInput
     private let layoutFile: LayoutFile
     private let environment: () -> WindowEnvironment
     private let model: CanvasModel
@@ -96,13 +98,15 @@ final class CanvasController {
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
-        questions: QuestionBoard, layoutFile: LayoutFile, environment: @escaping () -> WindowEnvironment
+        questions: QuestionBoard, secureInput: SecureInput, layoutFile: LayoutFile,
+        environment: @escaping () -> WindowEnvironment
     ) {
         self.workspace = workspace
         self.canvasView = canvasView
         self.connection = connection
         self.notices = notices
         self.questions = questions
+        self.secureInput = secureInput
         self.layoutFile = layoutFile
         self.environment = environment
         model = CanvasModel(document: CanvasDocument(id: workspace.id))
@@ -221,6 +225,7 @@ final class CanvasController {
         notices.dropMessage()
         model.select([])
         canvasView.clear()
+        updateSecureInput()
         isActive = false
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
@@ -280,6 +285,7 @@ final class CanvasController {
             notices.notify(layoutNotice)
         }
         showSituations()
+        updateSecureInput()
     }
 
     /// Only for the project on the screen. What is about the others finds nothing here.
@@ -293,8 +299,9 @@ final class CanvasController {
             receivedChange.insert(state.id)
             canvasView.frameView(state.id)?.update(state)
             showSituations()
+            updateSecureInput()
         case .event(.ended(let id)): removeTerminal(id)
-        case .event(.storage), .disconnected: break
+        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
         }
     }
 
@@ -434,6 +441,7 @@ final class CanvasController {
                     connection.know(attached)
                     shown.update(attached)
                     showSituations()
+                    updateSecureInput()
                 }
                 if fittingGrid { fitGrid(of: shown) }
             } catch NexoError.unknownTerminal {
@@ -582,6 +590,20 @@ final class CanvasController {
 
     private func giveKeyboardBack() {
         if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
+    }
+
+    /// The window, the app, the service, the question on the canvas or what has the keyboard in the window changed.
+    func keyboardMoved() { updateSecureInput() }
+
+    /// Always from the whole state, and never from what has just changed: a way out that was forgotten would leave the
+    /// protection on for the other apps.
+    private func updateSecureInput() {
+        let window = canvasView.window as? CanvasWindow
+        let typing = canvasView.frameViews.first { $0.surface.screen === window?.firstResponder }
+        secureInput.set(
+            connection.client != nil && window?.hasKeyboard == true && canvasView.dialog == nil
+                && typing?.state.hidesInput == true
+        )
     }
 
     /// The person chose these.
@@ -740,6 +762,7 @@ final class CanvasController {
         inUseBeforeDialog = nil
         selectionBeforeDialog = []
         outlinedUnderDialog = nil
+        updateSecureInput()
     }
 
     private func removeTerminal(_ id: TerminalID) {
@@ -747,6 +770,7 @@ final class CanvasController {
         if isActive {
             if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
             canvasView.frameViews.removeAll { $0.id == id }
+            updateSecureInput()
         }
         // Its undo would be of something else now.
         notices.dropMessage(about: id.value)

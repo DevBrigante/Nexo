@@ -128,7 +128,7 @@ extension DialogContent {
         let running = service.runningPrograms
         let ending = if service.version < firstVersionKeepingText {
             "Essa versão não guardava o texto, e os terminais abertos não voltam."
-        } else if service.version < windowVersion {
+        } else if service.version <= windowVersion {
             "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."
         } else {
             "Este Nexo é mais antigo, e os terminais podem não voltar."

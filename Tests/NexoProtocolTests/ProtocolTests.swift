@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 8)
+        #expect(protocolVersion == 9 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -24,6 +24,14 @@ import Testing
         #expect(try Message.encode(.success(response), n: 1).encoded == bytes(
             #"{"body":{"ok":{"terminals":[{"folder":"/tmp/api","program":"claude"},{"folder":"/tmp"}],"version":4}},"n":1}"#
         ))
+    }
+
+    /// They go to a window of another build.
+    @Test func `the bytes of what says why a service did not end do not change`() throws {
+        #expect(try Message.encode(.replacementRefused).encoded
+            == bytes(#"{"body":{"event":{"replacementRefused":{}}},"n":0}"#))
+        #expect(try Message.encode(.storage(saved: false)).encoded
+            == bytes(#"{"body":{"event":{"storage":{"saved":false}}},"n":0}"#))
     }
 
     @Test func `every request comes back equal after encoding`() throws {
@@ -72,7 +80,7 @@ import Testing
         let id = TerminalID()
         let state = TerminalState(
             id: id, project: UUID(), pid: 0, folder: "/tmp", branch: "main", shell: "zsh", agent: .codex, program: nil,
-            grid: Grid(columns: 62, rows: 13), situation: .folderMissing
+            grid: Grid(columns: 62, rows: 13), situation: .folderMissing, hidesInput: true
         )
         func roundTrip<R: Codable & Sendable>(_ response: R) throws -> R {
             try Message.readResponse(Message.encode(.success(response), n: 1).body, as: R.self)
@@ -84,7 +92,10 @@ import Testing
         for result in [QuitResult.ended, .busy([
             RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
         ])] { #expect(try roundTrip(result) == result) }
-        for event in [Event.storage(saved: false), .storage(saved: true), .changed(state)] {
+        for event in [
+            Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
+            .replacementRefused, .changed(state),
+        ] {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }
         #expect(throws: NexoError.storageFailed) {

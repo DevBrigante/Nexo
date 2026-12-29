@@ -1,0 +1,425 @@
+import Foundation
+import NexoProtocol
+import NexoTestSupport
+import Testing
+
+/// The scripts that assemble the app, with small programs in the place of `Nexo` and `nexo-service`: only the release build
+/// has the real ones without the options of the tests.
+@Suite(.serialized, .timeLimit(.minutes(3))) final class ProtectionTests {
+    private static let repository = URL(filePath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+
+    private let folder = TestFolder.new("protection")
+    private var built: URL { folder.appending(path: "built", directoryHint: .isDirectory) }
+    private var dist: URL { folder.appending(path: "dist/Nexo.app", directoryHint: .isDirectory) }
+    private var stranger: URL { folder.appending(path: "scripts/probes/stranger.c") }
+    private var signals: URL { folder.appending(path: "scripts/check-signals.sh") }
+
+    /// Loads its resources and confirms the service. With the stranger of `init`, nothing but the libraries is left to prove.
+    private static let window = """
+    #include <stdio.h>
+    #include <string.h>
+    int main(int c, char *v[]) { if (c == 2 && !strcmp(v[1], "--check-service")) puts("ok"); return 0; }
+    """
+    /// Refuses every option but the one in `ACCEPTS`.
+    private static let service = """
+    #include <string.h>
+    int main(int c, char *v[]) {
+        for (int i = 1; i < c; i++) if (!strcmp(v[i], ACCEPTS)) return 0;
+        return c > 1 ? 64 : 0;
+    }
+    """
+
+    /// What `build-app.sh` needs of the repository, with a `swift` that has already built and a stranger that gets what it
+    /// should.
+    init() throws {
+        let files = FileManager.default
+        for path in ["built", "bin", "dist/Nexo.app", "Vendor/SwiftTerm", "Sources/NexoUI/Resources/Fonts"] {
+            try files.createDirectory(at: folder.appending(path: path), withIntermediateDirectories: true)
+        }
+        try files.copyItem(at: Self.repository.appending(path: "scripts"), to: folder.appending(path: "scripts"))
+        // The small service listens to nothing. The tests of the signals put the real script back.
+        try "exit 0\n".write(to: signals, atomically: true, encoding: .utf8)
+        try "license".write(to: folder.appending(path: "Vendor/SwiftTerm/LICENSE"), atomically: true, encoding: .utf8)
+        try "previous".write(to: dist.appending(path: "content"), atomically: true, encoding: .utf8)
+        let swift = folder.appending(path: "bin/swift")
+        try "#!/bin/sh\necho '\(built.path)'\n".write(to: swift, atomically: true, encoding: .utf8)
+        try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: swift.path)
+        try #"""
+        #include <stdio.h>
+        int main(void) {
+            const char *hello = "{\"body\":{\"ok\":{\"terminals\":[],\"version\":9}},\"n\":1}";
+            puts(hello);
+            for (int i = 0; i < 2; i++) puts("{\"body\":{\"error\":\"versionMismatch\"},\"n\":1}");
+            puts("closed");
+            puts(hello);
+        }
+        """#.write(to: stranger, atomically: true, encoding: .utf8)
+    }
+
+    deinit { try? FileManager.default.removeItem(at: folder) }
+
+    /// With `carrying`, the program has the test library inside.
+    private func compile(_ source: String, _ name: String, accepting option: String, carrying: Bool) async throws {
+        let file = folder.appending(path: "\(name).c")
+        try source.write(to: file, atomically: true, encoding: .utf8)
+        let library = carrying ? [folder.appending(path: "scripts/probes/injected.c").path] : []
+        let result = try await run("/usr/bin/xcrun", [
+            "clang", "-DACCEPTS=\"\(option)\"", "-o", built.appending(path: name).path, file.path,
+        ] + library)
+        try #require(result.code == 0)
+    }
+
+    /// In the copy of the script. The real one has the absolute paths, and no way to change them.
+    private func replace(_ text: String, with other: String) throws {
+        let script = folder.appending(path: "scripts/check-protection.sh")
+        let parts = try String(contentsOf: script, encoding: .utf8).components(separatedBy: text)
+        try #require(parts.count == 2)
+        try parts.joined(separator: other).write(to: script, atomically: true, encoding: .utf8)
+    }
+
+    /// Has the script ask a `csrutil` of the test. Without `answer`, there is no `csrutil` at all.
+    private func replaceCsrutil(answer: String?, code: Int = 0) throws {
+        let fake = folder.appending(path: "csrutil")
+        try replace("$(/usr/bin/csrutil status ", with: "$('\(fake.path)' status ")
+        guard let answer else { return }
+        try "#!/bin/sh\n[ \"$*\" = status ] || exit 9\nprintf '%s' '\(answer)'\nexit \(code)\n"
+            .write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+    }
+
+    /// Has the test library leave its mark only in these programs, and in the copy without the protection.
+    private func replaceLibrary(loading programs: Set<String>) throws {
+        let names = programs.union(["unprotected"]).sorted().map { "\"\($0)\"" }.joined(separator: ", ")
+        try """
+        #include <fcntl.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <unistd.h>
+        __attribute__((constructor)) static void loaded(void) {
+            const char *mark = getenv("NEXO_PROBE_MARK"), *names[] = {\(names)};
+            for (size_t i = 0; mark && i < sizeof names / sizeof *names; i++)
+                if (!strcmp(getprogname(), names[i])) close(open(mark, O_WRONLY | O_CREAT, 0600));
+        }
+        """.write(to: folder.appending(path: "scripts/probes/injected.c"), atomically: true, encoding: .utf8)
+    }
+
+    /// The previous app is only a folder with one file.
+    ///
+    /// `loading` says in which programs the library counts as loaded. Both carry it, so whether this Mac also lets it in from
+    /// outside, as one with SIP off does, changes nothing. With nil, the library is the real one, and this Mac decides.
+    private func build(
+        window: String = ProtectionTests.window, service: String = ProtectionTests.service, accepting option: String = "",
+        loading: Set<String>? = [], environment: [String: String] = [:]
+    ) async throws -> (code: Int32, output: String) {
+        if let loading { try replaceLibrary(loading: loading) }
+        try await compile(window, "Nexo", accepting: "", carrying: loading != nil)
+        try await compile(service, "nexo-service", accepting: option, carrying: loading != nil)
+        let path = "\(folder.path)/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        return try await run(
+            "/bin/bash", [folder.appending(path: "scripts/build-app.sh").path], environment: environment.merging(["PATH": path]) { $1 }
+        )
+    }
+
+    private func check() async throws -> (code: Int32, output: String) {
+        try await run("/bin/bash", [folder.appending(path: "scripts/check-protection.sh").path, dist.path])
+    }
+
+    private func sign(_ path: String, _ options: [String] = []) async throws {
+        let target = dist.appending(path: path).path
+        try #require(try await run("/usr/bin/codesign", ["-f", "-s", "-"] + options + [target]).code == 0)
+    }
+
+    @Test func `a protected app is installed, and each missing protection is found`() async throws {
+        let built = try await build()
+        #expect(built.code == 0, "\(built.output)")
+        #expect(!FileManager.default.fileExists(atPath: dist.appending(path: "content").path))
+        #expect(!built.output.contains(Self.noSocket))
+
+        let runtime = ["--options", "runtime"], service = "Contents/MacOS/nexo-service"
+        try await sign("", [])
+        var result = try await check()
+        #expect(result.code != 0 && result.output.contains("Nexo: signed without the hardened runtime"), "\(result.output)")
+
+        try await sign(service, [])
+        try await sign("", runtime)
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("nexo-service: signed without the hardened runtime"), "\(result.output)")
+
+        let entitlements = folder.appending(path: "entitlements.plist")
+        try PropertyListSerialization.data(
+            fromPropertyList: ["com.apple.security.cs.allow-dyld-environment-variables": true], format: .xml, options: 0
+        ).write(to: entitlements)
+        for (path, name) in [(service, "nexo-service"), ("", "Nexo")] {
+            try await sign(path, runtime + ["--entitlements", entitlements.path])
+            if !path.isEmpty { try await sign("", runtime) }
+            result = try await check()
+            #expect(result.code != 0 && result.output.contains("\(name): has entitlements"), "\(result.output)")
+            try await sign(path, runtime)
+        }
+    }
+
+    @Test(arguments: ["--descriptors", "--accept-from", "--store", "--shell", "--plugged-in", "--trust"])
+    func `a service with an option of the tests is not installed, and the previous app stays`(option: String) async throws {
+        let result = try await build(accepting: option)
+        #expect(result.code != 0)
+        #expect(result.output.contains("nexo-service: takes "), "\(result.output)")
+        try expectPreviousApp()
+    }
+
+    private func expectPreviousApp() throws {
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dist.path) == ["content"])
+        #expect(try String(contentsOf: dist.appending(path: "content"), encoding: .utf8) == "previous")
+        #expect(try FileManager.default.contentsOfDirectory(atPath: dist.deletingLastPathComponent().path) == ["Nexo.app"])
+    }
+
+    // MARK: The socket
+
+    private static let noSocket = "socket não provado aqui"
+
+    enum NoProof: CaseIterable { case refused, longFolder }
+
+    /// Here nothing says whether another program reaches the terminals.
+    @Test(arguments: NoProof.allCases)
+    func `without the proof of the socket, the previous app stays`(reason: NoProof) async throws {
+        let result: (code: Int32, output: String)
+        switch reason {
+        case .refused:
+            result = try await build(window: """
+            #include <string.h>
+            int main(int c, char *v[]) { return c == 2 && !strcmp(v[1], "--check-service") ? 75 : 0; }
+            """)
+        case .longFolder:
+            let long = folder.appending(path: String(repeating: "long", count: 20), directoryHint: .isDirectory)
+            try FileManager.default.createDirectory(at: long, withIntermediateDirectories: false)
+            try replace("[ -w /tmp ]", with: "[ -w /nowhere ]")
+            result = try await build(environment: ["TMPDIR": long.path])
+        }
+        #expect(result.code != 0)
+        #expect(result.output.contains(Self.noSocket), "\(result.output)")
+        // It is not said to be unprotected, because nothing failed.
+        let answer = "the socket of the assembled app could not be checked here; the previous one was kept"
+        #expect(result.output.contains(answer) && !result.output.contains("is not protected"), "\(result.output)")
+        #expect(!result.output.contains("protection: ok"))
+        try expectPreviousApp()
+    }
+
+    private static let hasSocket: Bool = {
+        // On CI it is never skipped.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+        let address = ServiceAddress(base: TestFolder.newForSocket())
+        defer { try? FileManager.default.removeItem(at: address.base) }
+        return !address.refusesSocket
+    }()
+
+    /// What the service does with the keys of a stranger.
+    enum Keys: String, CaseIterable {
+        case endsTheConnection = "close(peer); continue;"
+        case saysNothing = "continue;"
+        case leaves = "return 0;"
+    }
+
+    /// A socket where the service has its own, and what goes on there until `serve` returns.
+    private static func socketCode(_ keys: Keys) -> String {
+        #"""
+        #include <signal.h>
+        #include <stdio.h>
+        #include <stdlib.h>
+        #include <string.h>
+        #include <sys/socket.h>
+        #include <sys/stat.h>
+        #include <sys/un.h>
+        #include <unistd.h>
+        static int openSocket(void) {
+            struct sockaddr_un address = {.sun_family = AF_UNIX};
+            const char *home = getenv("NEXO_HOME");
+            char folder[104];
+            snprintf(folder, sizeof folder, "%s/service", home);
+            mkdir(home, 0700);
+            mkdir(folder, 0700);
+            snprintf(address.sun_path, sizeof address.sun_path, "%s/nexo.sock", folder);
+            int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+            return bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 8) ? -1 : listener;
+        }
+        static int serve(int listener) {
+            for (;;) {
+                int peer = accept(listener, 0, 0);
+                unsigned char header[5] = {0};
+                char body[256] = {0};
+                recv(peer, header, sizeof header, MSG_WAITALL);
+                recv(peer, body, header[3], MSG_WAITALL);
+                if (header[4] == 2) { \#(keys.rawValue) }
+                const char *answer = strstr(body, "hello") ? "{\"body\":{\"ok\":{\"terminals\":[],\"version\":9}},\"n\":1}"
+                    : "{\"body\":{\"error\":\"versionMismatch\"},\"n\":1}";
+                unsigned char size[5] = {0, 0, 0, (unsigned char)strlen(answer), 1};
+                write(peer, size, sizeof size);
+                write(peer, answer, strlen(answer));
+                close(peer);
+            }
+        }
+
+        """#
+    }
+
+    /// Confirms the service, and leaves one of its own at the socket, for 20 seconds at most.
+    private static func serving(_ keys: Keys) -> String {
+        socketCode(keys) + """
+        int main(int c, char *v[]) {
+            if (c != 2 || strcmp(v[1], "--check-service")) return 0;
+            int listener = openSocket();
+            if (listener < 0) return 1;
+            puts("ok");
+            fflush(stdout);
+            if (fork()) return 0;
+            alarm(20);
+            return serve(listener);
+        }
+        """
+    }
+
+    /// With the real stranger. One that hears nothing was not refused.
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: Keys.allCases)
+    func `only a service that ends the connection of a stranger, and goes on, is a pass`(keys: Keys) async throws {
+        try restore("scripts/probes/stranger.c")
+        let result = try await build(window: Self.serving(keys))
+        if keys == .endsTheConnection {
+            #expect(result.code == 0, "\(result.output)")
+        } else {
+            #expect(result.code != 0 && result.output.contains("did not answer another program"), "\(result.output)")
+            try expectPreviousApp()
+        }
+    }
+
+    /// The one of the repository, in the place of the one of `init`.
+    private func restore(_ path: String) throws {
+        let copy = folder.appending(path: path)
+        try FileManager.default.removeItem(at: copy)
+        try FileManager.default.copyItem(at: Self.repository.appending(path: path), to: copy)
+    }
+
+    // MARK: The signals
+
+    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after `idle` seconds. A minute is never
+    /// during the check, so how fast this Mac is does not change the answer.
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: [
+        ("leave", "leave", 60, nil),
+        ("SIG_IGN", "leave", 60, "does not end on SIGTERM"), ("leave", "SIG_IGN", 60, "does not end on SIGUSR1"),
+        ("SIG_DFL", "leave", 60, "ends with 143 on SIGTERM"), ("leave", "crash", 60, "ends with 1 on SIGUSR1"),
+        // It ends in time and with 0, but not because of the signals.
+        ("SIG_IGN", "SIG_IGN", 1, "leaves by itself too soon"),
+    ] as [(String, String, Int, String?)])
+    func `only a service that ends on both signals is installed`(
+        term: String, usr1: String, idle: Int, failure: String?
+    ) async throws {
+        try restore("scripts/probes/stranger.c")
+        try restore("scripts/check-signals.sh")
+        let launched = folder.appending(path: "launched")
+        let service = Self.socketCode(.endsTheConnection) + """
+        static void leave(int number) { _exit(0); }
+        __attribute__((unused)) static void crash(int number) { _exit(1); }
+        int main(int c, char *v[]) {
+            if (c > 1) return 64;
+            FILE *launched = fopen("\(launched.path)", "a");
+            fprintf(launched, "%d\\n", getpid());
+            fclose(launched);
+            signal(SIGTERM, \(term));
+            signal(SIGUSR1, \(usr1));
+            signal(SIGALRM, leave);
+            alarm(\(idle));
+            int listener = openSocket();
+            return listener < 0 ? 1 : serve(listener);
+        }
+        """
+        let result = try await build(window: Self.serving(.endsTheConnection), service: service)
+        if let failure {
+            #expect(result.code != 0 && result.output.contains("nexo-service: \(failure)"), "\(result.output)")
+            #expect(result.output.contains("does not end when asked to; the previous one was kept"), "\(result.output)")
+            try expectPreviousApp()
+        } else {
+            #expect(result.code == 0 && result.output.contains("signals: ok"), "\(result.output)")
+        }
+        let processes = try String(contentsOf: launched, encoding: .utf8).split(separator: "\n").compactMap { pid_t($0) }
+        #expect(processes.count >= 3)
+        #expect(processes.allSatisfy { kill($0, 0) != 0 }, "a service was left behind")
+    }
+
+    // MARK: System Integrity Protection
+
+    private static let enabled = "System Integrity Protection status: enabled.\n"
+    private static let disabled = "System Integrity Protection status: disabled.\n"
+    private static let notProved = "bloqueio de bibliotecas NÃO PROVADO nesta máquina"
+
+    @Test(arguments: ["nexo-service", "Nexo"])
+    func `a library that loads with SIP enabled is a failure`(program: String) async throws {
+        try replaceCsrutil(answer: Self.enabled)
+        let result = try await build(loading: [program])
+        #expect(result.code != 0)
+        #expect(result.output.contains("\(program): a library of someone else loads (SIP: enabled)"), "\(result.output)")
+        #expect(!result.output.contains(Self.notProved))
+        try expectPreviousApp()
+    }
+
+    /// Only the exact answer counts as disabled.
+    @Test(arguments: [
+        (nil, 0), ("", 0), (disabled, 1), ("disabled", 0),
+        (enabled + disabled, 0),
+        ("System Integrity Protection status: unknown (Custom Configuration).\n\nConfiguration:\n\tDebugging Restrictions: disabled\n", 0),
+    ] as [(String?, Int)])
+    func `a library that loads with SIP in an unknown state is a failure`(answer: String?, code: Int) async throws {
+        try replaceCsrutil(answer: answer, code: code)
+        let result = try await build(loading: ["nexo-service"])
+        #expect(result.code != 0)
+        #expect(result.output.contains("nexo-service: a library of someone else loads (SIP: unknown"), "\(result.output)")
+        #expect(!result.output.contains(Self.notProved))
+        try expectPreviousApp()
+    }
+
+    /// The only test in which this Mac decides: the real library, the real `csrutil` and what the system really keeps out.
+    @Test func `this Mac keeps the library out, or says that SIP is disabled`() async throws {
+        let result = try await build(loading: nil)
+        #expect(result.code == 0, "\(result.output)")
+        #expect(result.output.contains("protection: ok") != result.output.contains(Self.notProved), "\(result.output)")
+    }
+
+    @Test func `with SIP enabled a library that stays out is a pass`() async throws {
+        try replaceCsrutil(answer: Self.enabled)
+        let result = try await build()
+        #expect(result.code == 0 && !result.output.contains(Self.notProved), "\(result.output)")
+        #expect(result.output.contains("protection: ok"), "\(result.output)")
+    }
+
+    @Test func `with SIP disabled the library is said not to be proved, and never a pass`() async throws {
+        try replaceCsrutil(answer: Self.disabled)
+        var result = try await build(loading: ["Nexo", "nexo-service"])
+        #expect(result.code == 0, "\(result.output)")
+        #expect(result.output.contains(Self.notProved) && !result.output.contains("protection: ok"), "\(result.output)")
+
+        // The fourth part still runs.
+        try "int main(void) { return 0; }".write(to: stranger, atomically: true, encoding: .utf8)
+        result = try await build(loading: ["Nexo", "nexo-service"])
+        #expect(result.code != 0 && result.output.contains("another program gets more"), "\(result.output)")
+    }
+
+    @Test func `with SIP disabled the signature and the options still count`() async throws {
+        try replaceCsrutil(answer: Self.disabled)
+        var result = try await build(accepting: "--store", loading: ["Nexo", "nexo-service"])
+        #expect(result.code != 0 && result.output.contains("nexo-service: takes --store"), "\(result.output)")
+        try expectPreviousApp()
+
+        result = try await build(loading: ["Nexo", "nexo-service"])
+        #expect(result.code == 0, "\(result.output)")
+        try await sign("", [])
+        result = try await check()
+        #expect(result.code != 0 && result.output.contains("Nexo: signed without the hardened runtime"), "\(result.output)")
+    }
+
+    @Test func `the environment does not choose the csrutil of the real script`() async throws {
+        let fake = folder.appending(path: "bin/csrutil"), asked = folder.appending(path: "asked")
+        try "#!/bin/sh\ntouch '\(asked.path)'\necho '\(Self.disabled)'\n".write(to: fake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fake.path)
+        // `build` has this folder first in `PATH`.
+        let result = try await build()
+        #expect(result.code == 0, "\(result.output)")
+        #expect(!FileManager.default.fileExists(atPath: asked.path))
+    }
+}

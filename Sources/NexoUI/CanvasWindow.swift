@@ -18,6 +18,9 @@ class CanvasWindow: NSWindow {
     private var macButtonsPending = false
     /// What the window may take, for tests. `nil` follows the screen it is on.
     private let fixedScreenArea: CGRect?
+    private var isKey = false
+    private var isMain = false
+    private var isAppActive = NSApplication.shared.isActive
 
     init(screenArea: CGRect? = nil, notifications: NotificationCenter = .default) {
         fixedScreenArea = screenArea
@@ -43,6 +46,55 @@ class CanvasWindow: NSWindow {
         ))
         center()
         keepMacButtonsInPlace()
+        for (name, action) in [
+            (NSApplication.didBecomeActiveNotification, #selector(appBecameActive)),
+            (NSApplication.didResignActiveNotification, #selector(appResignedActive)),
+        ] { notifications.addObserver(self, selector: action, name: name, object: nil) }
+    }
+
+    // MARK: Keyboard
+
+    /// Whether what is typed in the Mac comes to this window. It follows what macOS tells: asked in the middle of a change, it
+    /// may still give the answer of before.
+    var hasKeyboard: Bool { isKey && isMain && isAppActive }
+
+    override func becomeKey() {
+        super.becomeKey()
+        isKey = true
+        controller?.keyboardMoved()
+    }
+
+    override func resignKey() {
+        super.resignKey()
+        isKey = false
+        controller?.keyboardMoved()
+    }
+
+    override func becomeMain() {
+        super.becomeMain()
+        isMain = true
+        controller?.keyboardMoved()
+    }
+
+    override func resignMain() {
+        super.resignMain()
+        isMain = false
+        controller?.keyboardMoved()
+    }
+
+    @objc private func appBecameActive() {
+        isAppActive = true
+        controller?.keyboardMoved()
+    }
+
+    @objc private func appResignedActive() {
+        isAppActive = false
+        controller?.keyboardMoved()
+    }
+
+    override func makeFirstResponder(_ responder: NSResponder?) -> Bool {
+        defer { controller?.keyboardMoved() }
+        return super.makeFirstResponder(responder)
     }
 
     private var screenArea: CGRect { fixedScreenArea ?? (screen ?? .main)?.visibleFrame ?? .infinite }

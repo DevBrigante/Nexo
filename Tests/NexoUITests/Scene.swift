@@ -1,8 +1,10 @@
 import AppKit
 import IOKit.pwr_mgt
 import NexoCanvas
+@testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -27,6 +29,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _folder: String
     private var _answerToTyping: String?
     private var _resizes = 0
+    private var _hidesInput = false
 
     init(pid: pid_t, folder: String, queue: DispatchQueue) {
         self.pid = pid
@@ -69,6 +72,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func resize(_ grid: Grid) { lock.withLock { _resizes += 1 } }
     func foreground() -> Foreground { inForeground }
     func currentFolder() -> String? { folder }
+    /// As a program that asks for a password. The service looks at it with the next output.
+    var hidingInput: Bool {
+        get { lock.withLock { _hidesInput } }
+        set { lock.withLock { _hidesInput = newValue } }
+    }
+    func hidesInput() -> Bool { hidingInput }
     func hasPrograms() -> Bool { inForeground != .shell }
     var isGone: Bool { terminated }
     func terminate() { lock.withLock { _terminated = true } }
@@ -103,14 +112,16 @@ final class TestService: @unchecked Sendable {
     /// more time to answer, and the list waits for it. `inspectFolder` stands for it and for `git`.
     init(
         folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
-        inspectFolder: FolderInspecting? = nil
+        timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil
     ) {
+        var timing = timing
+        timing.listLimit = .seconds(60)
         // Away from the settings of whoever runs the tests, which `git` may not even be allowed to read.
         let git = GitCommand(home: FileManager.default.temporaryDirectory.path)
         let inspector = FolderInspector(git: git, presenceTimeout: .seconds(60))
         core = ServiceCore(
-            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map(TerminalStore.init),
-            timing: .init(listLimit: .seconds(60)), git: branches, power: BatteryPower(),
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: folder.map { TerminalStore(folder: $0) },
+            timing: timing, git: branches, power: BatteryPower(),
             opener: { [unowned self] _, folder, _, queue throws(NexoError) in
                 if holdsOpening { gate.wait() }
                 if refusesToOpen { throw .shellFailedToOpen }
@@ -150,11 +161,12 @@ final class TestService: @unchecked Sendable {
         set { lock.withLock { _holdsOpening = newValue } }
     }
 
-    static func pair() throws -> (Channel, Channel) {
+    /// With `otherProcess`, the window did not recognize the service.
+    static func pair(otherProcess: ProcessToken? = nil) throws -> (Channel, Channel) {
         var ends: [Int32] = [0, 0]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
         return (
-            Channel(descriptor: ends[0], inputLimit: Frame.serviceToWindowLimit),
+            Channel(descriptor: ends[0], inputLimit: Frame.serviceToWindowLimit, otherProcess: otherProcess),
             Channel(descriptor: ends[1], inputLimit: Frame.windowToServiceLimit)
         )
     }
@@ -174,7 +186,7 @@ final class TestService: @unchecked Sendable {
 /// which every test of the window needs.
 func runGit(_ git: GitCommand, home: String, in folder: String, _ arguments: [String]) async throws -> String {
     let (code, output) = try await withCheckedThrowingContinuation { continuation in
-        DispatchQueue.global().async {
+        DispatchQueue(label: "nexo.run-git").async {
             continuation.resume(with: Result {
                 let process = Process(), output = Pipe()
                 process.executableURL = URL(filePath: git.executable)
@@ -227,6 +239,24 @@ final class FakeClipboard: Clipboard {
     var text: String?
 }
 
+/// Counts what the real one would ask of macOS.
+@MainActor
+final class FakeSecureInput: SecureInputSystem {
+    private(set) var enables = 0
+    private(set) var disables = 0
+    var isOn: Bool { enables > disables }
+
+    func enable() -> Bool {
+        enables += 1
+        return true
+    }
+
+    func disable() -> Bool {
+        disables += 1
+        return true
+    }
+}
+
 /// Chooses, in this order, what the test put in `answers`. `nil`, or nothing left, is giving up.
 final class FakeFolderPicker: FolderPicker {
     var answers: [String?] = []
@@ -265,6 +295,7 @@ final class Scene {
     let base: URL
     let home: String
     let clipboard = FakeClipboard()
+    let secureInput = FakeSecureInput()
     let picker = FakeFolderPicker()
     private(set) var revealedFolders: [String] = []
     let service: TestService
@@ -300,13 +331,13 @@ final class Scene {
         Fonts.register()
         self.service = service
         self.home = home
-        self.base = base ?? FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID())", directoryHint: .isDirectory)
+        self.base = base ?? TestFolder.new()
         window = TestWindow(screenArea: screen, notifications: notifications)
         window.appearance = NSAppearance(named: .aqua)
         let person = Person()
         controller = WorkspaceController(canvasView: window.canvasView, environment: .init(
             connect: connect ?? { try service.connect() },
-            base: self.base, home: home, clipboard: clipboard, folderPicker: picker,
+            base: self.base, home: home, clipboard: clipboard, secureInput: secureInput, folderPicker: picker,
             revealFolder: { person.scene?.revealedFolders.append($0) },
             quit: { person.scene?.quitRequests += 1 },
             timeout: timeout, openingDelay: openingDelay, noticeDuration: noticeDuration,
@@ -347,6 +378,7 @@ final class Scene {
 
     /// Another app comes to the front. Only this window hears of it: the other tests may be in the middle of a gesture.
     func leaveFront() { notifications.post(name: NSApplication.didResignActiveNotification, object: nil) }
+    func comeToFront() { notifications.post(name: NSApplication.didBecomeActiveNotification, object: nil) }
 
     // MARK: Gestures, in canvas points
 
@@ -562,10 +594,11 @@ extension TerminalScreenView {
 
 /// Waits for a condition, with a timeout. Returns whether it happened. The default only ends a test that is stuck: on a
 /// machine with few cores, the heavy tests can hold every thread for more than 10 seconds.
+/// The time the Mac spends asleep does not count: nothing runs then, and everything waiting would fail at once.
 @MainActor
 func waitUntil(_ timeout: Duration = .seconds(60), _ condition: () async -> Bool) async -> Bool {
-    let deadline = ContinuousClock.now + timeout
-    while ContinuousClock.now < deadline {
+    let deadline = SuspendingClock.now + timeout
+    while SuspendingClock.now < deadline {
         if await condition() { return true }
         try? await Task.sleep(for: .milliseconds(10))
     }
