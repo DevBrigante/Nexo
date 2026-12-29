@@ -1,0 +1,66 @@
+import AppKit
+import NexoProtocol
+import Testing
+@testable import NexoUI
+
+/// The numbers are the ones of the design, for a canvas of 1120 × 780.
+@MainActor
+@Suite("Text positions")
+struct TextPositionTests {
+    init() { Fonts.register() }
+
+    /// Where the letters sit in a text of the design. `top` is the one of its box, which is 1.25 times as tall as the letter.
+    private func line(_ top: CGFloat, _ size: CGFloat, isMono: Bool = false) -> CGFloat {
+        let (above, below): (CGFloat, CGFloat) = isMono ? (1.02, 0.3) : (0.96875, 0.2412)
+        return top + size * (1.25 + above - below) / 2
+    }
+
+    private func isClose(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) <= 0.5 }
+
+    @Test func `the texts of the bars, the frame and the notice sit where the design has them`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.canvas.show(notice: .shellFailedToOpen)
+        scene.window.layoutIfNeeded()
+        let notice = try #require(scene.canvas.notice), action = try #require(notice.button).label
+        let frame = scene.shownFrame(frameView)
+        func place(_ label: TextLabel) -> CGPoint {
+            scene.canvas.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
+        }
+        for (name, label, expected) in [
+            ("project", scene.canvas.workspaceBar.name, line(22, 13)), ("worktree", scene.canvas.worktreeBar.name, line(736, 13)),
+            ("shell", frameView.name, line(frame.minY + 8, 14)),
+            // The footer of the design starts 26 points above the end of the frame.
+            ("folder", frameView.folder, line(frame.maxY - 26 + 5, 11, isMono: true)),
+            ("notice", notice.text, line(668, 13)), ("action", action, line(668, 13)),
+        ] as [(String, TextLabel, CGFloat)] {
+            #expect(isClose(place(label).y, expected), "\(name): \(place(label).y) of \(expected)")
+        }
+
+        let area = AreaView(
+            AreaDisplay(
+                id: nil, title: "main", isDetached: false, folder: "", areaFrame: CGRect(x: 0, y: 32, width: 300, height: 200),
+                isEmpty: false, isHighlighted: true
+            ), theme: .light, showsEmptyContent: false
+        )
+        #expect(isClose(area.titleLabel.baseline, line(0, 14)))
+    }
+
+    @Test(arguments: [1, 2])
+    func `the letters are drawn on their line, and on whole pixels`(scale: Int) throws {
+        let scene = Scene(), label = TextLabel("HHH", font: Fonts.frameTitle, color: .black)
+        scene.window.scale = CGFloat(scale)
+        scene.canvas.addSubview(label)
+        label.place(x: 300, midY: 317, width: 60)
+        let image = try scene.screenshot(pixelsPerPoint: scale)
+        func hasInk(_ y: Int, darkerThan limit: UInt8) -> Bool {
+            (300 * scale..<345 * scale).contains { image.color($0, y).r < limit }
+        }
+        let last = try #require((300 * scale..<335 * scale).last { hasInk($0, darkerThan: 100) })
+        let end = CGFloat(last + 1) / CGFloat(scale)
+        #expect(isClose(end, label.baseline) && isClose(label.baseline, line(308, 14)), "\(end) of \(label.baseline)")
+        // Not even a light trace below them. The lines of the grid are much lighter than this.
+        #expect(!hasInk(last + 1, darkerThan: 200))
+    }
+}

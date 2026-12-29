@@ -16,6 +16,11 @@ enum Metrics {
     /// Seconds without a step of a common wheel after which the next one is another gesture.
     static let wheelPause = 0.3
 
+    enum Text {
+        /// Of the box of a line in the design, for each point of the letter.
+        static let lineHeight: CGFloat = 1.25
+    }
+
     /// How much of a shadow size in the design is blur, and how much is drop.
     enum Shadow {
         static let blur: CGFloat = 1 / 2
@@ -86,6 +91,8 @@ enum Metrics {
     enum Footer {
         static let icon: CGFloat = 14
         static let iconX: CGFloat = 12
+        /// Of the icon and of the texts. The outline of the frame takes the last point of the footer.
+        static let midY: CGFloat = (TerminalFrame.footer - border) / 2
         static let textX: CGFloat = 34
         static let rightMargin: CGFloat = 12
         /// Preferred distance from the right edge to the start of the branch, as in the design.

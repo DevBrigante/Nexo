@@ -110,7 +110,7 @@ final class FrameFooter: NSView {
         branch.isHidden = fitted.branch == nil
         branch.text = fitted.branch ?? ""
         placeDestination(
-            folder: folder, branch: branch, charWidth: charWidth, midY: bounds.midY,
+            folder: folder, branch: branch, charWidth: charWidth, midY: F.midY,
             from: F.textX, to: bounds.width - F.rightMargin, branchX: bounds.width - F.branchInset
         )
     }
@@ -127,7 +127,7 @@ final class FrameFooter: NSView {
         guard showsIcon else { return }
         typealias F = Metrics.Footer
         Icon.folder.draw(
-            in: CGRect(x: F.iconX, y: (bounds.height - F.icon) / 2, width: F.icon, height: F.icon),
+            in: CGRect(x: F.iconX, y: (F.midY - F.icon / 2).rounded(.down), width: F.icon, height: F.icon),
             color: tokens.frameIcons.ns
         )
     }
