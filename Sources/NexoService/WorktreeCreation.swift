@@ -205,6 +205,7 @@ struct WorktreeCreation {
         _ folder: String, for branch: String?, _ repository: Repository, until deadline: GitCommand.Deadline
     ) throws(WorktreeProblem) -> String {
         let common = repository.records.common, folder = try Self.destination(folder, outside: common)
+        try confirmPlaces(repository, until: deadline)
         guard !Self.hasLink(in: common, to: "worktrees"), !Self.hasLink(in: common, to: "reftable") else { throw .other }
         if let branch {
             let reference = "refs/heads/" + branch, log = "logs/" + reference
@@ -218,6 +219,26 @@ struct WorktreeCreation {
             guard Self.links(ofFile: common + "/" + log) <= 1 else { throw .other }
         }
         return folder
+    }
+
+    /// That Git writes to the repository that is looked at here. A `.git` that Git does not take for one makes it go on to the
+    /// folders above.
+    private func confirmPlaces(_ repository: Repository, until deadline: GitCommand.Deadline) throws(WorktreeProblem) {
+        let records = repository.records
+        for (question, expected) in [("--absolute-git-dir", records.own), ("--git-common-dir", records.common)] {
+            let answer = try demand(["rev-parse", question], in: repository.top, until: deadline)
+            guard answer.data.last == UInt8(ascii: "\n"),
+                  let told = String(validating: answer.data.dropLast(), as: UTF8.self), !told.isEmpty,
+                  // From the folder where Git was asked.
+                  Self.isSame(told.hasPrefix("/") ? told : repository.top + "/" + told, expected) else { throw .other }
+        }
+    }
+
+    /// By what the folders are on the disk: the same one may be written in more than one way.
+    private static func isSame(_ folder: String, _ other: String) -> Bool {
+        var info = stat(), target = stat()
+        return stat(folder, &info) == 0 && stat(other, &target) == 0
+            && info.st_dev == target.st_dev && info.st_ino == target.st_ino
     }
 
     /// Whether something on the way from `folder` to `path` leads somewhere else. Git would write there.

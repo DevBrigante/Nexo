@@ -354,6 +354,20 @@ func isPresent(_ path: String) -> Bool {
         guard case .created = await disk.make(folder, start, at: disk.base + "/a") else { throw NexoError.invalidResponse }
     }
 
+    /// Git goes on to the folders above when a `.git` is not a repository for it.
+    @Test func `a repository that is another one for Git gets nothing`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let inside = try disk.folder("app/inside"), start = WorktreePlan.Start.new(branch: "nova", from: .branch("main"))
+        _ = try disk.folder("app/inside/.git")
+        let before = try disk.contents(project)
+        #expect(await disk.make(inside, start, at: place) == .failed(.other, leavesWorktree: false))
+        for question in ["--absolute-git-dir", "--git-common-dir"] {
+            let git = try disk.git(at: question, "echo '\(disk.base)'; exit 0")
+            #expect(await disk.make(project, start, at: place, git: git) == .failed(.other, leavesWorktree: false))
+        }
+        #expect(try disk.contents(project) == before && !isPresent(place))
+    }
+
     @Test func `without a repository, a commit or a Git there is nothing to make`() async throws {
         let disk = try Disk(), (empty, _) = try await disk.repository("empty", commits: 0), plain = try disk.folder("plain")
         let start = WorktreePlan.Start.new(branch: "nova", from: .branch("main"))
