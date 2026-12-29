@@ -306,6 +306,71 @@ let dark = Palette(
         #expect(String(decoding: whole.snapshot(), as: UTF8.self).unicodeScalars.starts(with: text))
     }
 
+    // MARK: Output in any chunks
+
+    /// Always the same numbers, so that a failure repeats.
+    private struct FixedRandom: RandomNumberGenerator {
+        private var state: UInt64 = 0x2545_F491_4F6C_DD1D
+
+        mutating func next() -> UInt64 {
+            state ^= state << 13
+            state ^= state >> 7
+            state ^= state << 17
+            return state
+        }
+    }
+
+    /// Without emoji joined into one, such as a family: the engine itself draws them differently when they arrive in parts.
+    private static let fragments: [String] = [
+        // Text, controls and marks, up to a full cell and past it.
+        "word ", "a", "\r\n", "\r", "\u{08}", "\t", "ação", "🐈", "日本", "│─", "\u{301}", "\u{200D}", "\u{600}", "\u{1100}",
+        accents, accents + "\u{1B}[1m\u{301}", accents + "\u{1B}[C\u{1B}[D\u{301}",
+        // Colors.
+        "\u{1B}[m", "\u{1B}[1;31m", "\u{1B}[22;39m", "\u{1B}[38;5;200m", "\u{1B}[48;2;1;2;3m", "\u{1B}[4:3;58:2::1:2:3m",
+        "\u{1B}[38;5m", "\u{1B}[>4;2m",
+        // Cursor, modes, screens and resets, with the modes that change the number of columns.
+        "\u{1B}[H", "\u{1B}[3;60H", "\u{1B}[A", "\u{1B}[K", "\u{1B}[2J", "\u{1B}[2 q", "\u{1B}[?25l",
+        "\u{1B}[?25h", "\u{1B}[?2004h", "\u{1B}[?1049h", "\u{1B}[?1049l",
+        "\u{1B}[?3h", "\u{1B}[?40;25l", "\u{1B}[?7l", "\u{1B}[?7h", "\u{1B}7", "\u{1B}8",
+        "\u{1B}M", "\u{1B}(0", "\u{1B}(B", "\u{1B}c", "\u{1B}[!p",
+        // Queries, colors redefined, and strings that do not pass.
+        "\u{1B}[c", "\u{1B}[6n", "\u{1B}[?996n", "\u{1B}[?u", "\u{1B}]11;?\u{07}",
+        "\u{1B}]11;#123456\u{1B}\\", "\u{1B}]111\u{07}", "\u{1B}]0;title\u{07}",
+        "\u{1B}P$qm\u{1B}\\", "\u{1B}Pq!9~\u{1B}\\", "\u{1B}_Gx\u{1B}\\",
+        // Broken, interrupted and without an end.
+        "\u{1B}", "\u{1B}[", "\u{1B}[3", "\u{1B}[3\u{18}", "\u{1B}[3\r1m", "\u{1B}[3\u{7F}1m",
+        "\u{1B}[3é", "\u{1B}]0;", "\u{1B}P", "\u{07}",
+    ]
+    private static let strayBytes: [[UInt8]] = [
+        [0x9D], [0x9B], [0x90], [0x1B, 0x9D], [0x1B, 0x5B, 0x9F], [0xE2], [0xE2, 0x94], [0xF0, 0x9F], [0x80], [0xFF],
+    ]
+
+    /// What reaches the engine together depends on the chunks. Nothing else may.
+    @Test func `how the output is cut changes nothing`() {
+        let fragments = Self.fragments.map { Array($0.utf8) } + Self.strayBytes
+        var random = FixedRandom()
+        for round in 0..<100 {
+            let output = (0..<150).flatMap { _ in fragments.randomElement(using: &random) ?? [] }
+            var chunks: [[UInt8]] = [], rest = output[...]
+            while !rest.isEmpty {
+                let chunk = rest.prefix(Int.random(in: 1...(round.isMultiple(of: 2) ? 8 : 400), using: &random))
+                chunks.append(Array(chunk))
+                rest = rest.dropFirst(chunk.count)
+            }
+            // Without a theme some queries take another way.
+            let palette = round.isMultiple(of: 5) ? nil : light
+            let (whole, answers) = emulator(palette)
+            let forWindows = whole.feed(Data(output)), snapshot = whole.snapshot()
+            for cut in [chunks, output.map { [$0] }] {
+                let (split, splitAnswers) = emulator(palette)
+                let splitForWindows = cut.reduce(into: Data()) { $0 += split.feed(Data($1)) }
+                #expect(splitForWindows == forWindows, "round \(round)")
+                #expect(splitAnswers.text == answers.text, "round \(round)")
+                #expect(split.snapshot() == snapshot, "round \(round)")
+            }
+        }
+    }
+
     // MARK: Snapshot
 
     /// Feeds a new emulator with the first one's snapshot and compares the snapshots of both.
@@ -452,6 +517,60 @@ let dark = Palette(
         let text = String(decoding: snapshot, as: UTF8.self)
         #expect(text.contains("line-3000\u{1B}[m"))
         #expect(!text.contains("line-1\u{1B}[m"))
+    }
+
+    private static let small = Grid(columns: 20, rows: 5)
+    private static let ruler = "12345678901234567890"
+    /// The three empty lines at the end of the small grid.
+    private static let below = "\r\n\r\n\r\n"
+    /// What a program writes, and the whole snapshot.
+    private static let drawings: [(String, String)] = [
+        ("", "\r\n\(below)\u{1B}[1;1H"),
+        // Wide and composed characters. An accent apart from its letter stays apart.
+        ("a日b🐈c", "a日b🐈c\r\n\(below)\u{1B}[1;8H"),
+        ("e\u{301}👩‍👩‍👦x\u{1B}[H", "e\u{301}👩‍👩‍👦x\r\n\(below)\u{1B}[1;1H"),
+        // Cells nobody wrote to stay empty.
+        ("\u{1B}[3Cx\u{1B}[2Cy", "\u{1B}[3X\u{1B}[3Cx\u{1B}[2X\u{1B}[2Cy\r\n\(below)\u{1B}[1;8H"),
+        // With a pending wrap, the last character comes again in its color.
+        ("\(ruler)", "\(ruler)\r\n\(below)\u{1B}[1;20H\u{1B}[0m0\u{1B}[m"),
+        ("\u{1B}[31m\(ruler)", "\u{1B}[0;31m\(ruler)\u{1B}[m\r\n\(below)\u{1B}[1;20H\u{1B}[0;31m0\u{1B}[m\u{1B}[31m"),
+        ("123456789012345678日", "123456789012345678日\r\n\(below)\u{1B}[1;19H\u{1B}[0m日\u{1B}[m"),
+        // A line the terminal wrapped, the same with a color on the next one, and a full line with a forced break.
+        ("\(ruler)ab", "\(ruler)ab\(below)\u{1B}[2;3H"),
+        ("\(ruler)\u{1B}[42mab\u{1B}[m", "\(ruler) \r\u{1B}[0;42mab\u{1B}[m\(below)\u{1B}[2;3H"),
+        ("\(ruler)\r\nab", "\(ruler)\r\nab\(below)\u{1B}[2;3H"),
+        // A tail with only a background goes to the last column. One with the default colors stays out.
+        ("\u{1B}[44mab\u{1B}[K\u{1B}[m", "\u{1B}[0;44mab\u{1B}[18X\u{1B}[m\r\n\(below)\u{1B}[1;3H"),
+        ("ab\u{1B}[48;2;1;2;3m\u{1B}[K\u{1B}[m", "ab\u{1B}[0;48;2;1;2;3m\u{1B}[18X\u{1B}[m\r\n\(below)\u{1B}[1;3H"),
+        ("\u{1B}[44mab\u{1B}[m\u{1B}[K", "\u{1B}[0;44mab\u{1B}[m\r\n\(below)\u{1B}[1;3H"),
+        // Fixed colors, and a color that comes back on the same line and on the next one.
+        ("\u{1B}[38;2;1;2;3;48;2;4;5;6mx\u{1B}[38;2;3;2;1my\u{1B}[m",
+         "\u{1B}[0;38;2;1;2;3;48;2;4;5;6mx\u{1B}[0;38;2;3;2;1;48;2;4;5;6my\u{1B}[m\r\n\(below)\u{1B}[1;3H"),
+        ("\u{1B}[31ma\u{1B}[mb\u{1B}[31mc\r\nd\u{1B}[m",
+         "\u{1B}[0;31ma\u{1B}[0mb\u{1B}[0;31mc\u{1B}[m\r\n\u{1B}[0;31md\u{1B}[m\(below)\u{1B}[2;2H"),
+    ]
+
+    /// As bytes: to a String, an accent apart from its letter and one with it are the same.
+    @Test(arguments: drawings)
+    func `the snapshot has exactly these bytes`(output: String, expected: String) {
+        #expect(emulator(Self.small, output).snapshot() == Data(expected.utf8))
+    }
+
+    @Test func `the limit cuts the history between two lines`() {
+        let there = emulator(Self.small, (1...8).map { "\u{1B}[31mline-\($0)\u{1B}[m\r\n" }.joined())
+        let line6to8 = "\u{1B}[0;31mline-6\u{1B}[m\r\n\u{1B}[0;31mline-7\u{1B}[m\r\n\u{1B}[0;31mline-8\u{1B}[m\r\n"
+        let line5 = "\u{1B}[0;31mline-5\u{1B}[m\r\n", cursor = "\u{1B}[5;1H"
+        // Room is kept for the position of the first line, which is only written when part of the screen stays out.
+        let enough = (line5 + line6to8 + cursor).utf8.count + 16
+        #expect(there.snapshot(limit: enough - 1) == Data(("\u{1B}[2;1H" + line6to8 + cursor).utf8))
+        #expect(there.snapshot(limit: enough) == Data((line5 + line6to8 + cursor).utf8))
+    }
+
+    @Test func `thousands of colors keep each line in its own`() {
+        let numbers = 0..<4200
+        let there = emulator(Self.small, numbers.map { "\u{1B}[38;2;1;\($0 / 256);\($0 % 256)mx\u{1B}[m\r\n" }.joined())
+        let lines = numbers.map { "\u{1B}[0;38;2;1;\($0 / 256);\($0 % 256)mx\u{1B}[m\r\n" }.joined()
+        #expect(there.snapshot() == Data((lines + "\u{1B}[5;1H").utf8))
     }
 
     // MARK: Another grid
