@@ -27,6 +27,16 @@ import Testing
         }
     }
 
+    @Test func theRequestLimitCountsEncodedBytes() throws {
+        let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
+        let request = Request.createWorktreeWithFiles(plan, ticket: UUID(), fileIDs: [UUID()])
+        var bytes = try Message.encode(request, n: 4).body
+        bytes.append(Data(repeating: 32, count: (64 << 10) - bytes.count))
+        #expect(try Message.readCall(bytes).request == request)
+        bytes.append(32)
+        #expect(try Message.readCall(bytes).request == nil)
+    }
+
     @Test func responses() throws {
         let preview = LocalFilesPreview(
             ticket: UUID(), sourceBranch: "main", targetBranch: "b",

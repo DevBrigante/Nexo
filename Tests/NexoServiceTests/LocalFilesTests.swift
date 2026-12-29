@@ -142,6 +142,21 @@ struct LocalSite {
         #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "outside")
     }
 
+    @Test func filesWithAnACLOrQuarantineStayInTheSource() async throws {
+        let site = try await LocalSite()
+        for name in ["private", "download", "other"] { try site.put(name) }
+        let result = try await runToEnd(
+            "/bin/chmod", ["+a", "everyone deny execute", site.project + "/private"], environment: ["HOME": site.disk.base]
+        )
+        try #require(result.code == 0)
+        let flag = Data("0081;00000000;Test;".utf8)
+        let status = flag.withUnsafeBytes { bytes in
+            setxattr(site.project + "/download", "com.apple.quarantine", bytes.baseAddress, bytes.count, 0, 0)
+        }
+        try #require(status == 0)
+        #expect(try await site.survey().preview.files.map(\.path) == ["other"])
+    }
+
     @Test func branchAvailabilityAndUnsafeGitStates() async throws {
         var site = try await LocalSite()
         let original = site.plan.start
