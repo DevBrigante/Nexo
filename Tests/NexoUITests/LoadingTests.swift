@@ -290,9 +290,8 @@ struct LoadingTests {
         scene.canvas.show(loading: loading)
         scene.window.layoutIfNeeded()
 
-        #expect(loading.title.frame.minY == 321)
+        // `TextPositionTests` checks the texts.
         #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
-        #expect(loading.subtitle.frame.minY == 424)
         #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
 
         let tokens = Tokens.of(theme)

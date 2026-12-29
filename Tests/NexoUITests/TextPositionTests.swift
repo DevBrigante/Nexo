@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 import Testing
 @testable import NexoUI
@@ -51,6 +52,23 @@ struct TextPositionTests {
             ), theme: .light, showsEmptyContent: false
         )
         #expect(isClose(area.titleLabel.baseline, line(0, 14)))
+
+        let empty = AreaView(
+            AreaDisplay(
+                id: nil, title: "main", isDetached: false, folder: "~/a", areaFrame: CGRect(x: 0, y: 32, width: 510, height: 300),
+                isEmpty: true, isHighlighted: true
+            ), theme: .light, showsEmptyContent: true
+        )
+        // The path is in a box of 21 points, 168 below the dashed line.
+        #expect(isClose(empty.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
+    }
+
+    @Test func `the texts of a project that is coming back sit where the design has them`() {
+        let loading = LoadingView(project: "app-pedidos", progress: 0.5, theme: .light)
+        loading.frame = CGRect(origin: .zero, size: Metrics.window)
+        loading.layout()
+        #expect(isClose(loading.title.baseline, line(middle: 335.5, 19)))
+        #expect(isClose(loading.subtitle.baseline, line(middle: 434.5, 14)))
     }
 
     @Test func `the hint of an empty canvas starts where the design has it, and fits in the smallest window`() {

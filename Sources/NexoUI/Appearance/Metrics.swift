@@ -198,12 +198,13 @@ enum Metrics {
     enum Loading {
         static let textWidth: CGFloat = 540
         static let margin: CGFloat = 24
-        static let titleOffsetY: CGFloat = -69
+        /// From the middle of the canvas to the middle of each text.
+        static let titleOffsetY: CGFloat = -54.5
         static let barWidth: CGFloat = 322
         static let barHeight: CGFloat = 4
         static let barRadius: CGFloat = 2
         static let barOffsetY: CGFloat = 1
-        static let subtitleOffsetY: CGFloat = 34
+        static let subtitleOffsetY: CGFloat = 44.5
     }
 
     enum Notice {
@@ -541,6 +542,7 @@ enum Metrics {
         static let emptyIconTop: CGFloat = 110
         /// From the bottom of the folder icon to the top of the path.
         static let pathGap: CGFloat = 22
+        static let pathHeight: CGFloat = 21
         static let pathPadding: CGFloat = 24
     }
 }
