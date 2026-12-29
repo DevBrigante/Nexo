@@ -14,6 +14,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var onFinish: (() -> Void)?
     private var _typed = Data()
     private var _terminated = false
+    private var _exited = false
     private var _inForeground = Foreground.shell
     private var _foregroundGroup: pid_t?
     private var _nextGroups: [pid_t] = []
@@ -114,7 +115,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func failNextCheck() { lock.withLock { _failsNextCheck = true } }
 
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
-    func exit() { queue.async { self.onFinish?() } }
+    func exit() {
+        queue.async {
+            self.lock.withLock { self._exited = true }
+            self.onFinish?()
+        }
+    }
 
     func monitor(onOutput: @escaping (Data) -> Void, onFinish: @escaping () -> Void) {
         self.onOutput = onOutput
@@ -164,7 +170,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         }
     }
     func jobs() -> Set<pid_t>? { jobGroups }
-    var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
+    var isGone: Bool { lock.withLock { _terminated ? !_ignoresHangUp : _exited && !_inBackground } }
     func terminate() { lock.withLock { _terminated = true } }
 }
 

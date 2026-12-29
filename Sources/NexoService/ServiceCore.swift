@@ -40,6 +40,8 @@ public actor ServiceCore {
     private var exited: [TerminalID: LiveTerminal] = [:]
     /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
     private var terminating: [any TerminalProcess] = []
+    /// Out of the area, and what the shell started may still be alive, for as long as it wants. No worktree goes before it.
+    private var lingering: [(process: any TerminalProcess, claim: WorktreeClaim?)] = []
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
@@ -51,6 +53,8 @@ public actor ServiceCore {
     /// they find that it is leaving.
     private var openings: Set<Int> = []
     private var lastOpening = 0
+    /// How many times one waited. For the tests, which have to know when.
+    private(set) var waitsForOpenings = 0
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
 
@@ -146,11 +150,12 @@ public actor ServiceCore {
         /// The worktree the person may confirm to remove. The next question, the answer to it and the end of the window all
         /// take it away.
         var removal: Removal?
+        /// Of these questions. Only the answer to the last one counts.
+        var lastInspection = 0
 
         struct Removal {
             let ticket: UUID
-            let folder: String
-            let claim: WorktreeClaim
+            let request: RemovalRequest
             let found: WorktreeRemoval.Found
             let end: ContinuousClock.Instant
         }
@@ -299,24 +304,24 @@ public actor ServiceCore {
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
             }
-        case .inspectRemoval(let folder, let claim):
-            window.removal = nil
+        case .inspectRemoval(let folder, let claim, let projects):
+            let request = RemovalRequest(folder: folder, claim: claim, projects: projects), number = startInspection(window)
             Task {
-                let look = await maker.inspect(folder, claim, occupation(by: claim))
-                send(.success(report(look, folder, claim, window)), call.n, window)
+                let look = await maker.inspect(folder, claim, occupation(for: request))
+                send(.success(report(look, request, number, window)), call.n, window)
             }
         case .removeWorktree(let ticket):
-            let confirmed = window.removal
-            window.removal = nil
+            let confirmed = window.removal, number = startInspection(window)
             guard let confirmed, confirmed.ticket == ticket, ContinuousClock.now < confirmed.end else {
                 return send(.success(RemovalOutcome.expired), call.n, window)
             }
             pendingOpens += 1
             Task {
-                let (folder, claim) = (confirmed.folder, confirmed.claim)
-                let outcome: RemovalOutcome = switch await maker.remove(confirmed.found, folder, claim, occupation(by: claim)) {
+                let request = confirmed.request
+                let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
+                let outcome: RemovalOutcome = switch removal {
                 case .ended(let outcome): outcome
-                case .changed(let look): .changed(report(look, folder, claim, window))
+                case .changed(let look): .changed(report(look, request, number, window))
                 }
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
@@ -685,6 +690,7 @@ public actor ServiceCore {
     private func shellExited(_ id: TerminalID) {
         guard let terminal = terminals[id] else { return }
         guard terminal.isUntouched else { return remove(id, terminating: false) }
+        linger(terminal)
         terminal.isUntouched = false
         terminal.process = nil
         terminal.state.pid = 0
@@ -753,33 +759,52 @@ public actor ServiceCore {
 
     // MARK: Worktrees on their way out
 
-    /// What the window gets to see. A clean one is also good to remove, once and for a while.
+    private struct RemovalRequest {
+        let folder: String
+        let claim: WorktreeClaim
+        let projects: [String]
+    }
+
+    private func startInspection(_ window: Window) -> Int {
+        window.removal = nil
+        window.lastInspection += 1
+        return window.lastInspection
+    }
+
+    /// What the window gets to see. A clean one is also good to remove, once and for a while, unless there was another
+    /// question meanwhile.
     private func report(
-        _ look: WorktreeRemoval.Look, _ folder: String, _ claim: WorktreeClaim, _ window: Window
+        _ look: WorktreeRemoval.Look, _ request: RemovalRequest, _ number: Int, _ window: Window
     ) -> RemovalReport {
         switch look {
         case .blocked(let problem, let branch): return .blocked(problem, branch: branch)
         case .found(let found):
             let ticket = UUID()
-            window.removal = Window.Removal(
-                ticket: ticket, folder: folder, claim: claim, found: found, end: .now + timing.ticketLimit
-            )
+            if number == window.lastInspection {
+                window.removal = Window.Removal(ticket: ticket, request: request, found: found, end: .now + timing.ticketLimit)
+            }
             return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored))
         }
     }
 
-    private func occupation(by claim: WorktreeClaim) -> WorktreeMaker.Occupation {
+    private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {
         { [weak self] folder in
             guard let self else { return .terminalsUnknown }
-            return await occupation(of: folder, claim)
+            return await occupation(of: folder, request)
         }
     }
 
-    /// Why the terminals of every window and project do not let this worktree go. One belongs to it when it was opened there,
-    /// wherever its shell went, and when anything it runs is there now.
-    private func occupation(of folder: String, _ claim: WorktreeClaim) async -> RemovalProblem? {
+    /// Why the other projects and the terminals of every window do not let this worktree go. A terminal belongs to it when it
+    /// was opened there, wherever its shell went, and when anything it runs is there now.
+    private func occupation(of folder: String, _ request: RemovalRequest) async -> RemovalProblem? {
+        for project in request.projects {
+            guard let isInside = await maker.isInside(project, folder) else { return .git(.tooSlow) }
+            if isInside { return .projectWorktree }
+        }
         restoreSession()
+        let identity = request.claim.identity
         let first = openings, limit = SuspendingClock.now + timing.openingLimit
+        if !first.isEmpty { waitsForOpenings += 1 }
         while !openings.isDisjoint(with: first) {
             guard SuspendingClock.now < limit else { return .terminalsUnknown }
             try? await Task.sleep(for: .milliseconds(20))
@@ -788,14 +813,16 @@ public actor ServiceCore {
         guard phase == .loaded, !loaded.isUnread else { return .terminalsUnknown }
         var count = 0, others: [Set<String>?] = []
         for terminal in terminals.values {
-            if terminal.origin?.claim.identity == claim.identity {
+            if terminal.origin?.claim.identity == identity {
                 count += 1
             } else {
                 others.append(terminal.process.map { $0.folders() } ?? [terminal.state.folder])
             }
         }
-        // Closed, and maybe still writing for a moment. Nobody would find them in the area, so they are not counted.
-        let closing = terminating.filter { !$0.isGone }.map { $0.folders() }
+        // Their terminals are over, and something may still be writing. Nobody would find them in the area, so they are not
+        // counted.
+        forgetGone()
+        let left = lingering.map { ($0.claim?.identity == identity, $0.process.folders()) }
         var isUnknown = false
         for other in others {
             switch await isAnywhere(other, in: folder) {
@@ -804,7 +831,9 @@ public actor ServiceCore {
             case false?: break
             }
         }
-        for one in closing where await isAnywhere(one, in: folder) != false { isUnknown = true }
+        for (isOfWorktree, folders) in left where !isUnknown {
+            isUnknown = isOfWorktree ? true : await isAnywhere(folders, in: folder) != false
+        }
         return count > 0 ? .terminals(count) : isUnknown ? .terminalsUnknown : nil
     }
 
@@ -891,6 +920,7 @@ public actor ServiceCore {
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
+        linger(terminal)
         if terminating {
             terminate(terminal)
             forget([id])
@@ -909,6 +939,14 @@ public actor ServiceCore {
         }
         checkIdle()
     }
+
+    /// The number of a session may belong to another one some time after it ends, so the ones that ended are not kept.
+    private func linger(_ terminal: LiveTerminal) {
+        forgetGone()
+        if let process = terminal.process { lingering.append((process, terminal.origin?.claim)) }
+    }
+
+    private func forgetGone() { lingering.removeAll { $0.process.isGone } }
 
     private func terminate(_ terminal: LiveTerminal) {
         guard let process = terminal.process else { return }
@@ -959,6 +997,7 @@ public actor ServiceCore {
         polling = Task {
             while !windows.isEmpty || (power.isPluggedIn && hasShell) {
                 check(terminals.keys)
+                forgetGone()
                 try? await Task.sleep(for: .seconds(2))
             }
             polling = nil

@@ -79,7 +79,7 @@ import Testing
             .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"),
             .inspectFolder("/private/tmp", .git(knownCommit: nil)), .resize(id, Grid(columns: 40, rows: 5)),
             .reopen(id, folder: "/private/tmp"), .removeWorktree(ticket: UUID()),
-            .inspectRemoval(folder: "/private/tmp", worktree: WorktreeClaim(project: "/private/tmp", identity: "")),
+            .inspectRemoval(folder: "/private/tmp", worktree: WorktreeClaim(project: "/private/tmp", identity: ""), projects: []),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

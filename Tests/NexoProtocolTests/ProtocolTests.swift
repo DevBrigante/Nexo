@@ -55,7 +55,9 @@ import Testing
             )),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .new(branch: "a", from: .commit("0a")), folder: "/wt/a")),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .existing(branch: "--detach"), folder: "/wt/a")),
-            .inspectRemoval(folder: "/wt/naïve folder", worktree: WorktreeClaim(project: "/tmp/a", identity: "a@1.2")),
+            .inspectRemoval(
+                folder: "/wt/naïve folder", worktree: WorktreeClaim(project: "/tmp/a", identity: "a@1.2"), projects: ["/tmp/a", "/b"]
+            ),
             .removeWorktree(ticket: UUID()),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
