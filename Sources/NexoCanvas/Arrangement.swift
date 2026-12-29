@@ -1,7 +1,7 @@
 import CoreGraphics
 import Foundation
 
-/// What can be done at once to the places of the selected terminals. No size changes.
+/// What can be done at once to the places of the selected elements. No size changes.
 public enum Arrangement: Sendable {
     /// All the tops go to the highest one.
     case alignTop
@@ -24,10 +24,10 @@ public enum Arrangement: Sendable {
         func spread(_ centers: [CGFloat]) -> CGFloat { (centers.max() ?? 0) - (centers.min() ?? 0) }
         let isAcross = spread(frames.values.map(\.midX)) >= spread(frames.values.map(\.midY))
         let axis: AlignmentGuide.Axis = isAcross ? .vertical : .horizontal
-        let ordered = frames.map { (terminal: $0.key, extent: Extent.across(axis, $0.value)) }.sorted {
-            // The same terminals always end in the same places.
+        let ordered = frames.map { (id: $0.key, extent: Extent.across(axis, $0.value)) }.sorted {
+            // The same elements always end in the same places.
             let middles = ($0.extent.start + $0.extent.length / 2, $1.extent.start + $1.extent.length / 2)
-            return middles.0 == middles.1 ? $0.terminal.uuidString < $1.terminal.uuidString : middles.0 < middles.1
+            return middles.0 == middles.1 ? $0.id.uuidString < $1.id.uuidString : middles.0 < middles.1
         }
         let first = ordered[0].extent, last = ordered[ordered.count - 1].extent, between = ordered[1..<(ordered.count - 1)]
 
@@ -38,7 +38,7 @@ public enum Arrangement: Sendable {
             let gaps = (free * CGFloat(index + 1) / CGFloat(ordered.count - 1)).rounded(.up)
             let start = taken + gaps
             taken += item.extent.length
-            if isAcross { placed[item.terminal]?.origin.x = start } else { placed[item.terminal]?.origin.y = start }
+            if isAcross { placed[item.id]?.origin.x = start } else { placed[item.id]?.origin.y = start }
         }
         return placed
     }

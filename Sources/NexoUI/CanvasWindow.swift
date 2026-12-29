@@ -256,7 +256,8 @@ class CanvasWindow: NSWindow {
              #selector(focusTerminalBelow):
             return canvasView.takesCommands
         case #selector(toggleEnlargedTerminal):
-            menuItem.title = canvasView.enlarged != nil ? "Voltar ao canvas" : "Ampliar terminal"
+            let enlarge = controller?.enlargesAnotherType == true ? "Ampliar item" : "Ampliar terminal"
+            menuItem.title = canvasView.enlarged != nil ? "Voltar ao canvas" : enlarge
             return controller?.canToggleEnlarged == true
         case #selector(returnFocusToCanvas):
             return controller?.canReturnFocusToCanvas == true
@@ -265,7 +266,7 @@ class CanvasWindow: NSWindow {
         case #selector(redoLayout):
             return controller?.canRedoLayout == true
         case #selector(openFolder):
-            return canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
+            return !canvasView.isOpeningData && canvasView.modal == nil && attachedSheet == nil && canvasView.openingView == nil
         case #selector(switchProject):
             return canvasView.canSwitchProject
         case #selector(toggleWorktreePanel):

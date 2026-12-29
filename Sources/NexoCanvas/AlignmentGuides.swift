@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// A line of the document where the edges or the middles of terminals meet.
+/// A line of the document where the edges or the middles of elements meet.
 public struct AlignmentGuide: Equatable, Sendable {
     public enum Axis: Sendable { case vertical, horizontal }
 

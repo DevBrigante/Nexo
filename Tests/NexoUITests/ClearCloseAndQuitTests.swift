@@ -228,9 +228,10 @@ struct CloseDialogClarityTests {
         #expect(!close.isHovered && scene.canvas.tip == nil)
         let duringDialog = try #require(close.trackingAreas.first)
         #expect(duringDialog !== beforeOpen)
-        // A delayed exit from the pre-dialog tracking area does not discard the saved pointer position.
+        // A delayed exit from the pre-dialog tracking area changes nothing.
         close.mouseExited(area: beforeOpen)
 
+        scene.window.pointer = scene.canvas.convert(point, to: nil)
         scene.esc()
         #expect(close.isHovered && scene.canvas.tip != nil)
         let afterCancel = try #require(close.trackingAreas.first)
@@ -385,7 +386,7 @@ struct CloseDialogClarityTests {
             second.id: CGRect(x: 540, y: 120, width: 440, height: 280),
         ])
         scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
-        scene.canvas.arrange.onSelect?([first.id, second.id])
+        scene.canvas.arrange.onSelect?([first.elementID, second.elementID])
         try #require(first.isSelected && second.isSelected)
 
         scene.click(first.closeButton)

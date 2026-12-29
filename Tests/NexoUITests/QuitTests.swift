@@ -520,7 +520,7 @@ struct QuitTests {
             scene.mouse(.leftMouseDown, 10, 700)
             scene.mouse(.leftMouseDragged, 400, 300)
         case .selection:
-            scene.canvas.arrange.onSelect?([frames[0].id, frames[1].id])
+            scene.canvas.arrange.onSelect?([frames[0].elementID, frames[1].elementID])
         }
         let quitting = scene.startQuitting()
         if isBusy {
@@ -820,6 +820,9 @@ struct QuitTests {
         defer { gate.signal() }
         let start = Task { await scene.controller.start() }
         try #require(await waitUntil { scene.canvas.isOpeningData })
+        for action in [#selector(CanvasWindow.openFolder), #selector(CanvasWindow.toggleWorktreePanel)] {
+            #expect(!scene.window.validateMenuItem(NSMenuItem(title: "", action: action, keyEquivalent: "")))
+        }
         #expect(await scene.controller.quit(systemExit: true))
         gate.signal()
         await start.value

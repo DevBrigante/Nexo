@@ -7,7 +7,7 @@ public struct CanvasNode: Codable, Equatable, Sendable {
     /// Only a terminal ends with its shell. What is of another kind stays until the person takes it away.
     public enum Kind: Equatable, Sendable {
         case terminal
-        /// This build has nothing to show in it, and keeps its place in the file.
+        /// By its name in the file. Without a `CanvasElement` for it, this build shows nothing there and keeps its place.
         case other(String)
     }
 

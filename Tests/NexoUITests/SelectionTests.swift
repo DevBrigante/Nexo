@@ -214,7 +214,7 @@ struct GroupTests {
     /// A and B, both selected, with B in the middle of the window.
     private func openGroup(_ scale: CGFloat) async throws -> (Scene, [TerminalFrameView]) {
         let (scene, frames) = try await openScene([away] + pair, camera(scale, showing: pair[1].origin))
-        scene.canvas.arrange.onSelect?([frames[1].id, frames[2].id])
+        scene.canvas.arrange.onSelect?([frames[1].elementID, frames[2].elementID])
         #expect(scene.selected == [frames[1].id, frames[2].id])
         return (scene, frames)
     }
@@ -456,7 +456,7 @@ struct KeyboardTests {
         scene.key("\u{19}", .shift, code: 48)
         #expect(scene.selected == [b.id] && scene.canvas.bounds.contains(scene.shownFrame(b)))
         // From the one in front of the two.
-        scene.canvas.arrange.onSelect?([a.id, b.id])
+        scene.canvas.arrange.onSelect?([a.elementID, b.elementID])
         #expect(scene.canvas.frameViews.last === b)
         scene.arrow(.left)
         #expect(scene.selected == [a.id])

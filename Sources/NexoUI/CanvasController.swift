@@ -6,6 +6,7 @@ import NexoProtocol
 /// `CanvasView`.
 ///
 /// The service says which terminals exist. The layout says where they go. A frame appears only after the service confirms.
+/// Of the other elements the layout says everything, and the service hears nothing.
 @MainActor
 final class CanvasController {
     private(set) var workspace: Workspace
@@ -50,6 +51,8 @@ final class CanvasController {
     private let layoutFile: LayoutFile
     private let environment: () -> WindowEnvironment
     private let model: CanvasModel
+    /// What it shows besides the terminals.
+    private let elementTypes: [ElementType]
     private(set) lazy var worktrees = WorktreeController(
         connection: connection, interval: { [environment] in environment().creationCheck }
     ) { [weak self] in
@@ -87,6 +90,8 @@ final class CanvasController {
     var isOnScreen: Bool { isActive && isSettled }
     /// Chosen before that, it waits.
     private var pendingChoice: Worktree?
+    /// Drawn before that, in this order. They wait here even while the person is in another project.
+    private var pendingElements: [PendingElement] = []
     private var isLayoutRead = false
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
@@ -146,6 +151,15 @@ final class CanvasController {
         case lost
     }
 
+    /// One that is not a terminal, and is not on the canvas yet.
+    private struct PendingElement {
+        let element: CanvasElement
+        let frame: CGRect
+        let area: UUID?
+        /// `keyboardChoice` at the end of the stroke. While it is the same, the person did nothing else.
+        let choice: Int
+    }
+
     /// Of the drawing going on, from its start to its end.
     private var drawing: Destination?
     /// Which look at the folder of a destination counts, for the dashed preview.
@@ -163,10 +177,10 @@ final class CanvasController {
     /// The first terminals of each visit may ask for another camera, and the one in front gets the keyboard. Later ones find
     /// the canvas as it is.
     private var isVisitSettled = false
-    /// The terminal the person is using. It gets the keyboard back when the frames are replaced or whatever covered them
+    /// The element the person is using. It gets the keyboard back when the frames are replaced or whatever covered them
     /// leaves. If it did not come back, no other takes its place: what the person goes on typing was not meant for that one.
-    private var inUse: TerminalID?
-    /// Counts what the person did to say where the keyboard goes: clicking a terminal or the empty canvas, selecting,
+    private var inUse: UUID?
+    /// Counts what the person did to say where the keyboard goes: clicking an element or the empty canvas, selecting,
     /// drawing, or going to another project. A terminal that takes time to open gets the keyboard only if nothing came after
     /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
     /// change it.
@@ -206,12 +220,12 @@ final class CanvasController {
         guard reported.count == 1, let only = reported.first, let key = singleStatusKey(for: only) else { return false }
         return singleCleanKey == key
     }
-    /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
-    private weak var inUseBeforeDialog: TerminalFrameView?
+    /// The element that had the keyboard when the dialog opened. `nil` when the canvas had it.
+    private weak var inUseBeforeDialog: ElementFrameView?
     /// What was selected then.
     private var selectionBeforeDialog: Set<UUID> = []
-    /// As in the design, the terminal in use stays outlined under the dialog. Without one, it is the one in question.
-    private weak var outlinedUnderDialog: TerminalFrameView? {
+    /// As in the design, the element in use stays outlined under the dialog. Without one, it is the one in question.
+    private weak var outlinedUnderDialog: ElementFrameView? {
         didSet {
             oldValue?.keepsOutline = false
             outlinedUnderDialog?.keepsOutline = true
@@ -237,7 +251,8 @@ final class CanvasController {
         self.layoutFile = layoutFile
         self.environment = environment
         lastKnownProjectBranch = workspace.branch
-        model = CanvasModel(document: CanvasDocument(id: workspace.id))
+        elementTypes = environment().elementTypes
+        model = CanvasModel(document: CanvasDocument(id: workspace.id), elements: elementTypes.map(\.element))
         worktrees.onAnswer = { [weak self] in self?.worktreesRead($0) }
         worktrees.onChange = { [weak self] in self?.worktreesChanged() }
     }
@@ -384,11 +399,12 @@ final class CanvasController {
         isActive = true
         questions.canvas = self
         (canvasView.window as? CanvasWindow)?.controller = self
-        canvasView.onDrawArea = { [weak self] frame in
+        canvasView.onDrawArea = { [weak self] element, frame in
             guard let self else { return }
             let destination = self.drawing ?? self.destination(in: self.model.activeArea)
             let branch = self.strokeBranch
             self.strokeBranch = nil
+            guard element == .terminal else { return self.addElement(element, at: frame, in: destination.area) }
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
@@ -418,7 +434,7 @@ final class CanvasController {
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
-        canvasView.arrange.onSelect = { [weak self] in self?.pick(Set($0.map(\.value))) }
+        canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
         canvasView.arrange.bar.distribute.onClick = { [weak self] in self?.arrangeSelection(.distribute) }
         canvasView.arrange.bar.undo.onClick = { [weak self] in self?.undoLayout() }
@@ -488,7 +504,7 @@ final class CanvasController {
         }
     }
 
-    /// The enlarged terminal is about to leave the screen, and its program goes on with the grid of the frame.
+    /// The enlarged element is about to leave the screen, and the program of a terminal goes on with the grid of the frame.
     func restoreGrid() {
         guard let frameView = canvasView.enlarged else { return }
         canvasView.show(enlarged: nil)
@@ -501,8 +517,8 @@ final class CanvasController {
         let isEntering = !isSettled
         isSettled = true
         canvasView.layoutSubtreeIfNeeded()
-        // The frames are about to be replaced, and the canvas shows them all again.
-        canvasView.show(enlarged: nil)
+        // The ones of the terminals are about to be replaced, and the canvas shows them all again.
+        if canvasView.enlarged is TerminalFrameView { canvasView.show(enlarged: nil) }
         let alive = connection.terminals.filter { $0.project == workspace.id && opening[$0.id] == nil }
         let placed = Set(model.savedDocument.nodes.map(\.id))
         let changed = model.reconcile(
@@ -510,6 +526,7 @@ final class CanvasController {
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces
         )
+        let hasNewElements = addPendingElements()
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
         loadingAfterList(alive.map(\.id))
@@ -519,22 +536,23 @@ final class CanvasController {
             let needsGrid = placed.contains(state.id.value) && state.grid != TerminalFrameView.grid(for: frame.size)
             showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
+        model.document.nodes.forEach(showElement)
         reorder()
         showAreas()
         showSelection()
         if !isVisitSettled {
             isVisitSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
-            // What is typed is for the area in use, and one without terminals takes no keys.
-            inUse = model.frontTerminal(in: model.activeArea).map { TerminalID($0) }
+            // What is typed is for the area in use, and an empty one takes no keys.
+            inUse = model.frontElement(in: model.activeArea)
         }
         onWorktreesChange?()
-        if changed || layoutPending { save() }
+        if changed || hasNewElements || layoutPending { save() }
         if canvasView.modal == nil {
             giveKeyboardBack()
         } else {
             // It waits for the end of the question.
-            inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
+            inUseBeforeDialog = inUse.flatMap(canvasView.elementView)
             outlinedUnderDialog = canvasView.dialog?.terminal == nil ? inUseBeforeDialog : nil
         }
         remover.showProgress()
@@ -580,15 +598,16 @@ final class CanvasController {
         canvasView.frameView(id).flatMap { $0.isAttached ? $0.surface : nil }
     }
 
-    /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
+    /// The terminals stay where they are, without the keyboard, until the next service brings them back. The other elements
+    /// do not need it.
     func serviceLost() {
         creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
-        canvasView.show(enlarged: nil)
+        if canvasView.enlarged is TerminalFrameView { canvasView.show(enlarged: nil) }
         if let focused = canvasView.frameViews.first(where: \.isFocused) {
-            inUse = focused.id
+            inUse = focused.elementID
             canvasView.window?.makeFirstResponder(canvasView)
         }
     }
@@ -631,14 +650,15 @@ final class CanvasController {
         return isCommit && gitLabel == WorkspacePanelModel.detachedHead ? gitLabel : info.branch
     }
 
-    private func toolChanged(_ active: Bool) {
+    private func toolChanged(_ tool: CanvasElement?) {
         inspectGeneration += 1
         drawing = nil
         strokeBranch = nil
         inspected = nil
         showDestination()
         showAreas()
-        guard active else { return }
+        // Only a terminal starts in a folder.
+        guard tool == .terminal else { return }
         inspectDestination()
         worktrees.refresh()
         onToolActivate?()
@@ -649,7 +669,7 @@ final class CanvasController {
         inspected = nil
         showDestination()
         showAreas()
-        strokeBranch = inspectDestination()
+        strokeBranch = canvasView.tool == .terminal ? inspectDestination() : nil
     }
 
     private func cancelDrawing() {
@@ -702,8 +722,8 @@ final class CanvasController {
             area = own
         }
         leaveEnlarged()
-        if let front = model.frontTerminal(in: area) {
-            focus(TerminalID(front))
+        if let front = model.frontElement(in: area) {
+            focus(front)
         } else {
             keyboardChoice += 1
             areaChoice = keyboardChoice
@@ -1039,7 +1059,7 @@ final class CanvasController {
     /// Where the frames are now, also halfway through a gesture.
     private func liveBounds(of area: UUID?) -> CGRect? {
         let ids = Set(model.document.nodes.filter { $0.area == area }.map(\.id))
-        let live = canvasView.frameViews.filter { ids.contains($0.id.value) }.map(canvasView.documentFrame)
+        let live = canvasView.elementViews.filter { ids.contains($0.elementID) }.map(canvasView.documentFrame)
         let taken: CGRect? = live.reduce(nil) { $0?.union($1) ?? $1 }
         return taken ?? (area == nil ? nil : model.bounds(of: area))
     }
@@ -1103,7 +1123,7 @@ final class CanvasController {
         }
         canvasView.show(areas: displays)
         let enlarged = canvasView.enlarged.flatMap { frameView in
-            model.document.nodes.first { $0.id == frameView.id.value }
+            model.document.nodes.first { $0.id == frameView.elementID }
         }
         canvasView.show(enlargedArea: enlarged.flatMap { node in displays.first { $0.id == node.area } })
         onMapChange?()
@@ -1111,24 +1131,24 @@ final class CanvasController {
 
     // MARK: Search and map
 
-    /// Opens a terminal chosen from search: brings it into view and focuses it, activating its area.
-    func openTerminalFromSearch(_ id: TerminalID) {
-        guard isActive, let frameView = canvasView.frameView(id) else { return }
-        if canvasView.enlarged != nil, canvasView.enlarged?.id != id { leaveEnlarged() }
+    /// Opens an element chosen from search: brings it into view and focuses it, activating its area.
+    func openElementFromSearch(_ id: UUID) {
+        guard isActive, let frameView = canvasView.elementView(id) else { return }
+        if canvasView.enlarged != nil, canvasView.enlarged?.elementID != id { leaveEnlarged() }
         focus(id)
-        setCamera(model.cameraShowing(terminal: id.value, in: canvasView.bounds.size))
+        setCamera(model.cameraShowing(terminal: id, in: canvasView.bounds.size))
         environment().announce(frameView.spokenName)
     }
 
-    /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any terminal.
+    /// Navigates to an area already on the canvas (or the project area when `nil`) without moving any element.
     func chooseArea(_ areaID: UUID?) {
         guard isActive else { return }
         let target: UUID? = areaID.flatMap { model.area($0)?.id }
         if areaID != nil, target == nil { return }
         leaveEnlarged()
         let before = model.document
-        if let front = model.frontTerminal(in: target) {
-            focus(TerminalID(front))
+        if let front = model.frontElement(in: target) {
+            focus(front)
         } else {
             keyboardChoice += 1
             areaChoice = keyboardChoice
@@ -1153,12 +1173,13 @@ final class CanvasController {
         return projectAreaLabel ?? CleanName.clean(workspace.name)
     }
 
-    /// Terminals of the current project in front-to-back (most-recently-used) order for search and recent items.
-    func searchTerminalItems() -> [SearchItem] {
+    /// Elements of the current project in front-to-back (most-recently-used) order for search and recent items.
+    func searchElementItems() -> [SearchItem] {
         let home = environment().home
-        let framesByID = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0) })
-        return model.document.nodes.filter(\.isTerminal).reversed().compactMap { node in
-            guard let frameView = framesByID[node.id] else { return nil }
+        let viewsByID = Dictionary(uniqueKeysWithValues: canvasView.elementViews.map { ($0.elementID, $0) })
+        return model.document.nodes.reversed().compactMap { node in
+            guard let view = viewsByID[node.id] else { return nil }
+            guard let frameView = view as? TerminalFrameView else { return view.searchItem(in: placeName(of: node)) }
             let state = frameView.state
             let title = CleanName.clean(state.agent?.displayName ?? state.shell)
             let branch = branchLabel(for: node, state: state)
@@ -1179,13 +1200,16 @@ final class CanvasController {
     }
 
     private func branchLabel(for node: CanvasNode, state: TerminalState) -> String? {
-        if let areaID = node.area, let area = model.area(areaID) {
-            return area.branch.map(WorktreePresentation.cleanBranch) ?? ProgramList.name(ofFolder: area.folder, home: "")
-        }
-        if let branch = state.branch, !branch.isEmpty {
+        if model.area(node.area) == nil, let branch = state.branch, !branch.isEmpty {
             return WorktreePresentation.cleanBranch(branch)
         }
-        return projectAreaLabel
+        return placeName(of: node)
+    }
+
+    /// Of the area it is in. `nil` in the one of a project without Git.
+    private func placeName(of node: CanvasNode) -> String? {
+        guard let area = model.area(node.area) else { return projectAreaLabel }
+        return area.branch.map(WorktreePresentation.cleanBranch) ?? ProgramList.name(ofFolder: area.folder, home: "")
     }
 
     /// Stable key for a Git worktree: identity when known, path as fallback (distinct from preserved canvas area UUIDs).
@@ -1199,13 +1223,11 @@ final class CanvasController {
         var items: [SearchItem] = []
         var seenAreaIDs: Set<UUID> = []
 
-        var terminalCountsByArea: [UUID?: Int] = [:]
-        for node in model.document.nodes where node.isTerminal {
-            terminalCountsByArea[node.area, default: 0] += 1
-        }
+        let shownByArea = Dictionary(grouping: model.document.nodes.filter { model.element(of: $0) != nil }, by: \.area)
 
-        func terminalCountText(_ count: Int) -> String {
-            count == 0 ? "Vazia" : count == 1 ? "1 terminal" : "\(count) terminais"
+        func countText(_ nodes: [CanvasNode]?) -> String {
+            guard let nodes else { return "Vazia" }
+            return ElementCount.text(nodes.count, areTerminals: nodes.allSatisfy(\.isTerminal))
         }
 
         if case .repository(let worktrees, _)? = worktrees.report {
@@ -1214,14 +1236,13 @@ final class CanvasController {
                 guard WorktreePresentation.isEnabled(worktree, hasArea: mappedID != nil) else { continue }
                 if let mappedID { seenAreaIDs.insert(mappedID) }
                 let exists = worktree.isCurrent || mappedID != nil
-                let count = exists ? terminalCountsByArea[mappedID, default: 0] : 0
                 items.append(SearchItem(
                     target: .worktree(Self.worktreeKey(worktree)),
                     kind: .worktree,
                     icon: .branch,
                     title: WorktreePresentation.title(of: worktree),
                     subtitleLeading: "Worktree",
-                    subtitleTrailing: terminalCountText(count),
+                    subtitleTrailing: countText(exists ? shownByArea[mappedID] : nil),
                     searchableContext: WorktreePresentation.folderName(of: worktree),
                     path: CleanName.withoutControls(TerminalFrameView.abbreviate(worktree.path, home: home)),
                     action: .worktree(worktree)
@@ -1231,14 +1252,13 @@ final class CanvasController {
         for area in model.document.areas where !seenAreaIDs.contains(area.id) {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
-            let count = terminalCountsByArea[area.id, default: 0]
             items.append(SearchItem(
                 target: .area(area.id),
                 kind: .worktree,
                 icon: .branch,
                 title: title,
                 subtitleLeading: "Worktree",
-                subtitleTrailing: terminalCountText(count),
+                subtitleTrailing: countText(shownByArea[area.id]),
                 searchableContext: ProgramList.name(ofFolder: area.folder, home: ""),
                 path: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 action: .area(area.id)
@@ -1254,19 +1274,19 @@ final class CanvasController {
         let readFailed: Bool
     }
 
-    /// Live snapshot of areas, terminal frames and branches for the project map panel, grouped in a single pass.
+    /// Live snapshot of areas, element frames and branches for the project map panel, grouped in a single pass.
     func mapSnapshot() -> MapSnapshot {
         let activeArea = model.activeArea
         let hasActiveReadyArea = !isMakingInUse
         let framesByID = Dictionary(
-            uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, canvasView.documentFrame(of: $0)) }
+            uniqueKeysWithValues: canvasView.elementViews.map { ($0.elementID, canvasView.documentFrame(of: $0)) }
         )
         var mapTerminals: [MapTerminalInput] = []
         var liveBoundsByArea: [UUID?: CGRect] = [:]
         var nonEmptyAreas: Set<UUID?> = []
         for node in model.document.nodes {
             nonEmptyAreas.insert(node.area)
-            guard node.isTerminal, let frame = framesByID[node.id] else { continue }
+            guard let frame = framesByID[node.id] else { continue }
             mapTerminals.append(MapTerminalInput(id: node.id, areaID: node.area, frame: frame))
             liveBoundsByArea[node.area] = liveBoundsByArea[node.area].map { $0.union(frame) } ?? frame
         }
@@ -1455,6 +1475,73 @@ final class CanvasController {
         }
     }
 
+    /// The person drew one that is not a terminal. Nobody else has to answer: it is there at once, with the keyboard. Before
+    /// the layout is put together nothing can be added to it, and what was drawn waits for `showTerminals`.
+    private func addElement(_ element: CanvasElement, at frame: CGRect, in area: UUID?) {
+        guard isSettled else {
+            return pendingElements.append(PendingElement(element: element, frame: frame, area: area, choice: keyboardChoice))
+        }
+        keyboardChoice += 1
+        areaChoice = keyboardChoice
+        model.add(UUID(), as: element, at: frame, in: area)
+        model.activate(area)
+        // With the area the model gave it.
+        guard let node = model.document.nodes.last else { return }
+        showElement(node)
+        reorder()
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+        // Only once: a second time would put this layout in the place of the previous copy.
+        save()
+        if let view = canvasView.elementView(node.id) { giveKeyboard(view) }
+    }
+
+    /// Only in the layout: `showTerminals` shows them with all the others, and gives the keyboard to the one in front. True if
+    /// there was any.
+    private func addPendingElements() -> Bool {
+        guard let last = pendingElements.last else { return false }
+        for pending in pendingElements {
+            model.add(UUID(), as: pending.element, at: pending.frame, in: pending.area)
+            // A terminal drawn before it, and still opening, no longer changes the area either.
+            if pending.choice >= areaChoice {
+                areaChoice = pending.choice
+                model.activate(pending.area)
+            }
+        }
+        pendingElements = []
+        // A terminal drawn before it, and still opening, no longer gets the keyboard. One drawn after it does.
+        if last.choice == keyboardChoice {
+            keyboardChoice += 1
+            areaChoice = keyboardChoice
+        }
+        return true
+    }
+
+    /// Only once, and only of the types that the service knows nothing about.
+    private func showElement(_ node: CanvasNode) {
+        guard canvasView.elementView(node.id) == nil,
+              let type = elementTypes.first(where: { $0.element.kind == node.kind }) else { return }
+        let view = type.makeView(node, canvasView.theme)
+        view.frame = node.frame
+        view.onRemove = { [weak self] in
+            guard let self, !self.canvasView.isCovered, !self.questions.isLeaving else { return }
+            self.removeElement(node.id)
+        }
+        listen(to: view)
+        canvasView.elementViews.append(view)
+    }
+
+    /// What the canvas does with a click is the same for every element.
+    private func listen(to view: ElementFrameView) {
+        let id = view.elementID
+        view.onClick = { [weak self] in self?.focus(id) }
+        view.onDoubleClick = { [weak self] in
+            guard let self, !self.canvasView.isCovered else { return }
+            self.toggleEnlarged(id)
+        }
+    }
+
     private func showFrameView(
         _ state: TerminalState, _ client: NexoClient, at frame: CGRect, fittingGrid: Bool = false
     ) {
@@ -1464,7 +1551,6 @@ final class CanvasController {
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
-        frameView.surface.onClick = { [weak self] in self?.focus(id) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
         let isCovered: () -> Bool = { [weak canvasView] in canvasView?.isCovered ?? false }
@@ -1473,13 +1559,10 @@ final class CanvasController {
         frameView.closeButton.isCovered = { [weak self, weak canvasView] in
             (canvasView?.isCovered ?? false) || self?.questions.isLeaving == true
         }
-        frameView.onDoubleClick = { [weak self] in
-            guard let self, !self.canvasView.isCovered else { return }
-            self.toggleEnlarged(id)
-        }
+        listen(to: frameView)
         frameView.enlargeButton.onClick = { [weak self] in
             guard let self, !self.canvasView.isCovered else { return }
-            self.toggleEnlarged(id)
+            self.toggleEnlarged(id.value)
         }
         frameView.closeButton.onClick = { [weak self] in
             guard let self, !self.canvasView.isCovered, !self.questions.isLeaving else { return }
@@ -1488,7 +1571,7 @@ final class CanvasController {
         frameView.closeButton.onHover = { [weak self, weak frameView] hovering in
             if let frameView { self?.canvasView.showTip(for: frameView, hovering) }
         }
-        canvasView.frameViews.append(frameView)
+        canvasView.elementViews.append(frameView)
         Task { [weak frameView] in
             // The shell may have exited between the response and this request.
             do {
@@ -1823,12 +1906,12 @@ final class CanvasController {
     // MARK: Focus and order
 
     /// Only for what the person does: a terminal that is still opening no longer gets the keyboard.
-    private func focus(_ id: TerminalID) {
+    private func focus(_ id: UUID) {
         keyboardChoice += 1
         areaChoice = keyboardChoice
-        let node = model.document.nodes.first { $0.id == id.value }
+        let node = model.document.nodes.first { $0.id == id }
         let isOtherArea = node.map { model.activate($0.area) } ?? false
-        let isOtherOrder = model.bringToFront(id.value)
+        let isOtherOrder = model.bringToFront(id)
         if isOtherOrder { reorder() }
         if isOtherArea {
             showAreas()
@@ -1836,28 +1919,26 @@ final class CanvasController {
             onWorktreesChange?()
         }
         if isOtherArea || isOtherOrder { save() }
-        if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
+        if let view = canvasView.elementView(id) { giveKeyboard(view) }
     }
 
-    /// What is typed goes to this terminal alone, so nothing stays selected. Without the service, or with something over the
-    /// terminals, the keyboard waits.
-    private func giveKeyboard(_ frameView: TerminalFrameView) {
-        inUse = frameView.id
+    /// What is typed goes to this element alone, so nothing stays selected. For a terminal without the service, or with
+    /// something over the elements, the keyboard waits.
+    private func giveKeyboard(_ view: ElementFrameView) {
+        inUse = view.elementID
         select([])
-        guard connection.client != nil, !canvasView.hasCard else { return }
-        frameView.surface.takeKeyboard()
+        guard connection.client != nil || !(view is TerminalFrameView), !canvasView.hasCard else { return }
+        view.takeKeyboard()
     }
 
     private func giveKeyboardBack() {
-        if let frameView = inUse.flatMap(canvasView.frameView) { giveKeyboard(frameView) }
+        if let view = inUse.flatMap(canvasView.elementView) { giveKeyboard(view) }
     }
 
     /// The window, the app, the service, the question on the canvas or what has the keyboard in the window changed.
     func keyboardMoved() {
         updateSecureInput()
-        if canvasView.window?.firstResponder is TerminalScreenView {
-            canvasView.mapPanel?.model.clearSelection()
-        }
+        if canvasView.isKeyboardInElement { canvasView.mapPanel?.model.clearSelection() }
     }
 
     /// Always from the whole state, and never from what has just changed: a way out that was forgotten would leave the
@@ -1872,14 +1953,14 @@ final class CanvasController {
     }
 
     /// The person chose these.
-    private func pick(_ terminals: Set<UUID>) {
+    private func pick(_ elements: Set<UUID>) {
         keyboardChoice += 1
-        select(terminals)
+        select(elements)
     }
 
-    /// With something selected the keyboard is of the canvas, so that nothing typed goes to a terminal by mistake.
-    private func select(_ terminals: Set<UUID>) {
-        model.select(terminals)
+    /// With something selected the keyboard is of the canvas, so that nothing typed goes to an element by mistake.
+    private func select(_ elements: Set<UUID>) {
+        model.select(elements)
         if !model.selection.isEmpty {
             inUse = nil
             canvasView.window?.makeFirstResponder(canvasView)
@@ -1892,17 +1973,17 @@ final class CanvasController {
     }
 
     private func showSelection() {
-        canvasView.show(selection: Set(model.selection.map(TerminalID.init)), canUndo: model.canUndo)
+        canvasView.show(selection: model.selection, canUndo: model.canUndo)
     }
 
-    /// Where the keys of the canvas start from: the terminal in use, or the selected one in front.
+    /// Where the keys of the canvas start from: the element in use, or the selected one in front.
     private var current: UUID? {
-        canvasView.frameViews.last { $0.isFocused || model.selection.contains($0.id.value) }?.id.value
+        canvasView.elementViews.last { $0.isFocused || model.selection.contains($0.elementID) }?.elementID
     }
 
     /// `nil` also with more than one.
-    private var onlySelected: TerminalFrameView? {
-        model.selection.count == 1 ? model.selection.first.flatMap { canvasView.frameView(TerminalID($0)) } : nil
+    private var onlySelected: ElementFrameView? {
+        model.selection.count == 1 ? model.selection.first.flatMap(canvasView.elementView) : nil
     }
 
     private func handle(_ key: CanvasKey) {
@@ -1910,55 +1991,59 @@ final class CanvasController {
         switch key {
         case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))
         case .chooseNext(let forward): choose(model.next(after: current, forward: forward, viewport: viewport))
-        case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.id) }
+        case .enlarge: if let onlySelected { toggleEnlarged(onlySelected.elementID) }
         case .clearSelection: select([])
         }
     }
 
-    private func choose(_ terminal: UUID?) {
-        guard let terminal else { return }
-        pick([terminal])
-        present(terminal)
+    private func choose(_ element: UUID?) {
+        guard let element else { return }
+        pick([element])
+        present(element)
     }
 
     /// ⌥⌘ and an arrow. Unlike the arrow alone, it takes the keyboard along.
     func focusNeighbor(_ direction: Direction) {
         guard canvasView.takesCommands,
-              let terminal = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
-        focus(TerminalID(terminal))
-        present(terminal)
+              let element = model.neighbor(of: current, to: direction, viewport: canvasView.bounds.size) else { return }
+        focus(element)
+        present(element)
     }
 
-    /// The person got to this terminal without the mouse.
-    private func present(_ terminal: UUID) {
-        guard let frameView = canvasView.frameView(TerminalID(terminal)) else { return }
+    /// The person got to this element without the mouse.
+    private func present(_ element: UUID) {
+        guard let frameView = canvasView.elementView(element) else { return }
         reveal(frameView.frame)
         environment().announce(frameView.spokenName)
     }
 
     private func reorder() {
-        let byID = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0) })
-        canvasView.frameViews = model.document.nodes.compactMap { byID[$0.id] }
+        let byID = Dictionary(uniqueKeysWithValues: canvasView.elementViews.map { ($0.elementID, $0) })
+        canvasView.elementViews = model.document.nodes.compactMap { byID[$0.id] }
     }
 
     // MARK: Enlarge
 
     var canToggleEnlarged: Bool {
         if canvasView.enlarged != nil { return !canvasView.isCovered }
-        return canvasView.takesCommands && terminalToEnlarge != nil
+        return canvasView.takesCommands && elementInUse != nil
     }
 
-    private var terminalToEnlarge: TerminalFrameView? {
-        canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
+    /// For the name of the command.
+    var enlargesAnotherType: Bool { elementInUse.map { !($0 is TerminalFrameView) } ?? false }
+
+    /// The one the commands are about.
+    private var elementInUse: ElementFrameView? {
+        canvasView.enlarged ?? canvasView.elementViews.first(where: \.isFocused) ?? onlySelected
     }
 
     func toggleEnlargedFocused() {
-        guard canToggleEnlarged, let target = terminalToEnlarge else { return }
-        toggleEnlarged(target.id)
+        guard canToggleEnlarged, let target = elementInUse else { return }
+        toggleEnlarged(target.elementID)
     }
 
     var canReturnFocusToCanvas: Bool {
-        canvasView.takesCommands && canvasView.frameViews.contains(where: \.isFocused)
+        canvasView.takesCommands && canvasView.elementViews.contains(where: \.isFocused)
     }
 
     func returnFocusToCanvas() {
@@ -1968,7 +2053,7 @@ final class CanvasController {
         canvasView.window?.makeFirstResponder(canvasView)
     }
 
-    private func toggleEnlarged(_ id: TerminalID) {
+    private func toggleEnlarged(_ id: UUID) {
         if canvasView.enlarged != nil { return leaveEnlarged() }
         focus(id)
         notices.dropMessage()
@@ -1981,20 +2066,21 @@ final class CanvasController {
         guard let frameView = canvasView.enlarged else { return }
         canvasView.show(enlarged: nil)
         fitGrid(of: frameView)
-        frameView.surface.scrollToEnd()
+        (frameView as? TerminalFrameView)?.surface.scrollToEnd()
         giveKeyboard(frameView)
     }
 
     /// Asks for the grid that fills the frame. The text changes when the service says the program has it. If it refuses,
-    /// the terminal goes on with the one it has.
-    private func fitGrid(of frameView: TerminalFrameView) {
+    /// the terminal goes on with the one it has. No other element has one.
+    private func fitGrid(of view: ElementFrameView) {
+        guard let frameView = view as? TerminalFrameView else { return }
         connection.client?.post(.resize(frameView.id, TerminalFrameView.grid(for: frameView.frame.size)))
     }
 
     // MARK: Close
 
     /// ⌘W. Does nothing without an enlarged, a focused or a single selected terminal, behind a question, or on the way out: Q
-    /// is next to W.
+    /// is next to W. With another element in use, no terminal closes in its place.
     func closeFocused() {
         if let terminalToClose { requestClose(terminalToClose.id) }
     }
@@ -2003,7 +2089,7 @@ final class CanvasController {
 
     private var terminalToClose: TerminalFrameView? {
         guard !canvasView.isCovered, !questions.isLeaving else { return nil }
-        return canvasView.enlarged ?? canvasView.frameViews.first(where: \.isFocused) ?? onlySelected
+        return elementInUse as? TerminalFrameView
     }
 
     private func requestClose(_ id: TerminalID) {
@@ -2035,14 +2121,14 @@ final class CanvasController {
 
     func questionOpened(over frameView: TerminalFrameView?) {
         notices.dropMessage()
-        // Behind something else, or without the service, the terminal in use is still waiting for the keyboard.
-        inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.frameView)
+        // Behind something else, or without the service, the element in use is still waiting for the keyboard.
+        inUseBeforeDialog = canvasView.elementViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.elementView)
         selectionBeforeDialog = model.selection
         outlinedUnderDialog = frameView == nil ? inUseBeforeDialog : nil
         select([])
     }
 
-    /// However the question ends, the keyboard goes back to where it was: the terminal in use, if it is still open, or the
+    /// However the question ends, the keyboard goes back to where it was: the element in use, if it is still open, or the
     /// canvas, with the same selection. Never to a terminal the person was not using, where a key could confirm something.
     func questionClosed() {
         if let frameView = inUseBeforeDialog, frameView.window != nil {
@@ -2060,20 +2146,24 @@ final class CanvasController {
     /// It ended. Out of the screen only its place goes away.
     func removeTerminal(_ id: TerminalID) {
         snapshotArrived(id)
+        lastBranches[id] = nil
+        removeElement(id.value)
+    }
+
+    private func removeElement(_ id: UUID) {
         if isActive {
-            if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
-            canvasView.frameViews.removeAll { $0.id == id }
+            if canvasView.enlarged?.elementID == id { canvasView.show(enlarged: nil) }
+            canvasView.elementViews.removeAll { $0.elementID == id }
             updateSecureInput()
         }
         // Its undo would be of something else now.
-        notices.dropMessage(about: id.value)
-        lastBranches[id] = nil
-        if model.remove(id.value) { save() }
+        notices.dropMessage(about: id)
+        if model.remove(id) { save() }
         guard isActive else { return }
         showAreas()
         showSituations()
         // After the document, so that the selection comes back without it.
-        if canvasView.dialog?.terminal == id { questions.answer(nil) }
+        if canvasView.dialog?.terminal?.value == id { questions.answer(nil) }
         showSelection()
         onWorktreesChange?()
     }
@@ -2092,21 +2182,22 @@ final class CanvasController {
     }
 
     /// The gesture ended here. The views are already in place, but the document has the last word.
-    private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [TerminalID: CGRect]) {
+    private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [UUID: CGRect]) {
         let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
-        let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
-        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.id), $0.frame) }))
-        if let change { finish(change, .done(kind, count: change.after.count)) }
+        let change = model.apply(frames, as: kind)
+        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) }))
+        if let change { finish(change, done(change)) }
     }
 
     private func arrangeSelection(_ arrangement: Arrangement) {
         guard canvasView.takesCommands, let change = model.arrange(arrangement) else { return }
-        show(change)
-        finish(change, .done(change.kind, count: change.after.count))
+        canvasView.place(change.after)
+        finish(change, done(change))
     }
 
-    private func show(_ change: LayoutChange) {
-        canvasView.place(Dictionary(uniqueKeysWithValues: change.after.map { (TerminalID($0.key), $0.value) }))
+    private func done(_ change: LayoutChange) -> LayoutMessage {
+        let areTerminals = change.after.keys.allSatisfy { canvasView.elementView($0)?.element == .terminal }
+        return .done(change.kind, count: change.after.count, areTerminals: areTerminals)
     }
 
     /// The views are in place.
@@ -2119,7 +2210,7 @@ final class CanvasController {
 
     /// What was undone or redone may be out of view.
     private func showStep(_ change: LayoutChange, _ message: LayoutMessage) {
-        show(change)
+        canvasView.place(change.after)
         let frames = Array(change.after.values)
         if !frames.contains(where: { model.camera.shows($0, in: canvasView.bounds.size) }) {
             reveal(frames.reduce(CGRect.null) { $0.union($1) })
@@ -2134,8 +2225,8 @@ final class CanvasController {
     }
 
     private func fitGrids(_ change: LayoutChange) {
-        for (terminal, frame) in change.after where frame.size != change.before[terminal]?.size {
-            if let frameView = canvasView.frameView(TerminalID(terminal)) { fitGrid(of: frameView) }
+        for (id, frame) in change.after where frame.size != change.before[id]?.size {
+            if let view = canvasView.elementView(id) { fitGrid(of: view) }
         }
     }
 

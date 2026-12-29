@@ -20,6 +20,8 @@ struct WindowEnvironment {
         try DataStore(base: $0, appVersion: $1).openWindow(willCapture: $2)
     }
     var connectIfRunning: (@Sendable () async throws -> Channel)?
+    /// What the canvas shows besides the terminals.
+    var elementTypes: [ElementType] = []
     var revealFolder: @MainActor (String) -> Void = { folder in
         Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
     }

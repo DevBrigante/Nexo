@@ -1,6 +1,6 @@
 import CoreGraphics
 
-/// One press on the grid that picks terminals: from where it started to the pointer, in any direction. Everything here is
+/// One press on the grid that picks elements: from where it started to the pointer, in any direction. Everything here is
 /// in document points.
 public struct Lasso: Sendable {
     private let start: CGPoint

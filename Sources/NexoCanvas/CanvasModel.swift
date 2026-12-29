@@ -10,7 +10,7 @@ public enum CanvasMetrics {
     public static let footer: CGFloat = 26
     /// Up to this, in view points, a press that moves is still a click.
     public static let clickSlack: CGFloat = 4
-    /// Up to this, in view points, the edges and the middles of the terminals attract each other.
+    /// Up to this, in view points, the edges and the middles of the elements attract each other.
     public static let snapDistance: CGFloat = 6
     /// Of an area without terminals.
     public static let emptyArea = CGSize(width: 560, height: 334)
@@ -69,9 +69,11 @@ private let cascadeStep: CGFloat = 20
 @MainActor
 public final class CanvasModel {
     public private(set) var document: CanvasDocument
-    /// The terminals the next action is about. Like the history, it is only in memory.
+    /// The elements the next action is about. Like the history, it is only in memory.
     public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
+    /// The types this build shows. A terminal always is one of them.
+    private let elements: [CanvasElement]
     /// The place of a terminal the service could not bring back for now. It is not on the canvas.
     private struct Waiting {
         var node: CanvasNode
@@ -95,9 +97,17 @@ public final class CanvasModel {
         return saved
     }
 
-    public init(document: CanvasDocument) {
+    /// `elements` are the types it shows besides the terminal.
+    public init(document: CanvasDocument, elements: [CanvasElement] = []) {
         self.document = document
+        self.elements = [.terminal] + elements
     }
+
+    /// The type of what is in this place. `nil` when this build has nothing to show there.
+    public func element(of node: CanvasNode) -> CanvasElement? { elements.first { $0.kind == node.kind } }
+
+    /// What the person sees and can act on, from back to front.
+    var shownNodes: [CanvasNode] { document.nodes.filter { element(of: $0) != nil } }
 
     /// Replaces everything with what was saved.
     public func load(_ saved: CanvasDocument) {
@@ -144,44 +154,44 @@ public final class CanvasModel {
         return contentBounds().map { Camera.fitting($0, in: area) }
     }
 
-    // MARK: Terminals
+    // MARK: Elements
 
     /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
-    public func add(_ terminal: UUID, at frame: CGRect, in area: UUID? = nil) {
-        guard !document.nodes.contains(where: { $0.id == terminal }) else { return }
-        document.nodes.append(CanvasNode(terminal: terminal, frame: frame, area: self.area(area)?.id))
+    public func add(_ id: UUID, as element: CanvasElement = .terminal, at frame: CGRect, in area: UUID? = nil) {
+        guard !document.nodes.contains(where: { $0.id == id }) else { return }
+        document.nodes.append(CanvasNode(id: id, kind: element.kind, frame: frame, area: self.area(area)?.id))
     }
 
     /// `true` if the order changed.
     @discardableResult
-    public func bringToFront(_ terminal: UUID) -> Bool { bringToFront([terminal]) }
+    public func bringToFront(_ element: UUID) -> Bool { bringToFront([element]) }
 
     /// The order among them stays.
     @discardableResult
-    public func bringToFront(_ terminals: Set<UUID>) -> Bool {
+    public func bringToFront(_ elements: Set<UUID>) -> Bool {
         let before = document.nodes
-        document.nodes = before.filter { !terminals.contains($0.id) } + before.filter { terminals.contains($0.id) }
+        document.nodes = before.filter { !elements.contains($0.id) } + before.filter { elements.contains($0.id) }
         return document.nodes != before
     }
 
-    /// In place of the previous selection. Unknown terminals are left out.
-    public func select(_ terminals: Set<UUID>) {
-        selection = terminals.intersection(document.nodes.filter(\.isTerminal).map(\.id))
+    /// In place of the previous selection. What is not on the canvas is left out.
+    public func select(_ elements: Set<UUID>) {
+        selection = elements.intersection(shownNodes.map(\.id))
     }
 
     /// Also a place that waits: the terminal is not coming back.
     @discardableResult
-    public func remove(_ terminal: UUID) -> Bool {
+    public func remove(_ id: UUID) -> Bool {
         let saved = savedDocument.nodes
-        guard let place = saved.firstIndex(where: { $0.id == terminal && $0.isTerminal }) else { return false }
+        guard let place = saved.firstIndex(where: { $0.id == id && element(of: $0) != nil }) else { return false }
         // What waits in front of it is now in front of what was behind it.
         let below = place > 0 ? saved[place - 1].id : nil
-        for i in waiting.indices where waiting[i].above == terminal { waiting[i].above = below }
-        waiting.removeAll { $0.node.id == terminal }
-        document.nodes.removeAll { $0.id == terminal }
+        for i in waiting.indices where waiting[i].above == id { waiting[i].above = below }
+        waiting.removeAll { $0.node.id == id }
+        document.nodes.removeAll { $0.id == id }
         leave(saved[place])
-        selection.remove(terminal)
-        history.forget(terminal)
+        selection.remove(id)
+        history.forget(id)
         return true
     }
 
@@ -201,8 +211,8 @@ public final class CanvasModel {
         return here.first { $0.identity == nil } ?? (identity == nil ? here.last : nil)
     }
 
-    /// The one in front among its terminals.
-    public func frontTerminal(in area: UUID?) -> UUID? { document.nodes.last { $0.area == area && $0.isTerminal }?.id }
+    /// The one in front among what it shows.
+    public func frontElement(in area: UUID?) -> UUID? { shownNodes.last { $0.area == area }?.id }
     /// With nothing in it to see. Terminals that wait may still have a place there.
     public func isEmpty(_ area: UUID?) -> Bool { !document.nodes.contains { $0.area == area } }
 
@@ -239,7 +249,7 @@ public final class CanvasModel {
         return CGRect(x: bounds.minX, y: bounds.minY - label, width: bounds.width, height: bounds.height + label)
     }
 
-    /// The area of a drawing that starts here: the one of the terminal under it, the smallest one around it or, on free
+    /// The area of a drawing that starts here: the one of what is under it, the smallest one around it or, on free
     /// space, the active one.
     public func destination(from point: CGPoint) -> UUID? {
         if let node = document.nodes.last(where: { $0.frame.contains(point) }) { return node.area }
@@ -416,10 +426,10 @@ public final class CanvasModel {
         cameraShowing(Self.labelled(place), in: viewport)
     }
 
-    /// The same camera while this terminal is whole in view. Otherwise it moves only as far as it takes, and gets farther
+    /// The same camera while this element is whole in view. Otherwise it moves only as far as it takes, and gets farther
     /// only when it does not fit.
     public func cameraShowing(terminal id: UUID, in viewport: CGSize) -> Camera {
-        guard let frame = document.nodes.first(where: { $0.id == id && $0.isTerminal })?.frame else { return camera }
+        guard let frame = shownNodes.first(where: { $0.id == id })?.frame else { return camera }
         return cameraShowing(frame, in: viewport)
     }
 
@@ -442,7 +452,7 @@ public final class CanvasModel {
     public var canUndo: Bool { !history.done.isEmpty }
     public var canRedo: Bool { !history.undone.isEmpty }
 
-    /// Puts these terminals in these places, as one step to undo. Returns `nil` when nothing changes. An unknown terminal
+    /// Puts these elements in these places, as one step to undo. Returns `nil` when nothing changes. An unknown element
     /// or a frame the layout file would refuse stops all of it.
     public func apply(_ frames: [UUID: CGRect], as kind: LayoutChange.Kind) -> LayoutChange? {
         let current = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.id, $0.frame) })

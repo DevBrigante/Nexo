@@ -10,6 +10,7 @@ struct SearchItem: Equatable, Identifiable, Sendable {
         case worktree(Worktree)
         case area(UUID)
         case terminal(TerminalID)
+        case element(UUID)
         case project(UUID)
     }
 
@@ -676,7 +677,7 @@ private struct SearchPanelView: View {
                         .truncationMode(.middle)
                     HStack(spacing: 0) {
                         if let leading = item.subtitleLeading, !leading.isEmpty {
-                            if item.kind == .terminal {
+                            if item.kind == .terminal || item.kind == .element {
                                 Text(leading)
                                     .truncationMode(.middle)
                                 if !item.subtitleTrailing.isEmpty {
