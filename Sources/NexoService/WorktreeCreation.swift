@@ -132,8 +132,9 @@ struct WorktreeCreation {
         let listed = try demand(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
         let worktrees = GitCommand.parseWorktrees(listed.data).worktrees
         // One without any commit is not in the list of the branches, and Git only finds out after it wrote something.
-        if isNew, let other = worktrees.first(where: { $0.branch?.lowercased() == branch.lowercased() }) {
-            throw .branchInUse(folder: GitCommand.hasControls(other.path) ? nil : other.path)
+        if isNew, GitCommand.hasWorktree(of: branch, in: listed.data) {
+            let folder = worktrees.first { $0.branch?.lowercased() == branch.lowercased() }?.path
+            throw .branchInUse(folder: folder.flatMap { GitCommand.hasControls($0) ? nil : $0 })
         }
         let folder = try place(plan.folder, for: isNew ? branch : nil, repository, until: deadline)
         // Git may still have a worktree in a folder that is gone.

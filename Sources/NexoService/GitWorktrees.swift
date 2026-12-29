@@ -165,6 +165,12 @@ extension GitCommand {
         return (worktrees, isWhole)
     }
 
+    /// Also of one that `parseWorktrees` leaves out. The disk of a Mac does not tell `Feat` from `feat`.
+    static func hasWorktree(of branch: String, in data: Data) -> Bool {
+        let field = "branch refs/heads/\(branch)".lowercased()
+        return data.split(separator: 0).contains { String(decoding: $0, as: UTF8.self).lowercased() == field }
+    }
+
     /// Instead of the main worktree, the entry of a repository that has none.
     private static func isBare(_ values: [Data.SubSequence]) -> Bool { values.contains { $0.elementsEqual("bare".utf8) } }
 

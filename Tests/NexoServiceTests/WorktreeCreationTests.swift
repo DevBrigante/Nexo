@@ -244,6 +244,14 @@ func isPresent(_ path: String) -> Bool {
                 == .failed(.branchInUse(folder: other), leavesWorktree: false))
         }
         #expect(try disk.contents(project) == before && !isPresent(disk.base + "/new"))
+
+        // Also by one whose folder has a path that nobody can use.
+        let path = "/" + String(repeating: "a", count: GitCommand.pathLimit) + "/.git\n"
+        try path.write(toFile: project + "/.git/worktrees/other/gitdir", atomically: true, encoding: .utf8)
+        #expect(await disk.make(project, .new(branch: "Nova", from: .branch("main")), at: disk.base + "/new")
+            == .failed(.branchInUse(folder: nil), leavesWorktree: false))
+        guard case .created = await disk.make(project, .new(branch: "livre", from: .branch("main")), at: disk.base + "/new")
+        else { throw NexoError.invalidResponse }
     }
 
     /// Such a repository is in the list without its branch.
