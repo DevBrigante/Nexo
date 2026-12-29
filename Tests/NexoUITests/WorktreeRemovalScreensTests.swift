@@ -646,7 +646,7 @@ struct WorktreeRemovalScreensTests {
         let name = "feat/" + String(repeating: "um-nome-comprido-", count: 14)
         let scene = try await start()
         scene.window.setContentSize(Metrics.minWindow)
-        for failure in [.blocked(problem, name: name), .refused, .inTrash] as [RemovalFailure] {
+        for failure in [.blocked(problem, name: name), .refused, .inTrash, .unknown] as [RemovalFailure] {
             let dialog = DialogView(.notRemoved(failure), theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.minWindow)
             scene.canvas.addSubview(dialog)
@@ -684,7 +684,7 @@ struct WorktreeRemovalScreensTests {
         #expect(removals.tickets.last == second.ticket && scene.folders == ["/wt/exportar"])
     }
 
-    @Test func `an answer that came too late asks the service to look again`() async throws {
+    @Test func `an answer that came too late asks the service to look again, and no other removal starts meanwhile`() async throws {
         let first = preview(), second = preview()
         removals.change {
             $0.reports = [.clean(first), .clean(second)]
@@ -692,8 +692,17 @@ struct WorktreeRemovalScreensTests {
         }
         let scene = try await start()
         try await scene.ask()
+        removals.change { $0.holdsLooking = true }
         try scene.confirm()
+        try #require(await waitUntil { removals.looks.count == 2 })
+        #expect(scene.canvas.notice == nil && scene.remover.state == .underway)
+        let panel = try await scene.openPanel(on: "timeout")
+        #expect(!panel.canRemoveSelected)
+        panel.removeSelected()
+        scene.esc()
+        removals.change { $0.holdsLooking = false }
         try #require(await waitUntil { removals.answeredLooks == 2 && scene.canvas.dialog != nil })
+        #expect(removals.looks.map(\.folder) == ["/wt/exportar", "/wt/exportar"])
         #expect(scene.canvas.dialog?.title.text == "Remover feat/exportar?")
         removals.change { $0.outcome = .removed(branch: "feat/exportar") }
         try scene.confirm()
@@ -722,6 +731,48 @@ struct WorktreeRemovalScreensTests {
         #expect(await waitUntil { removals.readings > readings })
         scene.click(dialog.confirmButton)
         #expect(scene.canvas.modal == nil && scene.panel != nil)
+    }
+
+    @Test func `an answer that says nothing of the folder is not told as a refusal`() async throws {
+        removals.change { $0.failsToRemove = true }
+        let scene = try await start(), readings = removals.readings
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "Remoção não confirmada" })
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.lines.map(\.text) == [
+            "Não foi possível saber se a pasta foi removida.", "Confira as worktrees antes de tentar novamente.",
+        ])
+        #expect(dialog.titles == ["Voltar", "Ver worktrees"] && scene.canvas.notice == nil && scene.remover.state == .none)
+        #expect(await waitUntil { removals.readings > readings } && scene.folders == ["/wt/exportar"])
+        scene.click(dialog.confirmButton)
+        #expect(scene.canvas.modal == nil && scene.panel != nil)
+    }
+
+    @Test func `a question that could not be made at once is asked with what there is when it can`() async throws {
+        let old = preview(), new = preview([".env"])
+        removals.change {
+            $0.reports = [.clean(preview()), .clean(new)]
+            $0.outcome = .changed(.clean(old))
+            $0.holdsRemoving = true
+        }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other]), remover = scene.remover
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        await scene.controller.enter(other.id)
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { !remover.isRemoving })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil && removals.looks.count == 1)
+        await scene.controller.enter(Scene.project)
+        try #require(await waitUntil { scene.listed != nil })
+        #expect(scene.listed?.names.string == ".env" && removals.looks.count == 2)
+        removals.change { $0.outcome = .removed(branch: "feat/exportar") }
+        try scene.confirm()
+        #expect(await waitUntil { removals.tickets.last == new.ticket })
     }
 
     @Test func `a failure waits for its project to be on the screen`() async throws {

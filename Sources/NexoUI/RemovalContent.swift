@@ -9,11 +9,13 @@ enum RemovalFailure: Equatable, Sendable {
     case refused
     /// The folder is in the Trash, and Git still has the worktree.
     case inTrash
+    /// The answer of the service says nothing of the folder, which may be there or not.
+    case unknown
 
     /// `nil` where only the terminal can help.
     var remedy: RemovalRemedy? {
         switch self {
-        case .refused, .inTrash: .worktrees
+        case .refused, .inTrash, .unknown: .worktrees
         case .blocked(let problem, _):
             switch problem {
             case .changes(files: 0, untracked: _): .check
@@ -80,10 +82,16 @@ extension DialogContent {
         }
         let again = "Confira o estado da área antes de tentar novamente."
 
-        guard case .blocked(let problem, let name) = failure else {
-            return failure == .refused
-                ? notRemoved("O macOS recusou a alteração da pasta de destino.", again)
-                : content("A remoção não terminou", "A pasta está na Lixeira, mas o Git não concluiu a remoção.")
+        let problem: RemovalProblem, name: String
+        switch failure {
+        case .blocked(let found, let branch): (problem, name) = (found, branch)
+        case .refused: return notRemoved("O macOS recusou a alteração da pasta de destino.", again)
+        case .inTrash: return content("A remoção não terminou", "A pasta está na Lixeira, mas o Git não concluiu a remoção.")
+        case .unknown:
+            return content(
+                "Remoção não confirmada", "Não foi possível saber se a pasta foi removida.",
+                "Confira as worktrees antes de tentar novamente."
+            )
         }
         switch problem {
         case .changes(files: 0, let untracked):

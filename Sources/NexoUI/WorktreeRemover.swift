@@ -8,10 +8,10 @@ final class WorktreeRemover {
     /// The one the service is looking at, for the panel. Once it is another, or none, the answer does not count.
     private(set) var checked: Worktree?
     private(set) var inspection: Task<Void, Never>?
-    /// The person said yes, and the service has not said how it ended.
+    /// The person said yes, and there is still nothing to tell them of how it ended. No other one starts meanwhile.
     private(set) var isRemoving = false
-    /// Waits for the project to be on the screen, with nothing over it.
-    private var pending: (news: News, worktree: Worktree)?
+    /// Waits for the project to be on the screen, with nothing over it. `isOld` when that did not happen at once.
+    private var pending: (news: News, worktree: Worktree, isOld: Bool)?
 
     /// What the person has to hear.
     private enum News {
@@ -62,7 +62,7 @@ final class WorktreeRemover {
             inspection = nil
             // Without the service the canvas says why, and the panel would be over it.
             canvasView.show(worktreePanel: nil)
-            if let news { tell(news, about: worktree) }
+            if let news { finish(news, about: worktree) }
         }
     }
 
@@ -101,52 +101,59 @@ final class WorktreeRemover {
         notices.notify(notice)
         canvas?.onWorktreesChange?()
         Task {
-            let outcome: RemovalOutcome?
+            var news: News?
             do {
-                outcome = try await client.request(.removeWorktree(ticket: preview.ticket), as: RemovalOutcome.self)
+                let outcome = try await client.request(.removeWorktree(ticket: preview.ticket), as: RemovalOutcome.self)
+                notices.dismiss(notice)
+                // The person took too long to answer, or something else asked meanwhile.
+                news = outcome == .expired ? await look(at: worktree) : take(outcome, of: worktree)
             } catch NexoError.channelClosed {
                 // It may have been removed or not, and the next service puts back what is halfway.
-                outcome = nil
             } catch {
-                outcome = .refused
+                news = .problem(.unknown)
             }
-            isRemoving = false
             notices.dismiss(notice)
-            canvas?.onWorktreesChange?()
-            await take(outcome, of: worktree)
+            finish(news, about: worktree)
             // Whatever the answer, only the list says what there is now.
             canvas?.worktrees.readAnew()
         }
     }
 
-    private func take(_ outcome: RemovalOutcome?, of worktree: Worktree) async {
+    /// Answers what the person has to hear.
+    private func take(_ outcome: RemovalOutcome, of worktree: Worktree) -> News? {
         switch outcome {
-        case .removed(let branch)?:
+        case .removed(let branch):
             canvas?.worktreeRemoved(worktree)
             if canvas?.isOnScreen == true { notices.notifyForAMoment(.areaRemoved(branch: branch)) }
-        case .trashed?: tell(.problem(.inTrash), about: worktree)
-        case .changed(let report)?: tell(News(report, of: worktree), about: worktree)
-        case .expired?:
-            // The person took too long to answer, or something else asked meanwhile.
-            if let news = await look(at: worktree) { tell(news, about: worktree) }
-        case .refused?: tell(.problem(.refused), about: worktree)
-        case .stranded(let folder)?: connection.tell(folder)
-        case nil: break
+        case .trashed: return .problem(.inTrash)
+        case .changed(let report): return News(report, of: worktree)
+        case .refused: return .problem(.refused)
+        case .stranded(let folder): connection.tell(folder)
+        case .expired: break
         }
+        return nil
+    }
+
+    private func finish(_ news: News?, about worktree: Worktree) {
+        isRemoving = false
+        canvas?.onWorktreesChange?()
+        guard let news else { return }
+        pending = (news, worktree, isOld: false)
+        tellOutcome()
     }
 
     // MARK: Telling
 
-    private func tell(_ news: News, about worktree: Worktree) {
-        pending = (news, worktree)
-        tellOutcome()
-    }
-
     /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
     func tellOutcome() {
-        guard let (news, worktree) = pending, canvas?.canTellFailure == true else { return }
+        guard let (news, worktree, isOld) = pending else { return }
+        guard canvas?.canTellFailure == true else {
+            pending?.isOld = true
+            return
+        }
         pending = nil
         switch news {
+        case .clean where isOld: lookAgain(at: worktree)
         case .clean(let preview):
             ask(about: preview) { [weak self] answer in
                 guard let self else { return }
@@ -160,9 +167,16 @@ final class WorktreeRemover {
         }
     }
 
+    /// What the service found may not be so anymore by the time the person comes back to it.
+    private func lookAgain(at worktree: Worktree) {
+        isRemoving = true
+        canvas?.onWorktreesChange?()
+        Task { finish(await look(at: worktree), about: worktree) }
+    }
+
     /// Leaving took the question away, and the person may still stay.
     private func keep(_ news: News, _ worktree: Worktree, ifLeaving answer: Int?) {
-        if answer == nil, questions.isLeaving { pending = (news, worktree) }
+        if answer == nil, questions.isLeaving { pending = (news, worktree, isOld: true) }
     }
 
     private func ask(about preview: RemovalPreview, onAnswer: @escaping (Int?) -> Void) {
