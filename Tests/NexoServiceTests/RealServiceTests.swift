@@ -4,6 +4,7 @@ import Foundation
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
+import NexoStorage
 import Synchronization
 import Testing
 
@@ -1056,6 +1057,36 @@ struct RealServiceTests {
 }
 
 @Suite(.serialized, .timeLimit(.minutes(2))) struct SocketTests {
+    @Test func serviceDataBoundary() async throws {
+        let base = TestFolder.newForSocket()
+        let folder = PrivateFolder(base)
+        try folder.write("data-version.json", Data(#"{"version":99}"#.utf8))
+        let service = try RealService(store: base)
+        try #require(await waitUntil { service.hasExited() })
+        #expect(folder.names() == ["data-version.json"])
+    }
+
+    @Test(.enabled(if: isSupported, "the system refused to open a socket"))
+    func restorePointContents() throws {
+        let base = TestFolder.newForSocket()
+        let address = ServiceAddress(base: base)
+        try address.prepareFolder()
+        try PrivateFolder(base).write("workspaces.json", Data([0, 1, 2]))
+        let socket = try address.startListening()
+        close(socket)
+        let other = address.folder.appending(path: "other.sock")
+        try FileManager.default.moveItem(at: address.socketFile, to: other)
+        close(try address.startListening())
+        let store = DataStore(base: base, appVersion: "0.2.0", format: 2)
+        try store.openWindow().close()
+        let root = base.deletingLastPathComponent().appending(path: base.lastPathComponent + " Backups")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = try #require(PrivateFolder(root).names().first)
+        #expect(PrivateFolder(root).subfolder(name).subfolder("data").subfolder("service").readNames() == [])
+        #expect(FileManager.default.fileExists(atPath: address.socketFile.path))
+        #expect(FileManager.default.fileExists(atPath: other.path))
+    }
+
     private static let isSupported: Bool = {
         if isGitHubActions { return true }
         let address = ServiceAddress(base: TestFolder.newForSocket())

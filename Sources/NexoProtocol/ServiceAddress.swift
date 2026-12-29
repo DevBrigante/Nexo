@@ -156,6 +156,17 @@ public struct ServiceLauncher: Sendable {
         }
     }
 
+    /// During a data upgrade only an existing service may answer. Never create folders or start a replacement here.
+    public func connectIfRunning() async throws -> Channel {
+        let descriptor = try address.connect()
+        guard ServiceAddress.isSameUser(descriptor) else {
+            close(descriptor)
+            throw NexoError.serviceUnavailable
+        }
+        guard let channel = await confirm(descriptor) else { throw NexoError.channelClosed }
+        return channel
+    }
+
     private func confirm(_ descriptor: Int32) async -> Channel? {
         let limit = Frame.serviceToWindowLimit
         switch try? await check.confirmAsWindow(descriptor) {

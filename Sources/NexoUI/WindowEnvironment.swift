@@ -1,6 +1,7 @@
 import AppKit
 import NexoProcess
 import NexoProtocol
+import NexoStorage
 
 /// What the window needs from outside, and how long it waits for each thing.
 @MainActor
@@ -14,6 +15,11 @@ struct WindowEnvironment {
     /// Without a default, so that no test holds the keyboard of the real Mac.
     var secureInput: any SecureInputSystem
     var folderPicker: any FolderPicker
+    var appVersion = DataStore.initialAppVersion
+    var openData: @Sendable (URL, String, @Sendable () -> Void) throws -> FileHandle = {
+        try DataStore(base: $0, appVersion: $1).openWindow(willCapture: $2)
+    }
+    var connectIfRunning: (@Sendable () async throws -> Channel)?
     var revealFolder: @MainActor (String) -> Void = { folder in
         Task { await Self.reveal(folder) { NSWorkspace.shared.activateFileViewerSelecting([$0]) } }
     }

@@ -33,7 +33,8 @@ import Foundation
 /// 23: `inspectLocalFiles`, `cancelLocalFiles` and `createWorktreeWithFiles`, to inspect and select local changes for a new worktree.
 /// 24: a worktree whose folder could not go back to its place tells when it may be in the Trash.
 /// 25: `countLocalFiles` reads only the source branch, and the list also tells which folder it read.
-public let protocolVersion = 25
+/// 26: the service locks and checks the version of the data before opening them, and does not start on data of a newer version.
+public let protocolVersion = 26
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

@@ -333,8 +333,10 @@ final class CanvasView: NSView {
         placeEnlargedLabel()
     }
 
+    var isOpeningData = false { didSet { updateChromeVisibility() } }
+
     private func updateChromeVisibility() {
-        let showCanvasChrome = welcomeView == nil && enlarged == nil
+        let showCanvasChrome = !isOpeningData && welcomeView == nil && enlarged == nil
         toolbar.isHidden = !showCanvasChrome
         workspaceBar.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
@@ -423,7 +425,7 @@ final class CanvasView: NSView {
     private var takesGestures: Bool {
         if case .drawing = press { return false }
         // The panel leaves most of the canvas in view.
-        return !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
+        return !isOpeningData && !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
             && welcomeView == nil && window?.attachedSheet == nil
     }
 
@@ -1073,7 +1075,7 @@ final class CanvasView: NSView {
                 mapPanel.model.hideFocusRing()
                 return false
             }
-            if welcomeView != nil { return false }
+            if welcomeView != nil || isOpeningData { return false }
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {

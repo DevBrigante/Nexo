@@ -1,10 +1,12 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import NexoStorage
 
 @MainActor
 public enum NexoApp {
     private static let delegate = AppDelegate()
+    private static let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? DataStore.initialAppVersion
 
     /// For the first line of the program. `PeerCheck` tells why. False when the system refuses.
     public static func dropInheritedSockets() -> Bool { PeerCheck.dropStandardSockets() }
@@ -22,10 +24,11 @@ public enum NexoApp {
     }
 
     /// `--check-service`: prints `ok` when this window and its service confirm each other, with the service of `NEXO_HOME`.
-    /// `EX_USAGE` is without that folder, and `EX_TEMPFAIL` a Mac that refuses the socket, where nothing was proved. Opens no
-    /// window.
+    /// `EX_USAGE` is without that folder, `EX_UNAVAILABLE` when its data do not open, and `EX_TEMPFAIL` a Mac that refuses the
+    /// socket, where nothing was proved. Opens no window.
     public static func checkService() -> Never {
         guard let address = ServiceAddress.given() else { exit(EX_USAGE) }
+        guard let access = try? DataStore(base: address.base, appVersion: appVersion).openWindow() else { exit(EX_UNAVAILABLE) }
         guard !address.refusesSocket else { exit(EX_TEMPFAIL) }
         let launcher = ServiceLauncher(address: address, executable: serviceExecutable)
         Task.detached {
@@ -33,6 +36,7 @@ public enum NexoApp {
             fail()
         }
         Task.detached {
+            defer { withExtendedLifetime(access) {} }
             guard let channel = try? await launcher.connect(), channel.otherProcess == nil else { fail() }
             print("ok")
             exit(0)
@@ -157,6 +161,8 @@ public enum NexoApp {
                 clipboard: SystemClipboard(),
                 secureInput: MacSecureInput(),
                 folderPicker: SystemFolderPicker(window: window),
+                appVersion: appVersion,
+                connectIfRunning: { try await launcher.connectIfRunning() },
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() }
             ))
@@ -171,7 +177,7 @@ public enum NexoApp {
             self.controller = controller
             window.makeKeyAndOrderFront(nil)
             NSApplication.shared.activate()
-            Task { await controller.start() }
+            Task.immediate { await controller.start() }
         }
 
         @objc func showAbout(_ sender: Any?) {

@@ -12,12 +12,32 @@ public struct PrivateFolder: Sendable {
     }
 
     /// No path inside: the error may end up in a log or on the screen.
-    public struct WriteError: Error {}
+    public struct WriteError: Error {
+        let reason: Int32
+        init(_ reason: Int32 = errno) { self.reason = reason }
+        init(_ error: any Error) {
+            let error = error as NSError
+            let cause = error.userInfo[NSUnderlyingErrorKey] as? NSError ?? error
+            if cause.domain == NSPOSIXErrorDomain {
+                reason = Int32(cause.code)
+            } else if error.domain == NSCocoaErrorDomain, error.code == NSFileWriteOutOfSpaceError {
+                reason = ENOSPC
+            } else if error.domain == NSCocoaErrorDomain,
+                      error.code == NSFileReadNoPermissionError || error.code == NSFileWriteNoPermissionError {
+                reason = EACCES
+            } else {
+                reason = errno
+            }
+        }
+    }
 
     /// What the disk may refuse in the middle of a write. The tests have their own.
     struct Disk: Sendable {
         var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
         var sync: @Sendable (Int32) -> Int32 = { fsync($0) }
+        var fullSync: @Sendable (Int32) -> Int32 = { fcntl($0, F_FULLFSYNC) }
+        var now: @Sendable () -> Date = { Date() }
+        var swap: @Sendable (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_SWAP)) }
         var rename: @Sendable (_ from: String, _ to: String) -> Int32 = { Darwin.rename($0, $1) }
     }
 
@@ -106,7 +126,7 @@ public struct PrivateFolder: Sendable {
         do {
             try disk.write(file, data)
         } catch {
-            throw WriteError()
+            throw WriteError(error)
         }
         // The umask may have removed owner bits.
         guard fchmod(descriptor, 0o600) == 0, disk.sync(descriptor) == 0, disk.rename(temporary, path(name)) == 0
@@ -128,7 +148,7 @@ public struct PrivateFolder: Sendable {
                         atPath: folder, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700]
                     )
                 } catch {
-                    throw WriteError()
+                    throw WriteError(error)
                 }
                 guard lstat(folder, &info) == 0 else { throw WriteError() }
             }

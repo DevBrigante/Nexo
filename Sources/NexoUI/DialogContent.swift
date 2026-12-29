@@ -1,5 +1,6 @@
 import AppKit
 import NexoProtocol
+import NexoStorage
 
 /// What a question says, and its answers. An answer is the position of its button.
 struct DialogContent {
@@ -230,5 +231,56 @@ enum ProgramList {
 
     static func short(_ name: String) -> String {
         name.count > maxLetters ? name.prefix(maxLetters - 1) + "…" : name
+    }
+}
+
+extension DialogContent {
+    static func openingData(_ problem: DataStore.Problem) -> DialogContent {
+        let quit = Button(title: "Encerrar", width: Metrics.Dialog.alertBackWidth)
+        let retry = Button(title: "Tentar de novo", style: .primary, width: Metrics.Dialog.saveRetryWidth)
+        let text: String
+        let note: String
+        switch problem {
+        case .newer:
+            return DialogContent(
+                title: "Estes dados são de uma versão mais nova",
+                text: "Este Nexo é mais antigo e não consegue abrir seus projetos.",
+                secondary: "Nada foi alterado. Abra a versão mais nova para continuar.",
+                buttons: [quit]
+            )
+        case .openingNoSpace:
+            return DialogContent(
+                title: "Não foi possível abrir os dados do Nexo",
+                text: "Falta espaço neste Mac.",
+                secondary: "Libere espaço e tente de novo.",
+                buttons: [quit, retry]
+            )
+        case .accessDenied, .unreadable, .serviceRunning:
+            let denied = problem == .accessDenied
+            return DialogContent(
+                title: "Não foi possível abrir os dados do Nexo",
+                text: denied ? "O Nexo não tem acesso à pasta dos dados." : "O Nexo não conseguiu ler a pasta dos dados.",
+                secondary: denied
+                    ? "Nada foi alterado. Confira a permissão da pasta e tente de novo."
+                    : "Nada foi alterado. Tente de novo.",
+                buttons: [quit, retry]
+            )
+        case .noSpace:
+            text = "Falta espaço neste Mac."
+            note = "Libere espaço e tente de novo."
+        case .noAccess:
+            text = "O Nexo não tem acesso à pasta dos dados."
+            note = "Confira a permissão da pasta e tente de novo."
+        case .other:
+            text = "Os dados continuam como estavam."
+            note = "Tente de novo."
+        }
+        return DialogContent(
+            title: "Não foi possível guardar uma cópia dos dados",
+            text: text,
+            secondary: "A cópia vem antes de atualizar o formato. Nada mudou nos dados.",
+            note: note,
+            buttons: [quit, retry]
+        )
     }
 }
