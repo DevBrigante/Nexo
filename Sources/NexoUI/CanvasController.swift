@@ -260,6 +260,9 @@ final class CanvasController {
         if case .repository(let items, _)? = worktrees.report { items } else { [] }
     }
 
+    /// Where the repository is, also when it cannot be read anymore.
+    var mainFolder: String? { reported.first(where: \.isMain)?.path }
+
     /// The innermost one that has this folder.
     private func worktree(around folder: String) -> Worktree? {
         reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }
@@ -532,7 +535,7 @@ final class CanvasController {
         } else {
             // It waits for the end of the question.
             inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
-            outlinedUnderDialog = inUseBeforeDialog
+            outlinedUnderDialog = canvasView.dialog?.terminal == nil ? inUseBeforeDialog : nil
         }
         remover.showProgress()
         if let layoutNotice, !alive.isEmpty {
@@ -579,6 +582,7 @@ final class CanvasController {
 
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
+        creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
@@ -2034,7 +2038,7 @@ final class CanvasController {
         // Behind something else, or without the service, the terminal in use is still waiting for the keyboard.
         inUseBeforeDialog = canvasView.frameViews.first(where: \.isFocused) ?? inUse.flatMap(canvasView.frameView)
         selectionBeforeDialog = model.selection
-        outlinedUnderDialog = inUseBeforeDialog ?? frameView
+        outlinedUnderDialog = frameView == nil ? inUseBeforeDialog : nil
         select([])
     }
 

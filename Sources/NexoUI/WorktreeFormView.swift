@@ -28,42 +28,90 @@ struct LocalFilesOption: Equatable {
         case review
     }
 
+    enum Count: Equatable {
+        case counting
+        case ready(Int, source: String)
+        case unavailable
+        case failed(String)
+
+        init(_ report: LocalFileCountReport?, _ draft: WorktreeDraft) {
+            switch report {
+            case .ready(let count):
+                let folder = CleanName.withoutControls(draft.shown(count.folder))
+                self = .ready(count.available, source: "\(draft.base.title), em \(folder)")
+            case .blocked(let problem):
+                switch problem {
+                case .unavailable: self = .unavailable
+                case .operationUnderway, .unsafeIndex, .tooManyFiles: self = .failed(problem.text)
+                case .reviewRequired, .fileTooLarge, .selectionTooLarge: self = .failed(countFailure)
+                }
+            case .git(let problem):
+                switch problem {
+                case .needsPrograms, .conditionalSettings, .filesMissing, .gitBusy:
+                    self = .failed(DialogContent.notCreated(problem, folder: "", home: "").text)
+                case .tooSlow: self = .failed(CopyFailure.tooSlowToRead)
+                default: self = .failed(countFailure)
+                }
+            case nil: self = .failed(countFailure)
+            }
+        }
+    }
+
+    static let countFailure = "Não foi possível contar os arquivos."
+    static let title = "Incluir alterações sem commit"
+    static let note = ["Ficam de fora arquivos de ambiente, credenciais,", "caches e saídas de build."]
+
     var choice = Choice.off
-    /// A worktree has the branch it starts from, and so there is somewhere to take them from.
-    var isAvailable = true
+    var count = Count.counting
+
+    var isAvailable: Bool {
+        switch count {
+        case .unavailable, .ready(0, _): false
+        default: true
+        }
+    }
 
     var isOn: Bool { choice != .off }
     /// The person has to choose again or give them up: without them, the worktree would not be the one that was asked for.
     var needsReview: Bool { choice == .review || (isOn && !isAvailable) }
 
-    var title: String {
-        let title = "Incluir alterações sem commit"
-        guard case .on(let count) = choice else { return title }
-        return title + WorktreePresentation.subtitleSeparator + (count == 1 ? "1 arquivo" : "\(count) arquivos")
+    var detail: String {
+        switch count {
+        case .failed(let text): return text
+        case .unavailable: return LocalFilesProblem.unavailable.text
+        case .ready(0, _): return LocalFilesState.noChanges
+        case _ where needsReview: return LocalFilesProblem.reviewRequired.text
+        case .counting: return "Contando…"
+        case .ready(let total, let source):
+            let files = total == 1 ? "1 arquivo" : "\(total) arquivos"
+            let prefix = if case .on(let chosen) = choice { "\(chosen) de " } else { "" }
+            return "\(prefix)\(files) de \(source)"
+        }
     }
 
-    /// In lines, as the design has them.
-    var note: [String] {
-        if !isAvailable { return [LocalFilesProblem.unavailable.text] }
-        if needsReview { return [LocalFilesProblem.reviewRequired.text] }
-        return ["Ficam de fora arquivos de ambiente, credenciais,", "caches e saídas de build."]
+    var canRetry: Bool {
+        if case .failed = count { true } else { false }
     }
 
-    /// To VoiceOver, which reads it after the box.
-    var spokenReview: String {
+    var action: String? {
+        if canRetry { return "Tentar de novo" }
+        return isOn && isAvailable ? "Alterar…" : nil
+    }
+
+    var spokenAction: String? {
+        if canRetry { return action }
         if case .on(let count) = choice { return count == 1 ? "Rever o arquivo escolhido" : "Rever os \(count) arquivos escolhidos" }
-        return "Rever os arquivos"
+        return isOn ? "Rever os arquivos" : action
     }
 
-    /// The note, when nothing can be made before the person does something about it.
-    var warning: String? { needsReview ? note.first : nil }
+    var warning: String? { needsReview ? detail : nil }
 }
 
 /// Asks where a new worktree starts, the name of its branch and where it goes. It only shows and reports: `WorktreeCreator`
 /// decides.
 final class WorktreeFormView: CardModalView {
     enum Action: Equatable {
-        case back, create, useExisting, chooseFolder, chooseFiles, leaveFiles
+        case back, create, useExisting, chooseFolder, chooseFiles, leaveFiles, retryCount
         case start(WorktreePlan.Base)
         case rename(String)
         case writeFolder(String)
@@ -77,8 +125,11 @@ final class WorktreeFormView: CardModalView {
     let help: TextLabel
     let filesTitle: TextLabel
     let filesBox: CheckBox
-    /// Says how many there are. With some, it leads back to them, and the box gives them up.
     let filesButton: ActionButton
+    let filesDetail: TextLabel
+    let filesAction: ActionButton
+    /// Only a reason or warning may wrap. The source path always stays on one line.
+    private let filesReason: TextLabel
     let filesNote: [TextLabel]
     /// The field that has the keyboard first.
     var firstField = WorktreeField.branch
@@ -114,10 +165,15 @@ final class WorktreeFormView: CardModalView {
         problem = TextLabel(font: Fonts.fieldLabel, color: Tokens.of(theme).error.ns, truncation: .byTruncatingMiddle)
         help = TextLabel("O terminal pode ser criado na área depois.", font: Fonts.fieldLabel, color: secondary)
         filesTitle = TextLabel("Arquivos locais", font: Fonts.formSection, color: Tokens.of(theme).text.ns)
-        filesBox = CheckBox(label: LocalFilesOption().title, theme: theme)
-        filesButton = ActionButton(LocalFilesOption().title, style: .selection, theme: theme)
+        filesBox = CheckBox(label: LocalFilesOption.title, theme: theme)
+        filesButton = ActionButton(LocalFilesOption.title, style: .selection, theme: theme)
         filesButton.label.font = Fonts.fieldText
-        filesNote = LocalFilesOption().note.map { TextLabel($0, font: Fonts.fieldLabel, color: secondary) }
+        filesDetail = TextLabel(font: Fonts.fieldLabel, color: secondary, truncation: .byTruncatingMiddle)
+        filesReason = TextLabel(font: Fonts.fieldLabel, color: secondary, lines: 2)
+        filesReason.linePitch = Metrics.WorktreeForm.filesNotePitch
+        filesAction = ActionButton("", style: .link, theme: theme)
+        filesAction.label.font = Fonts.fieldLabel
+        filesNote = LocalFilesOption.note.map { TextLabel($0, font: Fonts.fieldLabel, color: secondary) }
         super.init(title: "Nova worktree", back: "Cancelar", confirm: "Criar worktree", theme: theme) { onAction(.back) }
         for label in labels {
             content.addSubview(label)
@@ -125,9 +181,11 @@ final class WorktreeFormView: CardModalView {
             label.setAccessibilityElement(false)
         }
         // The box already has it.
+        filesButton.setAccessibilityElement(false)
         filesButton.label.setAccessibilityElement(false)
+        filesAction.label.setAccessibilityElement(false)
         let parts: [NSView] = [
-            base, branch, existingButton, folder, problem, help, filesTitle, filesBox, filesButton,
+            base, branch, existingButton, folder, problem, help, filesTitle, filesBox, filesButton, filesDetail, filesReason, filesAction,
         ]
         for part in parts { content.addSubview(part) }
         for label in filesNote { content.addSubview(label) }
@@ -150,7 +208,8 @@ final class WorktreeFormView: CardModalView {
         folder.button?.onClick = { onAction(.chooseFolder) }
         existingButton.onClick = { onAction(.useExisting) }
         filesBox.onClick = { [weak self] in onAction(self?.state.files.isOn == true ? .leaveFiles : .chooseFiles) }
-        filesButton.onClick = { onAction(.chooseFiles) }
+        filesButton.onClick = filesBox.onClick
+        filesAction.onClick = { [weak self] in onAction(self?.state.files.canRetry == true ? .retryCount : .chooseFiles) }
         confirmButton.onClick = { onAction(.create) }
         showColors()
         show(state)
@@ -177,20 +236,19 @@ final class WorktreeFormView: CardModalView {
     }
 
     private func show(_ files: LocalFilesOption) {
-        let hadKeyboard = hasKeyboard(filesBox) || hasKeyboard(filesButton)
+        let hadKeyboard = hasKeyboard(filesBox) || hasKeyboard(filesAction)
         // Without a worktree to take them from, all that is left is to give them up.
         filesBox.isEnabled = files.isAvailable || files.isOn
         filesBox.isOn = files.isOn
-        filesButton.isEnabled = files.isAvailable
-        filesButton.label.text = files.title
-        // While it is off both do the same, which would be read twice.
-        filesButton.takesKeyboard = files.isOn
-        filesButton.setAccessibilityElement(files.isOn)
-        filesButton.setAccessibilityLabel(files.spokenReview)
-        for (index, label) in filesNote.enumerated() {
-            label.text = files.note.indices.contains(index) ? files.note[index] : ""
-            label.isHidden = label.text.isEmpty
-        }
+        filesBox.setAccessibilityHelp(files.detail)
+        filesButton.isEnabled = filesBox.isEnabled
+        filesDetail.text = files.detail
+        filesReason.text = files.detail
+        filesAction.label.text = files.action ?? ""
+        filesAction.isEnabled = files.action != nil
+        filesAction.takesKeyboard = files.action != nil
+        filesAction.isHidden = files.action == nil
+        filesAction.setAccessibilityLabel(files.spokenAction)
         showNoteColor()
         // Another branch to start from is what may bring them back.
         if hadKeyboard, !stops.contains(where: { $0.acceptsFirstResponder && hasKeyboard($0) }) {
@@ -199,7 +257,9 @@ final class WorktreeFormView: CardModalView {
     }
 
     private func showNoteColor() {
-        for label in filesNote { label.color = (state.files.needsReview ? tokens.warning : tokens.secondary).ns }
+        filesDetail.color = (state.files.needsReview ? tokens.warning : tokens.secondary).ns
+        filesReason.color = filesDetail.color
+        for label in filesNote { label.color = tokens.secondary.ns }
     }
 
     override func apply(_ theme: Theme) {
@@ -210,6 +270,7 @@ final class WorktreeFormView: CardModalView {
         existingButton.apply(theme)
         filesBox.apply(theme)
         filesButton.apply(theme)
+        filesAction.apply(theme)
         showColors()
     }
 
@@ -250,10 +311,12 @@ final class WorktreeFormView: CardModalView {
 
         let contentTop = D.header + Metrics.border
         scrollView.frame = CGRect(x: 0, y: contentTop, width: size.width, height: max(0, lineTop - contentTop))
-        let contentHeight = F.lineTop - contentTop - aboveLine - aboveFiles
-        content.frame = CGRect(x: 0, y: 0, width: size.width, height: max(contentHeight, scrollView.frame.height))
-        placeFields(from: contentTop)
         placeFiles(from: contentTop + aboveFiles)
+        let contentHeight = F.lineTop - contentTop - aboveLine - aboveFiles
+        // A reason may take a second line. Keep the whole note within scrolling reach.
+        let height = max(contentHeight, scrollView.frame.height, filesArea.maxY + F.reveal)
+        content.frame = CGRect(x: 0, y: 0, width: size.width, height: height)
+        placeFields(from: contentTop)
     }
 
     /// `start` is where the content is, from the top of the card.
@@ -285,8 +348,21 @@ final class WorktreeFormView: CardModalView {
         filesButton.frame = CGRect(
             x: F.filesTextX, y: F.filesTextTop - start, width: filesButton.label.naturalWidth, height: F.filesTextHeight
         )
+        let right = F.x + F.fieldSize.width, width = filesAction.label.naturalWidth
+        filesAction.frame = CGRect(
+            x: right - width, y: F.filesDetailTop - start, width: width, height: F.existingHeight
+        )
+        let available = right - F.filesTextX - (filesAction.isHidden ? 0 : width + F.buttonSpacing)
+        let wraps = (state.files.canRetry || state.files.needsReview) && filesDetail.naturalWidth > available
+        filesDetail.isHidden = wraps
+        filesReason.isHidden = !wraps
+        filesDetail.place(x: F.filesTextX, midY: F.filesDetailMiddle - start, width: available)
+        filesReason.frame = CGRect(
+            x: F.filesTextX, y: F.filesDetailTop - start, width: available, height: F.filesNotePitch * 2
+        )
+        let extra = wraps ? F.filesNotePitch : 0
         for (index, label) in filesNote.enumerated() {
-            let middle = F.filesNoteMiddle + CGFloat(index) * F.filesNotePitch
+            let middle = F.filesNoteMiddle + CGFloat(index) * F.filesNotePitch + extra
             label.place(x: F.x, midY: middle - start, width: F.fieldSize.width)
         }
     }
@@ -301,12 +377,12 @@ final class WorktreeFormView: CardModalView {
     }
 
     /// The box of the files with all of its note.
-    private var filesArea: CGRect { filesNote.filter { !$0.isHidden }.reduce(filesBox.frame) { $0.union($1.frame) } }
+    private var filesArea: CGRect { filesNote.reduce(filesBox.frame) { $0.union($1.frame) } }
 
     /// Where it is in what scrolls. `nil` for what is always in sight.
     private func area(of view: NSView) -> CGRect? {
         switch view {
-        case filesBox, filesButton: filesArea
+        case filesBox, filesAction: filesArea
         case branch.field: branch.frame
         case folder.field: folder.frame
         default: view.isDescendant(of: content) ? view.frame : nil
@@ -369,7 +445,7 @@ final class WorktreeFormView: CardModalView {
 
     override var textFields: [NSTextField] { [branch.field, folder.field] }
     override var stops: [NSView] {
-        [base, branch.field, existingButton, folder.field, filesBox, filesButton, backButton, confirmButton]
+        [base, branch.field, existingButton, folder.field, filesBox, filesAction, backButton, confirmButton]
     }
 
     /// Without another place to start, at what the person has to put right.

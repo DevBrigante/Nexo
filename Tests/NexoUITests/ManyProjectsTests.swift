@@ -53,7 +53,10 @@ struct ManyProjectsTests {
 
         let quitting = scene.startQuitting()
         let dialog = try await scene.dialog("Encerrar o Nexo?")
-        #expect(dialog.text.text == "Em execução: claude em app-pedidos e npm em site-pessoal.")
+        #expect(dialog.text.text == "Em execução  ·  2 programas")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual(
+            [("claude", "app-pedidos"), ("npm", "site-pessoal")], by: ==
+        ))
         scene.click(dialog.buttons[endsAll ? 2 : 1])
         #expect(await quitting.value)
         #expect(shells.map(\.terminated) == [endsAll, endsAll])

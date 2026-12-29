@@ -39,6 +39,8 @@ final class TerminalScreenView: TerminalView {
     var pointerReaches: ((TerminalScreenView) -> Bool)?
     /// Whether something over the terminals takes the shortcuts away from them. See `CanvasView.isCovered`.
     var isCovered: (() -> Bool)?
+    /// True while `CanvasView` moves this frame between layers within the same window, so SwiftTerm does not shut down.
+    var isMovingLayer = false
 
     private(set) var colors: TerminalColors
     private let clipboard: any Clipboard
@@ -447,7 +449,7 @@ final class TerminalScreenView: TerminalView {
     /// A frame that leaves the canvas does not come back, and the library asks to be told.
     override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
-        if window != nil, newWindow == nil { updateUiClosed() }
+        if window != nil, newWindow == nil, !isMovingLayer { updateUiClosed() }
     }
 
     // MARK: Clipboard

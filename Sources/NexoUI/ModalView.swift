@@ -3,6 +3,8 @@ import AppKit
 /// Covers the whole canvas, and nothing behind it gets clicks or keys.
 class ModalView: NSView {
     private(set) var tokens: Tokens
+    /// False when `CanvasView` draws the backdrop below a highlighted terminal so the dialog card sits above both.
+    var drawsOverlay = true { didSet { needsDisplay = true } }
     /// Where the person types.
     var textFields: [NSTextField] { [] }
 
@@ -31,6 +33,7 @@ class ModalView: NSView {
     override func mouseDown(with event: NSEvent) {}
 
     override func draw(_ dirtyRect: NSRect) {
+        guard drawsOverlay else { return }
         tokens.dialogOverlay.ns.setFill()
         bounds.fill()
     }

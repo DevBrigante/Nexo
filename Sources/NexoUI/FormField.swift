@@ -213,6 +213,7 @@ final class CheckBox: Clickable {
         didSet {
             guard isOn != oldValue else { return }
             setAccessibilityValue(NSNumber(value: isOn))
+            needsLayout = true
             face.needsDisplay = true
         }
     }
@@ -243,7 +244,7 @@ final class CheckBox: Clickable {
 
     override func layout() {
         super.layout()
-        let side = Metrics.CheckBox.side
+        let side = isOn ? Metrics.CheckBox.checkedSide : Metrics.CheckBox.side
         face.frame = CGRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
         focusOutline.surround(face.frame)
     }

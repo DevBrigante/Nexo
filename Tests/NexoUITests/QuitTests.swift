@@ -243,21 +243,26 @@ struct QuitFlowTests {
 }
 
 @Suite struct DialogContentTests {
-    @Test func `the list has one item for each terminal, up to six`() {
-        func text(_ programs: [(String?, String)]) -> String {
-            ProgramList.text(programs.map { (name: $0.0, folder: $0.1) }, home: "/Users/someone")
+    @Test func `the list keeps every terminal, strips controls and names folders`() {
+        let home = "/casa/pessoa"
+        func items(_ programs: [(String?, String)]) -> [ProgramList.Item] {
+            ProgramList.items(programs.map { (name: $0.0, folder: $0.1) }, home: home)
         }
-        #expect(text([("claude", "/tmp/filtros")]) == "claude em filtros")
-        #expect(text([("claude", "/tmp/filtros"), ("npm", "/tmp/api")]) == "claude em filtros e npm em api")
-        #expect(text([("a", "/1"), ("b", "/2"), ("c", "/3")]) == "a em 1, b em 2 e c em 3")
-        let eight = [
-            (String(repeating: "x", count: 30), "/tmp/api"), (nil, "/tmp/docs"), ("vim", "/Users/someone"), ("", "/4"),
-            ("e", "/5"), ("f", "/6"), ("g", "/7"), ("h", "/8"),
-        ] as [(String?, String)]
-        #expect(text(eight) == String(repeating: "x", count: 23)
-            + "… em api, um programa em docs, vim em ~, um programa em 4, e em 5, f em 6 e mais 2")
-        #expect(text(Array(eight[2...7])) == "vim em ~, um programa em 4, e em 5, f em 6, g em 7 e h em 8")
-        #expect(text([("np\u{1B}m\n", "/tmp/a\u{7}pi")]) == "npm em api")
+        #expect(ProgramList.heading(count: 1) == "Em execução  ·  1 programa")
+        #expect(ProgramList.heading(count: 5) == "Em execução  ·  5 programas")
+
+        let long = String(repeating: "x", count: 30)
+        let eight = items([
+            (long, "/tmp/api"), (nil, "/tmp/docs"), ("vim", home), ("", "/4"),
+            ("e", "/5"), ("f", "/6"), ("g", "/7"), ("h", "\(home)/app-pedidos/filtros"),
+        ])
+        #expect(eight.count == 8)
+        #expect(eight[0] == .init(name: long, folder: "api", fullFolder: "/tmp/api"))
+        #expect(eight[1] == .init(name: "Um programa", folder: "docs", fullFolder: "/tmp/docs"))
+        #expect(eight[2] == .init(name: "vim", folder: "~", fullFolder: "~"))
+        #expect(eight[3] == .init(name: "Um programa", folder: "4", fullFolder: "/4"))
+        #expect(eight[7] == .init(name: "h", folder: "filtros", fullFolder: "~/app-pedidos/filtros"))
+        #expect(items([("np\u{1B}m\n", "/tmp/a\u{7}pi")]) == [.init(name: "npm", folder: "api", fullFolder: "/tmp/api")])
     }
 
     @MainActor @Test(arguments: [
@@ -309,7 +314,18 @@ struct QuitFlowTests {
             for label in labels {
                 // More lines than it may have would be cut.
                 let unlimited = TextLabel(label.text, font: label.font, color: label.color, lines: 100)
-                #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
+                unlimited.linePitch = label.linePitch
+                unlimited.leadIn = label.leadIn
+                if dialog.programList != nil, let pitch = label.linePitch {
+                    #expect(label.frame.height == CGFloat(unlimited.lineCount(forWidth: label.frame.width)) * pitch, "\(label.text)")
+                } else {
+                    #expect(label.frame.height == unlimited.height(forWidth: label.frame.width), "\(label.text)")
+                }
+            }
+            if let list = dialog.programList {
+                #expect(list.frame.minY >= dialog.text.frame.maxY)
+                #expect(list.frame.maxY <= dialog.secondary.frame.minY)
+                #expect(list.frame.height > 0)
             }
             for (button, title) in zip(dialog.buttons, dialog.titles) {
                 #expect(button.frame.width >= button.label.naturalWidth, "\(title)")
@@ -379,9 +395,10 @@ struct QuitTests {
         let (scene, _, shells) = try await busyScene()
         let quitting = scene.startQuitting()
         let dialog = try await scene.dialog("Encerrar o Nexo?")
-        #expect(dialog.text.text == "Em execução: claude em filtros e npm em api.")
-        #expect(dialog.secondary.text == "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.")
-        #expect(dialog.note?.text == "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.")
+        #expect(dialog.text.text == "Em execução  ·  2 programas")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api")], by: ==))
+        #expect(dialog.secondary.text == "Deixar rodando fecha só a janela. O Nexo se encerra 30 minutos depois que o último programa terminar.")
+        #expect(dialog.note?.text == "Encerrar tudo interrompe os programas. Ao reabrir, os terminais voltam com o texto anterior, prontos para novos comandos. Nada roda de novo sozinho.")
         #expect(dialog.titles == ["Cancelar", "Deixar rodando", "Encerrar tudo"])
         // Asking again changes nothing.
         #expect(await scene.controller.quit() == false)
@@ -432,7 +449,8 @@ struct QuitTests {
         scene.click(dialog.buttons[2])
         try #require(await waitUntil { scene.canvas.dialog != nil })
         dialog = try await scene.dialog("Encerrar o Nexo?")
-        #expect(dialog.text.text == "Em execução: claude em filtros, npm em api e vim em docs.")
+        #expect(dialog.text.text == "Em execução  ·  3 programas")
+        #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api"), ("vim", "docs")], by: ==))
         #expect(shells.allSatisfy { !$0.terminated })
         scene.click(dialog.buttons[2])
         #expect(await quitting.value)

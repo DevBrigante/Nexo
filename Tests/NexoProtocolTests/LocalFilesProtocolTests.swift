@@ -8,7 +8,8 @@ import Testing
         let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
         let body = #"{"folder":"/b","project":"/a","start":{"new":{"branch":"b","from":{"branch":"main"}}}}"#
         for (request, json) in [
-            (Request.inspectLocalFiles(plan), #"{"inspectLocalFiles":{"plan":\#(body)}}"#),
+            (Request.countLocalFiles(project: "/a", branch: "main"), #"{"countLocalFiles":{"branch":"main","project":"/a"}}"#),
+            (.inspectLocalFiles(plan), #"{"inspectLocalFiles":{"plan":\#(body)}}"#),
             (.cancelLocalFiles(request: 1), #"{"cancelLocalFiles":{"request":1}}"#),
             (.createWorktreeWithFiles(plan, ticket: ticket, fileIDs: [id]),
              #"{"createWorktreeWithFiles":{"fileIDs":["\#(id)"],"plan":\#(body),"ticket":"\#(ticket)"}}"#),
@@ -18,6 +19,9 @@ import Testing
             #expect(try Message.readCall(frame.body).request == request)
         }
         for payload in [
+            #"{"countLocalFiles":{"project":"/a"}}"#,
+            #"{"countLocalFiles":{"project":"/a","branch":"main","folder":"/b"}}"#,
+            #"{"countLocalFiles":{"project":"/a","branch":42}}"#,
             #"{"createWorktree":{"plan":\#(body),"fileIDs":[]}}"#,
             #"{"createWorktreeWithFiles":{"plan":\#(body),"ticket":"\#(ticket)"}}"#,
             #"{"createWorktreeWithFiles":{"plan":\#(body),"ticket":"\#(ticket)","fileIDs":[],"path":"file"}}"#,
@@ -39,7 +43,7 @@ import Testing
 
     private func list(_ client: NexoClient, _ service: Channel) async throws -> (ticket: UUID, number: Int) {
         let preview = LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "b", files: [], hasProtected: false, hasIgnored: false
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "b", files: [], hasProtected: false, hasIgnored: false
         )
         let plan = plan
         async let report = client.inspectLocalFiles(plan)
@@ -60,6 +64,19 @@ import Testing
             all.append(request)
         }
         return all
+    }
+
+    @Test func cancellingACountDoesNotReleaseTheList() async throws {
+        let (client, service) = try connect()
+        defer { client.close(); service.close() }
+        let saved = try await list(client, service)
+        let counting = Task { try await client.countLocalFiles(project: "/a", branch: "main") }
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        #expect(call.request == .countLocalFiles(project: "/a", branch: "main"))
+        counting.cancel()
+        await #expect(throws: CancellationError.self) { _ = try await counting.value }
+        await client.releaseLocalFiles(saved.ticket)
+        #expect(try await heard(client, service) == [.cancelLocalFiles(request: call.n), .cancelLocalFiles(request: saved.number)])
     }
 
     @Test func aListIsReleasedByTheNumberOfItsRequestAndOnlyOnce() async throws {
@@ -89,17 +106,21 @@ import Testing
 
     @Test func theRequestLimitCountsEncodedBytes() throws {
         let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
-        let request = Request.createWorktreeWithFiles(plan, ticket: UUID(), fileIDs: [UUID()])
-        var bytes = try Message.encode(request, n: 4).body
-        bytes.append(Data(repeating: 32, count: (64 << 10) - bytes.count))
-        #expect(try Message.readCall(bytes).request == request)
-        bytes.append(32)
-        #expect(try Message.readCall(bytes).request == nil)
+        for request in [
+            Request.createWorktreeWithFiles(plan, ticket: UUID(), fileIDs: [UUID()]),
+            .countLocalFiles(project: "/a", branch: "main"),
+        ] {
+            var bytes = try Message.encode(request, n: 4).body
+            bytes.append(Data(repeating: 32, count: (64 << 10) - bytes.count))
+            #expect(try Message.readCall(bytes).request == request)
+            bytes.append(32)
+            #expect(try Message.readCall(bytes).request == nil)
+        }
     }
 
     @Test func responses() throws {
         let preview = LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "b",
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "b",
             files: [
                 LocalFile(id: UUID(), path: "-a/á", size: 0),
                 LocalFile(id: UUID(), path: "large", size: LocalFilesPreview.fileLimit + 1),
@@ -109,6 +130,10 @@ import Testing
         for report in [LocalFilesReport.ready(preview), .blocked(.unavailable), .git(.needsPrograms)] {
             let frame = try Message.encode(.success(report), n: 1)
             #expect(try Message.readResponse(frame.body, as: LocalFilesReport.self) == report)
+        }
+        for report in [LocalFileCountReport.ready(.init(folder: "/a", available: 1)), .blocked(.tooManyFiles), .git(.tooSlow)] {
+            let frame = try Message.encode(.success(report), n: 1)
+            #expect(try Message.readResponse(frame.body, as: LocalFileCountReport.self) == report)
         }
         let outcome = LocalFilesOutcome(.failed(.noSpace, leavesWorktree: true), phase: .copying)
         let frame = try Message.encode(.success(outcome), n: 1)

@@ -18,16 +18,24 @@ enum WorktreePresentation {
         ProgramList.name(ofFolder: worktree.path, home: "")
     }
 
+    /// Whether both are the same worktree. Another one may take the folder of one that left.
+    static func isSame(_ one: Worktree, _ other: Worktree) -> Bool {
+        one.path == other.path && one.identity == other.identity
+    }
+
     static let detached = "Sem branch ativa"
+    static let checking = "Conferindo…"
     static let createTitle = "Nova worktree"
+    static func actionsTitle(of worktree: Worktree) -> String { "Ações de \(title(of: worktree))" }
 
     /// The second line of a row: what there is to know of the worktree, and then its folder (or diff summary when available).
     /// The first is short, and the folder may have any length and gives way.
     /// `isOnly` is for a project with no other worktree.
     static func subtitleParts(
         of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
-        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false, isChecking: Bool = false
     ) -> (state: String?, folder: String) {
+        if isChecking { return (nil, checking) }
         let main = isOnly ? "Principal" : "Branch principal"
         if let creation = creationText(worktree.creation) { return (creation, folderName(of: worktree)) }
         if isOnly, isCleanOnly, worktree.isMain, worktree.folder == .ready, worktree.branch != nil {
@@ -67,8 +75,9 @@ enum WorktreePresentation {
     /// What VoiceOver says of a row, whether it reads it or the arrows get to it.
     static func spokenName(
         of worktree: Worktree, isOnly: Bool, summary: WorktreeDiffSummary? = nil,
-        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false
+        isCleanOnly: Bool = false, hasUniqueTitle: Bool = false, isChecking: Bool = false
     ) -> String {
+        if isChecking { return "\(title(of: worktree)), \(checking)" }
         if worktree.creation == .done, !worktree.isMain, worktree.branch != nil, let summary, summary.files > 0 {
             let parts = [FolderBadge(worktree.folder)?.text, spokenDiffSummary(summary)].compactMap { $0 }
             return "\(title(of: worktree)), \(parts.joined(separator: ", "))"

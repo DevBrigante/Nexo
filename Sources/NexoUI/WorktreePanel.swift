@@ -18,16 +18,16 @@ final class WorktreePanelModel {
         case list
         case retry
         case create
-        case remove
-        case compare
+        /// The menu of the selected worktree.
+        case actions
         case close
     }
 
     /// Of a worktree of this project.
     enum Removal: Equatable {
         case none
-        /// The service is looking at the one in this folder.
-        case checking(String)
+        /// The service is looking at this one.
+        case checking(Worktree)
         case underway
     }
 
@@ -50,18 +50,17 @@ final class WorktreePanelModel {
     var isOnlyWorktreeClean = false
     /// Whether the last row makes another worktree.
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
+    /// The branch that a given worktree is compared with, if any.
+    @ObservationIgnored var compareTarget: (Worktree) -> String? = { _ in nil }
     /// Resolves whether a given worktree can be compared right now.
     @ObservationIgnored var canCompareWorktree: (Worktree) -> Bool = { _ in false }
     /// The same, to take it away.
     @ObservationIgnored var canRemoveWorktree: (Worktree) -> Bool = { _ in false }
     var removal = Removal.none { didSet { if removal != oldValue { syncSelection() } } }
     /// Of the selected row, or `createRow`.
-    private(set) var selectedPath: String? {
-        didSet {
-            // What the service answers now would be about a row that the person left.
-            if case .checking(let path) = removal, comparedWorktree?.path != path { onLeaveRemoval() }
-        }
-    }
+    private(set) var selectedPath: String?
+    /// The one whose menu is open.
+    var menuWorktree: Worktree?
     var focus: Focus = .list
     /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
     var showsFocusRing = false
@@ -86,7 +85,8 @@ final class WorktreePanelModel {
 
     let onSelect: (Worktree) -> Void
     @ObservationIgnored var onCreate: () -> Void = {}
-    @ObservationIgnored var onCompare: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onOpenMenu: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onCompare: (Worktree, _ target: String) -> Void = { _, _ in }
     @ObservationIgnored var onRemove: (Worktree) -> Void = { _ in }
     @ObservationIgnored var onLeaveRemoval: () -> Void = {}
     let onRetry: () -> Void
@@ -139,20 +139,42 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
-    /// The worktree targeted by the footer buttons. Keeps the last worktree row while Tab visits `Nova worktree`.
-    var comparedWorktree: Worktree? {
-        let candidate = (selectedPath == Self.createRow ? lastWorktreePath : selectedPath) ?? activePath
-        return candidate.flatMap { path in worktrees.first { $0.path == path } }
+    /// The worktree that Tab comes back to, also from `Nova worktree`. The last one may lead nowhere by now.
+    private var pathForTab: String? {
+        let enabled = enabledWorktrees.map(\.path)
+        return [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) } ?? enabled.first
     }
 
-    var canCompareSelected: Bool {
-        comparedWorktree.map(canCompareWorktree) ?? false
+    /// That one, when it has a menu. The main one has none.
+    var selectedWithMenu: Worktree? {
+        let path = pathForTab
+        return worktrees.first { $0.path == path && !$0.isMain }
     }
 
-    var canRemoveSelected: Bool {
-        removal != .underway && comparedWorktree.map(canRemoveWorktree) ?? false
+    func isChecking(_ worktree: Worktree) -> Bool {
+        if case .checking(let checked) = removal { WorktreePresentation.isSame(checked, worktree) } else { false }
     }
-    var isChecking: Bool { if case .checking = removal { true } else { false } }
+
+    /// The same worktree as the list has it now. `nil` when it is not there anymore, whatever took its folder, or when it is in
+    /// another branch: the menu said the one of before, or the commit when there was none.
+    private func listed(_ worktree: Worktree) -> Worktree? {
+        worktrees.first {
+            guard WorktreePresentation.isSame($0, worktree) else { return false }
+            // By the bytes, as Git: two names that look the same may be two branches.
+            guard let before = worktree.branch, let now = $0.branch else {
+                return worktree.branch == nil && $0.branch == nil && $0.commit == worktree.commit
+            }
+            return now.utf8.elementsEqual(before.utf8)
+        }
+    }
+
+    func canCompare(_ worktree: Worktree) -> Bool {
+        listed(worktree).map(canCompareWorktree) ?? false
+    }
+
+    func canRemove(_ worktree: Worktree) -> Bool {
+        removal != .underway && !isChecking(worktree) && listed(worktree).map(canRemoveWorktree) ?? false
+    }
 
     var focusOrder: [Focus] {
         var stops: [Focus] = []
@@ -161,10 +183,8 @@ final class WorktreePanelModel {
         } else if !enabledWorktrees.isEmpty {
             stops.append(.list)
         }
+        if stops.contains(.list), selectedWithMenu != nil { stops.append(.actions) }
         if showsCreate { stops.append(.create) }
-        // Also while the service looks, or the keyboard would lose its place.
-        if case .list = content, canRemoveSelected { stops.append(.remove) }
-        if case .list = content, canCompareSelected { stops.append(.compare) }
         stops.append(.close)
         return stops
     }
@@ -185,12 +205,13 @@ final class WorktreePanelModel {
             isChosen = true
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
-        case .list, .remove, .compare:
-            let enabled = enabledWorktrees.map(\.path)
-            let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
-                ?? enabled.first
+        case .list, .actions:
+            let restored = pathForTab
             selectedPath = restored
             if let restored { scroll(to: restored) }
+            if next == .actions, let worktree = selectedWithMenu {
+                onAnnounce(SwiftUIButton.spokenName(WorktreePresentation.actionsTitle(of: worktree)))
+            }
         case .retry, .close:
             break
         }
@@ -201,13 +222,16 @@ final class WorktreePanelModel {
         onSelect(worktree)
     }
 
-    func compareSelected() {
-        guard let worktree = comparedWorktree, canCompareWorktree(worktree) else { return }
-        onCompare(worktree)
+    /// With the branch that the menu said, even if it would be another one by now.
+    func compare(_ worktree: Worktree, with target: String) {
+        guard canCompare(worktree), let worktree = listed(worktree) else { return }
+        onCompare(worktree, target)
     }
 
-    func removeSelected() {
-        guard let worktree = comparedWorktree, canRemoveSelected, !isChecking else { return }
+    func remove(_ worktree: Worktree) {
+        guard canRemove(worktree), let worktree = listed(worktree) else { return }
+        // Only one at a time, and the person has just left the other.
+        if case .checking = removal { onLeaveRemoval() }
         onRemove(worktree)
     }
 
@@ -226,7 +250,13 @@ final class WorktreePanelModel {
         let chosen = rows[index.map { min(max($0 + delta, 0), rows.count - 1) } ?? 0]
         let isAnother = chosen != selectedPath
         selectedPath = chosen
-        if chosen != Self.createRow { lastWorktreePath = chosen }
+        if chosen != Self.createRow {
+            // What the service answers now would be about a row that the person left.
+            if chosen != lastWorktreePath, case .checking(let checked) = removal, checked.path == lastWorktreePath {
+                onLeaveRemoval()
+            }
+            lastWorktreePath = chosen
+        }
         focus = chosen == Self.createRow ? .create : .list
         isFocusChosen = false
         scroll(to: chosen)
@@ -235,7 +265,8 @@ final class WorktreePanelModel {
             let isOnly = worktrees.count == 1
             onAnnounce(WorktreePresentation.spokenName(
                 of: worktree, isOnly: isOnly, summary: summaries[worktree.path],
-                isCleanOnly: isOnly && isOnlyWorktreeClean, hasUniqueTitle: hasUniqueTitle(worktree)
+                isCleanOnly: isOnly && isOnlyWorktreeClean, hasUniqueTitle: hasUniqueTitle(worktree),
+                isChecking: isChecking(worktree)
             ))
         } else {
             onAnnounce(WorktreePresentation.createTitle)
@@ -249,10 +280,9 @@ final class WorktreePanelModel {
             if content == .unreadable { onRetry() }
         case .close:
             if isFocusChosen { onClose() }
-        case .compare:
-            if isFocusChosen { compareSelected() }
-        case .remove:
-            if isFocusChosen { removeSelected() }
+        case .actions:
+            guard isFocusChosen, let worktree = selectedWithMenu else { return }
+            if rowsOutOfView.contains(worktree.path) { scroll(to: worktree.path) } else { onOpenMenu(worktree) }
         case .create:
             guard showsCreate else { return }
             if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
@@ -276,12 +306,11 @@ final class WorktreePanelModel {
         case .noRepository: P.noGitHeight
         case .unreadable: P.errorHeight
         case .list(let items, let truncated):
-            P.listTop + P.listBottom
+            P.listTop + P.listBottom(single: items.count == 1)
                 + CGFloat(items.count) * P.rowHeight
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
                 + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
-                + P.footerHeight(single: items.count == 1)
         }
         return P.header + Metrics.border + body
     }
@@ -322,6 +351,12 @@ final class WorktreePanelModel {
 final class WorktreePanelHostView: NSView {
     let model: WorktreePanelModel
     private let hosting: NSHostingView<WorktreePanelView>
+    /// The last one that opened. Its items do not keep it.
+    private var openedMenu: WorktreeMenu?
+    /// A menu keeps the main thread until it closes, and no test can wait for that.
+    var showMenu: (NSMenu, CGPoint, NSView) -> Void = { menu, point, view in
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
 
     init(model: WorktreePanelModel) {
         self.model = model
@@ -329,6 +364,7 @@ final class WorktreePanelHostView: NSView {
         super.init(frame: .zero)
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
+        model.onOpenMenu = { [weak self] in self?.openMenu(of: $0) }
     }
 
     @available(*, unavailable)
@@ -356,6 +392,57 @@ final class WorktreePanelHostView: NSView {
 
     override var isFlipped: Bool { true }
     override var mouseDownCanMoveWindow: Bool { false }
+
+    // MARK: The menu of a worktree
+
+    /// Below its button.
+    private func openMenu(of worktree: Worktree) {
+        guard let button = button(of: worktree) else { return }
+        openMenu(of: worktree, at: CGPoint(x: 0, y: button.bounds.maxY), in: button)
+    }
+
+    private func button(of worktree: Worktree) -> WorktreeMenuButton? {
+        first(WorktreeMenuButton.self, in: self) { WorktreePresentation.isSame($0.worktree, worktree) }
+    }
+
+    /// Where the person clicked, in window points. Returns whether there is a row with a menu there.
+    func openMenu(at point: CGPoint) -> Bool {
+        // What scrolled out of the list does not count.
+        guard let row = first(WorktreeRowArea.self, in: self, where: {
+            $0.bounds.intersection($0.visibleRect).contains($0.convert(point, from: nil))
+        }) else { return false }
+        openMenu(of: row.worktree, at: row.convert(point, from: nil), in: row)
+        return true
+    }
+
+    /// Always straight from the event: macOS runs the window from inside the menu until it closes, and a task that opened it
+    /// would hold every other one.
+    private func openMenu(of worktree: Worktree, at point: CGPoint, in view: NSView) {
+        let opened = WorktreeMenu(of: worktree, in: model) { [weak self] in self?.window != nil }
+        let button = button(of: worktree)
+        openedMenu = opened
+        model.menuWorktree = worktree
+        showMenu(opened.menu, point, view)
+        model.menuWorktree = nil
+        button?.findPointer()
+    }
+
+    /// What can be done may have changed while the menu is open.
+    func updateMenu() { openedMenu?.update() }
+
+    /// The menu has nothing to act on without the panel.
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { openedMenu?.menu.cancelTracking() }
+    }
+
+    private func first<Found: NSView>(_ type: Found.Type, in view: NSView, where matches: (Found) -> Bool) -> Found? {
+        if let found = view as? Found, matches(found) { return found }
+        for subview in view.subviews {
+            if let found = first(type, in: subview, where: matches) { return found }
+        }
+        return nil
+    }
 }
 
 private struct WorktreePanelView: View {
@@ -378,12 +465,13 @@ private struct WorktreePanelView: View {
         }
         .onChange(of: model.focus) { _, focus in
             switch focus {
-            case .close, .retry, .create, .remove, .compare: focusedControl = focus
-            case .list: focusedControl = nil
+            case .close, .retry, .create: focusedControl = focus
+            // The button of the menu is not of SwiftUI.
+            case .list, .actions: focusedControl = nil
             }
         }
         .onChange(of: model.showsFocusRing) { _, shows in
-            if shows, model.focus != .list { focusedControl = model.focus }
+            if shows, model.focus != .list, model.focus != .actions { focusedControl = model.focus }
         }
     }
 
@@ -442,90 +530,77 @@ private struct WorktreePanelView: View {
                 .padding(.top, P.retryTop - P.messageGap)
             }
         case .list(let items, let truncated):
-            VStack(spacing: 0) {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: P.rowSpacing) {
-                            ForEach(items, id: \.path) { worktree in
-                                WorktreeRowView(
-                                    worktree: worktree,
-                                    isSelected: model.selectedPath == worktree.path,
-                                    isEnabled: model.isEnabled(worktree),
-                                    isOnly: items.count == 1,
-                                    summary: model.summaries[worktree.path],
-                                    isCleanOnly: items.count == 1 && model.isOnlyWorktreeClean,
-                                    hasUniqueTitle: model.hasUniqueTitle(worktree),
-                                    selectedTitle: tokens.blue,
-                                    tokens: tokens
-                                ) {
-                                    model.select(worktree)
-                                }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: P.rowSpacing) {
+                        ForEach(items, id: \.path) { worktree in
+                            row(of: worktree, isOnly: items.count == 1)
                                 .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
                                 .id(worktree.path)
-                            }
-                            if truncated {
-                                Text(WorktreePresentation.truncatedNotice(count: items.count))
-                                    .font(Fonts.rowSubtitle.swiftUI)
-                                    .foregroundStyle(tokens.secondary.swiftUI)
-                                    .lineLimit(1)
-                                    .padding(.leading, P.rowLeading)
-                                    .padding(.top, P.truncatedTop - P.rowSpacing)
-                            }
-                            if model.showsCreate { createRow(isDivided: items.count > 1) }
                         }
-                        .padding(.leading, P.listLeading)
-                        .padding(.trailing, P.listTrailing)
-                        .padding(.top, P.listTop)
-                        .padding(.bottom, P.listBottom)
+                        if truncated {
+                            Text(WorktreePresentation.truncatedNotice(count: items.count))
+                                .font(Fonts.rowSubtitle.swiftUI)
+                                .foregroundStyle(tokens.secondary.swiftUI)
+                                .lineLimit(1)
+                                .padding(.leading, P.rowLeading)
+                                .padding(.top, P.truncatedTop - P.rowSpacing)
+                        }
+                        if model.showsCreate { createRow(isDivided: items.count > 1) }
                     }
-                    .scrollIndicators(.never)
-                    // The one in use may be far down, and the main one is always the last.
-                    .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
-                    .onChange(of: model.scroll) { _, scroll in
-                        if let path = scroll.path { proxy.scrollTo(path) }
-                    }
+                    .padding(.leading, P.listLeading)
+                    .padding(.trailing, P.listTrailing)
+                    .padding(.top, P.listTop)
+                    .padding(.bottom, P.listBottom(single: items.count == 1))
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                footer(isSingle: items.count == 1)
+                .scrollIndicators(.never)
+                // The one in use may be far down, and the main one is always the last.
+                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
+                .onChange(of: model.scroll) { _, scroll in
+                    if let path = scroll.path { proxy.scrollTo(path) }
+                }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
-    /// What can be done with the selected worktree.
-    private func footer(isSingle: Bool) -> some View {
-        let isEnabled = model.canCompareSelected
-        return HStack(spacing: P.footerSpacing) {
-            SwiftUIButton(
-                title: model.isChecking ? "Conferindo…" : "Remover…",
-                style: model.canRemoveSelected && !model.isChecking ? .normal : .unavailable,
-                tokens: tokens,
-                width: P.removeWidth
-            ) {
-                model.removeSelected()
-            }
-            .focused($focusedControl, equals: .remove)
-            .focusOutline(
-                model.canRemoveSelected && model.showsFocusRing && model.focus == .remove,
-                radius: Metrics.Dialog.buttonRadius, tokens: tokens
-            )
-            SwiftUIButton(
-                title: "Comparar",
-                style: isEnabled ? .primary : .unavailable,
-                tokens: tokens,
-                width: P.compareWidth
-            ) {
-                model.compareSelected()
-            }
-            .focused($focusedControl, equals: .compare)
-            .focusOutline(
-                isEnabled && model.showsFocusRing && model.focus == .compare,
-                radius: Metrics.Dialog.buttonRadius, tokens: tokens
-            )
+    /// The button of the menu is beside the one that leads to the area, and not inside it: its click does nothing else.
+    private func row(of worktree: Worktree, isOnly: Bool) -> some View {
+        WorktreeRowView(
+            worktree: worktree,
+            isSelected: model.selectedPath == worktree.path,
+            isEnabled: model.isEnabled(worktree),
+            isOnly: isOnly,
+            summary: model.summaries[worktree.path],
+            isCleanOnly: isOnly && model.isOnlyWorktreeClean,
+            hasUniqueTitle: model.hasUniqueTitle(worktree),
+            isChecking: model.isChecking(worktree),
+            selectedTitle: tokens.blue,
+            ending: worktree.isMain ? .nothing : .menu,
+            tokens: tokens
+        ) {
+            model.select(worktree)
         }
-        .padding(.leading, P.footerLeading)
-        .padding(.trailing, P.footerTrailing)
-        .padding(.top, isSingle ? P.singleFooterTop : P.footerTop)
-        .padding(.bottom, P.footerBottom)
+        .background {
+            if !worktree.isMain { WorktreeRowMark(worktree: worktree).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+        .overlay(alignment: .trailing) {
+            if !worktree.isMain {
+                WorktreeMenuMark(
+                    worktree: worktree,
+                    isOpen: model.menuWorktree.map { WorktreePresentation.isSame($0, worktree) } ?? false,
+                    theme: model.theme
+                ) {
+                    model.onOpenMenu(worktree)
+                }
+                .frame(width: P.menuButton, height: P.menuButton)
+                .focusOutline(
+                    model.showsFocusRing && model.focus == .actions && model.selectedPath == worktree.path,
+                    radius: P.menuButtonRadius, tokens: tokens
+                )
+                .padding(.trailing, P.menuButtonTrailing)
+            }
+        }
     }
 
     @ViewBuilder
@@ -541,7 +616,7 @@ private struct WorktreePanelView: View {
         Button { model.onCreate() } label: {
             PanelRow(
                 icon: .plus, title: WorktreePresentation.createTitle, detail: "Criar ou usar uma branch existente",
-                isSelected: isSelected, selectedTitle: tokens.blue, tokens: tokens
+                isSelected: isSelected, selectedTitle: tokens.blue, ending: .nothing, tokens: tokens
             )
         }
         .buttonStyle(.clickable)
@@ -579,20 +654,25 @@ struct WorktreeRowView: View {
     var isCleanOnly: Bool = false
     /// Whether this worktree's title is unique in its list.
     var hasUniqueTitle: Bool = false
+    /// The service is looking at whether it can leave.
+    var isChecking = false
     /// The two panels differ in it.
     let selectedTitle: ColorValue
+    var ending = PanelRow.Ending.arrow
     let tokens: Tokens
     let action: () -> Void
 
     private var title: String { WorktreePresentation.title(of: worktree) }
     private var parts: (state: String?, folder: String) {
         WorktreePresentation.subtitleParts(
-            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle,
+            isChecking: isChecking
         )
     }
     private var spokenName: String {
         WorktreePresentation.spokenName(
-            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle,
+            isChecking: isChecking
         )
     }
 
@@ -625,7 +705,7 @@ struct WorktreeRowView: View {
     private var rowContent: some View {
         PanelRow(
             icon: .branch, title: title, state: parts.state, detail: parts.folder, isSelected: isSelected, isEnabled: isEnabled,
-            selectedTitle: selectedTitle, tokens: tokens
+            selectedTitle: selectedTitle, ending: ending, tokens: tokens
         )
     }
 }
@@ -633,6 +713,16 @@ struct WorktreeRowView: View {
 /// What every row about a worktree or a branch looks like.
 struct PanelRow: View {
     private typealias P = Metrics.WorktreePanel
+
+    /// What is after the text.
+    enum Ending {
+        /// Unless it leads nowhere.
+        case arrow
+        /// Room for the button of a menu, which is not part of the row.
+        case menu
+        case nothing
+    }
+
     let icon: Icon
     let title: String
     /// Stays whole, and `detail` gives way.
@@ -642,6 +732,7 @@ struct PanelRow: View {
     /// Otherwise it leads nowhere.
     var isEnabled = true
     let selectedTitle: ColorValue
+    var ending = Ending.arrow
     let tokens: Tokens
 
     private var titleColor: ColorValue {
@@ -674,12 +765,12 @@ struct PanelRow: View {
             }
             .padding(.bottom, P.rowLift * 2)
             .frame(maxWidth: .infinity, alignment: .leading)
-            if isEnabled {
+            if isEnabled, ending == .arrow {
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
         }
         .padding(.leading, P.rowLeading)
-        .padding(.trailing, P.rowTrailing)
+        .padding(.trailing, ending == .menu ? P.menuButtonTrailing + P.menuButton + P.menuButtonGap : P.rowTrailing)
         .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
         .background(
             RoundedRectangle(cornerRadius: P.rowRadius)

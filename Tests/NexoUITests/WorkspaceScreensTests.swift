@@ -2628,18 +2628,24 @@ struct WorkspaceScreensTests {
             onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
         ))
         panel.model.canCreate = true
-        panel.model.canCompareWorktree = { _ in true }
+        panel.model.menuWorktree = Self.worktrees[2]
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        #expect(panel.frame == CGRect(x: 20, y: 273, width: 396, height: 436))
+        #expect(panel.frame == CGRect(x: 20, y: 333, width: 396, height: 376))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 347, 363, 57))
-        // Both buttons and what is between them take the whole width.
-        let footer = CGRect(x: 20, y: 640, width: 396, height: 60)
-        #expect(isAt(try place(of: tokens.primaryButtonBackground, in: footer, image), 225, 651, 166, 32))
-        for (row, isActive) in [(347, true), (411, false), (475, false)] as [(CGFloat, Bool)] {
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 407, 363, 57))
+        // The menu of the second one is open.
+        let ends = ([471, 535, 626] as [CGFloat]).map { CGRect(x: 350, y: $0 + 4, width: 46, height: 49) }
+        #expect(isAt(try place(of: tokens.menuButtonBackground, in: ends[0], image), 357, 484.5, 30, 30))
+        for y in [434, 498] as [CGFloat] {
+            let dots = try place(in: CGRect(x: 358, y: y - 4, width: 28, height: 11), image) { $0.isClose(tokens.secondary) }
+            #expect(isAt(dots, 364.5, y, 15, 3))
+        }
+        // The main one has no menu, and the last row nothing at its end either.
+        for end in ends.dropFirst() { #expect(find(in: end, image) { !$0.isClose(tokens.dialogBackground) } == nil) }
+        for (row, isActive) in [(407, true), (471, false), (535, false)] as [(CGFloat, Bool)] {
             // The icon, the title and nothing else of the row.
-            let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 280, height: 20)
+            let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 270, height: 20)
             #expect((find(in: icon, image) { $0.isClose(tokens.blue) } != nil) == isActive)
             #expect((find(in: title, image) { $0.isClose(tokens.blue) } != nil) == isActive)
             #expect((find(in: title, image) { $0.isClose(tokens.text) } != nil) != isActive)
