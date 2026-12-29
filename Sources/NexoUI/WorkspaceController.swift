@@ -1555,6 +1555,7 @@ extension WorkspaceController: UpdateWindow {
     }
 
     func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
+        guard projectsAreIdle else { return .waiting }
         questions.isLeaving = true
         stepAsideForUpdate()
         startChoice()

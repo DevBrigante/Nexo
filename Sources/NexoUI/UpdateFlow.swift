@@ -147,7 +147,9 @@ final class UpdateFlow {
         case .opening, .updated, .idle: search(automatic: false)
         case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
         case .available(let offer, _): state = .found(offer)
-        case .ready(let package): check(package, .requested)
+        case .ready(var package):
+            package.retained = true
+            check(package, .requested)
         case .problem(let offer, let failure), .installationFailed(let offer, let failure): state = .details(offer, failure)
         default: break
         }

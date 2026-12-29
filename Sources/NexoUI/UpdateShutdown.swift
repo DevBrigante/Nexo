@@ -43,11 +43,11 @@ extension ServiceConnection {
             guard !Task.isCancelled, self.client === original, ContinuousClock.now < deadline else {
                 throw NexoError.tooLate
             }
-            guard programs == approved.programs, conflicts() == approved.conflicts else { return .busy(programs) }
             guard canEnd() else {
                 deferred = true
                 return .busy(programs)
             }
+            guard programs == approved.programs, conflicts() == approved.conflicts else { return .busy(programs) }
             let quit = Request.quit(confirmed: programs.map(\.id), saving: true, until: until)
             return try await client.request(quit, as: QuitResult.self)
         }

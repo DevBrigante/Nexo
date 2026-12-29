@@ -319,6 +319,8 @@ struct UpdateWindowTests {
         #expect(changed == .changed(latest) && !shell.terminated)
         let deferred = await connection.endForUpdate(latest, within: .seconds(60), canEnd: { false }) { [] }
         #expect(deferred == .waiting && !shell.terminated)
+        let deferredWhileChanged = await connection.endForUpdate(approved, within: .seconds(60), canEnd: { false }) { [] }
+        #expect(deferredWhileChanged == .waiting && !shell.terminated)
         let conflict = UpdateLoss.Conflict(project: UUID(), branch: "timeout", choices: [Data([0]): .source])
         let again = await connection.endForUpdate(latest, within: .seconds(60)) { [conflict] }
         #expect(again == .changed(UpdateLoss(programs: latest.programs, conflicts: [conflict])))

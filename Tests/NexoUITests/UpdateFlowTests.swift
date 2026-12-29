@@ -79,6 +79,7 @@ private final class ReviewWindow: UpdateWindow {
     var dataVolumeIsLow = false
     var results: [UpdateNotice] = []
     var loss: UpdateLoss? = UpdateLoss()
+    var onInspect: (() -> Void)?
     var saves: [UpdateLoss] = []
     var result = UpdateFlow.SaveResult.ended
     var onSave: (() -> Void)?
@@ -87,7 +88,10 @@ private final class ReviewWindow: UpdateWindow {
     var holdSave = false
     func updateChanged() {}
     func updateResult(_ result: UpdateNotice) { results.append(result) }
-    func inspectUpdateLoss() async -> UpdateLoss? { loss }
+    func inspectUpdateLoss() async -> UpdateLoss? {
+        onInspect?()
+        return loss
+    }
     func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
         saves.append(approved)
         onSave?()
@@ -354,22 +358,77 @@ struct UpdateFlowTests {
         #expect(engine.packages.count == 1)
     }
 
-    @Test func `cancelling a retained package check preserves the verified download`() async throws {
+    enum Deferral: CaseIterable { case preflight, inspect, save }
+
+    @Test(arguments: Deferral.allCases)
+    func `work started after confirmation defers shutdown until the window is idle`(point: Deferral) async throws {
         let engine = TestUpdater(), window = ReviewWindow()
         defer { engine.clean() }
         try await offer(engine, window)
-        window.loss = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        let busy = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+        window.loss = busy
         engine.flow.answer(true)
         try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
-        engine.flow.answer(false)
-        engine.pause = .preflight
-        engine.flow.runMenu()
-        engine.flow.answer(true)
+        switch point {
+        case .preflight:
+            engine.pause = .preflight
+            engine.flow.answer(true)
+            try #require(await waitUntil { engine.paused })
+            window.canReviewUpdate = false
+            engine.resume()
+        case .inspect:
+            window.onInspect = { [weak window] in
+                window?.onInspect = nil
+                window?.canReviewUpdate = false
+            }
+            engine.flow.answer(true)
+        case .save:
+            window.result = .waiting
+            window.onSave = { [weak window] in
+                window?.onSave = nil
+                window?.canReviewUpdate = false
+            }
+            engine.flow.answer(true)
+        }
+        try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+        #expect(engine.installed.isEmpty && !window.finished)
+        #expect(window.saves == (point == .save ? [busy] : []))
+        window.result = .ended
+        window.canReviewUpdate = true
+        engine.flow.resume()
+        try #require(await waitUntil { window.finished })
+        #expect(window.saves == (point == .save ? [busy, busy] : [busy]))
+        #expect(engine.packages.count == 1 && engine.installed == engine.packages)
+    }
+
+    @Test(arguments: [false, true])
+    func `cancelling a retained package check preserves the verified download`(fromReady: Bool) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        try await offer(engine, window)
+        if fromReady {
+            let start = ContinuousClock.now
+            engine.flow.now = { start }
+            engine.flow.edited()
+            engine.flow.answer(true)
+            try #require(await waitUntil { engine.flow.state.notice == .ready("1.2") })
+            engine.pause = .preflight
+            engine.flow.runMenu()
+        } else {
+            window.loss = UpdateLoss(programs: [RunningProgram(id: TerminalID(), program: "vim", folder: "/")])
+            engine.flow.answer(true)
+            try #require(await waitUntil { if case .confirm = engine.flow.state { true } else { false } })
+            engine.flow.answer(false)
+            engine.pause = .preflight
+            engine.flow.runMenu()
+            engine.flow.answer(true)
+        }
         try #require(await waitUntil { engine.paused })
         engine.flow.runMenu()
         engine.resume()
         try #require(await waitUntil { engine.resumed == 1 })
         #expect(engine.discarded.isEmpty && engine.installed.isEmpty)
+        engine.flow.now = { .now + .seconds(4) }
         window.loss = UpdateLoss()
         engine.flow.runMenu()
         engine.flow.answer(true)
