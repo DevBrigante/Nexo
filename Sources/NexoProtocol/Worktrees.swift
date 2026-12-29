@@ -17,8 +17,11 @@ public struct Worktree: Equatable, Sendable {
     /// The innermost one that has the folder that was asked about.
     public var isCurrent: Bool
     public var folder: Folder
-    /// Which worktree this is, wherever Git moves it. `nil` when nobody could tell, and in the main one.
+    /// Which worktree this is, wherever Git moves it: `mainIdentity`, or one that only this linked one has. `nil` when nobody
+    /// could tell.
     public var identity: String?
+    /// No linked one has it: theirs always have an `@`.
+    public static let mainIdentity = "main"
 
     public init(
         path: String, branch: String?, commit: String, isMain: Bool = false, isCurrent: Bool = false, folder: Folder = .ready,
@@ -41,7 +44,7 @@ public struct Worktree: Equatable, Sendable {
 public struct WorktreeClaim: Codable, Hashable, Sendable {
     /// The folder of the project.
     public var project: String
-    /// `Worktree.identity`, when it is known.
+    /// `Worktree.identity`, when it is known. Without it, any worktree of the repository will do.
     public var identity: String?
 
     public init(project: String, identity: String?) {

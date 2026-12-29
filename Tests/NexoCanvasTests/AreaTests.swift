@@ -306,6 +306,22 @@ private func model(
         #expect(m.document.areas.map(\.id) == [id] && m.activeArea == nil)
     }
 
+    @Test func `the area of the main worktree goes with it, and the one that comes to its folder gets nothing`() {
+        // As it was saved before anybody could tell.
+        let old = area("/principal", branch: "main"), (m, _) = model([(rect(0, 0), old.id)], [old], active: old.id)
+        let before = m.document, linked = ListedWorktree(folder: "/principal", title: "b", identity: "b@1")
+        func main(_ folder: String) -> ListedWorktree { ListedWorktree(folder: folder, title: "main", identity: "main") }
+        #expect(m.update(with: [main("/principal")], isComplete: true, project: "/app"))
+        #expect(m.document.areas.map(\.id) == [old.id] && m.document.areas.map(\.identity) == ["main"])
+
+        let known = m.document
+        #expect(!m.update(with: [linked], isComplete: true, project: "/app"))
+        #expect(m.document == known && m.area(of: "/principal", identity: "b@1") == nil)
+        #expect(m.update(with: [main("/nova-principal"), linked], isComplete: true, project: "/app"))
+        #expect(m.document.areas == [area(known.areas[0], in: "/nova-principal")] && m.document.nodes == before.nodes)
+        #expect(m.area(of: "/principal", identity: "b@1") == nil && m.activeArea == old.id)
+    }
+
     @Test func `an area without identity gets the one of its folder, and no two get the same`() {
         let unknown = area("/exportar"), known = area("/antes", rect(900, 0), branch: "feat/exportar", identity: "e@1")
         let list = [ListedWorktree(folder: "/exportar", title: "feat/exportar", identity: "e@1")]

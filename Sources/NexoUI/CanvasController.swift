@@ -619,7 +619,7 @@ final class CanvasController {
         ListedWorktree(
             folder: worktree.path, title: worktree.title, isCurrent: worktree.isCurrent, isReady: worktree.folder == .ready,
             identity: worktree.identity,
-            isOutOfReach: !worktree.isMain && [.volumeMissing, .denied, .notResponding].contains(worktree.folder)
+            isOutOfReach: [.volumeMissing, .denied, .notResponding].contains(worktree.folder)
         )
     }
 

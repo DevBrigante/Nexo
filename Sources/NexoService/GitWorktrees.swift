@@ -131,7 +131,7 @@ extension GitCommand {
         guard let project = resolved(claim.project), case .folder(let top) = repository(around: project),
               let records = WorktreeRecords(top: top) else { return false }
         return switch records.owner(of: folder) {
-        case .main: claim.identity == nil
+        case .main: claim.identity == nil || claim.identity == Worktree.mainIdentity
         case .linked(let identity): claim.identity == nil || claim.identity == identity
         case .other, .unreadable: false
         }
@@ -184,7 +184,7 @@ extension GitCommand {
         guard info.st_mode & S_IFMT == S_IFDIR else { return (.missing, nil) }
         guard access(path, X_OK) == 0 else { return (problem(errno, path), nil) }
         return switch records.owner(of: path) {
-        case .main where worktree.isMain: (.ready, nil)
+        case .main where worktree.isMain: (.ready, Worktree.mainIdentity)
         case .linked(let identity) where !worktree.isMain: (.ready, identity)
         // Something else came to the place of the one Git still has here.
         case .main, .linked, .other: (.missing, nil)

@@ -69,7 +69,8 @@ public struct CanvasArea: Codable, Equatable, Identifiable, Sendable {
     public var folder: String
     /// The last one Git told. With a detached HEAD, the start of the commit.
     public var branch: String?
-    /// Which worktree it is of, wherever Git moves it. `nil` while nobody could tell.
+    /// Which worktree it is of, wherever Git moves it, also the main one. `nil` while nobody could tell, as in a file from
+    /// before.
     public var identity: String?
     /// While it is empty. With terminals, it takes the place of all of them: see `CanvasModel.bounds`.
     public var frame: CGRect

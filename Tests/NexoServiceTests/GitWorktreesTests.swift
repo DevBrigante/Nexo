@@ -48,7 +48,9 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         try FileManager.default.removeItem(atPath: disk.base + "/gone")
 
         let worktrees = try listed(await disk.read(folder))
-        #expect(worktrees.first == Worktree(path: folder, branch: "main", commit: head, isMain: true, isCurrent: true))
+        #expect(worktrees.first == Worktree(
+            path: folder, branch: "main", commit: head, isMain: true, isCurrent: true, identity: Worktree.mainIdentity
+        ))
         #expect(worktrees.count == 4)
         for (name, branch, folder) in [
             ("two\nlines", "feat/exportar", .ready), ("revisão", nil, .ready), ("gone", "gone", .missing),
@@ -57,7 +59,7 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
             let expected = Worktree(path: found.path, branch: branch, commit: head, folder: folder, identity: found.identity)
             #expect(found == expected && (found.identity == nil) == (folder == .missing), "\(expected.title)")
         }
-        #expect(Set(worktrees.compactMap(\.identity)).count == 2)
+        #expect(Set(worktrees.compactMap(\.identity)).count == 3)
         #expect(worktrees.map(\.title).contains(String(head.prefix(7))))
     }
 
@@ -125,7 +127,7 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         try await disk.run(folder, "config", "core.worktree", "../module")
         for path in [folder, inside, disk.base + "/other"] {
             let main = try #require(try listed(await disk.read(path)).first)
-            #expect(main.isMain && main.path == folder && main.folder == .ready && main.identity == nil)
+            #expect(main.isMain && main.path == folder && main.folder == .ready && main.identity == Worktree.mainIdentity)
         }
     }
 
@@ -164,6 +166,7 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         #expect(isStill(before, second) && isStill(before, nil))
         #expect(!isStill(before, first) && !isStill(after, first) && !isStill(after, nil))
         #expect(isStill(folder, nil) && !isStill(folder, second))
+        #expect(isStill(folder, Worktree.mainIdentity) && !isStill(before, Worktree.mainIdentity))
         // From a project that is itself a worktree, and by a link to it.
         let link = disk.base + "/shortcut"
         try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: before)
@@ -323,7 +326,9 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         try #require(output.count == (1 << 20) + extra)
         let report = await disk.read(project, try disk.saying(output))
         let expected = WorktreeReport.repository(
-            [Worktree(path: project, branch: nil, commit: commit, isMain: true, isCurrent: true)], .complete
+            [Worktree(
+                path: project, branch: nil, commit: commit, isMain: true, isCurrent: true, identity: Worktree.mainIdentity
+            )], .complete
         )
         #expect(report == (extra == 0 ? expected : .unreadable))
     }
