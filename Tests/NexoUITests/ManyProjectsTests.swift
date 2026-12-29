@@ -259,8 +259,10 @@ struct ManyProjectsTests {
         case .itself, .withoutGit:
             scene.picker.whilePicking = { try FileManager.default.moveItem(atPath: away, toPath: a.folder) }
             scene.click(try #require(notice.button))
+            // What stays is about the service, which did stop.
             #expect(await waitUntil {
-                scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil
+                scene.canvas.frameViews.map(\.state.situation) == [.live]
+                    && scene.canvas.notice?.text.text != "A pasta app-pedidos não foi encontrada."
             })
             #expect(shells(service) == ["app-pedidos"])
         case .another, .nothing:
