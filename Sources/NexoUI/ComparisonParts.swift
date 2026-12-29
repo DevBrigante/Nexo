@@ -354,6 +354,7 @@ struct DiffPane: View {
                     }
                     .padding(.leading, D.contentLeading)
                     .padding(.trailing, D.contentTrailing)
+                    .padding(.bottom, D.codeToNote)
                 }
             }
             noteLine

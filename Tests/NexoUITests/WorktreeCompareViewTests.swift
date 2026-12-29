@@ -369,6 +369,22 @@ struct WorktreeCompareViewTests {
         #expect(place == CGPoint(x: end.x, y: 0))
     }
 
+    @Test func `code with more lines than fit ends as far from the note as in a card without them`() async throws {
+        let scene = Scene(), lines = Array(repeating: "+" + String(repeating: "W", count: 460), count: 80)
+        let modal = try await open(compared(lines), in: scene)
+        for (size, rows) in [(Metrics.window, 7), (Metrics.minWindow, 3)] as [(CGSize, CGFloat)] {
+            scene.window.setContentSize(size)
+            // From the bottom of the card to the end of the code: the buttons, the note, and what is between them.
+            let bottom = Metrics.Diff.bottomDividerFromBottom + Metrics.Diff.noteToDivider + Metrics.Diff.noteHeight / 2 + 46
+            var code: CGRect { modal.card.convert(modal.code.bounds, from: modal.code) }
+            #expect(await waitUntil {
+                scene.window.layoutIfNeeded()
+                return abs(code.maxY - (modal.card.frame.height - bottom)) <= 0.5
+            }, "\(code) in \(modal.card.frame)")
+            #expect(abs(code.minY - 170) <= 0.5 && code.height >= rows * Metrics.Diff.codeLineHeight, "\(code)")
+        }
+    }
+
     @Test func `every line of the code comes with its color, and one that was cut says so`() throws {
         let modal = WorktreeCompareView(state: compared(["+ a", "+ b"], isTruncated: true), theme: .light) { _ in }
         #expect(modal.code.rows.map(\.style) == [.hunk, .added, .added, .note])
