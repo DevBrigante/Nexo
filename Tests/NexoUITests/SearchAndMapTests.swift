@@ -281,7 +281,7 @@ struct SearchAndMapTests {
         let service = TestService()
         let scene = Scene(service: service) { try await relay.connect(to: service) }
         await scene.controller.start()
-        let terminal = try await scene.open(at: 100, 120)
+        let terminal = try await scene.open(at: 400, 120)
 
         // Enlarged terminal hides search button and zoom controls (with map button) and blocks opening both panels.
         scene.click(terminal.enlargeButton)
@@ -296,7 +296,9 @@ struct SearchAndMapTests {
         // Clicking outside search (even over a close button) only dismisses search.
         service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.click(scene.canvas.searchButton)
-        try #require(scene.canvas.searchPanel != nil)
+        let search = try #require(scene.canvas.searchPanel)
+        scene.window.layoutIfNeeded()
+        try #require(!search.cardFrame.contains(scene.center(terminal.closeButton)))
         scene.click(terminal.closeButton)
         _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
         #expect(scene.canvas.searchPanel == nil && scene.canvas.dialog == nil)
