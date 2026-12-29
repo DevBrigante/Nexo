@@ -204,9 +204,10 @@ func processorTime(_ work: () -> Void) -> Duration {
     return .nanoseconds(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start)
 }
 
-/// The disk has more time to answer than in the app, for the same reason.
-func inspector(_ git: GitCommand?, gitTimeout: Duration = .seconds(30)) -> FolderInspector {
-    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
+/// The disk has more time to answer than in the app, for the same reason. And nobody gives up on Git before its time, unless
+/// the test says so.
+func inspector(_ git: GitCommand?, gitTimeout: Duration = .seconds(30), gitPatience: Duration? = nil) -> FolderInspector {
+    FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout, gitPatience: gitPatience ?? gitTimeout)
 }
 
 /// Attaches without reading anything back. A `Channel` would read a little ahead on its own, and the service would be
@@ -569,6 +570,64 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         }
     }
 
+    @Test func `leaving a folder and coming back leaves behind what was being read of it`() async throws {
+        let readings = Atomic(0), gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let git = LocalGit(timeout: .seconds(60)) { folder in
+            guard folder == "/private/etc" else { return "main" }
+            guard readings.add(1, ordering: .relaxed).newValue == 1 else { return "new" }
+            gate.wait()
+            return "old"
+        }
+        let (client, inbox) = try window(core(git: git))
+        let id = try await open(client).id
+        for folder in ["/private/etc", "/private/tmp", "/private/etc"] {
+            factory.created[0].folder = folder
+            try #require(await waitUntil { await inbox.states(id).last?.folder == folder })
+            try #require(await waitUntil { readings.load(ordering: .relaxed) == 1 })
+        }
+        // The service does one thing at a time, and noticing the folder and asking for its branch is one of them.
+        _ = try await client.request(.list, as: Session.self)
+        gate.signal()
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "new" })
+        #expect(await !inbox.states(id).contains { $0.branch == "old" })
+    }
+
+    @Test func `with no window to see it, leaving a folder also leaves behind what was being read of it`() async throws {
+        let readings = Atomic(0), gate = DispatchSemaphore(value: 0)
+        defer { gate.signal() }
+        let git = LocalGit(timeout: .seconds(60)) { folder in
+            guard folder == "/private/etc" else { return "main" }
+            guard readings.add(1, ordering: .relaxed).newValue == 1 else { return "new" }
+            gate.wait()
+            return "old"
+        }
+        let core = core(git: git)
+        let (first, serving) = try windowToClose(core)
+        let id = try await open(first).id, shell = factory.created[0]
+        shell.folder = "/private/etc"
+        try #require(await waitUntil { readings.load(ordering: .relaxed) == 1 })
+        first.close()
+        await serving.value
+        for folder in ["/private/tmp", "/private/etc"] {
+            shell.folder = folder
+            // The service looks again after some output, at the program and then at the folder. When it looks for the second
+            // time, the first one is over.
+            let checks = shell.checks
+            try #require(await waitUntil {
+                shell.emit(".")
+                return shell.checks >= checks + 2
+            })
+        }
+
+        let (second, inbox) = try window(core)
+        #expect(try await second.request(.list, as: Session.self).terminals.map(\.folder) == ["/private/etc"])
+        gate.signal()
+        #expect(await waitUntil { await inbox.states(id).last?.branch == "new" })
+        #expect(await !inbox.states(id).contains { $0.branch == "old" })
+        second.close()
+    }
+
     @Test func `a stuck reading does not hold the other terminals`() async throws {
         let branches = FakeBranches(["/private/var": "main"], stuck: ["/private/tmp"])
         let (client, inbox) = try window(core(git: branches.git()))
@@ -598,6 +657,28 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
         branches.release()
         #expect(try await inspection.value == FolderInfo(branch: "main"))
         #expect(try await opening.value.folder == "/private/tmp")
+    }
+
+    @Test func `a disk that takes too long does not take away the branch already known of the folder`() async throws {
+        let isStuck = Flag(), wasAsked = Flag(), gate = DispatchSemaphore(value: 0)
+        defer { for _ in 0..<8 { gate.signal() } }
+        let git = LocalGit(timeout: .milliseconds(100)) { _ in
+            guard isStuck.isSet else { return "main" }
+            wasAsked.set()
+            gate.wait()
+            return "main"
+        }
+        let (client, inbox) = try window(core(git: git))
+        let id = try await open(client).id
+        try #require(await waitUntil { await inbox.states(id).last?.branch == "main" })
+        isStuck.set()
+        try #require(await waitUntil { wasAsked.isSet })
+        // Each of these waits for the same disk, for as long as the reading of the terminal, and starts after it.
+        for _ in 0..<2 {
+            #expect(try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) == FolderInfo(branch: nil))
+        }
+        #expect(try await client.request(.list, as: Session.self).terminals.first?.branch == "main")
+        #expect(await inbox.states(id).allSatisfy { $0.branch == "main" })
     }
 
     @Test func `opening on a branch that changed creates no process`() async throws {

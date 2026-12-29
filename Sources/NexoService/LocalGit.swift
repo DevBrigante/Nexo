@@ -1,6 +1,5 @@
 import Foundation
 import NexoProtocol
-import Synchronization
 
 /// Reads the branch of a folder straight from the files of Git, without running `git`.
 ///
@@ -11,47 +10,34 @@ final class LocalGit: Sendable {
 
     private let timeout: Duration
     private let read: @Sendable (String) -> String?
-    private let queue = DispatchQueue(label: "nexo.git", attributes: .concurrent)
-    /// One reading per folder. Those that ask for a folder still being read wait for the same one, so a stuck disk never
-    /// holds more than one thread for each folder.
-    private let readings = Mutex<[String: Task<String?, Never>]>([:])
+    private let readings: FreshReadings<String, String?>
 
-    init(timeout: Duration = .seconds(1), read: @escaping @Sendable (String) -> String? = LocalGit.readHead) {
+    enum Answer: Equatable {
+        /// `nil` outside Git and on any failure.
+        case branch(String?)
+        /// The disk took too long, and nothing is known.
+        case late
+    }
+
+    init(
+        timeout: Duration = .seconds(1), queue: DispatchQueue = DispatchQueue(label: "nexo.git", attributes: .concurrent),
+        read: @escaping @Sendable (String) -> String? = LocalGit.readHead
+    ) {
         self.timeout = timeout
+        readings = FreshReadings(queue: queue)
         self.read = read
     }
 
     /// The branch, or the start of the commit when there is none. `nil` outside Git, on any failure and past the timeout.
     func head(of folder: String) async -> String? {
-        let reading = reading(folder)
-        let (answers, answer) = AsyncStream.makeStream(of: String?.self)
-        // Not a task group: it would wait for the stuck reading.
-        let waiting = Task { answer.yield(await reading.value) }
-        let limit = Task { [timeout] in
-            try? await Task.sleep(for: timeout)
-            answer.yield(nil)
-        }
-        defer {
-            waiting.cancel()
-            limit.cancel()
-        }
-        for await branch in answers { return branch }
-        return nil
+        if case .branch(let branch) = await look(at: folder) { branch } else { nil }
     }
 
-    private func reading(_ folder: String) -> Task<String?, Never> {
-        readings.withLock { readings in
-            if let current = readings[folder] { return current }
-            let task = Task { [self] in
-                let branch = await withCheckedContinuation { continuation in
-                    queue.async { [read] in continuation.resume(returning: read(folder)) }
-                }
-                self.readings.withLock { $0[folder] = nil }
-                return branch
-            }
-            readings[folder] = task
-            return task
-        }
+    /// Always from a reading that starts after this.
+    func look(at folder: String) async -> Answer {
+        let reading = await readings.read(folder, within: timeout) { [read] in read(folder) }
+        guard let branch = reading else { return .late }
+        return .branch(branch)
     }
 
     // MARK: Files

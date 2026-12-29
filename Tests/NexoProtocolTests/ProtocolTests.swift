@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 10 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 11 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -46,6 +46,7 @@ import Testing
             .reopen(id, folder: "/tmp/naïve folder"),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
+            .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)
@@ -112,6 +113,47 @@ import Testing
             .init(program: "cla\u{1B}ude", folder: "/tmp/\u{202E}ap\u{07}i"),
         ])), n: call.n))
         #expect(try await hello.terminals == [.init(program: "claude", folder: "/tmp/api")])
+        client.close()
+        service.close()
+    }
+
+    @Test func `a request that is cancelled leaves nobody waiting, and its late answer is ignored`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let cancelled = Task { try await client.request(.clock, as: Int.self, isCancellable: true) }
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+        async let answer = client.request(.clock, as: Int.self, isCancellable: true)
+        let next = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(1), n: call.n))
+        service.send(try Message.encode(.success(2), n: next.n))
+        #expect(try await answer == 2)
+        client.close()
+        service.close()
+    }
+
+    @Test func `cancelling a request whose answer arrived changes nothing`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let (arrivals, arrival) = AsyncStream.makeStream(of: Int.self)
+        let (gate, opening) = AsyncStream.makeStream(of: Void.self)
+        let request = Task {
+            try await client.request(.clock, as: Int.self, isCancellable: true) { answer in
+                arrival.yield(answer)
+                for await _ in gate { break }
+            }
+        }
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(7), n: call.n))
+        for await answer in arrivals {
+            #expect(answer == 7)
+            break
+        }
+        request.cancel()
+        opening.yield()
+        #expect(try await request.value == 7)
         client.close()
         service.close()
     }

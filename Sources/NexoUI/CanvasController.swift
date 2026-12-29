@@ -11,6 +11,9 @@ final class CanvasController {
     private(set) var workspace: Workspace
     /// A terminal did not open, and the reason may be the folder.
     var onOpenFailed: (() async -> Void)?
+    /// The shell of a terminal did not come back, and this looks at its folder. When macOS does not let Nexo in, whoever
+    /// answers tells the person. `nil` when there is nothing to say yet.
+    var onShellFailed: ((_ folder: String) async -> FolderReport?)?
     /// The person wants to show where the folder of the project is now.
     var onLocateProject: (() async -> Void)?
     /// The tool is on, and the next terminal is about to start in the folder of the project.
@@ -49,6 +52,9 @@ final class CanvasController {
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
     private var isChoosingFolder = false
+    /// What is wrong with the folders whose terminals have no shell because of them.
+    private var badFolders: [String: FolderProblem] = [:]
+    private var folderCheck: Task<Void, Never>?
     private struct LoadingState {
         var expected: Int
         var received = 0
@@ -65,10 +71,19 @@ final class CanvasController {
         }
     }
 
+    /// What the service said when the stroke began.
+    private enum StrokeBranch {
+        /// `nil` outside Git, and also when the folder has a problem: opening in it tells which.
+        case known(String?)
+        /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
+        case lost
+    }
+
     private var loading: LoadingState?
-    /// Which look at the folder of the project counts, for the dashed preview and `expectedBranch`.
+    /// Which look at the folder of the project counts, for the dashed preview.
     private var inspectGeneration = 0
-    private var drawingBranch: String?
+    /// The branch when the stroke began, which may still be on its way when it ends.
+    private var strokeBranch: Task<StrokeBranch, Never>?
     private var destinationBranch: String?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
     private var receivedChange: Set<TerminalID> = []
@@ -180,12 +195,12 @@ final class CanvasController {
         canvasView.onDrawArea = { [weak self] frame in
             guard let self else { return }
             let folder = self.workspace.folder
-            let expectedBranch = self.drawingBranch
-            self.drawingBranch = nil
+            let branch = self.strokeBranch
+            self.strokeBranch = nil
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
-            Task { await self.openTerminal(at: frame, folder: folder, expectedBranch: expectedBranch, choice: choice) }
+            Task { await self.openTerminal(at: frame, folder: folder, expecting: branch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing() }
@@ -228,6 +243,7 @@ final class CanvasController {
             canvasView.frameViews.forEach { client.post(.detach($0.id)) }
         }
         inUse = nil
+        stopCheckingFolders()
         notices.dropMessage()
         model.select([])
         canvasView.clear()
@@ -294,7 +310,7 @@ final class CanvasController {
             self.layoutNotice = nil
             notices.notify(layoutNotice)
         }
-        showSituations()
+        showSituations(checkingAgain: true)
         updateSecureInput()
     }
 
@@ -324,6 +340,7 @@ final class CanvasController {
 
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
+        stopCheckingFolders()
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
         canvasView.show(enlarged: nil)
         if let focused = canvasView.frameViews.first(where: \.isFocused) {
@@ -344,36 +361,53 @@ final class CanvasController {
 
     private func toolChanged(_ active: Bool) {
         inspectGeneration += 1
-        drawingBranch = nil
+        strokeBranch = nil
         destinationBranch = nil
         showDestination()
         guard active else { return }
-        inspectDestination(forStroke: false)
+        inspectDestination()
         onToolActivate?()
     }
 
-    private func startDrawing() {
-        drawingBranch = nil
-        inspectDestination(forStroke: true)
-    }
+    private func startDrawing() { strokeBranch = inspectDestination() }
 
-    private func inspectDestination(forStroke: Bool) {
-        guard let client = connection.client else { return }
+    /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
+    @discardableResult
+    private func inspectDestination() -> Task<StrokeBranch, Never>? {
+        guard let client = connection.client else { return nil }
         inspectGeneration += 1
         let current = inspectGeneration, folder = workspace.folder
-        Task {
-            guard let info = try? await client.request(.inspect(folder: folder), as: FolderInfo.self) else { return }
-            guard current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive else { return }
-            if forStroke { drawingBranch = info.branch }
-            destinationBranch = info.branch
-            showDestination()
+        return Task {
+            let info: FolderInfo
+            do {
+                info = try await client.request(.inspect(folder: folder), as: FolderInfo.self)
+            } catch NexoError.channelClosed {
+                return .lost
+            } catch {
+                return .known(nil)
+            }
+            if current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive {
+                destinationBranch = info.branch
+                showDestination()
+            }
+            return .known(info.branch)
         }
     }
 
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
-    private func openTerminal(at frame: CGRect, folder: String, expectedBranch: String?, choice: Int) async {
+    private func openTerminal(
+        at frame: CGRect, folder: String, expecting branch: Task<StrokeBranch, Never>?, choice: Int
+    ) async {
+        // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
+        var expectedBranch: String?
+        switch await branch?.value {
+        case .known(let known): expectedBranch = known
+        // The canvas already says that the service is gone, and the person draws again.
+        case .lost: return
+        case nil: break
+        }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect(), workspace.folder == folder else { return }
 
@@ -526,20 +560,69 @@ final class CanvasController {
 
     // MARK: Terminals without a shell
 
-    /// One missing folder at a time, and it does not change while it is still missing.
-    private func showSituations() {
+    /// One missing folder at a time, and it does not change while it is still missing. A shell also fails to open where macOS
+    /// does not let it in, so the notice about the shell waits for what the folder says. `checkingAgain` is for when that may
+    /// have changed.
+    private func showSituations(checkingAgain: Bool = false) {
         let states = canvasView.frameViews.map(\.state)
-        let missing = states.filter { $0.situation == .folderMissing }.map(\.folder)
+        let failed = Set(states.filter { $0.situation == .shellFailed }.map(\.folder))
+        badFolders = badFolders.filter { failed.contains($0.key) }
+        let gone = badFolders.filter { $0.value != .denied }
+        let missing = states.filter { $0.situation == .folderMissing || gone[$0.folder] != nil }.map(\.folder)
         let shown = notices.missingFolder
         if shown.map(missing.contains) != true {
             if let shown { notices.dismiss(.folderMissing(shown)) }
             if let next = missing.first { notices.notify(.folderMissing(next)) }
         }
-        if !states.contains(where: { $0.situation == .shellFailed }) {
-            notices.dismiss(.shellFailedToReopen)
+        let unexplained = failed.subtracting(badFolders.keys)
+        if unexplained.isEmpty { notices.dismiss(.shellFailedToReopen) }
+        if checkingAgain {
+            checkFolders(failed)
         } else if !notices.has(.shellFailedToReopen) {
-            notices.notify(.shellFailedToReopen)
+            checkFolders(unexplained)
         }
+    }
+
+    private func checkFolders(_ folders: Set<String>) {
+        guard !folders.isEmpty, folderCheck == nil else { return }
+        folderCheck = Task {
+            var good: Set<String> = [], back: Set<String> = [], isComplete = true
+            for folder in folders.sorted() {
+                let report = await onShellFailed?(folder)
+                guard !Task.isCancelled else { return }
+                if let report, let problem = FolderProblem(report) {
+                    badFolders[folder] = problem
+                } else if report == nil {
+                    isComplete = false
+                } else if badFolders.removeValue(forKey: folder) != nil {
+                    back.insert(folder)
+                } else {
+                    good.insert(folder)
+                }
+            }
+            // The folder was the only reason, and it is over.
+            if !back.isEmpty { await reopenShells { $0.situation == .shellFailed && back.contains($0.folder) ? $0.folder : nil } }
+            guard !Task.isCancelled else { return }
+            folderCheck = nil
+            let isShellToBlame = canvasView.frameViews.contains { $0.state.situation == .shellFailed && good.contains($0.state.folder) }
+            if isShellToBlame, !notices.has(.shellFailedToReopen) { notices.notify(.shellFailedToReopen) }
+            // Without an answer, the next change in a terminal asks again.
+            if isComplete { showSituations() }
+        }
+    }
+
+    private func stopCheckingFolders() {
+        folderCheck?.cancel()
+        folderCheck = nil
+    }
+
+    /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
+    /// when the project comes to the screen.
+    func folderIsBack() {
+        for state in connection.terminals where state.situation == .shellFailed && state.isInFolder(of: workspace) {
+            badFolders[state.folder] = .denied
+        }
+        if isActive, isSettled { showSituations(checkingAgain: true) }
     }
 
     /// The new place of a folder is the same for every terminal that was in it.
@@ -555,14 +638,14 @@ final class CanvasController {
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
-        await reopenShells { $0.situation == .folderMissing && $0.folder == folder ? chosen : nil }
+        await reopenShells { $0.situation != .live && $0.folder == folder ? chosen : nil }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
     /// tries its own folder, which may be back.
     func reopenShells(movedFrom old: String, to new: String) async {
         await reopenShells { state in
-            guard state.situation == .folderMissing else { return nil }
+            guard state.situation != .live else { return nil }
             let wasInside = state.folder == old || state.folder.hasPrefix(old + "/")
             return wasInside ? new + state.folder.dropFirst(old.count) : state.folder
         }
@@ -570,6 +653,7 @@ final class CanvasController {
 
     func reopenFailedShells() async {
         await reopenShells { $0.situation == .shellFailed ? $0.folder : nil }
+        if isActive { showSituations(checkingAgain: true) }
     }
 
     /// In the folder each one gets. The notice stays while one of them fails.

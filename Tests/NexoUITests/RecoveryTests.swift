@@ -10,8 +10,11 @@ import Testing
 
 /// Opens the terminals side by side, each one in the folder given.
 @MainActor
-private func open(_ folders: [String], in service: RestartingService, base: URL? = nil) async throws -> Scene {
-    let scene = Scene(base: base, connect: service.connect)
+private func open(
+    _ folders: [String], in service: RestartingService, base: URL? = nil,
+    projects: [Workspace] = [Workspace(id: Scene.project, folder: Scene.home)]
+) async throws -> Scene {
+    let scene = Scene(base: base, projects: projects, connect: service.connect)
     await scene.controller.start()
     for (index, folder) in folders.enumerated() {
         scene.drawArea(CGRect(x: 20 + CGFloat(index) * 220, y: 100, width: 400, height: 250))
@@ -188,7 +191,10 @@ struct ServiceStopTests {
         let ids = scene.canvas.frameViews.map(\.id), places = scene.controller.document
         for round in 1...5 {
             for (index, id) in ids.enumerated() {
-                service.current.shells[index].emit("round \(round) of \(index)\r\n")
+                // Folders are looked at together, so the shells may come back in another order.
+                let pid = try #require(scene.canvas.frameView(id)).state.pid
+                let shell = try #require(service.current.shells.first { $0.pid == pid })
+                shell.emit("round \(round) of \(index)\r\n")
                 try #require(await waitUntil { service.text(id)?.contains("round \(round) of \(index)") == true })
             }
             service.crash()
@@ -200,7 +206,10 @@ struct ServiceStopTests {
                 scene.click(try #require(notice.button))
             }
             _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
-            try #require(await waitUntil { service.current.shells.count == 2 })
+            try #require(await waitUntil {
+                let pids = Set(service.current.shells.map(\.pid))
+                return pids.count == 2 && Set(scene.canvas.frameViews.map(\.state.pid)) == pids
+            })
             #expect(service.current.connections == 1)
             #expect(scene.canvas.frameViews.map(\.id) == ids && scene.controller.document == places)
         }
@@ -425,6 +434,96 @@ struct LastSessionTests {
         #expect(await waitUntil { scene.canvas.notice == nil })
         #expect(service.current.shells.count == 2)
         #expect(await waitUntil { frames[1].text.contains(/text 1\s+── Sessão restaurada/) })
+    }
+
+    @Test func `when macOS closes the folder of a terminal, the folder is told and not the shell`() async throws {
+        try ["docs", "api", "novo"].forEach(create)
+        defer {
+            chmod(folder("docs"), 0o700)
+            try? FileManager.default.removeItem(at: folders)
+        }
+        let first = try await open([folder("docs"), folder("api")], in: service)
+        #expect(await first.controller.quit())
+        try #require(chmod(folder("docs"), 0) == 0)
+        service.crash(in: [folder("docs")])
+
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        #expect(scene.canvas.notice == nil)
+        let dialog = try await scene.dialog("Sem acesso à pasta")
+        #expect(dialog.lines.first?.text == "O macOS não permitiu ler a pasta docs.")
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.shellFailed, .live])
+        scene.picker.answers = [folder("novo")]
+        scene.click(dialog.confirmButton)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .live] })
+        #expect(service.current.shells.map(\.folder) == ["api", "novo"].map(folder))
+        #expect(scene.canvas.notice == nil && scene.canvas.dialog == nil)
+        #expect(await scene.controller.quit())
+    }
+
+    @Test func `the shells of a project come back by themselves when macOS lets Nexo into its folder again`() async throws {
+        try ["app", "docs"].forEach(create)
+        defer {
+            chmod(folder("app"), 0o700)
+            try? FileManager.default.removeItem(at: folders)
+        }
+        let app = Workspace(id: UUID(), folder: folder("app"))
+        let first = try await open([folder("app"), folder("docs")], in: service, projects: [app])
+        #expect(await first.controller.quit())
+        try #require(chmod(folder("app"), 0) == 0)
+        service.crash(in: [folder("app")])
+
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        _ = try await scene.dialog("Sem acesso à pasta")
+        #expect(scene.canvas.notice == nil && scene.controller.document.id == app.id)
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.shellFailed, .live])
+        scene.esc()
+
+        // The panel looks at the folder of the project on the screen.
+        try #require(chmod(folder("app"), 0o700) == 0)
+        service.current.refusedFolders = []
+        scene.window.switchProject(nil)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .live] })
+        #expect(scene.canvas.notice == nil)
+        #expect(await scene.controller.quit())
+    }
+
+    @Test func `a project whose only shell failed for lack of access gets it back on coming to the screen`() async throws {
+        try ["app", "docs"].forEach(create)
+        defer {
+            chmod(folder("app"), 0o700)
+            try? FileManager.default.removeItem(at: folders)
+        }
+        let app = Workspace(id: UUID(), folder: folder("app")), docs = Workspace(id: UUID(), folder: folder("docs"))
+        let first = try await open([folder("app")], in: service, projects: [app, docs])
+        let place = first.canvas.frameViews[0].frame, id = first.canvas.frameViews[0].id
+        await first.controller.enter(docs.id)
+        try #require(first.controller.document.id == docs.id)
+        #expect(await first.controller.quit())
+        try #require(chmod(folder("app"), 0) == 0)
+        service.crash(in: [folder("app")])
+
+        // The project never comes to the screen while its folder is closed.
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        await scene.controller.enter(app.id)
+        _ = try await scene.dialog("Sem acesso à pasta")
+        #expect(scene.controller.document.id == docs.id && service.current.shells.isEmpty)
+        scene.esc()
+
+        try #require(chmod(folder("app"), 0o700) == 0)
+        service.current.refusedFolders = []
+        await scene.controller.enter(app.id)
+        try #require(scene.controller.document.id == app.id)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        let frameView = try #require(scene.canvas.frameViews.first)
+        #expect(frameView.id == id && frameView.frame == place)
+        #expect(await waitUntil { frameView.text.contains(/text 0\s+── Sessão restaurada/) })
+        #expect(service.current.shells.map(\.folder) == [folder("app")] && service.current.shells[0].typed.isEmpty)
+        #expect(scene.canvas.notice == nil && scene.canvas.dialog == nil)
+        #expect(await scene.controller.quit())
+        #expect(service.listed == [folder("app")])
     }
 
     @Test func `a shell that exits by itself leaves the text and the place, and trying again opens it`() async throws {
