@@ -42,8 +42,9 @@ final class LocalFileCopy {
             else { throw LocalFilesProblem.reviewRequired }
             try worker.verify(survey.source)
         }
-        phase = .creating
     }
+
+    func willWrite() { phase = .creating }
 
     func remember(_ folder: String, _ record: String) throws(WorktreeProblem) {
         try attempt {
@@ -98,6 +99,9 @@ final class LocalFileCopy {
                       let file = try input.read(name, sha256: source.commit.count == 64, budget: &budget, collecting: true),
                       file.reading == choice.reading, !file.reading.sensitive else { throw LocalFilesProblem.reviewRequired }
                 try verifyTarget()
+                guard try commands.ignored([path]).isEmpty,
+                      let checked = try LocalDirectory.root(source.folder).parent(of: path), checked.chain == input.chain,
+                      try checked.stamp(name) == choice.reading.stamp else { throw LocalFilesProblem.reviewRequired }
                 try budget.check()
                 guard let parent = try root.parent(of: path, create: true) else { throw WorktreeProblem.folderInvalid }
                 let temporary = ".nexo-copy-" + UUID().uuidString
@@ -120,7 +124,9 @@ final class LocalFileCopy {
             }
             try worker.verify(source)
             try verifyTarget()
-            guard try commands.indexDigest() == survey.index else { throw LocalFilesProblem.reviewRequired }
+            guard try commands.indexDigest() == survey.index, try commands.ignored(paths).isEmpty
+            else { throw LocalFilesProblem.reviewRequired }
+            try commands.checkFilters(paths)
             for (path, stamp, chain) in published {
                 try budget.check()
                 guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path), parent.chain == chain,
