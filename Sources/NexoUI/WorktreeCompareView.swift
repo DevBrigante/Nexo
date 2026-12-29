@@ -451,6 +451,56 @@ private struct DiffLabel: NSViewRepresentable {
     }
 }
 
+/// `DestinationNote` in the width there is, in one line or two.
+private struct DestinationNoteLabel: NSViewRepresentable {
+    let note: DestinationNote
+    let color: ColorValue
+
+    final class Box: NSView {
+        var note: DestinationNote { didSet { needsLayout = true } }
+        let lines: [TextLabel]
+
+        init(_ note: DestinationNote, color: NSColor) {
+            self.note = note
+            lines = (0..<2).map { _ in TextLabel(font: Fonts.secondaryText, color: color) }
+            super.init(frame: .zero)
+            lines.forEach(addSubview)
+            // The first one says it all.
+            lines[1].setAccessibilityElement(false)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            let height = Metrics.Diff.noteHeight, texts = note.lines(width: bounds.width, font: Fonts.secondaryText)
+            lines[0].accessibleText = note.whole
+            for (index, label) in lines.enumerated() {
+                label.isHidden = index >= texts.count
+                label.text = index < texts.count ? texts[index] : ""
+                label.place(x: 0, midY: height / 2 + height * CGFloat(index), width: bounds.width, isExact: true)
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Box { Box(note, color: color.ns) }
+
+    func updateNSView(_ box: Box, context: Context) {
+        box.note = note
+        box.lines.forEach { $0.color = color.ns }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
+        // Without a width to fit in, all of it in one line.
+        let whole = TextLabel(note.whole, font: Fonts.secondaryText, color: color.ns).naturalWidth
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? whole
+        return CGSize(width: width, height: Metrics.Diff.noteHeight * CGFloat(box.lines.count))
+    }
+}
+
 private struct WorktreeCompareBodyView: View {
     private typealias D = Metrics.Diff
     let model: WorktreeCompareView.Model
@@ -781,23 +831,14 @@ private struct WorktreeCompareBodyView: View {
     }
 
     private func noteLine(for diff: WorktreeDiff) -> some View {
-        let text: String = switch diff.header.sourceStatus {
-        case .clean:
-            "O destino é \(state.targetBranch). A worktree será mantida."
-        case .dirty:
-            "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
-        case .unknown:
-            "Não foi possível conferir alterações sem commit."
-        }
-        return DiffLabel(
-            text: text, font: Fonts.secondaryText, color: tokens.secondary,
-            height: D.noteHeight, truncation: .byTruncatingTail
-        )
-        .padding(.leading, D.contentLeading + D.contentHeaderLeading)
-        .padding(.trailing, D.contentTrailing)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.bottom, D.noteToDivider - D.noteHeight / 2)
-        .accessibilityLabel(text)
+        let note = DestinationNote(status: diff.header.sourceStatus, target: state.targetBranch)
+        // The second line has its place below the first, which never moves.
+        return DestinationNoteLabel(note: note, color: tokens.secondary)
+            .padding(.leading, D.contentLeading + D.contentHeaderLeading)
+            .padding(.trailing, D.contentTrailing)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.bottom, D.noteToDivider - D.noteHeight / 2 - D.noteHeight)
+            .accessibilityLabel(note.whole)
     }
 
     private struct LineRow {

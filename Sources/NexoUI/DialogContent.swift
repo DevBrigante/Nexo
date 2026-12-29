@@ -51,9 +51,12 @@ struct DialogContent {
 
     var layout = Layout.alert
     var title: String
+    /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the secondary text.
+    var spokenTitle: String?
     var text: String
     var textLines = Metrics.Dialog.textLines
     var secondary: String
+    var spokenSecondary: String?
     /// One more line, below the secondary text.
     var note: String?
     /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.

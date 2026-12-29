@@ -10,6 +10,42 @@ extension WorktreePresentation {
     }
 }
 
+/// What the comparison says below the changes.
+struct DestinationNote: Equatable {
+    let status: WorktreeDiffHeader.SourceStatus
+    let target: String
+
+    private static let start = "O destino é "
+
+    /// After the branch. `nil` when the note is not about it.
+    private var rest: String? {
+        switch status {
+        case .clean: "A worktree será mantida."
+        case .dirty: "Alterações sem commit não aparecem aqui."
+        case .unknown: nil
+        }
+    }
+
+    /// In one line, with the whole name.
+    var whole: String {
+        rest.map { "\(Self.start)\(target). \($0)" } ?? "Não foi possível conferir alterações sem commit."
+    }
+
+    /// Only the branch gives way, in the middle. When that is not enough, there are two lines.
+    @MainActor
+    func lines(width: CGFloat, font: NSFont) -> [String] {
+        func measure(_ text: String) -> CGFloat {
+            (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up)
+        }
+        guard let rest, measure(whole) > width else { return [whole] }
+        func fitting(_ end: String) -> String {
+            WorktreePresentation.fittingBranch(target, between: Self.start, and: end, width: width, font: font)
+        }
+        let end = ". " + rest
+        return width - measure(Self.start + end) >= Metrics.Diff.noteBranchWidth ? [fitting(end)] : [fitting("."), rest]
+    }
+}
+
 extension DialogContent {
     @MainActor
     static func branchChanged(_ branch: String) -> DialogContent {
@@ -19,7 +55,8 @@ extension DialogContent {
             width: D.Shape.folder.size.width - D.margin - D.titleToEdge, font: Fonts.formTitle
         )
         return DialogContent(
-            layout: .worktree, title: title, text: "Outro commit entrou após a última comparação.",
+            layout: .worktree, title: title, spokenTitle: "A branch \(WorktreePresentation.cleanBranch(branch)) mudou",
+            text: "Outro commit entrou após a última comparação.",
             secondary: "Revise o novo diff antes de integrar.",
             buttons: [
                 Button(title: "Voltar", width: D.alertBackWidth),
@@ -79,14 +116,14 @@ extension DialogContent {
                 title: "A integração parou no meio"
             )
         case .unconfirmed:
-            let name = fitMiddle(
-                WorktreePresentation.cleanBranch(target), width: D.Shape.folder.size.width - D.margin * 2,
-                font: Fonts.secondaryText
+            let whole = WorktreePresentation.cleanBranch(target)
+            let name = fitMiddle(whole, width: D.Shape.folder.size.width - D.margin * 2, font: Fonts.secondaryText)
+            func check(_ name: String) -> String { "Confira a branch \(name) antes de tentar de novo." }
+            var result = content(
+                "Não foi possível confirmar o resultado.", check(name), title: "Confira a integração"
             )
-            return content(
-                "Não foi possível confirmar o resultado.", "Confira a branch \(name) antes de tentar de novo.",
-                title: "Confira a integração"
-            )
+            result.spokenSecondary = check(whole)
+            return result
         }
     }
 }

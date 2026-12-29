@@ -854,6 +854,8 @@ enum Metrics {
         /// From the middle of the destination note to the footer divider.
         static let noteToDivider: CGFloat = 54
         static let noteHeight: CGFloat = 18
+        /// With less than this, a shortened branch says nothing, and the note goes on in a second line.
+        static let noteBranchWidth: CGFloat = 60
         /// From the lower edge of the branch divider to the top of the state icon.
         static let stateTop: CGFloat = 84
         static let stateIcon: CGFloat = 39

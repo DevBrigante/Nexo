@@ -220,7 +220,7 @@ struct WorktreeIntegrationViewTests {
             theme: .light
         ) { _ in }
         let label = modal.integrateButton.label
-        #expect(label.text.hasPrefix("Integrar em release") && label.text.contains("…") && label.text.hasSuffix("fim"))
+        expectShortened(target, in: label.text, after: "Integrar em ", before: "")
         #expect(label.naturalWidth <= Metrics.Diff.actionWidth - Metrics.Dialog.buttonPadding * 2)
         #expect(modal.integrateButton.accessibilityLabel() == "Integrar em " + target)
     }
@@ -623,20 +623,96 @@ struct WorktreeIntegrationViewTests {
 
     @Test(arguments: ["pedidos-", "W", "fix/"])
     func `a long branch name leaves every word around it in sight`(part: String) throws {
-        let name = String(repeating: part, count: 60) + "\u{202E}\nfim"
-        try expectWhole(.integrationProblem(.unconfirmed, target: name))
-        let changed = DialogContent.branchChanged(name)
+        // Names have no control characters on the screen, nor more than 255 letters.
+        let raw = String(repeating: part, count: 60) + "\u{202E}\nfim", name = WorktreePresentation.cleanBranch(raw)
+        let unconfirmed = DialogContent.integrationProblem(.unconfirmed, target: raw)
+        try expectWhole(unconfirmed)
+        expectShortened(name, in: unconfirmed.secondary, after: "Confira a branch ", before: " antes de tentar de novo.")
+        let changed = DialogContent.branchChanged(raw)
         try expectWhole(changed)
-        #expect(changed.title.hasPrefix("A branch " + part) && changed.title.hasSuffix("fim mudou") && changed.title.contains("…"))
+        expectShortened(name, in: changed.title, after: "A branch ", before: " mudou")
+        // VoiceOver says all of it.
+        var dialog = DialogView(changed, theme: .light) { _ in }
+        #expect(dialog.accessibilityLabel() == "A branch \(name) mudou")
+        #expect(dialog.title.accessibilityValue() as? String == "A branch \(name) mudou")
+        dialog = DialogView(unconfirmed, theme: .light) { _ in }
+        #expect(dialog.secondary.accessibilityValue() as? String == "Confira a branch \(name) antes de tentar de novo.")
 
-        let long = WorktreeCompareRequest(project: home, sourcePath: filters.path, sourceBranch: name, targetBranch: name)
+        let long = WorktreeCompareRequest(project: home, sourcePath: filters.path, sourceBranch: raw, targetBranch: raw)
         for size in [Metrics.window, Metrics.minWindow] {
             let notice = NoticeView(.merged(long), theme: .light) {}
             notice.place(in: CGRect(origin: .zero, size: size))
             notice.layout()
             #expect(notice.text.naturalWidth <= notice.text.frame.width && notice.frame.width <= size.width)
-            #expect(notice.text.text.contains(" integrada em ") && notice.text.text.hasSuffix("."))
+            let names = notice.text.text.components(separatedBy: " integrada em ")
+            try #require(names.count == 2)
+            expectShortened(name, in: names[0], after: "", before: "")
+            expectShortened(name, in: names[1], after: "", before: ".")
+            #expect(notice.text.accessibilityValue() as? String == "\(name) integrada em \(name).")
         }
+    }
+
+    @Test(arguments: [WorktreeDiffHeader.SourceStatus.clean, .dirty, .unknown])
+    func `the note below the changes only shortens the branch, and takes a second line before it loses a word`(
+        status: WorktreeDiffHeader.SourceStatus
+    ) async throws {
+        let scene = Scene(), long = "release/" + String(repeating: "pedidos-", count: 12) + "fim"
+        func labels(_ view: NSView) -> [TextLabel] {
+            view.subviews.flatMap { child in (child as? TextLabel).map { [$0] } ?? labels(child) }
+        }
+        var firstLine: CGFloat?
+        for size in [Metrics.window, Metrics.minWindow] {
+            scene.window.setContentSize(size)
+            for target in ["main", long] {
+                let modal = WorktreeCompareView(
+                    state: WorktreeCompareState(
+                        sourceBranch: "feat/filtros", targetBranch: target, content: .diff(changes(status), selectedIndex: 0)
+                    ), theme: .light
+                ) { _ in }
+                scene.canvas.show(dialog: modal)
+                let end = switch status {
+                case .clean: ". A worktree será mantida."
+                case .dirty: ". Alterações sem commit não aparecem aqui."
+                case .unknown: ""
+                }
+                let whole = end.isEmpty ? "Não foi possível conferir alterações sem commit." : "O destino é " + target + end
+                try #require(await waitUntil {
+                    scene.window.layoutIfNeeded()
+                    return labels(modal.card).contains { $0.accessibilityValue() as? String == whole && !$0.frame.isEmpty }
+                })
+                let first = try #require(labels(modal.card).first { $0.accessibilityValue() as? String == whole })
+                let lines = labels(try #require(first.superview)).filter { !$0.isHidden }
+                // The words of the longest note do not fit in the smallest window.
+                #expect(lines.count == (status == .dirty && size == Metrics.minWindow ? 2 : 1), "\(target), \(size)")
+                for line in lines { #expect(line.naturalWidth <= line.frame.width + Metrics.Text.slack, "\(line.text)") }
+                let shown = lines.map(\.text).joined(separator: " ")
+                if target == long, !end.isEmpty {
+                    expectShortened(long, in: shown, after: "O destino é ", before: end)
+                } else {
+                    #expect(shown == whole)
+                }
+                // The first line is always as far from the bottom, and the second one ends above the footer.
+                func fromBottom(_ y: CGFloat, _ view: NSView?) -> CGFloat {
+                    modal.card.bounds.height - modal.card.convert(CGPoint(x: 0, y: y), from: view).y
+                }
+                let place = fromBottom(first.baseline, first.superview)
+                #expect(abs(place - (firstLine ?? place)) <= 0.5, "\(place) of \(firstLine ?? place)")
+                firstLine = firstLine ?? place
+                let last = try #require(lines.last)
+                #expect(fromBottom(last.frame.maxY, last.superview) > Metrics.Diff.bottomDividerFromBottom)
+            }
+        }
+    }
+
+    /// `name` is between these words, cut once in the middle, with something of both ends.
+    private func expectShortened(_ name: String, in text: String, after start: String, before end: String) {
+        guard text.hasPrefix(start), text.hasSuffix(end), text.count > start.count + end.count else {
+            Issue.record("\(text)")
+            return
+        }
+        let ends = text.dropFirst(start.count).dropLast(end.count).split(separator: "…", omittingEmptySubsequences: false)
+        #expect(ends.count == 2 && ends.allSatisfy { !$0.isEmpty }, "\(text)")
+        #expect(name.hasPrefix(ends[0]) && name.hasSuffix(ends[ends.count - 1]) && text.count < name.count + start.count + end.count)
     }
 
     /// Nothing is cut or touches the buttons, in a window of any size.
