@@ -487,19 +487,28 @@ private final class Service {
         #expect(service.savedText == "line-1\nline-2\nline-3\n\n── Sessão restaurada  ·  09:18 ────────────\n% ")
     }
 
-    /// In the narrow window the mark takes 2 or 3 rows, and the first one goes up to the history before the others.
-    @Test(arguments: [Grid(columns: 30, rows: 5), Grid(columns: 20, rows: 4)], [5, 6, 9, 12])
-    func `a mark that was wrapped and is whole again still ends the restored text`(narrow: Grid, lineBreaks: Int) {
-        let service = Service(rows: 10)
-        _ = service.emulator.showPrevious(Data("line-1\nline-2\nline-3".utf8))
-        _ = service.emulator.markRestored(at: "09:18")
-        service.feed("\(esc)[H")
-        service.emulator.resize(Grid(columns: 62, rows: 5))
-        service.emulator.resize(narrow)
-        service.feed(String(repeating: "\r\n", count: lineBreaks))
-        service.emulator.resize(Grid(columns: 62, rows: 10))
+    /// In the narrow window the mark takes 2 or 3 rows, and the first one goes up to the history before the others. From the
+    /// last row, line breaks only scroll, and the wider window joins the mark again. From the top they go over it, and the
+    /// engine then keeps its rows apart, in any terminal.
+    @Test(arguments: [Grid(columns: 30, rows: 5), Grid(columns: 20, rows: 4)], [("\(esc)[99;1H", 5), ("\(esc)[99;1H", 8), ("", 9)])
+    func `a mark that was wrapped still ends the restored text in a wider window`(narrow: Grid, down: (String, Int)) {
+        let (move, breaks) = down
+        /// The second one is an ordinary terminal from the mark on.
+        let service = Service(rows: 10), ordinary = Service(rows: 10)
+        for terminal in [service, ordinary] {
+            _ = terminal.emulator.showPrevious(Data("line-1\nline-2\nline-3".utf8))
+            _ = terminal.emulator.markRestored(at: "09:18")
+            if terminal === ordinary { terminal.emulator.stopKeepingRestored() }
+            terminal.feed("\(esc)[H")
+            terminal.emulator.resize(Grid(columns: 62, rows: 5))
+            terminal.emulator.resize(narrow)
+            terminal.feed(move + String(repeating: "\r\n", count: breaks))
+            terminal.emulator.resize(Grid(columns: 62, rows: 10))
+        }
+        let isWhole = ordinary.savedText.hasSuffix("\n── Sessão restaurada  ·  09:18 ────────────")
+        #expect(isWhole == !move.isEmpty)
         service.feed("\(esc)[H\(esc)[2J% ")
-        #expect(service.savedText == "line-1\nline-2\nline-3\n\n── Sessão restaurada  ·  09:18 ────────────\n% ")
+        #expect(service.savedText == ordinary.savedText + "\n% ")
     }
 
     @Test func `a full history and the limit of the saved text still count`() {
