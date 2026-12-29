@@ -315,6 +315,7 @@ private final class Service {
 @Suite struct ClearingShellTests {
     static let clears = [
         "\(esc)[2J", "\(esc)[2J\(esc)[H", "\(esc)[H\(esc)[J", "\(esc)[H\(esc)[0J", "\(esc)[?2J", "\(esc)[1J", "\(esc)[3J",
+        "\(esc)[>2J", "\(esc)[=2J", "\(esc)[<2J", "\(esc)[>3J", "\(esc)[>3J\(esc)[>2J",
         // As `clear` does on macOS, and with a terminfo that also erases the history.
         "\(esc)[H\(esc)[2J", "\(esc)[H\(esc)[2J\(esc)[3J", "\(esc)[3J\(esc)[H\(esc)[2J",
         "\(esc)c", "\(esc)c\(esc)[H\(esc)[2J\(esc)[3J",

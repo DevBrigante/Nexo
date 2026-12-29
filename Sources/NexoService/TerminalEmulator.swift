@@ -689,7 +689,8 @@ final class TerminalEmulator {
     /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`.
     private static func erasedPart(_ csi: ArraySlice<UInt8>) -> Int? {
         guard csi.last == UInt8(ascii: "J") else { return nil }
-        let number = csi.dropFirst(2).dropLast().drop { $0 == UInt8(ascii: "?") }.prefix { (0x30...0x39).contains($0) }
+        // The engine erases with any of the prefixes, `<`, `=`, `>` and `?`.
+        let number = csi.dropFirst(2).dropLast().drop { (0x3C...0x3F).contains($0) }.prefix { (0x30...0x39).contains($0) }
         return Int(String(decoding: number, as: UTF8.self)) ?? 0
     }
 
