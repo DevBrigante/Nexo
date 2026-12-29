@@ -182,6 +182,22 @@ struct UpdateWindowTests {
         #expect(!shell.terminated && engine.installed.isEmpty)
     }
 
+    @Test func `an update cannot rely on a layout that ordinary quit would leave untouched`() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = Scene(updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        try FileManager.default.createDirectory(at: scene.folder, withIntermediateDirectories: true)
+        let newer = Data(#"{"version":99}"#.utf8)
+        try newer.write(to: scene.json)
+        await scene.controller.start()
+        _ = try await scene.open()
+        try await begin(engine, in: scene)
+        _ = try await scene.dialog("Não foi possível salvar os terminais")
+        #expect(!scene.service.shells[0].terminated && engine.installed.isEmpty)
+        #expect(try Data(contentsOf: scene.json) == newer)
+    }
+
     @Test func `failed storage leaves the service live and retry asks about a new job`() async throws {
         let engine = TestUpdater(), service = RestartingService()
         engine.history.automatic = false

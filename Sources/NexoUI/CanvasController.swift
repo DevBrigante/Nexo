@@ -158,6 +158,7 @@ final class CanvasController {
     private var receivedChange: Set<TerminalID> = []
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
     private var opening: [TerminalID: Destination] = [:]
+    var isOpeningTerminal: Bool { !opening.isEmpty }
     /// The last branch of each terminal, and in which folder.
     private var lastBranches: [TerminalID: (folder: String, branch: String)] = [:]
     /// The first terminals of each visit may ask for another camera, and the one in front gets the keyboard. Later ones find
@@ -1387,7 +1388,10 @@ final class CanvasController {
         _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
         choice: Int
     ) async {
-        defer { opening[id] = nil }
+        defer {
+            opening[id] = nil
+            if opening.isEmpty { questions.onAvailable?() }
+        }
         // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
         var expectedBranch: String?
         switch await branch?.value {
@@ -2193,6 +2197,9 @@ final class CanvasController {
         savePending()
         return !layoutPending || keepsLayoutFile || connection.keepsLayoutFiles
     }
+
+    /// Ordinary quit can preserve a read-only layout. An update needs an affirmative save.
+    var canSaveForUpdate: Bool { !keepsLayoutFile }
 
     /// Everything was saved, or left as it was because the person said so.
     func stopSaving() {

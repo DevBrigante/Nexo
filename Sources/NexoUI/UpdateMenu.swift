@@ -4,9 +4,9 @@ import AppKit
 @MainActor
 final class UpdateMenu: NSObject, NSMenuItemValidation {
     private weak var flow: UpdateFlow?
-    private let command = NSMenuItem(title: "", action: #selector(run), keyEquivalent: "")
+    private let command = NSMenuItem(title: "", action: #selector(UpdateMenu.run(_:)), keyEquivalent: "")
     private let automatic = NSMenuItem(
-        title: "Buscar atualizações automaticamente", action: #selector(toggle), keyEquivalent: ""
+        title: "Buscar atualizações automaticamente", action: #selector(UpdateMenu.toggle(_:)), keyEquivalent: ""
     )
 
     init(_ flow: UpdateFlow) {

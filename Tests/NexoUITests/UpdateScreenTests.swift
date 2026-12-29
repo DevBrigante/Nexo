@@ -1,4 +1,5 @@
 import AppKit
+import NexoCanvas
 import NexoProtocol
 @testable import NexoUI
 import NexoUpdate

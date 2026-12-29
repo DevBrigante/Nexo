@@ -107,7 +107,8 @@ final class UpdateFlow {
         switch state {
         case .searching, .downloading, .checking, .waiting, .reviewing: "Cancelar atualização"
         case .available(let offer, _), .found(let offer): "Atualizar para o Nexo \(offer.release.version)…"
-        case .ready(let package): "Atualizar para o Nexo \(package.release.version)…"
+        case .ready(let package), .confirm(let package, _), .notSaved(let package, _), .saving(let package):
+            "Atualizar para o Nexo \(package.release.version)…"
         case .problem, .installationFailed, .details: "Ver problema da atualização…"
         default: "Buscar atualizações…"
         }

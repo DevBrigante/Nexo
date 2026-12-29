@@ -111,7 +111,10 @@ final class WorkspaceController {
             guard let self, isShowingProject else { return }
             if isWaiting { active.beginLoading() } else { active.finishLoading() }
         }
-        connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
+        connection.onReopenIdle = { [weak self] in
+            self?.active.resumeMissingReopen()
+            self?.questions.onAvailable?()
+        }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
         if let updates {
@@ -1453,7 +1456,8 @@ extension TerminalState {
 
 extension WorkspaceController: UpdateWindow {
     var canReviewUpdate: Bool {
-        guard questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy,
+        guard questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, !connection.isReopening,
+              !canvases.values.contains(where: \.isOpeningTerminal),
               canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil
         else { return false }
@@ -1543,7 +1547,8 @@ extension WorkspaceController: UpdateWindow {
                 active.tellFailureLater()
             }
         }
-        guard saveEverything() else { return .failed(noSpace: false) }
+        guard !connection.keepsLayoutFiles, !connection.keepsPlaces, saveEverything(), !keepsListFile,
+              canvases.values.allSatisfy(\.canSaveForUpdate) else { return .failed(noSpace: false) }
         let result = await connection.endForUpdate(approved, within: environment.timeout) { self.conflictsForUpdate() }
         if result == .ended { finishSaving() }
         return result
