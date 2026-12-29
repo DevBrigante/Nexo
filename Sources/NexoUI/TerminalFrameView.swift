@@ -69,7 +69,7 @@ final class TerminalFrameView: ElementFrameView {
 
     /// Once the person uses the terminal, the key is of the program, as in every terminal.
     override var takesEsc: Bool { surface.screen.wasUsed || surface.screen.hasMarkedText() }
-    override var contentCursor: NSCursor { surface.screen.textCursor }
+    override func contentCursor(at point: CGPoint) -> NSCursor? { surface.screen.textCursor }
 
     override func takeKeyboard() { surface.takeKeyboard() }
     override func updateHover() { closeButton.updateHover() }

@@ -21,6 +21,8 @@ final class CardView: ElementFrameView {
     private(set) var gestures = 0
     private(set) var scrolled = CGSize.zero
     private(set) var shownTheme: Theme
+    /// Where what is inside sets the cursor by itself.
+    var link = CGRect.zero
     /// As a text being written does.
     var keepsEsc = false
 
@@ -42,7 +44,7 @@ final class CardView: ElementFrameView {
 
     override var spokenName: String { "Cartão" }
     override var takesEsc: Bool { keepsEsc }
-    override var contentCursor: NSCursor { .iBeam }
+    override func contentCursor(at point: CGPoint) -> NSCursor? { link.contains(point) ? nil : .iBeam }
     override func updateHover() { removeButton.updateHover() }
     override func beginScroll() { gestures += 1 }
     override func scroll(by delta: CGSize, at point: CGPoint) {
@@ -499,6 +501,40 @@ struct CanvasElementTests {
         #expect(scene.window.validateMenuItem(item) && item.title == "Ampliar item")
         scene.click(frameView.surface)
         #expect(scene.window.validateMenuItem(item) && item.title == "Ampliar terminal")
+    }
+
+    // MARK: Cursor
+
+    @Test(arguments: scales)
+    func `what is inside says the cursor of each point, or sets its own`(scale: CGFloat) async throws {
+        let (scene, _, cards) = try await openCanvas(scale), card = cards[0]
+        var applied: [NSCursor] = []
+        scene.canvas.applyCursor = {
+            applied.append($0)
+            $0.set()
+        }
+        func move(_ x: CGFloat, _ y: CGFloat) {
+            applied = []
+            scene.window.sendEvent(scene.pointer(.mouseMoved, scene.canvas.convert(CGPoint(x: x, y: y), from: card)))
+        }
+        // The right half of the text.
+        card.link = CGRect(x: 60, y: CardView.bar, width: 60, height: 50)
+        move(30, 45)
+        #expect(applied == [.iBeam])
+        // The one of the canvas does not stay behind, and the canvas says nothing after that.
+        move(80, 45)
+        #expect(applied == [.arrow])
+        NSCursor.pointingHand.set()
+        move(85, 45)
+        #expect(applied.isEmpty && NSCursor.current == .pointingHand)
+        move(30, 45)
+        #expect(applied == [.iBeam])
+        // What is inside may be faster than the canvas.
+        NSCursor.pointingHand.set()
+        move(80, 45)
+        #expect(applied.isEmpty && NSCursor.current == .pointingHand)
+        move(40, CardView.bar / 2)
+        #expect(applied == [.arrow])
     }
 
     // MARK: Scroll

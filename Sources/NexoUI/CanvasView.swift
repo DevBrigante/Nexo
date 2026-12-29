@@ -1595,6 +1595,8 @@ final class CanvasView: NSView {
             }
         }
         guard let shown else {
+            // The hand of a button or the cross of a drawing does not stay over what sets its own.
+            if let appliedCursor, NSCursor.current == appliedCursor, pointer.map(setsOwnCursor) == true { applyCursor(.arrow) }
             appliedCursor = nil
             return
         }
@@ -1609,7 +1611,13 @@ final class CanvasView: NSView {
         return arrange.cursorInUse
     }
 
-    /// `nil` at the edges, where macOS shows how the window resizes.
+    /// Whether what is inside an element shows its own cursor here.
+    private func setsOwnCursor(at point: CGPoint) -> Bool {
+        guard let element = element(withContent: view(at: point)) else { return false }
+        return element.contentCursor(at: element.convert(point, from: self)) == nil
+    }
+
+    /// `nil` at the edges, where macOS shows how the window resizes, and over what is inside an element that sets its own.
     private func cursor(at point: CGPoint) -> NSCursor? {
         switch (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) {
         case .edge: return nil
@@ -1621,7 +1629,9 @@ final class CanvasView: NSView {
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         if let button = found as? Clickable { return button.isEnabled ? .pointingHand : .arrow }
-        if let element = element(withContent: found) { return element.contentCursor }
+        if let element = element(withContent: found) {
+            return element.contentCursor(at: element.convert(point, from: self))
+        }
         if isFilterField(found, at: point) || isModalField(found) { return .iBeam }
         return isCardButton(found, at: point) ? .pointingHand : .arrow
     }

@@ -45,8 +45,8 @@ class ElementFrameView: NSView {
     var spokenName: String { "" }
     /// Whether Esc is for what is inside, which has the keyboard, and does not bring an enlarged element back to the canvas.
     var takesEsc: Bool { false }
-    /// Over what is inside.
-    var contentCursor: NSCursor { .arrow }
+    /// Over what is inside, at a point of this view. With `nil` what is inside sets its own, as a text with links does.
+    func contentCursor(at point: CGPoint) -> NSCursor? { .arrow }
 
     func takeKeyboard() { window?.makeFirstResponder(content) }
 
