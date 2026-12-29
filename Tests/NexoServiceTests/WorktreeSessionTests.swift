@@ -223,7 +223,7 @@ import Testing
         _ = try await first.open(place, claim)
         try await first.quit()
 
-        let answers = Flag(), second = try start { _, _ in answers.isSet }
+        let answers = Flag(), second = try start(check: { _, _ in answers.isSet })
         #expect(try await second.list().map(\.situation) == [.folderMissing])
         #expect(second.shells.created.isEmpty)
         answers.set()
@@ -231,20 +231,50 @@ import Testing
     }
 
     @Test func `a check that takes long holds only the terminals of that worktree`() async throws {
-        let (folder, place, claim) = try await project(), first = try start()
+        let (folder, place, claim) = try await project(), other = disk.base + "/busca", first = try start()
+        try await disk.run(folder, "worktree", "add", "-b", "feat/busca", other)
         _ = try await first.open(place, claim)
-        _ = try await first.open(folder)
+        _ = try await first.open(other, try await self.claim(other, from: folder))
         try await first.quit()
 
-        let answers = Flag(), second = try start { _, _ in
-            while !answers.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+        let answers = Flag(), second = try start(check: { folder, _ in
+            while folder == place, !answers.isSet { try? await Task.sleep(for: .milliseconds(5)) }
             return true
-        }
+        })
+        defer { answers.set() }
         let listing = Task { try await second.list() }
-        #expect(await waitUntil { second.shells.created.map(\.folder) == [folder] })
+        #expect(await waitUntil { second.shells.created.map(\.folder) == [other] })
         answers.set()
         #expect(try await listing.value.map(\.situation) == [.live, .live])
-        #expect(second.shells.created.map(\.folder) == [folder, place])
+        #expect(second.shells.created.map(\.folder) == [other, place])
+    }
+
+    @Test func `an answer that comes after the person chose another folder changes nothing`() async throws {
+        let (_, place, claim) = try await project(), chosen = try disk.folder("avulsa")
+        let first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+
+        let answers = Flag(), asked = Mutex(0), second = try start(check: { folder, _ in
+            guard folder == place else { return false }
+            asked.withLock { $0 += 1 }
+            while !answers.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+            return true
+        })
+        defer { answers.set() }
+        let listing = Task { try await second.list() }
+        try #require(await waitUntil { asked.withLock { $0 } == 1 })
+        let late = Task { try await second.client.request(.reopen(id, folder: place), as: TerminalState.self) }
+        try #require(await waitUntil { asked.withLock { $0 } == 2 })
+        _ = try await second.client.request(.reopen(id, folder: chosen, isChosen: true), as: TerminalState.self)
+        // Nobody typed in it, so the terminal is there without a shell.
+        try #require(second.shells.created.first).exit()
+        try #require(await waitUntil { await second.inbox.states(id).last?.situation == .shellFailed })
+
+        answers.set()
+        await #expect(throws: NexoError.shellFailedToOpen) { try await late.value }
+        let states = try await listing.value
+        #expect(states.map(\.situation) == [.shellFailed] && states.map(\.folder) == [chosen])
+        #expect(second.shells.created.map(\.folder) == [chosen])
     }
 
     @Test func `where macOS does not let Nexo in, the shell is what failed, and trying again opens it`() async throws {

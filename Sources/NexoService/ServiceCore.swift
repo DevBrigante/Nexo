@@ -648,6 +648,8 @@ public actor ServiceCore {
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
+        // Another request took it somewhere else meanwhile, and what was found is not of that place.
+        guard terminal.state.folder == before, terminal.origin == previous else { return .failure(.shellFailedToOpen) }
         switch occupant {
         case .same: startShell(terminal, at: Place(folder: folder, origin: origin))
         // From here on the terminal is of the folder the person chose, whatever that is.
