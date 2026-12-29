@@ -396,6 +396,16 @@ private final class Service {
         #expect(service.cursor == new.cursor)
     }
 
+    @Test(arguments: ["\(esc)[H", "\(esc)[3;4H"])
+    func `erasing above the cursor does not take the text of the shell below it`(move: String) {
+        let service = restored(3).service, new = Service()
+        // The mark leaves the shell at row 7.
+        service.feed("KEEP\(move)\(esc)[1Jx")
+        new.feed("\(esc)[7;1HKEEP\(move)\(esc)[1Jx")
+        #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
+        #expect(service.snapshot.hasSuffix(new.snapshot))
+    }
+
     @Test func `a reset turns off what was on, also on the alternate screen`() {
         let service = restored(3).service, plain = restored(3).service
         service.feed("\(esc)[?47;2004;1000;1006h\(esc)(0\(esc)[4;20h\(esc)[?25l\(esc)[6 q\(esc)[3;9r\(esc)[?6;7l\(esc)[31mx\(esc)c% ")

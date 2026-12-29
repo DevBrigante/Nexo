@@ -700,17 +700,24 @@ final class TerminalEmulator {
         let (column, row) = main.getCursorLocation(), count = restoredEnd - main.screenTop
         // A prompt erases what is below it all the time.
         guard count > 0, part == 1 || part == 2 || (part == 0 && row < count) else { return "" }
-        let buffer = main.buffer, hasRegion = buffer.scrollTop != 0 || buffer.scrollBottom != main.rows - 1
+        let buffer = main.buffer, isAbove = row < count, newRow = isAbove ? row : row - count
         // Only the last row of the whole screen scrolls into the history, and the new row takes the background in use. A window
         // that is changing its size may have more rows.
-        return (modes.hasOrigin ? "\u{1B}[?6l" : "") + (modes.hasMargins ? "\u{1B}[?69l" : "")
-            + "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
-            // With the cursor above all of its rows, the shell erases them too.
-            + (part == 0 ? "\u{1B}[H\u{1B}[\(main.rows)M" : "")
-            // The origin comes last, because it changes what a position means. Turning it on does not move the cursor.
-            + (modes.hasMargins ? margins(of: main) : "")
-            + (hasRegion ? "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r" : "") + Self.pen(main.currentAttribute)
-            + "\u{1B}[\((row < count ? row : row - count) + 1);\(column + 1)H" + (modes.hasOrigin ? "\u{1B}[?6h" : "")
+        var output = modes.hasOrigin ? "\u{1B}[?6l" : ""
+        if modes.hasMargins { output += "\u{1B}[?69l" }
+        output += "\u{1B}[m\u{1B}[r\u{1B}[9999;1H" + String(repeating: "\n", count: count)
+        // With the cursor above all of its rows, erasing below takes them too, and erasing above does not reach them: they go
+        // back to where they were.
+        if part == 0 { output += "\u{1B}[H\u{1B}[9999M" }
+        if part == 1, isAbove { output += "\u{1B}[H\u{1B}[\(count)L" }
+        if modes.hasMargins { output += margins(of: main) }
+        if buffer.scrollTop != 0 || buffer.scrollBottom != main.rows - 1 {
+            output += "\u{1B}[\(buffer.scrollTop + 1);\(buffer.scrollBottom + 1)r"
+        }
+        output += Self.pen(main.currentAttribute) + "\u{1B}[\(newRow + 1);\(column + 1)H"
+        // Last, because it changes what a position means. Turning it on does not move the cursor.
+        if modes.hasOrigin { output += "\u{1B}[?6h" }
+        return output
     }
 
     /// What a full reset does besides erasing. The reset itself would take the history away.
