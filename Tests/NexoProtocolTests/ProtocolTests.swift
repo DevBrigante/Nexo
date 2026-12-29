@@ -90,26 +90,33 @@ import Testing
     @Test(arguments: [
         (WorktreeReport.noRepository, #"{"noRepository":{}}"#), (.unreadable, #"{"unreadable":{}}"#),
         (.repository([], .truncated), #"{"repository":{"extent":"truncated","worktrees":[]}}"#),
-        (
-            .repository([
-                Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
-                Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
-                Worktree(path: "/c", branch: "c", commit: "0c", identity: "c@1.2"),
-                Worktree(path: "/d", branch: "d", commit: "0d", identity: "d@1.2", creation: .unfinished),
-            ], .partial),
-            #"{"repository":{"extent":"partial","worktrees":["#
-                + #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"\/a"},"#
-                + #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"\/b"},"#
-                + #"{"branch":"c","commit":"0c","folder":"ready","identity":"c@1.2","isCurrent":false,"isMain":false,"path":"\/c"},"#
-                + #"{"branch":"d","commit":"0d","creation":"unfinished","folder":"ready","identity":"d@1.2","isCurrent":false,"#
-                + #""isMain":false,"path":"\/d"}]}}"#
-        ),
     ])
     func `the format of the worktrees does not change`(report: WorktreeReport, json: String) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
         #expect(try JSONDecoder().decode(WorktreeReport.self, from: Data(json.utf8)) == report)
+    }
+
+    @Test func `the format of each worktree of a report does not change`() throws {
+        let worktrees: [Worktree] = [
+            Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
+            Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
+            Worktree(path: "/c", branch: "c", commit: "0c", identity: "c@1.2"),
+            Worktree(path: "/d", branch: "d", commit: "0d", identity: "d@1.2", creation: .unfinished),
+        ]
+        // Added up in one expression, the compiler gives up on them.
+        let texts: [String] = [
+            #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"/a"}"#,
+            #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"/b"}"#,
+            #"{"branch":"c","commit":"0c","folder":"ready","identity":"c@1.2","isCurrent":false,"isMain":false,"path":"/c"}"#,
+            [
+                #"{"branch":"d","commit":"0d","creation":"unfinished","folder":"ready","identity":"d@1.2","#,
+                #""isCurrent":false,"isMain":false,"path":"/d"}"#,
+            ].joined(),
+        ]
+        let json: String = #"{"repository":{"extent":"partial","worktrees":["# + texts.joined(separator: ",") + "]}}"
+        try expect(WorktreeReport.repository(worktrees, .partial), json)
     }
 
     private func expect<Value: Codable & Equatable>(_ value: Value, _ json: String) throws {
