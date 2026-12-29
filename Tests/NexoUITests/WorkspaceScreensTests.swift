@@ -2703,6 +2703,8 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light)
         #expect(tokens.selectedRowBackground == ColorValue(0xE6F1FF) && tokens.frameBorder == ColorValue(0xDADCE0))
+        #expect(tokens.claude == ColorValue(0xB95530))
+        #expect([tokens.previousPlaceFill, tokens.groupFill, tokens.lassoFill].allSatisfy { $0.color == ColorValue(0x007AFF) })
         #expect(Fonts.sectionHeader == Fonts.inter(13, weight: 600) && Fonts.worktreesHeader == Fonts.inter(13, weight: 400))
         #expect(Fonts.worktreePanelTitle == Fonts.inter(18, weight: 400) && Fonts.worktreeTitle == Fonts.inter(14, weight: 400))
         #expect(Fonts.workspacePanelTitle == Fonts.inter(18, weight: 400) && Fonts.fieldLabel == Fonts.inter(13, weight: 400))

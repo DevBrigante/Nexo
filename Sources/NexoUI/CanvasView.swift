@@ -1162,10 +1162,12 @@ final class CanvasView: NSView {
         drawCanvasGrid(in: dirtyRect, camera: shownCamera, tokens: tokens)
 
         tokens.previousPlace.ns.setStroke()
+        tokens.previousPlaceFill.ns.setFill()
         for place in arrange.previousPlaces {
             typealias A = Metrics.Arrange
             let radius = Metrics.TerminalFrame.radius * shownCamera.scale
             let outline = NSBezierPath(roundedRect: shown(place), xRadius: radius, yRadius: radius)
+            outline.fill()
             outline.lineWidth = A.previousPlaceThickness
             outline.setLineDash(A.previousPlaceDash, count: A.previousPlaceDash.count, phase: 0)
             outline.stroke()
