@@ -616,7 +616,7 @@ struct OtherVersionTests {
         let scene = Scene { try await other.connect() }
         await scene.controller.start()
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
-        #expect(await other.requests == [Self.hello, .shutdownService])
+        #expect(await other.requests == [Self.hello, Self.hello, .shutdownService])
         #expect(other.next.connections == 1)
     }
 
@@ -670,12 +670,12 @@ struct OtherVersionTests {
         scene.click(try await scene.dialog("Não foi possível salvar o texto dos terminais").buttons[0])
         let question = try await scene.dialog(Self.title)
         #expect(question.text.text == "Nenhum programa está rodando.")
-        #expect(await other.requests == [Self.hello, .shutdownService])
+        #expect(await other.requests == [Self.hello, Self.hello, .shutdownService])
 
         await other.setFailsToSave(false)
         scene.click(question.buttons[1])
         await start.value
-        #expect(await other.requests == [Self.hello, .shutdownService, Self.hello, .shutdownService])
+        #expect(await other.requests == [Self.hello, Self.hello, .shutdownService, Self.hello, .shutdownService])
         #expect(other.next.connections == 1)
     }
 

@@ -301,7 +301,7 @@ final class CanvasController {
             showSituations()
             updateSecureInput()
         case .event(.ended(let id)): removeTerminal(id)
-        case .event(.storage), .event(.textRemoval), .disconnected: break
+        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
         }
     }
 

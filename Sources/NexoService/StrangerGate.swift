@@ -2,9 +2,10 @@ import Foundation
 import NexoProtocol
 import Synchronization
 
-/// Everything that who is not of this build can hear from the service: its version, that it refuses, and whether the attempt
-/// to save before ending has failed. From `ServiceCore` it only takes what is open at the first hello, to know later what that
-/// window may end. None of it goes out, and it keeps nothing alive or awake.
+/// Everything that who is not of this build can hear from the service: its version, that it refuses, and why it did not end
+/// when asked to: something is open that the window had not seen, or could not be saved. From `ServiceCore` it only takes what
+/// is open at the first hello, to know later what that window may end. None of it goes out, and it keeps nothing alive or
+/// awake.
 final class StrangerGate: Sendable {
     static let maxConnections = 8
     /// Of answers nobody reads.
@@ -80,7 +81,16 @@ final class StrangerGate: Sendable {
 
     /// A window of another build asked the service to end, and something could not be saved: nothing ended.
     func endFailed() {
-        guard let event = try? Message.encode(Event.storage(saved: false)) else { return }
-        for channel in channels.withLock({ $0.values.map(\.channel) }) { channel.send(event) }
+        tell(.storage(saved: false), channels.withLock { $0.values.map(\.channel) })
+    }
+
+    /// What is open is not what the window saw: nothing ended. Who has not said hello has asked for nothing.
+    func endRefused() {
+        tell(.replacementRefused, channels.withLock { $0.values.filter { $0.snapshot != nil }.map(\.channel) })
+    }
+
+    private func tell(_ event: Event, _ channels: [Channel]) {
+        guard let frame = try? Message.encode(event) else { return }
+        for channel in channels { channel.send(frame) }
     }
 }

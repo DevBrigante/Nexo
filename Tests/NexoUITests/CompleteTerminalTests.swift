@@ -840,7 +840,8 @@ struct OtherVersionSwitchTests {
         await scene.controller.start()
         #expect(scene.canvas.dialog == nil)
         #expect(scene.canvas.notice == nil)
-        #expect(await old.requests == [.hello(version: protocolVersion), .shutdownService])
+        let hello = Request.hello(version: protocolVersion)
+        #expect(await old.requests == [hello, hello, .shutdownService])
         try await scene.open()
         #expect(fresh.shells.count == 1)
     }
@@ -880,7 +881,7 @@ struct OtherVersionSwitchTests {
             #expect(fresh.connections == 1)
             #expect(scene.canvas.dialog == nil && scene.quitRequests == 0)
             let hello = Request.hello(version: protocolVersion)
-            #expect(await old.requests == (hasTerminal ? [hello, hello, .shutdownService] : [hello, .shutdownService]))
+            #expect(await old.requests == [hello, hello, .shutdownService])
         }
     }
 

@@ -292,21 +292,14 @@ final class ServiceConnection {
         var known = found, mayReplace = mayReplace
         // The person agreed to end what is in `known`.
         var agreed = false
+        // Nothing here repeats by itself: what sends it back to the start also takes the agreement away.
         while true {
-            let deadline = ContinuousClock.now + limit
-            // Each question takes as long as the person does, also the one about the full disk, and a program may start
-            // meanwhile.
-            if known == nil || agreed {
-                let latest: HelloResponse
+            if known == nil {
                 switch await Self.race(limit, { await Self.list(service) }) {
-                case .success(let answer): latest = answer
+                case .success(let answer): known = answer
                 case .failure(.channelClosed): return true
                 case .failure, nil: return false
                 }
-                // The list itself and not its text, which leaves out idle shells, long names and what comes after the sixth
-                // program. Nothing ends without having been in the list the person saw.
-                if latest.terminals != known?.terminals, !latest.terminals.isEmpty { agreed = false }
-                known = latest
             }
             guard let current = known else { return false }
             if !agreed, !(current.terminals.isEmpty && mayReplace) {
@@ -317,19 +310,27 @@ final class ServiceConnection {
                     return nil
                 default: agreed = true
                 }
-                continue
             }
-            // Ending cannot be taken back, so nothing asks for it after the window left or the time was over.
+            // Ending cannot be taken back, so nothing asks for it after the window left or the time was over. The question
+            // takes as long as the person does, also the one about the full disk, and has no part in that time.
             guard generation == self.generation else { return nil }
-            guard ContinuousClock.now < deadline else { return false }
-            switch await Self.race(ContinuousClock.now.duration(to: deadline), { await service.end() }) {
-            case .success, .failure(.channelClosed): return true
-            case .failure(.storageFailed):
+            let deadline = ContinuousClock.now + limit
+            let result = await Self.race(limit) {
+                await service.end(current.terminals, before: deadline) { self.generation == generation }
+            }
+            switch result {
+            case .gone: return true
+            case .changed(let latest):
+                // Even if nothing is open by then, only the person starts it again.
+                known = latest
+                agreed = false
+                mayReplace = false
+            case .notSaved:
                 guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
                 agreed = answer == 1
                 // Going back takes the agreement away, and then only the person starts it again, even with no shell open.
                 mayReplace = false
-            case .failure, nil: return false
+            case .kept, nil: return false
             }
         }
     }
@@ -383,7 +384,7 @@ final class ServiceConnection {
             }
             onTerminalsChange?()
         case .ended(let id): forget(id)
-        case .storage, .textRemoval: break
+        case .storage, .textRemoval, .replacementRefused: break
         }
     }
 

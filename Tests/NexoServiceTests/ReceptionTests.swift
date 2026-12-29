@@ -213,23 +213,30 @@ import Testing
             as: TerminalState.self
         )
         let shell = factory.created[0]
-        // What was sent before comes first, so this also tells that a refusal sent nothing: it is not a failure to save.
+        // What was sent before comes first, so an answer in its place also tells that nothing else was: a refusal is not a
+        // failure to save.
         let version = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
+        let refusal = #"{"body":{"event":{"replacementRefused":{}}},"n":0}"#
+        func next(_ channel: Channel) async throws -> String {
+            String(decoding: try await channel.next()?.body ?? Data(), as: UTF8.self)
+        }
         func sayHello(_ channel: Channel) async throws -> String {
             channel.send(try Message.encode(.hello(version: 8), n: 1))
-            return String(decoding: try await channel.next()?.body ?? Data(), as: UTF8.self)
+            return try await next(channel)
         }
 
         let (first, servingFirst) = try connect(gate, to: core)
-        // A connection that says nothing counts for nothing.
+        // A connection that says nothing counts for nothing, and is told nothing.
         #expect(await reception.endForReplacement() == .notAuthorized)
         #expect(try await sayHello(first) == version)
         shell.inForeground = .program(name: "sleep", agent: nil)
         shell.group = 600
         #expect(await reception.endForReplacement() == .notAuthorized)
+        #expect(try await next(first) == refusal)
         // Saying it again does not take in what started meanwhile.
         #expect(try await sayHello(first) == version)
         #expect(await reception.endForReplacement() == .notAuthorized)
+        #expect(try await next(first) == refusal)
 
         // The signal does not say which of the two sent it.
         let (second, _) = try connect(gate, to: core)
@@ -237,7 +244,10 @@ import Testing
         #expect(try await sayHello(second) == version)
         #expect(await reception.endForReplacement() == .notAuthorized)
         #expect(!shell.terminated)
-        for channel in [first, second] { #expect(try await sayHello(channel) == version) }
+        for channel in [first, second] {
+            #expect(try await next(channel) == refusal)
+            #expect(try await sayHello(channel) == version)
+        }
 
         first.close()
         await servingFirst.value

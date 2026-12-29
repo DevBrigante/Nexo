@@ -224,6 +224,9 @@ public enum Event: Codable, Equatable, Sendable {
     case storage(saved: Bool)
     /// The text of a closed terminal could not be deleted, once for each terminal, or none is left. Goes to every window.
     case textRemoval(done: Bool)
+    /// A window of another build asked the service to end, and something is open that it had not seen, or that cannot be told
+    /// apart. Nothing ended. Goes only to windows of another build, and does not say what is open.
+    case replacementRefused
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

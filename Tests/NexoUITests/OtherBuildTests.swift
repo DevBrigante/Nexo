@@ -96,14 +96,27 @@ struct OtherBuildTests {
         /// The system takes this long to say what is open.
         let isHeld = Mutex(false)
         let isReading = Mutex(false)
-        func set(_ programs: [String?]) {
-            answer.withLock { $0 = .success(programs.map { .init(program: $0, folder: "/tmp/api") }) }
+        /// Takes the place of `answer` once that one was read.
+        private let next = Mutex<Result<[HelloResponse.Summary], NexoError>?>(nil)
+        private static func list(_ programs: [String?]) -> Result<[HelloResponse.Summary], NexoError> {
+            .success(programs.map { .init(program: $0, folder: "/tmp/api") })
+        }
+        func set(_ programs: [String?]) { answer.withLock { $0 = Self.list(programs) } }
+        func set(_ programs: [String?], afterOneRead later: [String?]) {
+            next.withLock { $0 = Self.list(later) }
+            set(programs)
         }
         func fail() { answer.withLock { $0 = .failure(.serviceUnavailable) } }
         @Sendable func read(_ pid: pid_t) throws(NexoError) -> [HelloResponse.Summary] {
             isReading.withLock { $0 = true }
             while isHeld.withLock({ $0 }) { usleep(10_000) }
-            return try answer.withLock { $0 }.get()
+            let current = answer.withLock { $0 }
+            let later = next.withLock { next in
+                defer { next = nil }
+                return next
+            }
+            if let later { answer.withLock { $0 = later } }
+            return try current.get()
         }
     }
 
@@ -132,6 +145,16 @@ struct OtherBuildTests {
             if scene.canvas.dialog != nil { return try await scene.dialog(Self.title) }
             scene.click(try #require(scene.canvas.notice?.button))
         }
+    }
+
+    /// A shell of the real service, which it does not end without a window having seen it. The connection keeps it reachable.
+    private func openShell(_ client: NexoClient) async throws {
+        _ = try await client.request(
+            .open(
+                id: TerminalID(), project: Scene.project, folder: Scene.home, expectedBranch: nil,
+                grid: TerminalFrameView.grid(for: CGSize(width: 540, height: 342))
+            ), as: TerminalState.self
+        )
     }
 
     @Test(arguments: Difference.allCases)
@@ -331,6 +354,174 @@ struct OtherBuildTests {
         shells.isHeld.withLock { $0 = false }
         await start.value
         #expect(await !waitUntil(.seconds(1)) { !old.isRunning })
+    }
+
+    /// At its answer, the service takes what is open as seen, and would end this too.
+    @Test(arguments: [true, false])
+    func `what started before the service answered goes to the question`(hadProgram: Bool) async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells(), late = LateAnswer()
+        shells.set(hadProgram ? ["sleep"] : [])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = Scene(base: home) { try await late.connect(to: mac) }
+        scene.controller.environment.runningShells = shells.read
+        // The connection that finds the service gets its answer. The one that asks it to end does not.
+        shells.isHeld.withLock { $0 = !hadProgram }
+        let start = Task { await scene.controller.start() }
+        if hadProgram {
+            let dialog = try await scene.dialog(Self.title)
+            await late.setKeepsAnswers(true)
+            scene.click(dialog.buttons[1])
+        } else {
+            try #require(await waitUntil { shells.isReading.withLock { $0 } })
+            await late.setKeepsAnswers(true)
+            shells.isHeld.withLock { $0 = false }
+        }
+        try #require(await waitUntil { await late.isHolding })
+        shells.set(hadProgram ? ["sleep", "tail"] : ["tail"])
+        await late.release()
+
+        let question = try await scene.dialog(Self.title)
+        #expect(question.text.text == "Encerrar vai parar: \(hadProgram ? "sleep em api e " : "")tail em api.")
+        #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning || scene.canvas.dialog !== question })
+        scene.click(question.buttons[1])
+        await start.value
+        #expect(!old.isRunning && scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    @Test func `when the system stops saying what is open after the service answered, nothing ends`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells(), late = LateAnswer()
+        shells.set(["sleep"])
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let scene = Scene(base: home) { try await late.connect(to: mac) }
+        scene.controller.environment.runningShells = shells.read
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        await late.setKeepsAnswers(true)
+        scene.click(dialog.buttons[1])
+        try #require(await waitUntil { await late.isHolding })
+        shells.fail()
+        await late.release()
+        await start.value
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice?.text.text == Self.notice)
+        #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning })
+        scene.controller.shutDown()
+    }
+
+    /// Only the service knows of the shell that opens after the window looked for the last time.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `when the service refuses, the question comes back with what is open, and only the person goes on`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let client = NexoClient(channel: old.confirmed) { _ in }
+        try await openShell(client)
+        shells.set([nil])
+        let scene = await scene(mac, shells: shells)
+        let start = Task { await scene.controller.start() }
+        var question = try await scene.dialog(Self.title)
+        #expect(question.text.text == "Nenhum programa está rodando.")
+
+        // As many times as it takes, each one after a click.
+        for (seen, open, text) in [
+            ([nil], [nil, "tail"], "Encerrar vai parar: tail em api."),
+            ([nil, "tail"], [nil, "tail", "top"], "Encerrar vai parar: tail em api e top em api."),
+        ] as [([String?], [String?], String)] {
+            shells.isReading.withLock { $0 = false }
+            shells.isHeld.withLock { $0 = true }
+            scene.click(question.buttons[1])
+            // By now the service has answered.
+            try #require(await waitUntil { shells.isReading.withLock { $0 } })
+            try await openShell(client)
+            shells.set(seen, afterOneRead: open)
+            shells.isHeld.withLock { $0 = false }
+
+            question = try await scene.dialog(Self.title)
+            #expect(question.text.text == text)
+            #expect(scene.canvas.notice == nil)
+            #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning || scene.canvas.dialog !== question })
+        }
+
+        client.close()
+        scene.click(question.buttons[1])
+        await start.value
+        #expect(!old.isRunning && old.process.exitCode() == 0)
+        #expect(scene.canvas.dialog == nil)
+        #expect(await mac.started == 2)
+        scene.controller.shutDown()
+    }
+
+    /// The signal stays with the service while it is stopped. By the time it is read, nobody is waiting for it.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `a service that comes back after the window gave up ends nothing`() async throws {
+        let home = try home()
+        defer { try? FileManager.default.removeItem(at: home) }
+        let mac = try Mac(home: home), shells = Shells()
+        let old = try await mac.start(answeringTo: mac.stranger)
+        let client = NexoClient(channel: old.confirmed) { _ in }
+        try await openShell(client)
+        shells.set([nil])
+        var limit = 2
+        let scene = await scene(mac, shells: shells, versionSwitchTimeout: .seconds(limit))
+        let start = Task { await scene.controller.start() }
+        while true {
+            let dialog = try await questionInShortTime(scene)
+            shells.isReading.withLock { $0 = false }
+            shells.isHeld.withLock { $0 = true }
+            scene.click(dialog.buttons[1])
+            try #require(await waitUntil { shells.isReading.withLock { $0 } || scene.canvas.notice != nil })
+            let isInTime = scene.canvas.notice == nil
+            if isInTime { old.process.signal(SIGSTOP) }
+            shells.isHeld.withLock { $0 = false }
+            try #require(await waitUntil { scene.canvas.notice?.text.text == Self.notice })
+            // On a busy machine the time may be over before the service answered. The next try has more.
+            if isInTime || limit >= 32 { break }
+            limit *= 2
+            scene.controller.environment.versionSwitchTimeout = .seconds(limit)
+            scene.click(try #require(scene.canvas.notice?.button))
+        }
+        await start.value
+        #expect(scene.canvas.dialog == nil)
+
+        // The person went on with the terminals.
+        let opening = Task { try await openShell(client) }
+        old.process.signal(SIGCONT)
+        try await opening.value
+        #expect(await !waitUntil(.seconds(1)) { !old.isRunning })
+        #expect(try await client.hello().terminals.count == 2)
+        #expect(await mac.started == 1)
+        client.close()
+        scene.controller.shutDown()
+    }
+
+    /// The service of the next build may say more than this window knows.
+    @Test(arguments: [
+        (.replacementRefused, .changed(nil)), (.storage(saved: false), .notSaved),
+    ] as [(Event, OtherServiceEnd)])
+    func `an event this window does not know is not an answer`(event: Event, result: OtherServiceEnd) async throws {
+        // Stopped, it keeps the signal, which would end it.
+        let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"])
+        program.signal(SIGSTOP)
+        let process = ProcessToken(pid: program.pid, version: 0)
+        let (windowSide, serviceSide) = try TestService.pair(otherProcess: process)
+        let service = ProtectedService(
+            process, version: protocolVersion, connect: { windowSide }, runningShells: { _ in [] }, onExit: {}
+        )
+        defer { service.close() }
+        let ending = Task { await service.end([], before: .now + .seconds(60)) { true } }
+        let hello = try #require(try await serviceSide.next())
+        let answer = Result<HelloResponse, NexoError>.success(HelloResponse(version: protocolVersion, terminals: []))
+        serviceSide.send(try Message.encode(answer, n: try Message.readNumber(hello.body)))
+        serviceSide.send(Frame(kind: .control, body: Data(#"{"body":{"event":{"somethingNewer":{}}},"n":0}"#.utf8)))
+        serviceSide.send(try Message.encode(event))
+        #expect(await ending.value == result)
+        #expect(program.exitCode() == nil)
     }
 
     @Test func `another process in the place of the service gets no signal`() async throws {

@@ -8,10 +8,29 @@ import Synchronization
 protocol OtherService {
     /// What is open in it now. Throws `.channelClosed` when it is gone.
     func hello() async throws(NexoError) -> HelloResponse
-    /// Saves everything and ends, or fails with `.storageFailed` and ends nothing. Returns when it is gone, which is also
-    /// when it fails with `.channelClosed`.
-    func end() async -> Result<Void, NexoError>
+    /// Looks once more at what is open, and saves everything and ends only if that is still `accepted`, or nothing. Nothing is
+    /// asked after `deadline`, nor when `isWanted` says that the window left. Returns when it is gone, or knows it will stay.
+    func end(
+        _ accepted: [HelloResponse.Summary], before deadline: ContinuousClock.Instant, while isWanted: @MainActor () -> Bool
+    ) async -> OtherServiceEnd
     func close()
+}
+
+/// How the request to end went. Only with `gone` something ended.
+enum OtherServiceEnd: Equatable, Sendable {
+    /// No matter who ended it.
+    case gone
+    /// What is open is not what the person accepted. `nil` when only the service saw it.
+    case changed(HelloResponse?)
+    case notSaved
+    /// It did not answer, or does not say what is open.
+    case kept
+}
+
+extension HelloResponse {
+    /// The list itself and not its text, which leaves out idle shells, long names and what comes after the sixth program.
+    /// Nothing ends without having been in the list the person saw. With nothing open anymore, there is nothing to ask again.
+    func isCovered(by accepted: [Summary]) -> Bool { terminals.isEmpty || terminals == accepted }
 }
 
 /// From before the check between window and service. It answers to anyone.
@@ -23,13 +42,22 @@ struct LegacyService: OtherService {
     }
 
     /// On their way out, the versions before 7 still take connections.
-    func end() async -> Result<Void, NexoError> {
+    func end(
+        _ accepted: [HelloResponse.Summary], before deadline: ContinuousClock.Instant, while isWanted: @MainActor () -> Bool
+    ) async -> OtherServiceEnd {
         do {
+            let latest = try await client.hello()
+            guard latest.isCovered(by: accepted) else { return .changed(latest) }
+            guard !Task.isCancelled, isWanted(), ContinuousClock.now < deadline else { return .kept }
             _ = try await client.request(.shutdownService, as: Done.self)
             await client.waitUntilClosed()
-            return .success(())
+            return .gone
+        } catch NexoError.channelClosed {
+            return .gone
+        } catch NexoError.storageFailed {
+            return .notSaved
         } catch {
-            return .failure(error as? NexoError ?? .invalidResponse)
+            return .kept
         }
     }
 
@@ -81,38 +109,51 @@ final class ProtectedService: OtherService {
         return HelloResponse(version: version, terminals: try shells.get())
     }
 
-    func end() async -> Result<Void, NexoError> {
-        guard !isGone, let channel = try? await connect() else {
-            return .failure(isGone ? .channelClosed : .serviceUnavailable)
-        }
+    func end(
+        _ accepted: [HelloResponse.Summary], before deadline: ContinuousClock.Instant, while isWanted: @MainActor () -> Bool
+    ) async -> OtherServiceEnd {
+        guard !isGone, let channel = try? await connect() else { return isGone ? .gone : .kept }
         let answer = Answer()
         let client = NexoClient(channel: channel) { notice in
-            if case .event(.storage(saved: false)) = notice { answer.couldNotSave.withLock { $0 = true } }
+            switch notice {
+            case .event(.storage(saved: false)): answer.refusal.withLock { $0 = .notSaved }
+            case .event(.replacementRefused): answer.refusal.withLock { $0 = .changed(nil) }
+            default: break
+            }
         }
         defer { client.close() }
         // Another one took its place, and that one was not in the question.
-        guard channel.otherProcess == process else { return .failure(.channelClosed) }
-        // After the answer, the service knows whom to tell that it could not save.
+        guard channel.otherProcess == process else { return .gone }
+        // At the hello, the service keeps what is open, and ends nothing that came later. Until the end of the request, this
+        // connection is what says that this window is still there.
         let answered = await withTaskCancellationHandler {
             (try? await client.hello()) != nil
         } onCancel: {
             client.close()
         }
-        // The answer may come after the window has given up, and by then the person went back to those terminals.
-        guard answered, !Task.isCancelled, !isGone, kill(process.pid, SIGUSR1) == 0 else {
-            return .failure(isGone ? .channelClosed : .serviceUnavailable)
+        guard answered else { return isGone ? .gone : .kept }
+        // Only now: what started before the hello is in what the service keeps, and the person may not have seen it.
+        let latest: HelloResponse
+        do throws(NexoError) { latest = try await hello() } catch { return error == .channelClosed ? .gone : .kept }
+        guard latest.isCovered(by: accepted) else { return .changed(latest) }
+        // Another window may have asked before this one.
+        if let refusal = answer.refusal.withLock({ $0 }) { return refusal }
+        // The system may answer after the window has given up, and by then the person went back to those terminals.
+        guard !Task.isCancelled, isWanted(), ContinuousClock.now < deadline, !isGone, kill(process.pid, SIGUSR1) == 0 else {
+            return isGone ? .gone : .kept
         }
         while !Task.isCancelled {
-            if isGone { return .success(()) }
-            if answer.couldNotSave.withLock({ $0 }) { return .failure(.storageFailed) }
+            if isGone { return .gone }
+            if let refusal = answer.refusal.withLock({ $0 }) { return refusal }
             try? await Task.sleep(for: .milliseconds(20))
         }
-        return .failure(.serviceUnavailable)
+        return .kept
     }
 
     func close() { exit.cancel() }
 
     private final class Answer: Sendable {
-        let couldNotSave = Mutex(false)
+        /// Why nothing ended, once the service says it.
+        let refusal = Mutex<OtherServiceEnd?>(nil)
     }
 }

@@ -46,10 +46,14 @@ final class Reception: Sendable {
     /// What a window of another build asks for with `SIGUSR1`, since the socket takes no requests from it. The signal does not
     /// say who sent it, so it ends only what every connection still open found here when it said hello.
     ///
-    /// A refusal is told to nobody: the window waits, says that the switch failed, and nothing ended.
+    /// When nothing ended, the window hears why: to look again at what is open is not the same as to make room in the disk.
     func endForReplacement() async -> ServiceCore.ReplacementResult {
         let result = await core.endForReplacement(authorizedBy: { [gate] in gate.snapshots() })
-        if result == .notSaved { gate.endFailed() }
+        switch result {
+        case .ended: break
+        case .notAuthorized: gate.endRefused()
+        case .notSaved: gate.endFailed()
+        }
         return result
     }
 }

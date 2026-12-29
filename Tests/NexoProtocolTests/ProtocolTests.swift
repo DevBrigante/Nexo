@@ -26,6 +26,14 @@ import Testing
         ))
     }
 
+    /// They go to a window of another build.
+    @Test func `the bytes of what says why a service did not end do not change`() throws {
+        #expect(try Message.encode(.replacementRefused).encoded
+            == bytes(#"{"body":{"event":{"replacementRefused":{}}},"n":0}"#))
+        #expect(try Message.encode(.storage(saved: false)).encoded
+            == bytes(#"{"body":{"event":{"storage":{"saved":false}}},"n":0}"#))
+    }
+
     @Test func `every request comes back equal after encoding`() throws {
         let id = TerminalID()
         let requests: [Request] = [
@@ -84,7 +92,10 @@ import Testing
         for result in [QuitResult.ended, .busy([
             RunningProgram(id: id, program: "npm", folder: "/tmp"), RunningProgram(id: id, program: nil, folder: "/tmp"),
         ])] { #expect(try roundTrip(result) == result) }
-        for event in [Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true), .changed(state)] {
+        for event in [
+            Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
+            .replacementRefused, .changed(state),
+        ] {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }
         #expect(throws: NexoError.storageFailed) {
