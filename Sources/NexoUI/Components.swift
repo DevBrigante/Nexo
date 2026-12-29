@@ -258,7 +258,8 @@ final class ActionButton: Clickable {
 
     private static func font(_ style: Style) -> NSFont {
         switch style {
-        case .normal, .destructive, .canvas, .primary, .canvasPrimary: Fonts.button
+        case .normal, .destructive, .primary: Fonts.button
+        case .canvas, .canvasPrimary: Fonts.panelButton
         case .link: Fonts.noticeAction
         case .selection, .selectionUndo: Fonts.selectionAction
         }

@@ -360,6 +360,39 @@ struct ScreenPolishTests {
         #expect(focused.color(Int(primary.midX), Int(primary.minY) - 2).isClose(tokens.blue))
     }
 
+    @Test func `the title and the buttons of each question are where the design has them, with its weights`() {
+        Fonts.register()
+        let programs = [("Claude Code", "filtros"), ("npm", "api"), ("vim", "docs")].map {
+            RunningProgram(id: TerminalID(), program: $0.0, folder: "/tmp/" + $0.1)
+        }
+        // From the left edge of the canvas to the two sides of each button.
+        for (content, titleX, sides) in [
+            (.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), 352, [[486, 597], [609, 766]]),
+            (.question(.running(programs), home: "/"), 337, [[386, 486], [498, 638], [651, 779]]),
+            (.question(.textNotSaved, home: "/"), 337, [[366, 476], [488, 628], [641, 780]]),
+            (.question(.silentService, home: "/"), 337, [[454, 564], [576, 780]]),
+        ] as [(DialogContent, CGFloat, [[CGFloat]])] {
+            let dialog = DialogView(content, theme: .light) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+            dialog.layout()
+            let card = dialog.card.frame
+            #expect(card.minX + dialog.title.frame.minX == titleX, "\(content.title)")
+            #expect(dialog.buttons.map { [card.minX + $0.frame.minX, card.minX + $0.frame.maxX] } == sides, "\(content.title)")
+            #expect(dialog.title.font == Fonts.inter(18, weight: 600))
+            #expect(dialog.text.font == Fonts.inter(content.terminal == nil ? 14 : 15, weight: 600))
+            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 600) })
+        }
+        // A title that does not fit in the usual width makes the question wider.
+        let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
+        version.frame = CGRect(origin: .zero, size: Metrics.window)
+        version.layout()
+        #expect(abs(version.card.frame.width - 504) <= 2, "\(version.card.frame.width)")
+        // The ones on the canvas are lighter.
+        for style in [ActionButton.Style.canvas, .canvasPrimary] {
+            #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))
+        }
+    }
+
     @Test(arguments: Theme.allCases)
     func `quit dialog uses its button widths, keeps comfortable spacing and works with VoiceOver`(theme: Theme) throws {
         let scene = Scene()
@@ -372,7 +405,7 @@ struct ScreenPolishTests {
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
-        #expect(dialog.buttons.map(\.frame.width) == [100, 140, 130])
+        #expect(dialog.buttons.map(\.frame.width) == [100, 140, 128])
         #expect(dialog.buttons[0].style == .normal)
         #expect(dialog.buttons[1].style == .normal)
         #expect(dialog.buttons[2].style == .destructive)

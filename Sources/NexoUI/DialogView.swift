@@ -72,7 +72,8 @@ final class DialogView: NSView {
         super.layout()
         typealias D = Metrics.Dialog
         // A long title, or a third button, makes it wider. More text makes it taller.
-        let buttonsWidth = widths.reduce(shape.buttonSpacing * CGFloat(widths.count - 1), +)
+        let lastSpacing = shape.lastButtonSpacing ?? shape.buttonSpacing
+        let buttonsWidth = widths.reduce(shape.buttonSpacing * CGFloat(widths.count - 2) + lastSpacing, +)
         var size = shape.size
         size.width = max(size.width, D.margin + title.naturalWidth + D.titleToEdge, buttonsWidth + D.margin + shape.buttonsRight)
         // In a small window the title gives way, and not the X.
@@ -106,11 +107,11 @@ final class DialogView: NSView {
             x: shape.titleX, y: D.titleY, width: closeButton.frame.minX - shape.titleX, height: title.height(forWidth: width)
         )
         var x = size.width - shape.buttonsRight - buttonsWidth
-        for (button, width) in zip(buttons, widths) {
+        for (index, (button, width)) in zip(buttons, widths).enumerated() {
             button.frame = CGRect(
                 x: x, y: size.height - shape.buttonsBottom - D.buttonHeight, width: width, height: D.buttonHeight
             )
-            x += width + shape.buttonSpacing
+            x += width + (index == buttons.count - 2 ? lastSpacing : shape.buttonSpacing)
         }
     }
 
@@ -168,7 +169,7 @@ final class DialogCard: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         drawCard(bounds, radius: Metrics.Dialog.radius, background: tokens.dialogBackground.ns, border: tokens.dialogBorder.ns)
-        tokens.dialogBorder.ns.setFill()
+        tokens.frameBorder.ns.setFill()
         CGRect(x: 0, y: Metrics.Dialog.header, width: bounds.width, height: Metrics.border).fill()
     }
 }

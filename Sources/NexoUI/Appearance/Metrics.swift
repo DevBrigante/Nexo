@@ -137,16 +137,27 @@ enum Metrics {
             let textY, secondaryY: CGFloat
             let titleX, buttonsRight, buttonsBottom: CGFloat
             var buttonSpacing: CGFloat = 12
+            /// Before the last button, when it is another one.
+            var lastButtonSpacing: CGFloat?
             /// Between one line and the next.
             var lineSpacing: CGFloat = 8
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
 
             static let closing = Shape(
-                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 23, buttonsRight: 23, buttonsBottom: 23
+                size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
             )
             static let alert = Shape(
-                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 23, buttonsRight: 25, buttonsBottom: 33
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25, buttonsBottom: 33
+            )
+            /// With three buttons.
+            static let quit = Shape(
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 26,
+                buttonsBottom: 33, lastButtonSpacing: 13
+            )
+            static let save = Shape(
+                size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
+                buttonsBottom: 33, lastButtonSpacing: 13
             )
             static let folder = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
@@ -176,7 +187,7 @@ enum Metrics {
         /// At the least.
         static let textToButtons: CGFloat = 24
         /// From the end of a title that takes the whole line to the right edge.
-        static let titleToEdge: CGFloat = 54
+        static let titleToEdge: CGFloat = 48
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
@@ -186,9 +197,9 @@ enum Metrics {
         static let alertPrimaryWidth: CGFloat = 204
         static let quitCancelWidth: CGFloat = 100
         static let quitLeaveWidth: CGFloat = 140
-        static let quitEndWidth: CGFloat = 130
+        static let quitEndWidth: CGFloat = 128
         static let saveWithoutWidth: CGFloat = 140
-        static let saveRetryWidth: CGFloat = 140
+        static let saveRetryWidth: CGFloat = 139
         static let minButtonWidth: CGFloat = 100
         static let buttonPadding: CGFloat = 18
         static let locateBackWidth: CGFloat = 94

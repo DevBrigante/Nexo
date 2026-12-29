@@ -27,14 +27,16 @@ enum Fonts {
         let font = terminal as CTFont
         return (Metrics.Terminal.lineHeight - 0.5) / (CTFontGetAscent(font) + CTFontGetDescent(font) + CTFontGetLeading(font))
     }
-    static var dialogTitle: NSFont { inter(18, weight: 630) }
-    static var dialogText: NSFont { inter(15, weight: 550) }
+    static var dialogTitle: NSFont { inter(18, weight: 600) }
+    static var dialogText: NSFont { inter(15, weight: 600) }
     static var locateText: NSFont { inter(14, weight: 550) }
-    static var alertText: NSFont { inter(14, weight: 500) }
+    static var folderText: NSFont { inter(14, weight: 500) }
+    static var alertText: NSFont { inter(14, weight: 600) }
     static var secondaryText: NSFont { inter(14, weight: 400) }
     static var loadingTitle: NSFont { inter(19, weight: 600) }
-    static var button: NSFont { inter(13, weight: 550) }
-    /// Of the buttons that are not the main one, in the panels and in the opening of a project.
+    /// Of the buttons of a question.
+    static var button: NSFont { inter(13, weight: 600) }
+    /// Of the ones in the panels, in the opening of a project and on the canvas.
     static var panelButton: NSFont { inter(13, weight: 400) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }

@@ -2747,7 +2747,7 @@ struct WorkspaceScreensTests {
         }
         // The one about a busy terminal has a design of its own.
         let close = DialogView(.closing(TerminalID(), program: "npm", folder: "/a", home: "/"), theme: .light) { _ in }
-        #expect(close.text.font == Fonts.inter(15, weight: 550))
+        #expect(close.text.font == Fonts.inter(15, weight: 600))
     }
 
     // MARK: Appearance, cursor, and 640×480 fit in both themes
