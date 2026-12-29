@@ -23,6 +23,7 @@ public actor ServiceCore {
     private let checkWorktree: WorktreeChecking
     private let findPlace: FolderPlacing
     private let maker: WorktreeMaker
+    private let comparer: WorktreeComparer
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -97,7 +98,8 @@ public actor ServiceCore {
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
-        maker: WorktreeMaker = WorktreeMaker(git: GitCommand())
+        maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
+        comparer: WorktreeComparer = WorktreeComparer(git: GitCommand())
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -111,6 +113,7 @@ public actor ServiceCore {
         self.checkWorktree = checkWorktree
         self.findPlace = findPlace
         self.maker = maker
+        self.comparer = comparer
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -276,6 +279,10 @@ public actor ServiceCore {
                 send(.success(outcome), call.n, window)
                 didFinishOpening()
             }
+        case .compareWorktree(let request):
+            Task { send(.success(await comparer.compare(request)), call.n, window) }
+        case .worktreeDiffSummary(let request):
+            Task { send(.success(await comparer.summary(request)), call.n, window) }
         case .reopen(let id, let folder, let isChosen):
             pendingOpens += 1
             Task {
@@ -1205,6 +1212,7 @@ public actor ServiceCore {
     private func closeShells() {
         phase = .ending
         maker.stop()
+        comparer.stop()
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()

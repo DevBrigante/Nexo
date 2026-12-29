@@ -234,6 +234,9 @@ struct GitCommand: Sendable {
         "checkout.workers=1", "submodule.recurse=false",
         // Nothing beside the index it was told to write.
         "core.splitIndex=false",
+        // Never run pagers, editors, external diff tools, submodule diffs, or GPG signers from repository settings.
+        "core.pager=cat", "core.editor=false", "diff.external=", "diff.submodule=short",
+        "commit.gpgSign=false", "gpg.program=false", "gpg.ssh.program=false", "gpg.x509.program=false",
     ]
 
     private func environment(_ options: Options) -> [String: String] {
@@ -245,6 +248,11 @@ struct GitCommand: Sendable {
             "GIT_NO_LAZY_FETCH": "1",
             // An older Git does not know the line above. With no protocol allowed, it has nowhere to fetch from.
             "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_PAGER": "cat",
+            "GIT_EDITOR": "false",
+            "GIT_EXTERNAL_DIFF": "",
+            "GIT_SSH_COMMAND": "false",
+            "GIT_ASKPASS": "false",
         ]
         environment["GIT_INDEX_FILE"] = options.index
         guard !options.settings.isEmpty else { return environment }

@@ -1,7 +1,7 @@
 import Foundation
 
-/// The programs that the settings of a repository have Git run when it writes the files of a branch, and how to turn them
-/// off. The hooks that are files are off in every command of `GitCommand`.
+/// The programs that the settings of a repository have Git run when it reads diffs or writes the files of a branch, and how
+/// to turn them off. The hooks that are files, external diff, pager, editor and GPG signers are off in every `GitCommand`.
 struct GitPrograms {
     /// What to ask Git for. The files that the settings include come too.
     static let question = ["config", "--list", "--show-scope", "--includes", "-z"]
@@ -12,12 +12,33 @@ struct GitPrograms {
         var smudge = "", clean = "", process = ""
     }
 
+    private struct Hook {
+        var name: String
+        var isOff = false
+        var command = ""
+    }
+
+    private struct DiffDriver {
+        var name: String
+        var command = "", textconv = ""
+    }
+
+    private struct MergeDriver {
+        var name: String
+        var driver = ""
+    }
+
     /// By the bytes of the name: Swift takes as equal two that Git tells apart, and one of them would stay on.
     private var filters: [[UInt8]: Filter] = [:]
-    private var hooks: [[UInt8]: (name: String, isOff: Bool)] = [:]
+    private var hooks: [[UInt8]: Hook] = [:]
+    private var diffDrivers: [[UInt8]: DiffDriver] = [:]
+    private var mergeDrivers: [[UInt8]: MergeDriver] = [:]
+    private var diffExternal = ""
     /// The repository itself has settings that only count in some folders or branches. They may bring a program that is only
     /// there after the worktree is made. What the person has in their own settings is theirs.
     private(set) var isConditional = false
+    /// Partial clone / promisor remote that would try to fetch missing objects over the network.
+    private(set) var isPartialClone = false
 
     /// Of the answer to `question`: for each one its scope and the setting, and the last one of a name is the one that
     /// counts. `nil` when there is no way to tell, and then nothing can be turned off.
@@ -33,29 +54,58 @@ struct GitPrograms {
             let value = line.dropFirst(key.count + 1)
             guard let first = key.firstIndex(of: dot), let last = key.lastIndex(of: dot) else { return nil }
             let section = String(decoding: key[..<first], as: UTF8.self).lowercased()
+            let text = String(decoding: value, as: UTF8.self)
+            let variable = String(decoding: key[(last + 1)...], as: UTF8.self).lowercased()
+
             if section == "includeif" {
                 if !["system", "global"].contains(String(decoding: scope, as: UTF8.self)) { isConditional = true }
                 continue
             }
-            guard ["filter", "hook"].contains(section), first < last else { continue }
-            let bytes = Array(key[(first + 1)..<last])
-            guard let name = String(validating: bytes, as: UTF8.self) else { return nil }
-            let text = String(decoding: value, as: UTF8.self)
-            let variable = String(decoding: key[(last + 1)...], as: UTF8.self).lowercased()
-            if section == "hook" {
-                var hook = hooks[bytes] ?? (name, false)
-                if variable == "enabled" { hook.isOff = text == "false" }
-                hooks[bytes] = hook
+            if section == "extensions", first == last, variable == "partialclone", !text.isEmpty {
+                isPartialClone = true
                 continue
             }
-            var filter = filters[bytes] ?? Filter(name: name)
-            switch variable {
-            case "smudge": filter.smudge = text
-            case "clean": filter.clean = text
-            case "process": filter.process = text
-            default: break
+            if section == "remote", first < last, variable == "promisor", text.lowercased() == "true" {
+                isPartialClone = true
+                continue
             }
-            filters[bytes] = filter
+            if section == "diff", first == last, variable == "external" {
+                diffExternal = text
+                continue
+            }
+            guard ["filter", "hook", "diff", "merge"].contains(section), first < last else { continue }
+            let bytes = Array(key[(first + 1)..<last])
+            guard let name = String(validating: bytes, as: UTF8.self) else { return nil }
+
+            switch section {
+            case "hook":
+                var hook = hooks[bytes] ?? Hook(name: name)
+                if variable == "enabled" { hook.isOff = text == "false" }
+                if variable == "command" { hook.command = text }
+                hooks[bytes] = hook
+            case "filter":
+                var filter = filters[bytes] ?? Filter(name: name)
+                switch variable {
+                case "smudge": filter.smudge = text
+                case "clean": filter.clean = text
+                case "process": filter.process = text
+                default: break
+                }
+                filters[bytes] = filter
+            case "diff":
+                guard variable == "command" || variable == "textconv" else { continue }
+                var driver = diffDrivers[bytes] ?? DiffDriver(name: name)
+                if variable == "command" { driver.command = text }
+                if variable == "textconv" { driver.textconv = text }
+                diffDrivers[bytes] = driver
+            case "merge":
+                guard variable == "driver" else { continue }
+                var driver = mergeDrivers[bytes] ?? MergeDriver(name: name)
+                driver.driver = text
+                mergeDrivers[bytes] = driver
+            default:
+                break
+            }
         }
     }
 
@@ -66,13 +116,27 @@ struct GitPrograms {
             for variable in ["smudge", "clean", "process"] { settings.append(("filter.\(filter.name).\(variable)", "")) }
             settings.append(("filter.\(filter.name).required", "false"))
         }
-        for hook in hooks.values { settings.append(("hook.\(hook.name).enabled", "false")) }
+        for hook in hooks.values {
+            settings.append(("hook.\(hook.name).enabled", "false"))
+            if !hook.command.isEmpty { settings.append(("hook.\(hook.name).command", "")) }
+        }
+        if !diffExternal.isEmpty { settings.append(("diff.external", "")) }
+        for driver in diffDrivers.values {
+            if !driver.command.isEmpty { settings.append(("diff.\(driver.name).command", "")) }
+            if !driver.textconv.isEmpty { settings.append(("diff.\(driver.name).textconv", "")) }
+        }
+        for driver in mergeDrivers.values where !driver.driver.isEmpty && driver.driver != "false" {
+            settings.append(("merge.\(driver.name).driver", "false"))
+        }
         return settings
     }
 
     var isOff: Bool {
-        hooks.values.allSatisfy(\.isOff)
+        diffExternal.isEmpty
+            && hooks.values.allSatisfy(\.isOff)
             && filters.values.allSatisfy { $0.smudge.isEmpty && $0.clean.isEmpty && $0.process.isEmpty }
+            && diffDrivers.values.allSatisfy { $0.command.isEmpty && $0.textconv.isEmpty }
+            && mergeDrivers.values.allSatisfy { $0.driver.isEmpty || $0.driver == "false" }
     }
 
     /// Which files would be different without the filters, for `ls-files`. Empty when none would. A `smudge` of `cat` leaves
