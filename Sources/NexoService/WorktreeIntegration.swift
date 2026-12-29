@@ -29,7 +29,7 @@ struct WorktreeIntegration {
     let plan: WorktreeIntegrationPlan
     var limits = Limits()
     /// Only counts until `mayWrite`.
-    let stop: GitCommand.Stop
+    var stop: GitCommand.Stop
     /// The folders of the terminals where a program runs now.
     let busyFolders: () -> [String]
     /// Asked once, right before the first change. From a yes on, nothing stops this.
@@ -44,7 +44,10 @@ struct WorktreeIntegration {
             guard now.isSame(as: ends) else { throw .problem(.failed) }
             if let open = now.target.folder, merge.places(in: open).areTaken() { throw .problem(.wouldOverwrite) }
             guard mayWrite() else { throw .problem(.cancelled) }
-            try write(merge, now, repository)
+            // From here on it is one that nobody can ask: halfway is worse than late.
+            var writer = self
+            writer.stop = GitCommand.Stop()
+            try writer.write(merge, now, repository)
             return .merged(MergeResult(
                 sourceBranch: plan.sourceBranch, targetBranch: plan.targetBranch, commit: merge.commit,
                 wasFastForward: merge.commit == ends.source.commit
@@ -113,7 +116,8 @@ struct WorktreeIntegration {
             throw .problem(.sourceMissing)
         }
         let source = try end(sourceCommit, folder, repository, missing: .sourceMissing, until: deadline)
-        let target = try end(targetCommit, targetFolder(branches, repository, deadline), repository, missing: .targetMissing, until: deadline)
+        let open = try targetFolder(branches, repository, deadline)
+        let target = try end(targetCommit, open, repository, missing: .targetMissing, until: deadline)
 
         // A branch is also a file, and the disk may give the one of another: of `Feat` for `feat`, or with the accents written
         // in the other way.
@@ -161,7 +165,9 @@ struct WorktreeIntegration {
         }
         let place = folder ?? repository.top, prefix = ["--git-dir", record] + (folder.map { ["--work-tree", $0] } ?? [])
         func read(_ off: [(name: String, value: String)]) throws(Refusal) -> (programs: GitPrograms, data: Data) {
-            let answer = try run(prefix + GitPrograms.question, in: place, until: deadline, limit: GitPrograms.limit, .init(settings: off, stop: stop))
+            let answer = try run(
+                prefix + GitPrograms.question, in: place, until: deadline, limit: GitPrograms.limit, .init(settings: off, stop: stop)
+            )
             guard answer.code == 0 else { throw Self.refusal(answer) }
             guard let programs = GitPrograms(answer.data) else { throw .problem(.failed) }
             guard !programs.isConditional else { throw .problem(.conditionalSettings) }
@@ -195,9 +201,8 @@ struct WorktreeIntegration {
         guard open.count <= 1 else { throw .problem(.targetOpenTwice) }
         guard !open.isEmpty else {
             // The list does not tell the branch of a repository that says it has no files, and it may have them all the same.
-            let common = repository.records.common
-            var info = stat()
-            if lstat(common + "/index", &info) == 0, LocalGit.content(of: common + "/HEAD")?.lowercased() == "ref: \(reference)".lowercased() {
+            let common = repository.records.common, head = LocalGit.content(of: common + "/HEAD")
+            if Self.isThere(common + "/index"), head?.lowercased() == "ref: \(reference)".lowercased() {
                 throw .problem(.targetMissing)
             }
             return nil
@@ -277,7 +282,7 @@ struct WorktreeIntegration {
     /// The files that are not as in the commit, also new ones that are not ignored. Of a submodule, only whether it is in
     /// another commit. `nil` when there are too many to tell.
     private func changedFiles(
-        of end: End, untracked: String = "normal", until deadline: GitCommand.Deadline, stop: GitCommand.Stop? = nil
+        of end: End, untracked: String = "normal", until deadline: GitCommand.Deadline
     ) throws(Refusal) -> [Data]? {
         let answer: GitCommand.Answer
         do throws(GitCommand.Failure) {
@@ -285,7 +290,7 @@ struct WorktreeIntegration {
                 end.prefix + [
                     "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=" + untracked, "--ignore-submodules=dirty",
                 ],
-                in: end.place, until: deadline, limit: Self.metadataLimit, .init(settings: end.settings, stop: stop ?? self.stop)
+                in: end.place, until: deadline, limit: Self.metadataLimit, .init(settings: end.settings, stop: stop)
             )
         } catch .tooMuch {
             return nil
@@ -305,6 +310,13 @@ struct WorktreeIntegration {
         var changes: [TreeChange]
 
         func places(in folder: String) -> IntegrationPlaces { IntegrationPlaces(folder: folder, changes) }
+
+        /// Whether Git may tell of this file after everything went well. The folder of a submodule stays as it was, as in any
+        /// merge: getting the other commit, or taking the folder away, is up to the person.
+        func isLeft(_ path: Data) -> Bool {
+            let path = path.last == UInt8(ascii: "/") ? path.dropLast() : path
+            return changes.contains { $0.isSubmodule && $0.path == path }
+        }
     }
 
     private func merge(_ ends: Ends) throws(Refusal) -> Merge {
@@ -428,14 +440,14 @@ struct WorktreeIntegration {
     }
 
     private func changes(
-        from old: String, to new: String, _ end: End, until deadline: GitCommand.Deadline, stop: GitCommand.Stop? = nil
+        from old: String, to new: String, _ end: End, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> [TreeChange] {
         let answer = try demand(
             [
-                "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-ext-diff", "--no-textconv",
-                old, new, "--",
+                "diff-tree", "-r", "-z", "--raw", "--no-renames", "--no-abbrev", "--ignore-submodules=none", "--no-ext-diff",
+                "--no-textconv", old, new, "--",
             ],
-            at: end, until: deadline, limit: Self.metadataLimit, stop: stop
+            at: end, until: deadline, limit: Self.metadataLimit
         )
         guard let changes = TreeChange.parse(answer.data) else { throw .problem(.failed) }
         return changes
@@ -446,16 +458,17 @@ struct WorktreeIntegration {
         _ patterns: [String], of tree: String, _ empty: Empty, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> Set<Data> {
         try demand(["read-tree", tree], at: empty.end, index: empty.index, until: deadline)
-        let answer = try demand(["ls-files", "-z", "--"] + patterns, at: empty.end, index: empty.index, until: deadline, limit: Self.listLimit)
+        let answer = try demand(
+            ["ls-files", "-z", "--"] + patterns, at: empty.end, index: empty.index, until: deadline, limit: Self.listLimit
+        )
         return Set(answer.data.split(separator: 0).map { Data($0) })
     }
 
     // MARK: Writing
 
-    /// Nothing here can be stopped: one that is halfway is worse than one that takes long.
     private func write(_ merge: Merge, _ ends: Ends, _ repository: WorktreeCreation.Repository) throws(Refusal) {
-        let target = ends.target, stop = GitCommand.Stop()
-        if target.folder != nil { try fill(merge, target, stop) }
+        let target = ends.target
+        if target.folder != nil { try fill(merge, target) }
 
         // Git compares and changes in one step. Whether it went well, the branch itself tells.
         let answer = try? ask(
@@ -463,18 +476,18 @@ struct WorktreeIntegration {
                 "update-ref", "-m", "Nexo: merge \(plan.sourceBranch) into \(plan.targetBranch)", "refs/heads/\(plan.targetBranch)",
                 merge.commit, target.commit,
             ],
-            at: target, keeping: plan.targetBranch, until: .init(awakeFor: limits.adding), stop: stop, isWriting: true
+            at: target, keeping: plan.targetBranch, until: .init(awakeFor: limits.adding), isWriting: true
         )
         let current: String?, hasMoved: Bool
         do throws(Refusal) {
-            current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check), stop: stop))
-            hasMoved = try current.map { commit throws(Refusal) in try self.hasMoved(to: merge.commit, commit, target, stop) } ?? false
+            current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check)))
+            hasMoved = try current.map { commit throws(Refusal) in try self.hasMoved(to: merge.commit, commit, target) } ?? false
         } catch {
             // Nobody can tell whether it moved, so going back could be the wrong way.
             throw .problem(target.folder == nil ? .unconfirmed : .targetUnfinished)
         }
-        if hasMoved { return try confirmWritten(target, repository, stop) }
-        if target.folder != nil { try takeBack(merge, target, current, stop) }
+        if hasMoved { return try confirmWritten(merge, target, repository) }
+        if target.folder != nil { try takeBack(merge, target, current) }
         guard let current else { throw .problem(.branchMissing) }
         guard current == target.commit else { throw .headChanged(current) }
         throw answer.map(Self.refusal) ?? .problem(.failed)
@@ -482,29 +495,31 @@ struct WorktreeIntegration {
 
     /// Also when somebody already made another commit over it.
     private func hasMoved(
-        to commit: String, _ current: String, _ target: End, _ stop: GitCommand.Stop
+        to commit: String, _ current: String, _ target: End
     ) throws(Refusal) -> Bool {
         if current == commit { return true }
         if current == target.commit { return false }
         let answer = try ask(
-            ["merge-base", "--is-ancestor", commit, current], at: target, until: .init(awakeFor: limits.check), stop: stop
+            ["merge-base", "--is-ancestor", commit, current], at: target, until: .init(awakeFor: limits.check)
         )
         guard answer.isYesOrNo else { throw Self.refusal(answer) }
         return answer.code == 0
     }
 
     /// The files of the target, from the commit it has to the new one.
-    private func fill(_ merge: Merge, _ target: End, _ stop: GitCommand.Stop) throws(Refusal) {
+    private func fill(_ merge: Merge, _ target: End) throws(Refusal) {
         // Git takes a file that was only touched for a changed one, unless it looks at it first. Only its own notes change.
         let looked = try ask(
-            ["update-index", "--refresh"], at: target, until: .init(awakeFor: limits.contents), stop: stop, isWriting: true
+            ["update-index", "--refresh"], at: target, until: .init(awakeFor: limits.contents), isWriting: true
         )
         guard looked.code == 0 else { throw looked.code == 1 ? .problem(.targetDirty) : Self.refusal(looked) }
         guard !merge.places(in: target.place).areTaken() else { throw .problem(.wouldOverwrite) }
 
         let failure: Refusal
         do throws(Refusal) {
-            let answer = try ask(Self.reading(target.commit, merge.commit), at: target, until: .init(awakeFor: limits.files), stop: stop, isWriting: true)
+            let answer = try ask(
+                Self.reading(target.commit, merge.commit), at: target, until: .init(awakeFor: limits.files), isWriting: true
+            )
             if answer.code == 0 { return }
             failure = Self.refusal(answer)
         } catch {
@@ -512,7 +527,7 @@ struct WorktreeIntegration {
         }
         // Git looks at everything before the first file, so it may have refused in time. Otherwise nothing is taken back:
         // nobody can tell what is of whom.
-        guard let changed = try? changedFiles(of: target, untracked: "all", until: .init(awakeFor: limits.check), stop: stop) else {
+        guard let changed = try? changedFiles(of: target, untracked: "all", until: .init(awakeFor: limits.check)) else {
             throw .problem(.targetUnfinished)
         }
         let touched = Set(merge.changes.map(\.path))
@@ -521,18 +536,18 @@ struct WorktreeIntegration {
     }
 
     /// The way back of `fill`, only when the folder is exactly as it left it.
-    private func takeBack(_ merge: Merge, _ target: End, _ current: String?, _ stop: GitCommand.Stop) throws(Refusal) {
+    private func takeBack(_ merge: Merge, _ target: End, _ current: String?) throws(Refusal) {
         let deadline = GitCommand.Deadline(awakeFor: limits.contents)
         do throws(Refusal) {
-            guard try isExactly(merge.commit, target, until: deadline, stop) else { throw .problem(.targetUnfinished) }
+            guard try isExactly(merge.commit, merge, target, until: deadline) else { throw .problem(.targetUnfinished) }
             // Somebody made a commit in the folder meanwhile, with the new files. They are already where they belong.
-            if let current, try ask(["diff-tree", "--quiet", current, merge.commit, "--"], at: target, until: deadline, stop: stop).code == 0 {
+            if let current, try ask(["diff-tree", "--quiet", current, merge.commit, "--"], at: target, until: deadline).code == 0 {
                 return
             }
-            let back = try changes(from: merge.commit, to: target.commit, target, until: deadline, stop: stop)
+            let back = try changes(from: merge.commit, to: target.commit, target, until: deadline)
             guard !IntegrationPlaces(folder: target.place, back).areTaken(), try ask(
-                Self.reading(merge.commit, target.commit), at: target, until: .init(awakeFor: limits.files), stop: stop, isWriting: true
-            ).code == 0, try isExactly(target.commit, target, until: .init(awakeFor: limits.contents), stop)
+                Self.reading(merge.commit, target.commit), at: target, until: .init(awakeFor: limits.files), isWriting: true
+            ).code == 0, try isExactly(target.commit, merge, target, until: .init(awakeFor: limits.contents))
             else { throw .problem(.targetUnfinished) }
         } catch {
             throw .problem(.targetUnfinished)
@@ -541,31 +556,32 @@ struct WorktreeIntegration {
 
     /// Whether the folder and its index have this commit and nothing else that is not ignored.
     private func isExactly(
-        _ commit: String, _ target: End, until deadline: GitCommand.Deadline, _ stop: GitCommand.Stop
+        _ commit: String, _ merge: Merge, _ target: End, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> Bool {
         try confirmHead(target, is: plan.targetBranch, or: .targetUnfinished, until: deadline)
-        for arguments in [["diff-index", "--cached", "--quiet", commit, "--"], ["diff-files", "--quiet", "--ignore-submodules=dirty"]] {
-            guard try ask(arguments, at: target, until: deadline, stop: stop).code == 0 else { return false }
+        guard try ask(["diff-index", "--cached", "--quiet", commit, "--"], at: target, until: deadline).code == 0 else { return false }
+        for arguments in [
+            ["diff-files", "--name-only", "--ignore-submodules=dirty", "-z"], ["ls-files", "--others", "--exclude-standard", "-z"],
+        ] {
+            let files = try demand(arguments, at: target, until: deadline, limit: Self.metadataLimit).data
+            guard files.split(separator: 0).allSatisfy({ merge.isLeft(Data($0)) }) else { return false }
         }
-        let others = try ask(
-            ["ls-files", "--others", "--exclude-standard", "-z"], at: target, until: deadline, limit: Self.metadataLimit, stop: stop
-        )
-        return others.code == 0 && others.data.isEmpty
+        return true
     }
 
     private func confirmWritten(
-        _ target: End, _ repository: WorktreeCreation.Repository, _ stop: GitCommand.Stop
+        _ merge: Merge, _ target: End, _ repository: WorktreeCreation.Repository
     ) throws(Refusal) {
         let deadline = GitCommand.Deadline(awakeFor: limits.contents)
         do throws(Refusal) {
             guard target.folder != nil else {
                 // One that opened it right before would have the files of the old commit.
-                let branches = try branches(repository, until: deadline, stop: stop)
+                let branches = try branches(repository, until: deadline)
                 guard try targetFolder(branches, repository, deadline) == nil else { throw .problem(.unconfirmed) }
                 return
             }
             try confirmHead(target, is: plan.targetBranch, or: .unconfirmed, until: deadline)
-            guard try changedFiles(of: target, until: deadline, stop: stop) == [] else { throw .problem(.unconfirmed) }
+            guard try changedFiles(of: target, until: deadline)?.allSatisfy(merge.isLeft) == true else { throw .problem(.unconfirmed) }
         } catch {
             throw .problem(.unconfirmed)
         }
@@ -612,11 +628,11 @@ struct WorktreeIntegration {
     }
 
     private func branches(
-        _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline, stop: GitCommand.Stop? = nil
+        _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> [BranchRecord] {
         let found: [BranchRecord]?
         do throws(GitCommand.Failure) {
-            found = try git.branchRecords(of: repository.top, until: deadline, stop: stop ?? self.stop)
+            found = try git.branchRecords(of: repository.top, until: deadline, stop: stop)
         } catch {
             throw Self.refusal(error)
         }
@@ -636,11 +652,11 @@ struct WorktreeIntegration {
 
     private func ask(
         _ arguments: [String], at end: End, settings: [(name: String, value: String)] = [], keeping branch: String = "",
-        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10, stop: GitCommand.Stop? = nil,
+        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
         isWriting: Bool = false
     ) throws(Refusal) -> GitCommand.Answer {
         try run(end.prefix + arguments, in: end.place, until: deadline, limit: limit, .init(
-            settings: end.settings + settings + Self.keeping(branch), index: index, stop: stop ?? self.stop, isWriting: isWriting
+            settings: end.settings + settings + Self.keeping(branch), index: index, stop: stop, isWriting: isWriting
         ))
     }
 
@@ -648,10 +664,10 @@ struct WorktreeIntegration {
     @discardableResult
     private func demand(
         _ arguments: [String], at end: End, settings: [(name: String, value: String)] = [], keeping branch: String = "",
-        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10, stop: GitCommand.Stop? = nil
+        index: String? = nil, until deadline: GitCommand.Deadline, limit: Int = 64 << 10
     ) throws(Refusal) -> GitCommand.Answer {
         let answer = try ask(
-            arguments, at: end, settings: settings, keeping: branch, index: index, until: deadline, limit: limit, stop: stop
+            arguments, at: end, settings: settings, keeping: branch, index: index, until: deadline, limit: limit
         )
         guard answer.code == 0 else { throw Self.refusal(answer) }
         return answer

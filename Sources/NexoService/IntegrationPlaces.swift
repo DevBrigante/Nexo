@@ -8,6 +8,7 @@ struct TreeChange: Equatable {
     var path: Data
 
     private static let nothing = "000000"
+    var isSubmodule: Bool { [oldMode, newMode].contains("160000") }
     /// A file, a link or a submodule. Whether it can be run makes no other kind.
     private var isOtherKind: Bool { oldMode.prefix(3) != newMode.prefix(3) }
     /// Something new gets this name.
