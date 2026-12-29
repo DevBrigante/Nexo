@@ -11,6 +11,8 @@ final class WorktreeCreator {
     private(set) var list: BranchListView?
     /// The list came by itself, and giving it up does not go to the form.
     private var isListAlone = false
+    /// What the person had filled in when the list came by itself, which has nothing to do with it.
+    private var draftOfForm: WorktreeDraft?
     private var branches: BranchReport?
     /// What the service said last of what is filled in.
     private var problem: WorktreeProblem?
@@ -61,10 +63,22 @@ final class WorktreeCreator {
     /// The branches, with this one selected: a worktree that left keeps it. Nothing is made unless the person asks.
     func openList(selecting branch: String) {
         guard let canvas, canvas.canCreateWorktree, let base = canvas.baseOfNewWorktree else { return }
-        prepareDraft(for: canvas.workspace.folder, base)
+        let project = canvas.workspace.folder, before = draft?.project == project ? draft : nil
+        draft = WorktreeDraft(project: project, home: environment().home, base: base)
         draft?.existing = branch
+        // The ones of before may still say that it is in the worktree that left.
+        branches = nil
+        draftOfForm = before
         isListAlone = true
         showList()
+    }
+
+    /// The list that came by itself is done, and the form goes back to what it had.
+    private func leaveLoneList() {
+        guard isListAlone else { return }
+        isListAlone = false
+        draft = draftOfForm
+        draftOfForm = nil
     }
 
     private func prepareDraft(for project: String, _ base: WorktreePlan.Base) {
@@ -75,7 +89,6 @@ final class WorktreeCreator {
 
     private func showForm(startingAt field: WorktreeField = .branch) {
         guard draft != nil else { return }
-        isListAlone = false
         let view = WorktreeFormView(theme: canvasView.theme, clipboard: environment().clipboard) { [weak self] in self?.act($0) }
         view.firstField = field
         form = view
@@ -101,6 +114,7 @@ final class WorktreeCreator {
         questions.show(view) { [weak self, weak view] in
             guard let self, list === view else { return }
             list = nil
+            leaveLoneList()
             stop()
         }
         guard list === view else { return }
@@ -160,7 +174,9 @@ final class WorktreeCreator {
             case .area(let worktree, _):
                 questions.answer(nil)
                 canvas?.choose(worktree)
-            case .elsewhere, .unknown, nil: showForm()
+            case .elsewhere, .unknown, nil:
+                if isListAlone { questions.answer(nil) }
+                if draft == nil { open() } else { showForm() }
             }
         }
     }
@@ -292,7 +308,7 @@ final class WorktreeCreator {
             return fail(Failure(problem: isMaking ? .gitBusy : .interrupted, plan: plan, draft: draft))
         }
         isMaking = true
-        self.draft = nil
+        if self.draft == draft { self.draft = nil }
         canvas?.startMaking(plan)
         Task {
             let outcome: WorktreeOutcome

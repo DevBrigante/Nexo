@@ -432,6 +432,48 @@ struct WorktreeRemovalScreensTests {
         #expect(scene.canvas.frameViews.map(\.id.value) == [terminal] && scene.canvas.frameViews[0].isFocused)
     }
 
+    @Test func `the list of the branch that stayed has nothing of a form left halfway, which stays as it was`() async throws {
+        removals.change { $0.holdsRemoving = true }
+        let scene = try await start(), creator = scene.project.creator
+        scene.project.choose(worktree("exportar"))
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { removals.tickets.count == 1 })
+        creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        // The list of the form says that the branch is in the worktree.
+        scene.click(form.existingButton)
+        let used = try #require(scene.canvas.modal as? BranchListView)
+        #expect(await waitUntil { used.state.rows.first { $0.branch == "feat/exportar" }.map { $0.place != .free } == true })
+        scene.esc()
+        let again = try #require(scene.canvas.modal as? WorktreeFormView)
+        again.branch.onChange?("feat/rascunho")
+        again.folder.onChange?("/wt/escolhida")
+        scene.esc()
+        removals.change { $0.holdsRemoving = false }
+        try #require(await waitUntil { scene.canvas.notice?.button?.label.text == "Ver branches" })
+        scene.click(try #require(scene.canvas.notice?.button))
+        let list = try #require(scene.canvas.modal as? BranchListView)
+        #expect(list.state.content == .loading)
+        #expect(await waitUntil { list.state.rows.first { $0.branch == "feat/exportar" }?.place == .free })
+        #expect(list.state.selected == "feat/exportar" && list.state.footer?.text.contains("escolhida") != true)
+        scene.esc()
+        #expect(scene.canvas.modal == nil)
+        creator.open()
+        let last = try #require(scene.canvas.modal as? WorktreeFormView)
+        #expect(last.state.name == "feat/rascunho" && last.state.folder == "/wt/escolhida")
+        scene.esc()
+        // Also when the branch is opened from that list.
+        removals.change { $0.makes = worktree("exportar") }
+        creator.openList(selecting: "feat/exportar")
+        let lone = try #require(scene.canvas.modal as? BranchListView)
+        #expect(await waitUntil { lone.state.isReady && lone.state.rows.first { $0.branch == "feat/exportar" }?.place == .free })
+        scene.click(lone.confirmButton)
+        #expect(await waitUntil { scene.folders == ["/wt/exportar"] && !creator.isMaking })
+        creator.open()
+        #expect((scene.canvas.modal as? WorktreeFormView)?.state.name == "feat/rascunho")
+    }
+
     @Test func `what cannot leave has no button to ask for it`() async throws {
         removals.change { $0.worktrees.append(worktree("parada", .unfinished)) }
         let scene = try await start(), panel = try await scene.openPanel()
