@@ -574,7 +574,8 @@ enum Metrics {
         static let listLeading: CGFloat = 16
         static let listTrailing: CGFloat = 17
         static let listTop: CGFloat = 17
-        static let listBottom: CGFloat = 17
+        /// From the last row to the end of the panel, which ends sooner with a single worktree.
+        static func listBottom(single: Bool) -> CGFloat { single ? 16 : 26 }
         static let rowHeight: CGFloat = 57
         static let rowSpacing: CGFloat = 7
         static let rowRadius: CGFloat = 8
@@ -585,6 +586,16 @@ enum Metrics {
         static let rowTextGap: CGFloat = 5
         static let rowLift: CGFloat = 1
         static let rowArrow: CGFloat = 16
+        /// The button of the menu of a worktree, and its three dots.
+        static let menuButton: CGFloat = 30
+        static let menuButtonRadius: CGFloat = 7
+        static let menuButtonTrailing: CGFloat = 12
+        static let menuButtonGap: CGFloat = 8
+        static let menuDot: CGFloat = 3
+        /// From the start of one dot to the start of the next.
+        static let menuDotPitch: CGFloat = 6
+        /// Of a name in the menu, which macOS makes as wide as its longest line.
+        static let menuLetters = 40
         static let truncatedTop: CGFloat = 10
         static let truncatedHeight: CGFloat = 20
         /// From the last worktree to the line above "Nova worktree", and from it to the row.
@@ -604,20 +615,6 @@ enum Metrics {
         static let noGitVertical: CGFloat = 19
         static let noGitGap: CGFloat = 13
         static let errorHeight: CGFloat = 132
-        /// Footer with action buttons, prepared for two side-by-side buttons.
-        static let footerTop: CGFloat = 11
-        /// Extra top gap in the single-worktree layout (`treesSingle`, internal height 288).
-        static let singleFooterTop: CGFloat = 18
-        static let footerBottom: CGFloat = 26
-        static let footerLeading: CGFloat = 22
-        static let footerTrailing: CGFloat = 25
-        static let footerSpacing: CGFloat = 13
-        static let removeWidth: CGFloat = 170
-        static let compareWidth: CGFloat = 166
-        static func footerHeight(single: Bool) -> CGFloat {
-            (single ? singleFooterTop : footerTop) + Dialog.buttonHeight + footerBottom
-        }
-        static let footerHeight: CGFloat = footerHeight(single: false)
         static let shadow: CGFloat = 30
     }
 

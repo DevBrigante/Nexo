@@ -964,7 +964,8 @@ final class CanvasView: NSView {
             if let worktreePanel {
                 if worktreePanel.frame.contains(point) {
                     worktreePanel.model.hideFocusRing()
-                    return false
+                    // As a click of the other button.
+                    return event.modifierFlags.contains(.control) && worktreePanel.openMenu(at: event.locationInWindow)
                 }
                 if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
                     forward(event, to: workspaceBar)
@@ -1021,6 +1022,11 @@ final class CanvasView: NSView {
                 isTerminalDrag = view(at: point) is TerminalScreenView
                 return false
             }
+        case (.rightMouseDown, _):
+            guard let worktreePanel, modal == nil, loading == nil, openingView == nil, worktreePanel.frame.contains(point)
+            else { return false }
+            worktreePanel.model.hideFocusRing()
+            return worktreePanel.openMenu(at: event.locationInWindow)
         case (.leftMouseDragged, .drawing(var drawing)):
             pointer = bounds.contains(point) ? point : nil
             if pointer == nil { appliedCursor = nil }

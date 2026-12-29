@@ -66,7 +66,7 @@ final class WorktreeRemover {
     }
 
     var state: WorktreePanelModel.Removal {
-        isRemoving ? .underway : checked.map { .checking($0.path) } ?? .none
+        isRemoving ? .underway : checked.map { .checking($0) } ?? .none
     }
 
     // MARK: Looking

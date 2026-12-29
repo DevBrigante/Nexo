@@ -184,6 +184,17 @@ private final class FakeRemovals: Sendable {
     }
 }
 
+/// About the selected worktree.
+@MainActor
+private extension WorktreePanelModel {
+    var isChecking: Bool { selectedWithMenu.map { isChecking($0) } ?? false }
+    var canRemoveSelected: Bool { selectedWithMenu.map { canRemove($0) } ?? false }
+
+    func removeSelected() {
+        if let worktree = selectedWithMenu { remove(worktree) }
+    }
+}
+
 @MainActor
 private extension Scene {
     var project: CanvasController { window.controller! }
@@ -267,16 +278,24 @@ struct WorktreeRemovalScreensTests {
         scene.project.choose(worktree("exportar"))
         let before = scene.controller.document, camera = scene.canvas.camera
         let panel = try await scene.openPanel()
-        #expect(panel.focusOrder == [.list, .create, .remove, .compare, .close] && panel.canRemoveSelected)
-        for _ in 0..<2 { scene.key("\t", code: 48) }
-        #expect(panel.focus == .remove && panel.showsFocusRing && panel.selectedPath == "/wt/exportar")
+        #expect(panel.focusOrder == [.list, .actions, .create, .close] && panel.canRemoveSelected)
+        scene.key("\t", code: 48)
+        #expect(panel.focus == .actions && panel.showsFocusRing && panel.selectedPath == "/wt/exportar")
+        #expect(scene.announcements.last == "Ações de feat/exportar, botão")
+        _ = try await scene.menuButton(of: "/wt/exportar")
+        var canRemove: [Bool] = []
+        scene.whenMenuOpens {
+            canRemove.append($0.items[3].isEnabled)
+            $0.performActionForItem(at: 3)
+        }
         scene.pressReturn()
 
         #expect(panel.isChecking && scene.canvas.worktreePanel != nil && scene.canvas.modal == nil)
         #expect(scene.announcements.last == "Conferindo feat/exportar…")
         // The keyboard stays where it was, and asking again does nothing.
-        #expect(panel.focus == .remove && panel.focusOrder.contains(.remove))
+        #expect(panel.focus == .actions && panel.focusOrder.contains(.actions))
         scene.pressReturn()
+        #expect(canRemove == [true, false])
         try #require(await waitUntil { !removals.looks.isEmpty })
         let looked = FakeRemovals.Look(
             folder: "/wt/exportar", claim: WorktreeClaim(project: home, identity: "exportar@1"), projects: [home, "/wt/outro"]
@@ -487,21 +506,22 @@ struct WorktreeRemovalScreensTests {
         #expect((scene.canvas.modal as? WorktreeFormView)?.state.name == "feat/rascunho")
     }
 
-    @Test func `what cannot leave has no button to ask for it`() async throws {
+    @Test func `what cannot leave cannot be asked for`() async throws {
         removals.change { $0.worktrees.append(worktree("parada", .unfinished)) }
         let scene = try await start(), panel = try await scene.openPanel()
         #expect(panel.canRemoveSelected && !scene.project.canRemove(main) && !scene.project.canRemove(worktree("parada", .unfinished)))
         panel.moveSelection(delta: 1)
         panel.moveSelection(delta: 1)
-        #expect(panel.selectedPath == home && !panel.canRemoveSelected && !panel.focusOrder.contains(.remove))
-        panel.removeSelected()
+        #expect(panel.selectedPath == home && !panel.canRemoveSelected && !panel.focusOrder.contains(.actions))
+        panel.remove(main)
+        #expect(removals.looks.isEmpty)
         // One at a time.
         removals.change { $0.holdsRemoving = true }
         try await scene.ask()
         try scene.confirm()
         try #require(await waitUntil { scene.remover.isRemoving })
         let again = try await scene.openPanel(on: "timeout")
-        #expect(again.removal == .underway && !again.canRemoveSelected && !again.focusOrder.contains(.remove))
+        #expect(again.removal == .underway && !again.canRemoveSelected && again.focusOrder.contains(.actions))
         again.removeSelected()
         removals.change { $0.holdsRemoving = false }
         #expect(await waitUntil { again.canRemoveSelected && again.removal == .none })
@@ -534,6 +554,47 @@ struct WorktreeRemovalScreensTests {
         try await scene.settle()
         #expect(scene.canvas.dialog == nil && scene.question == nil && removals.tickets.isEmpty)
         if leaving == .anotherRow { #expect(scene.panel === panel && panel.selectedPath == "/wt/timeout") }
+    }
+
+    enum Loss: CaseIterable { case panel, project, service }
+
+    /// macOS closes the menu, but a choice may already be on its way.
+    @Test(arguments: Loss.allCases)
+    func `a menu does nothing without its panel, its project or the service`(loss: Loss) async throws {
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        _ = try await scene.openPanel()
+        let menu = try await scene.openMenu(of: "/wt/timeout"), panel = scene.canvas.worktreePanel
+        #expect(menu.items.map(\.isEnabled) == [false, false, true, true])
+        switch loss {
+        case .panel: scene.esc()
+        case .project: await scene.controller.enter(other.id)
+        case .service:
+            try await scene.loseService(removals)
+            #expect(!menu.items[3].isEnabled)
+        }
+        #expect((panel?.window == nil) == (loss != .service))
+        menu.performActionForItem(at: 3)
+        if loss != .service { menu.performActionForItem(at: 2) }
+        #expect(scene.canvas.modal == nil && scene.project.remover.checked == nil && removals.looks.isEmpty)
+    }
+
+    @Test func `the row says that the service is looking, and asking for another one leaves the first`() async throws {
+        removals.change { $0.holdsLooking = true }
+        let scene = try await start(), panel = try await scene.openPanel()
+        try await scene.openMenu(of: "/wt/timeout").performActionForItem(at: 3)
+        #expect(scene.remover.checked == worktree("timeout") && panel.isChecking(worktree("timeout")))
+        #expect(panel.selectedPath == "/wt/exportar" && !panel.isChecking(worktree("exportar")))
+        let checking = try await scene.openMenu(of: "/wt/timeout")
+        #expect(checking.items.map(\.isEnabled) == [false, false, true, false])
+        try #require(await waitUntil { removals.looks.count == 1 })
+
+        try await scene.openMenu(of: "/wt/exportar").performActionForItem(at: 3)
+        #expect(scene.remover.checked == worktree("exportar") && !panel.isChecking(worktree("timeout")))
+        removals.change { $0.holdsLooking = false }
+        _ = try await scene.removalQuestion(of: "feat/exportar")
+        #expect(removals.looks.map(\.claim.identity) == ["timeout@1", "exportar@1"])
+        #expect(scene.question?.folder.text == "/wt/exportar")
     }
 
     // MARK: The files that Git ignores
