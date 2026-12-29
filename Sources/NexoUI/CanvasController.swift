@@ -45,6 +45,13 @@ final class CanvasController {
     ) { [weak self] in
         self.flatMap { $0.isOnScreen ? $0.workspace.folder : nil }
     }
+    private(set) lazy var creator: WorktreeCreator = {
+        let creator = WorktreeCreator(
+            canvasView: canvasView, connection: connection, questions: questions, environment: environment
+        )
+        creator.canvas = self
+        return creator
+    }()
 
     /// Whether this project is the one on the screen.
     private var isActive = false
@@ -134,6 +141,19 @@ final class CanvasController {
     private var keyboardChoice = 0
     /// The one that made the active area what it is. A terminal drawn before it does not change the area when it opens.
     private var areaChoice = 0
+    /// The worktree the service is making. Its place on the canvas comes first, and the area only when it is ready.
+    private struct Making {
+        let id = UUID()
+        let plan: WorktreePlan
+        let place: CGRect
+        /// `areaChoice` at the start. While it is the same, the person went to no other area.
+        let choice: Int
+    }
+
+    private var making: Making?
+    private var isMakingInUse: Bool { making?.choice == areaChoice }
+    /// Where the branches of the areas made here started. Only in memory.
+    private var origins: [UUID: String] = [:]
     /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
     private weak var inUseBeforeDialog: TerminalFrameView?
     /// What was selected then.
@@ -209,6 +229,7 @@ final class CanvasController {
 
     /// What the bottom-left bar shows for the active area.
     var worktreeBarLabel: String {
+        if isMakingInUse, let making { return WorktreePresentation.cleanBranch(making.plan.branch) }
         if let area = model.area(model.activeArea) {
             return area.branch.map(WorktreePresentation.cleanBranch) ?? ProgramList.name(ofFolder: area.folder, home: "")
         }
@@ -315,7 +336,10 @@ final class CanvasController {
             self?.keyboardChoice += 1
             self?.inUse = nil
         }
-        canvasView.onUncover = { [weak self] in self?.giveKeyboardBack() }
+        canvasView.onUncover = { [weak self] in
+            self?.giveKeyboardBack()
+            self?.tellFailureLater()
+        }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
@@ -440,6 +464,7 @@ final class CanvasController {
         }
         showSituations(checkingAgain: true)
         updateSecureInput()
+        tellFailureLater()
         guard isEntering else { return }
         worktrees.refresh()
         if let choice = pendingChoice {
@@ -641,7 +666,74 @@ final class CanvasController {
         guard isActive else { return }
         showAreas()
         onWorktreesChange?()
+        creator.sync()
     }
+
+    // MARK: Making a worktree
+
+    var canCreateWorktree: Bool { isOnScreen && connection.client != nil && baseOfNewWorktree != nil }
+
+    /// Where a new one starts, unless the person says otherwise: where the active area is. `nil` while there is no commit.
+    var baseOfNewWorktree: WorktreePlan.Base? {
+        let active = activeAreaFolder.flatMap { folder in reported.first { $0.path == folder } }
+        let preferred = [active, reported.first(where: \.isCurrent)].compactMap(\.self)
+        guard let start = (preferred + reported).first(where: { $0.commit.contains { $0 != "0" } }) else { return nil }
+        return start.branch.map { .branch($0) } ?? .commit(start.commit)
+    }
+
+    func place(of branch: Branch) -> BranchPlace {
+        guard branch.isInUse else { return .free }
+        guard let folder = branch.worktree else { return .unknown }
+        let worktree = reported.first { $0.path == folder }
+        guard let worktree, WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasAreaFolders) else {
+            return .elsewhere(worktree, folder: folder)
+        }
+        let area = model.area(of: worktree.path, identity: worktree.identity)?.id
+        guard worktree.isCurrent || area != nil else { return .area(worktree, terminals: 0) }
+        return .area(worktree, terminals: model.document.nodes.count { $0.area == area && $0.isTerminal })
+    }
+
+    /// Shows where the worktree will be. No terminal opens there until it is.
+    func startMaking(_ plan: WorktreePlan) {
+        leaveEnlarged()
+        keyboardChoice += 1
+        areaChoice = keyboardChoice
+        let place = model.placeForArea(visibleArea: canvasView.visibleArea)
+        making = Making(plan: plan, place: place, choice: areaChoice)
+        model.reserved = place
+        // What is typed next is not for a terminal of another worktree.
+        inUse = nil
+        select([])
+        canvasView.window?.makeFirstResponder(canvasView)
+        setCamera(model.cameraShowing(areaIn: place, in: canvasView.bounds.size))
+        showAreas()
+        onWorktreesChange?()
+    }
+
+    /// `nil` when it was not made. Another project may be on the screen by now.
+    func finishMaking(_ worktree: Worktree?) {
+        guard let making else { return }
+        let isInUse = isMakingInUse
+        self.making = nil
+        model.reserved = nil
+        if let worktree,
+           let area = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place) {
+            origins[area] = making.plan.origin
+            if isInUse { model.activate(area) }
+            save()
+        }
+        guard isActive else { return }
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+    }
+
+    /// Not now: whatever was over the canvas is still leaving.
+    private func tellFailureLater() {
+        Task { [weak self] in self?.creator.tellFailure() }
+    }
+
+    // MARK: Areas
 
     /// Where the frames are now, also halfway through a gesture.
     private func liveBounds(of area: UUID?) -> CGRect? {
@@ -668,7 +760,7 @@ final class CanvasController {
         let home = environment().home, reported = self.reported
         /// The one in use and, during a drawing, also the one it is for.
         func isHighlighted(_ area: UUID?) -> Bool {
-            if area == model.activeArea { return true }
+            if area == model.activeArea, !isMakingInUse { return true }
             // Without an area it is the one of the project, and not the lack of a drawing.
             return drawing.map { $0.area == area } ?? false
         }
@@ -688,7 +780,15 @@ final class CanvasController {
                 id: area.id, title: title, isDetached: isDetached,
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
-                isHighlighted: isHighlighted(area.id)
+                isHighlighted: isHighlighted(area.id), origin: origins[area.id]
+            ))
+        }
+        if let making {
+            displays.append(AreaDisplay(
+                id: making.id, title: WorktreePresentation.cleanBranch(making.plan.branch), isDetached: false,
+                folder: CleanName.withoutControls(TerminalFrameView.abbreviate(making.plan.folder, home: home)),
+                areaFrame: making.place, isEmpty: true, isHighlighted: isMakingInUse, origin: making.plan.origin,
+                isPreparing: true
             ))
         }
         canvasView.show(areas: displays)
@@ -1193,6 +1293,7 @@ final class CanvasController {
         selectionBeforeDialog = []
         outlinedUnderDialog = nil
         updateSecureInput()
+        tellFailureLater()
     }
 
     /// It ended. Out of the screen only its place goes away.

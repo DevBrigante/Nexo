@@ -1,6 +1,7 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import SwiftUI
 
 /// What the canvas draws for one worktree area, in document coordinates.
 struct AreaDisplay: Equatable {
@@ -16,6 +17,10 @@ struct AreaDisplay: Equatable {
     let isEmpty: Bool
     /// Blue when it is the one in use, or the destination of a drawing in progress.
     let isHighlighted: Bool
+    /// Where the branch started, while the area is empty. `nil` when nobody knows.
+    var origin: String?
+    /// The worktree is still being made, and no terminal opens in it.
+    var isPreparing = false
 }
 
 /// Draws the label above a worktree area and, while it is empty, its dashed rectangle with folder icon and path.
@@ -24,10 +29,15 @@ struct AreaDisplay: Equatable {
 final class AreaView: NSView {
     let areaID: UUID?
     let titleLabel: TextLabel
+    let originLabel: TextLabel
     let pathLabel: TextLabel
+    let statusLabel: TextLabel
+    /// Only while the worktree is being made: it moves all the time.
+    private var bar: NSHostingView<IndeterminateBar>?
     private(set) var areaFrame: CGRect
     private(set) var isEmpty: Bool
     private(set) var isHighlighted: Bool
+    private(set) var isPreparing: Bool
     /// Folder icon and path hide while the terminal tool is active.
     var showsEmptyContent: Bool {
         didSet {
@@ -46,6 +56,7 @@ final class AreaView: NSView {
         areaFrame = display.areaFrame
         isEmpty = display.isEmpty
         isHighlighted = display.isHighlighted
+        isPreparing = display.isPreparing
         self.showsEmptyContent = showsEmptyContent
         fullTitle = display.title
         isDetached = display.isDetached
@@ -55,10 +66,12 @@ final class AreaView: NSView {
         pathLabel = TextLabel(
             font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
         )
+        originLabel = TextLabel(font: Fonts.areaOrigin, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        statusLabel = TextLabel(font: Fonts.areaStatus, color: tokens.blue.ns, centered: true, truncation: .byTruncatingMiddle)
         super.init(frame: Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty))
-        addSubview(titleLabel)
-        addSubview(pathLabel)
+        for label in [titleLabel, originLabel, pathLabel, statusLabel] { addSubview(label) }
         titleLabel.color = titleColor
+        showOrigin(display.origin)
         updateEmptyVisibility()
         placeLabels()
     }
@@ -79,7 +92,9 @@ final class AreaView: NSView {
         fullTitle = display.title
         isDetached = display.isDetached
         fullFolder = display.folder
+        isPreparing = display.isPreparing
         titleLabel.color = titleColor
+        showOrigin(display.origin)
         let targetFrame = Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty)
         if frame != targetFrame { frame = targetFrame }
         updateEmptyVisibility()
@@ -90,8 +105,16 @@ final class AreaView: NSView {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         titleLabel.color = titleColor
+        originLabel.color = tokens.secondary.ns
         pathLabel.color = tokens.secondary.ns
+        statusLabel.color = tokens.blue.ns
+        bar?.rootView = IndeterminateBar(tokens: tokens)
         needsDisplay = true
+    }
+
+    private func showOrigin(_ origin: String?) {
+        originLabel.text = isEmpty ? origin.map { "a partir de " + $0 } ?? "" : ""
+        originLabel.isHidden = originLabel.text.isEmpty
     }
 
     override var isFlipped: Bool { true }
@@ -117,7 +140,7 @@ final class AreaView: NSView {
         outline.setLineDash(A.dash, count: A.dash.count, phase: 0)
         tokens.emptyAreaBorder.ns.setStroke()
         outline.stroke()
-        if showsEmptyContent {
+        if !pathLabel.isHidden {
             Icon.folder.draw(
                 in: CGRect(
                     x: ((box.width - A.emptyIcon) / 2).rounded(), y: box.minY + A.emptyIconTop,
@@ -129,7 +152,18 @@ final class AreaView: NSView {
     }
 
     private func updateEmptyVisibility() {
-        pathLabel.isHidden = !isEmpty || !showsEmptyContent
+        // With the tool on there is still no place for a terminal here.
+        let isPreparing = isPreparing && isEmpty
+        pathLabel.isHidden = !isEmpty || !(showsEmptyContent || isPreparing)
+        statusLabel.isHidden = !isPreparing
+        if !isPreparing {
+            bar?.removeFromSuperview()
+            bar = nil
+        } else if bar == nil {
+            let bar = NSHostingView(rootView: IndeterminateBar(tokens: tokens))
+            addSubview(bar)
+            self.bar = bar
+        }
         placeLabels()
         needsDisplay = true
     }
@@ -144,6 +178,10 @@ final class AreaView: NSView {
         titleLabel.text = fitMiddle(fullTitle, width: max(0, titleWidth - endingWidth), font: titleLabel.font) + ending
         titleLabel.accessibleText = fullTitle + ending
         titleLabel.place(x: titleX, midY: A.labelTop + A.labelIcon / 2, width: titleWidth)
+        if !originLabel.isHidden {
+            let originX = titleX + titleLabel.naturalWidth + A.originGap
+            originLabel.place(x: originX, midY: A.labelTop + A.labelIcon / 2, width: max(0, bounds.width - originX))
+        }
 
         if !pathLabel.isHidden {
             let pathWidth = max(0, areaFrame.width - A.pathPadding * 2)
@@ -151,6 +189,17 @@ final class AreaView: NSView {
             pathLabel.accessibleText = fullFolder
             let pathTop = CanvasMetrics.areaLabel + A.emptyIconTop + A.emptyIcon + A.pathGap
             pathLabel.place(x: A.pathPadding, midY: pathTop + pathLabel.lineHeight / 2, width: pathWidth)
+        }
+
+        if !statusLabel.isHidden {
+            let width = max(0, areaFrame.width - A.pathPadding * 2)
+            statusLabel.text = "Preparando \(fullTitle)…"
+            statusLabel.place(x: A.pathPadding, midY: CanvasMetrics.areaLabel + A.statusMiddle, width: width)
+            let barWidth = min(A.barWidth, width)
+            bar?.frame = CGRect(
+                x: ((areaFrame.width - barWidth) / 2).rounded(), y: CanvasMetrics.areaLabel + A.barTop, width: barWidth,
+                height: Metrics.Opening.barHeight
+            )
         }
     }
 

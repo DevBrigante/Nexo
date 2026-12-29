@@ -490,6 +490,11 @@ final class WorkspaceController {
             }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.canCreate = active.canCreateWorktree
+        model.onCreate = { [weak self] in
+            self?.closeWorktreePanel()
+            self?.active.creator.open()
+        }
         canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
         active.worktrees.refresh()
         return true
@@ -535,6 +540,7 @@ final class WorkspaceController {
                 panel.model.isReading = active.isReadingWorktrees
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
+                panel.model.canCreate = active.canCreateWorktree
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()
             }

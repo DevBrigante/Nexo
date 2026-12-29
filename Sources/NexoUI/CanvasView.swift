@@ -763,6 +763,11 @@ final class CanvasView: NSView {
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
+                // There is no folder for a terminal yet.
+                guard !isPreparing(at: point) else {
+                    press = .cancelled
+                    break
+                }
                 let start = camera.toDocument(point)
                 press = .drawing(AreaDrawing(from: start, slack: CanvasMetrics.clickSlack / camera.scale))
                 onGesture?()
@@ -975,6 +980,12 @@ final class CanvasView: NSView {
         } || noticeButton(at: point) != nil
     }
 
+    /// Whether this is in the area of a worktree that is still being made.
+    private func isPreparing(at point: CGPoint) -> Bool {
+        let place = camera.toDocument(point)
+        return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
+    }
+
     private func showPreview(_ area: CGRect) {
         let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
@@ -1025,6 +1036,7 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
+        if isToolActive, !isControl(point), isPreparing(at: point) { return .arrow }
         if isToolActive, !isControl(point) { return .crosshair }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
