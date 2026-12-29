@@ -159,6 +159,24 @@ import Testing
         #expect(second.shells.created.allSatisfy { $0.typed.isEmpty })
     }
 
+    @Test func `a zero deadline only reports programs even on an empty service or an idle shell`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let probe = Request.quit(confirmed: [], saving: false, until: 0)
+        await #expect(throws: NexoError.tooLate) { try await client.request(probe, as: QuitResult.self) }
+        let a = try await open(client, api), b = try await open(client, docs)
+        await #expect(throws: NexoError.tooLate) { try await client.request(probe, as: QuitResult.self) }
+        let shells = service.shells.created
+        shells[0].job = .program(name: "npm", agent: nil)
+        shells[1].inForeground = .program(name: "vim", agent: nil)
+        #expect(try await client.request(probe, as: QuitResult.self) == .busy([
+            RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
+        ]))
+        #expect(shells.allSatisfy { !$0.terminated })
+        #expect(try await list(client).terminals.map(\.id) == [a, b])
+        #expect(try await quit(client, [a, b]) == .ended)
+    }
+
     @Test func `quitting stops for a program that was not confirmed, and lists all of them`() async throws {
         let service = Service(folder)
         let (client, _) = try service.window()
