@@ -5,12 +5,20 @@ import Foundation
 /// Raising minimumReader requires raising the format.
 public struct DataStore: Sendable {
     public enum Problem: Error, Equatable {
-        case newer, unreadable, accessDenied, serviceRunning
+        case newer, unreadable, accessDenied, openingNoSpace, serviceRunning
         // Only when capturing a restore point.
         case noSpace, noAccess, other
 
         static func opening(_ code: Int32 = errno) -> Self {
-            system(code) == .noAccess ? .accessDenied : .unreadable
+            system(code).whileOpening
+        }
+
+        var whileOpening: Self {
+            switch self {
+            case .noSpace: .openingNoSpace
+            case .noAccess: .accessDenied
+            default: .unreadable
+            }
         }
 
         static func system(_ code: Int32 = errno) -> Self {
@@ -88,7 +96,7 @@ public struct DataStore: Sendable {
             do {
                 try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
                                                         attributes: [.posixPermissions: 0o700])
-            } catch { throw Problem.disk(error) == .noAccess ? Problem.accessDenied : Problem.unreadable }
+            } catch { throw Problem.disk(error).whileOpening }
         }
         let fd = open(parent.path, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
         guard fd >= 0 else { throw Problem.opening() }

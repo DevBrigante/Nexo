@@ -370,6 +370,22 @@ private struct DataFixture {
         #expect(!FileManager.default.fileExists(atPath: f.marker.path))
     }
 
+    @Test(arguments: [ENOSPC, EDQUOT])
+    func initialMarkerSpace(_ code: Int32) throws {
+        let f = DataFixture()
+        try f.seed()
+        let names = Set(f.folder.names())
+        var store = f.first
+        store.disk.write = { file, bytes in
+            try file.write(contentsOf: bytes.prefix(1))
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+        }
+        #expect(throws: DataStore.Problem.openingNoSpace) { try store.openWindow() }
+        #expect(Set(f.folder.names()) == names)
+        try f.first.openWindow().close()
+        #expect(FileManager.default.fileExists(atPath: f.marker.path))
+    }
+
     @Test func markerCommit() throws {
         let f = DataFixture()
         try f.seed()
@@ -380,7 +396,7 @@ private struct DataFixture {
             if to.hasSuffix(DataStore.marker) { errno = ENOSPC; return -1 }
             return Darwin.rename(from, to)
         }
-        #expect(throws: DataStore.Problem.unreadable) { try store.openWindow() }
+        #expect(throws: DataStore.Problem.openingNoSpace) { try store.openWindow() }
         #expect(try Data(contentsOf: f.marker) == before)
         #expect(f.folder.read("workspaces.json", limit: 5) == .data(Data([0, 1, 2])))
         let published = try #require(f.names.first)

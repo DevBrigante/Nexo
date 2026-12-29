@@ -1056,12 +1056,18 @@ struct OtherVersionSwitchTests {
 
     @Test func dataOpeningRetry() async throws {
         let scene = Scene()
-        let problems = Mutex<[DataStore.Problem]>([.noSpace, .noAccess, .other])
+        let problems = Mutex<[DataStore.Problem]>([.openingNoSpace, .noSpace, .noAccess, .other])
         scene.controller.environment.openData = { base, version, willCapture in
             if let problem = problems.withLock({ $0.isEmpty ? nil : $0.removeFirst() }) { throw problem }
             return try DataStore(base: base, appVersion: version).openWindow(willCapture: willCapture)
         }
         let starting = Task { await scene.controller.start() }
+        let opening = try await scene.dialog("Não foi possível abrir os dados do Nexo")
+        #expect(opening.text.text == "Falta espaço neste Mac.")
+        #expect(opening.secondary.text == "Libere espaço e tente de novo.")
+        #expect(opening.buttons.map(\.label.text) == ["Encerrar", "Tentar de novo"])
+        #expect(scene.window.firstResponder === opening.cancelButton)
+        scene.click(opening.confirmButton)
         for (text, note) in [
             ("Falta espaço neste Mac.", "Libere espaço e tente de novo."),
             ("O Nexo não tem acesso à pasta dos dados.", "Confira a permissão da pasta e tente de novo."),

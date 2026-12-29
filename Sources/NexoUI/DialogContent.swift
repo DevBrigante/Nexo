@@ -231,6 +231,13 @@ extension DialogContent {
                 secondary: "Nada foi alterado. Abra a versão mais nova para continuar.",
                 buttons: [quit]
             )
+        case .openingNoSpace:
+            return DialogContent(
+                title: "Não foi possível abrir os dados do Nexo",
+                text: "Falta espaço neste Mac.",
+                secondary: "Libere espaço e tente de novo.",
+                buttons: [quit, retry]
+            )
         case .accessDenied, .unreadable, .serviceRunning:
             let denied = problem == .accessDenied
             return DialogContent(
