@@ -918,6 +918,7 @@ final class WorkspaceController {
         defer {
             isPicking = false
             isPickingLocation = false
+            active.tellFailureLater()
         }
         return await environment.folderPicker.pick(message: message, prompt: prompt)
     }

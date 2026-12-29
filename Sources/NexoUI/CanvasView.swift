@@ -46,6 +46,8 @@ final class CanvasView: NSView {
     var onCancelReading: (() -> Void)?
     /// Nothing is over the terminals any more.
     var onUncover: (() -> Void)?
+    /// What the person was in the middle of ended, done or cancelled. See `isBusy`.
+    var onIdle: (() -> Void)?
     /// A press started to draw, move, resize or select.
     var onGesture: (() -> Void)?
     /// A key while the canvas has the keyboard.
@@ -378,6 +380,17 @@ final class CanvasView: NSView {
 
     /// Behind something the person has to leave first. The menu still works then, and nothing it does may reach the terminals.
     var isCovered: Bool { hasCard || window?.attachedSheet != nil }
+
+    /// In the middle of something that a question would cancel: moving, resizing or selecting terminals, drawing one, selecting
+    /// text, or going to another project.
+    var isBusy: Bool { isArranging || isDrawing || isToolActive || isTerminalDrag || isChangingWorkspace }
+    private var wasBusy = false
+
+    private func busyMayHaveChanged() {
+        let ended = wasBusy && !isBusy
+        wasBusy = isBusy
+        if ended { onIdle?() }
+    }
 
     /// Neither while drawing, moving or resizing, which would slip from under the pointer, nor while covered.
     private var takesGestures: Bool {
@@ -836,12 +849,15 @@ final class CanvasView: NSView {
         case arrangingCancelled
     }
 
-    private var press = Press.none
+    private var press = Press.none { didSet { busyMayHaveChanged() } }
     private var previewFolder = "~"
     private(set) var previewBranch: String?
     /// A stroke belongs to the canvas on screen. Wait for the destination before accepting another stroke.
     var isChangingWorkspace = false {
-        didSet { if isChangingWorkspace { deactivateTool() } }
+        didSet {
+            if isChangingWorkspace { deactivateTool() }
+            busyMayHaveChanged()
+        }
     }
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
@@ -851,6 +867,7 @@ final class CanvasView: NSView {
             updateChromeVisibility()
             updateCursor()
             onToolChange?(isToolActive)
+            busyMayHaveChanged()
         }
     }
 
@@ -1374,7 +1391,7 @@ final class CanvasView: NSView {
     /// `false` while another app is in front.
     private var isAppActive = true
     /// `true` from a press inside terminal text until its release, so the terminal keeps its cursor across exits.
-    private var isTerminalDrag = false
+    private var isTerminalDrag = false { didSet { busyMayHaveChanged() } }
 
     /// Whether the canvas may change the visible cursor right now.
     private var ownsPointer: Bool {

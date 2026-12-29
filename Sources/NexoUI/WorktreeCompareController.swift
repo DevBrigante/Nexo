@@ -14,7 +14,7 @@ final class WorktreeCompareController {
     /// The integration the service has of this project. Until it answers or the connection closes, there is no other.
     private var unanswered: Unanswered?
     /// What the person still has to hear, in the order it came. It waits for the project to be on the screen, with nothing
-    /// over it.
+    /// over it and nothing being done in it.
     private var untold: [Outcome] = []
 
     private enum Unanswered {
@@ -254,9 +254,11 @@ final class WorktreeCompareController {
         tellOutcome(overNotice: isExpected)
     }
 
-    /// One at a time. Whoever takes away what is over the canvas, or brings the project to it, calls this.
+    /// One at a time. Whoever takes away what is over the canvas, ends what the person was doing, or brings the project to the
+    /// screen, calls this.
     func tellOutcome(overNotice: Bool = false) {
-        guard let outcome = untold.first, questions.canAsk, canvas?.isOnScreen == true, !canvasView.hasCard else { return }
+        guard let outcome = untold.first, questions.canAsk, canvas?.isOnScreen == true, !canvasView.isCovered,
+              !canvasView.isBusy else { return }
         // A notice that leaves by itself has its time on the canvas, and this is called again when it does.
         guard overNotice || notices.temporary == nil else { return }
         guard let refusal = outcome.refusal else {

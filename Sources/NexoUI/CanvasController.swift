@@ -387,6 +387,7 @@ final class CanvasController {
             self?.giveKeyboardBack()
             self?.tellFailureLater()
         }
+        canvasView.onIdle = { [weak self] in self?.tellFailureLater() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
@@ -1555,6 +1556,7 @@ final class CanvasController {
         defer {
             isChoosingFolder = false
             resumeMissingReopen()
+            tellFailureLater()
         }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
