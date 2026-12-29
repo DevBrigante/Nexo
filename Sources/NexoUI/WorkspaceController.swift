@@ -100,6 +100,7 @@ final class WorkspaceController {
             guard let self, isShowingProject else { return }
             if isWaiting { active.beginLoading() } else { active.finishLoading() }
         }
+        connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         active.takeCanvas()
     }
@@ -610,6 +611,7 @@ final class WorkspaceController {
         stopWaiting = nil
         canvasView.isChangingWorkspace = changingWorkspace
         stopOpeningIndicator()
+        if !changingWorkspace { active.resumeMissingReopen() }
         return choice
     }
 
@@ -622,7 +624,9 @@ final class WorkspaceController {
     }
 
     private func finishWorkspaceChange(of choice: Int) {
-        if choice == self.choice { canvasView.isChangingWorkspace = false }
+        guard choice == self.choice else { return }
+        canvasView.isChangingWorkspace = false
+        active.resumeMissingReopen()
     }
 
     /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
@@ -630,16 +634,20 @@ final class WorkspaceController {
     func locate(_ id: UUID) async {
         // What identifies the project may be only in the list that could not be read, and without it no folder is accepted.
         guard readListAgain() else { return notices.notify(.listNotSaved) }
-        guard let workspace = list.workspace(id),
-              let folder = await pick(
-                  message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
-              )
-        else { return }
+        guard let workspace = list.workspace(id) else { return }
+        let folder = await pick(
+            message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
+        )
+        guard let folder else {
+            active.resumeMissingReopen()
+            return
+        }
         let choice = startChoice(changingWorkspace: true)
         locatingChoice = choice
         defer {
             if locatingChoice == choice { locatingChoice = nil }
             finishWorkspaceChange(of: choice)
+            active.resumeMissingReopen()
         }
         let earlier = lastReading, reading = nextReading()
         // With a known commit, Git is what decides.
@@ -700,6 +708,7 @@ final class WorkspaceController {
         guard !isPicking, canvasView.dialog == nil, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
+        if isLocation { connection.cancelAutomaticReopen() }
         defer {
             isPicking = false
             isPickingLocation = false
@@ -950,6 +959,7 @@ final class WorkspaceController {
             guard let self, active === canvas else { return }
             syncWorktreeUI()
         }
+        canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
         canvases[workspace.id] = canvas
         return canvas
     }

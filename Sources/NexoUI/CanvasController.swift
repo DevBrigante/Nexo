@@ -20,6 +20,8 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
+    /// True while the person is locating a project folder, so automatic shell recovery waits.
+    var isProjectLocating: (() -> Bool)?
     /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
     /// branch may be newer in a reading of the preview.
     var gitLabel: String? {
@@ -974,7 +976,11 @@ final class CanvasController {
         }
         guard !isChoosingFolder else { return }
         isChoosingFolder = true
-        defer { isChoosingFolder = false }
+        connection.cancelAutomaticReopen()
+        defer {
+            isChoosingFolder = false
+            resumeMissingReopen()
+        }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
@@ -996,33 +1002,48 @@ final class CanvasController {
         if isActive { showSituations(checkingAgain: true) }
     }
 
-    /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree.
-    private func reopenMissingShells() {
-        guard isActive, isSettled else { return }
-        let hasReady = connection.terminals.contains {
+    private var hasReadyMissingShells: Bool {
+        connection.terminals.contains {
             $0.project == workspace.id && $0.situation == .folderMissing
                 && worktree(around: $0.folder)?.folder == .ready
         }
-        guard hasReady else { return }
-        if missingReopen != nil {
+    }
+
+    /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree.
+    private func reopenMissingShells() {
+        guard isActive, isSettled, connection.client != nil, hasReadyMissingShells else { return }
+        if missingReopen != nil || isChoosingFolder || canvasView.isChangingWorkspace || connection.isReopening
+            || isProjectLocating?() == true {
             needsMissingReopen = true
             return
         }
-        guard !isChoosingFolder, !canvasView.isChangingWorkspace, !connection.isReopening else { return }
+        needsMissingReopen = false
+        let client = connection.client
         missingReopen = Task { [weak self] in
             guard !Task.isCancelled, let self else { return }
-            await self.reopenShells { state in
-                guard state.situation == .folderMissing,
+            defer {
+                if !Task.isCancelled {
+                    self.missingReopen = nil
+                    self.resumeMissingReopen()
+                }
+            }
+            guard self.isActive, self.isSettled, self.connection.client === client else { return }
+            let shells: [(id: TerminalID, folder: String)] = self.connection.terminals.compactMap { state in
+                guard state.project == self.workspace.id, state.situation == .folderMissing,
                       self.worktree(around: state.folder)?.folder == .ready else { return nil }
-                return state.folder
+                return (state.id, state.folder)
             }
-            guard !Task.isCancelled else { return }
-            self.missingReopen = nil
-            if self.needsMissingReopen {
-                self.needsMissingReopen = false
-                self.reopenMissingShells()
-            }
+            guard !shells.isEmpty else { return }
+            let started = await self.connection.reopenAutomatically(shells)
+            if !started { self.needsMissingReopen = true }
         }
+    }
+
+    /// Retries a deferred automatic recovery once what blocked it ends, checking project, connection, situation and folder again.
+    func resumeMissingReopen() {
+        guard needsMissingReopen else { return }
+        needsMissingReopen = false
+        reopenMissingShells()
     }
 
     /// In the folder each one gets. The notice stays while one of them fails.
