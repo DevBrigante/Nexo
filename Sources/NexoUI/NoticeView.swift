@@ -47,6 +47,7 @@ enum CanvasNotice: Equatable, Sendable {
     case shellFailedToReopen
     /// With the whole path, and only the name shows.
     case folderMissing(String)
+    /// The branch or the folder where the drawing started was another one, or gone, before the release.
     case destinationChanged
     case noService
     case reconnecting
@@ -129,8 +130,8 @@ enum CanvasNotice: Equatable, Sendable {
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList, .listFull,
-             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
+             .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
         case .layout(let message): message.action

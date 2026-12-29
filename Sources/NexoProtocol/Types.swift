@@ -17,7 +17,9 @@ import Foundation
 /// 11: `inspectFolder` tells of the folder even when Git takes too long, with Git as not checked, unless the window waits
 /// for Git. What it says of Git and of a branch always comes from a reading that started after the request.
 /// 12: the text of the last session, and its mark, stay above a new shell that clears the screen while it opens.
-public let protocolVersion = 12
+/// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
+/// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
+public let protocolVersion = 13
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -207,9 +209,12 @@ public enum QuitResult: Codable, Equatable, Sendable {
 /// Response to `inspect`.
 public struct FolderInfo: Codable, Equatable, Sendable {
     public var branch: String?
+    /// `nil` when nobody could tell: the disk refused or took too long.
+    public var usesGit: Bool?
 
-    public init(branch: String?) {
+    public init(branch: String?, usesGit: Bool? = nil) {
         self.branch = branch
+        self.usesGit = branch == nil ? usesGit : true
     }
 }
 

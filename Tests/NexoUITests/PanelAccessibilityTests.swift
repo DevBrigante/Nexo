@@ -1,5 +1,6 @@
 import AppKit
 import NexoCanvas
+@testable import NexoProtocol
 @testable import NexoUI
 import SwiftUI
 import Testing
@@ -49,5 +50,26 @@ struct PanelAccessibilityTests {
         #expect(await waitUntil(.seconds(10)) { Set(selected()) == ["b"] })
         panel.model.query = "zzz"
         #expect(await waitUntil(.seconds(10)) { selected().isEmpty })
+    }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `the selected worktree says it, with its folder, and the X closes the panel`() async throws {
+        let scene = Scene(), commit = String(repeating: "0a", count: 20)
+        let worktrees = ["feat/a", "feat/b"].map { Worktree(path: "/wt/\($0.suffix(1))", branch: $0, commit: commit) }
+        let panel = WorktreePanelHostView(model: WorktreePanelModel(
+            theme: .light, report: .repository(worktrees, .complete), isReading: false, activeFolder: "/wt/a",
+            onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: { scene.canvas.show(worktreePanel: nil) }
+        ))
+        scene.canvas.show(worktreePanel: panel)
+        func selected() -> Set<String> {
+            scene.window.layoutIfNeeded()
+            return Set(elements(in: panel).filter { $0.isAccessibilitySelected() }.compactMap { $0.accessibilityLabel() })
+        }
+        #expect(await waitUntil(.seconds(10)) { selected() == ["feat/a, a"] })
+        panel.model.moveSelection(delta: 1)
+        #expect(await waitUntil(.seconds(10)) { selected() == ["feat/b, b"] })
+        let close = try #require(elements(in: panel).first { $0.accessibilityLabel() == "Fechar" })
+        #expect(close.accessibilityPerformPress())
+        #expect(await waitUntil(.seconds(10)) { scene.canvas.worktreePanel == nil })
     }
 }

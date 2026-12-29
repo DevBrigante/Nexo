@@ -621,7 +621,7 @@ struct LastSessionTests {
         await last.controller.start()
         #expect(last.canvas.notice == nil)
         #expect(Set(last.canvas.frameViews.map(\.id)) == Set(ids + [new]))
-        for place in places { #expect(last.canvas.frameView(TerminalID(place.terminal))?.frame == place.frame) }
+        for place in places { #expect(last.canvas.frameView(TerminalID(place.id))?.frame == place.frame) }
         for (index, id) in ids.enumerated() {
             #expect(await waitUntil { last.canvas.frameView(id)?.text.contains("text \(index)") == true })
         }
@@ -648,7 +648,7 @@ struct LastSessionTests {
         try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
         let id = scene.canvas.frameViews[0].id
         func places() -> [UUID]? {
-            if case .current(let document) = scene.layoutFile.read() { document.nodes.map(\.terminal) } else { nil }
+            if case .current(let document) = scene.layoutFile.read() { document.nodes.map(\.id) } else { nil }
         }
         try #require(await waitUntil { places() == [id.value] })
 
@@ -783,7 +783,7 @@ struct DamagedLayoutTests {
     @Test func `a damaged place takes only itself away, and how many is told`() async throws {
         let (old, _) = try await damaged()
         let broken = CanvasDocument(id: Scene.project, nodes: zip(old.service.shells.indices, Self.places).map { index, place in
-            CanvasNode(terminal: old.controller.document.nodes[index].terminal, frame: place)
+            CanvasNode(terminal: old.controller.document.nodes[index].id, frame: place)
         })
         let text = try #require(String(data: JSONEncoder().encode(broken), encoding: .utf8))
         let damaged = text.replacing("\"x\":600", with: "\"x\":1e999")
@@ -794,8 +794,8 @@ struct DamagedLayoutTests {
         #expect(scene.canvas.dialog == nil)
         _ = try await scene.notice("Não foi possível recuperar o lugar de 1 terminal.")
         #expect(scene.canvas.frameViews.count == 2)
-        #expect(scene.canvas.frameView(TerminalID(broken.nodes[0].terminal))?.frame == Self.places[0])
-        let moved = try #require(scene.canvas.frameView(TerminalID(broken.nodes[1].terminal))).frame
+        #expect(scene.canvas.frameView(TerminalID(broken.nodes[0].id))?.frame == Self.places[0])
+        let moved = try #require(scene.canvas.frameView(TerminalID(broken.nodes[1].id))).frame
         #expect(!moved.intersects(Self.places[0]))
         // With little room, the footer may stay out.
         #expect(scene.canvas.bounds.insetBy(dx: 0, dy: -CanvasMetrics.footer).contains(moved))

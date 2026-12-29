@@ -8,14 +8,14 @@ private func model(_ frames: [CGRect], _ camera: Camera = Camera()) -> (CanvasMo
     let nodes = frames.map { CanvasNode(terminal: UUID(), frame: $0) }
     let model = CanvasModel(document: CanvasDocument(id: UUID(), nodes: nodes))
     model.setCamera(camera, viewport: window)
-    return (model, nodes.map(\.terminal))
+    return (model, nodes.map(\.id))
 }
 
 private let window = CGSize(width: 1120, height: 780)
 
 private extension CanvasModel {
     func frames(_ terminals: [UUID]) -> [CGRect] {
-        terminals.compactMap { terminal in document.nodes.first { $0.terminal == terminal }?.frame }
+        terminals.compactMap { terminal in document.nodes.first { $0.id == terminal }?.frame }
     }
 }
 
@@ -42,7 +42,7 @@ private extension CanvasModel {
         let (m, ids) = model(frames + [CGRect(x: 0, y: 600, width: 540, height: 342)])
         let changed = m.bringToFront([ids[2], ids[0]]), again = m.bringToFront([ids[0], ids[2]])
         #expect(changed && !again)
-        #expect(m.document.nodes.map(\.terminal) == [ids[1], ids[3], ids[0], ids[2]])
+        #expect(m.document.nodes.map(\.id) == [ids[1], ids[3], ids[0], ids[2]])
     }
 }
 

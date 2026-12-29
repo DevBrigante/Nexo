@@ -211,6 +211,8 @@ struct WorkspaceScreensTests {
             }
             scene.pickTool()
             scene.mouse(.leftMouseDown, 100, 100)
+            // The name of a branch comes with the look of the stroke itself.
+            #expect(await waitUntil { scene.canvas.previewBranch == entry.branch })
             scene.mouse(.leftMouseDragged, 640, 442)
             let preview = try #require(scene.canvas.preview)
             preview.layoutSubtreeIfNeeded()
@@ -235,6 +237,7 @@ struct WorkspaceScreensTests {
         scene.pickTool()
         #expect(await waitUntil { scene.canvas.previewBranch == longBranch })
         scene.mouse(.leftMouseDown, 100, 100)
+        #expect(await waitUntil { scene.canvas.previewBranch == longBranch })
         scene.mouse(.leftMouseDragged, 439, 299)
         let narrowPreview = try #require(scene.canvas.preview)
         narrowPreview.layoutSubtreeIfNeeded()
@@ -1064,7 +1067,7 @@ struct WorkspaceScreensTests {
         model.selectedID = projects[1].id
         try #require(await waitUntil {
             scene.window.layoutIfNeeded()
-            return model.rowsOutOfView.contains(projects[1].id)
+            return model.rowsOutOfView.contains(.project(projects[1].id))
         })
 
         scene.key("\r", code: 36)
@@ -2545,6 +2548,93 @@ struct WorkspaceScreensTests {
         #expect(panel.frame == CGRect(x: 16, y: 61, width: 429, height: 403))
     }
 
+    @Test(arguments: Theme.allCases)
+    func `the worktrees panel of a folder without Git is where the design has it`(theme: Theme) throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(theme), scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let panel = WorktreePanelHostView(model: WorktreePanelModel(
+            theme: theme, report: .noRepository, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: {}, onClose: {}
+        ))
+        scene.canvas.show(worktreePanel: panel)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 16, y: 545, width: 344, height: 159))
+        let image = try scene.screenshot(pixelsPerPoint: 2)
+        let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 590, width: 100, height: 20), image)
+        #expect(header.minY == 601 && header.height == 1)
+        // From the image of the design. With a larger or heavier letter each line would end farther to the right.
+        for (name, line, left, top, right) in [
+            ("title", CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
+            ("text", CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
+        ] as [(String, CGRect, CGFloat, CGFloat, CGFloat)] {
+            let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
+            let found = "\(name): left \(text.minX) of \(left), top \(text.minY) of \(top), right \(text.maxX) of \(right)"
+            #expect(abs(text.minX - left) <= 1.5, "\(found)")
+            #expect(abs(text.minY - top) <= 1.5, "\(found)")
+            #expect(abs(text.maxX - right) <= 2.5, "\(found)")
+        }
+
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(panel.frame == CGRect(x: 16, y: 245, width: 344, height: 159))
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `the rows of the worktrees panel are where the design has them, and only the title of the active one is blue`(
+        theme: Theme
+    ) throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(theme), scene = Scene()
+        scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
+        let panel = WorktreePanelHostView(model: WorktreePanelModel(
+            theme: theme, report: .repository(Self.worktrees, .complete), isReading: false, activeFolder: "/tmp/feat/filtros",
+            onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
+        ))
+        scene.canvas.show(worktreePanel: panel)
+        scene.window.layoutIfNeeded()
+        // The bottom is the one of the design. Without what is not in this version, the top comes down to the rows.
+        #expect(panel.frame == CGRect(x: 20, y: 433, width: 396, height: 276))
+        let image = try scene.screenshot(pixelsPerPoint: 2)
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 507, 363, 57))
+        for (row, isActive) in [(507, true), (571, false), (635, false)] as [(CGFloat, Bool)] {
+            // The icon, the title and nothing else of the row.
+            let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 280, height: 20)
+            #expect((find(in: icon, image) { $0.isClose(tokens.blue) } != nil) == isActive)
+            #expect((find(in: title, image) { $0.isClose(tokens.blue) } != nil) == isActive)
+            #expect((find(in: title, image) { $0.isClose(tokens.text) } != nil) != isActive)
+        }
+    }
+
+    /// As Git tells them. The main one is the one of the project.
+    private static let worktrees = ["main", "feat/filtros", "fix/timeout"].map {
+        Worktree(
+            path: "/tmp/" + $0, branch: $0, commit: String(repeating: "0a", count: 20), isMain: $0 == "main",
+            isCurrent: $0 == "main"
+        )
+    }
+
+    @Test func `the worktrees are where the design has them below the projects`() throws {
+        defer { disk.cleanUp() }
+        let tokens = Tokens.of(.light), scene = Scene()
+        let panel = showPanel(["/tmp/a", "/tmp/b", "/tmp/c"].map { makeProject($0) }, in: scene)
+        #expect(!panel.model.showsWorktrees)
+        panel.model.worktrees = [Self.worktrees[1]]
+        #expect(panel.model.showsWorktrees)
+        panel.model.worktrees = WorktreePresentation.beyondMain(Self.worktrees)
+        for row in [470, 530] as [CGFloat] {
+            // Past the last project, and then to the next worktree.
+            for _ in 0..<(row == 470 ? 3 : 1) { panel.model.moveSelection(delta: 1) }
+            scene.window.layoutIfNeeded()
+            let image = try scene.screenshot(pixelsPerPoint: 2)
+            #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, row, 288, 57))
+            // The title of the section, without a line above it. The capital letters start 3 points below the line of the text.
+            let title = try place(in: CGRect(x: 25, y: 400, width: 280, height: 65), image) { !$0.isClose(tokens.dialogBackground) }
+            #expect(abs(title.minX - 39) <= 1.5 && abs(title.minY - 444) <= 1.5 && title.maxX < 160)
+            #expect(find(in: CGRect(x: 72, y: row + 8, width: 200, height: 20), image) { $0.isClose(tokens.text) } != nil)
+        }
+    }
+
     /// The list of the smallest window has no room for the message and for the projects in the background.
     @Test(arguments: [false, true])
     func `another filter shows the list from the top, and the arrows bring the selected row`(barAlwaysShown: Bool) throws {
@@ -2603,7 +2693,8 @@ struct WorkspaceScreensTests {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light)
         #expect(tokens.selectedRowBackground == ColorValue(0xE6F1FF) && tokens.frameBorder == ColorValue(0xDADCE0))
-        #expect(Fonts.sectionHeader == Fonts.inter(13, weight: 600))
+        #expect(Fonts.sectionHeader == Fonts.inter(13, weight: 600) && Fonts.worktreesHeader == Fonts.inter(13, weight: 400))
+        #expect(Fonts.worktreePanelTitle == Fonts.inter(18, weight: 400) && Fonts.worktreeTitle == Fonts.inter(14, weight: 400))
         typealias W = Metrics.Welcome
         #expect(W.firstLaunchRadius == 21 && W.firstLaunchShadow == 26 && W.recentRadius == 22 && W.recentShadow == 28)
     }

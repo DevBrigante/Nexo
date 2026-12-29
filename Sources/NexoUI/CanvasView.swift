@@ -10,7 +10,12 @@ final class CanvasView: NSView {
     /// The person drew this area with the tool. In document points.
     var onDrawArea: ((CGRect) -> Void)?
     var onToolChange: ((Bool) -> Void)?
-    var onStartDrawing: (() -> Void)?
+    /// Where the drawing starts, in document points.
+    var onStartDrawing: ((CGPoint) -> Void)?
+    /// A click with the tool drew nothing, so the destination of that press is over.
+    var onCancelDrawing: (() -> Void)?
+    /// The frames moved or resized, also mid-gesture.
+    var onFramesPlaced: (() -> Void)?
     /// The person clicked the empty canvas, and no terminal has the keyboard any more.
     var onEmptyClick: (() -> Void)?
     var onThemeChange: ((Theme) -> Void)?
@@ -23,6 +28,10 @@ final class CanvasView: NSView {
     var onTogglePanel: (() -> Void)?
     /// The person dismissed the workspace panel (Esc or click outside).
     var onDismissPanel: (() -> Void)?
+    /// The person clicked the worktree bar.
+    var onToggleWorktreePanel: (() -> Void)?
+    /// The person dismissed the worktree panel (Esc or click outside).
+    var onDismissWorktreePanel: (() -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
     /// The person pressed Esc while a slow folder was being read.
@@ -38,9 +47,10 @@ final class CanvasView: NSView {
 
     let toolbar: ToolbarView
     let workspaceBar: WorkspaceBar
+    let worktreeBar: WorktreeBar
     let emptyCanvasView: EmptyCanvasView
     private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
-    /// Shows while there are terminals and none is in view.
+    /// Shows while there are terminals or empty areas and none is in view.
     private(set) var showItems: ActionButton?
     /// Shows while a terminal is enlarged.
     private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .canvas, theme: theme)
@@ -51,6 +61,8 @@ final class CanvasView: NSView {
     private(set) var camera = Camera()
     private(set) var theme: Theme
     private(set) var workspacePanel: WorkspacePanelHostView?
+    private(set) var worktreePanel: WorktreePanelHostView?
+    private(set) var areaViews: [AreaView] = []
     private(set) var welcomeView: WelcomeHostView?
     private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
@@ -59,6 +71,8 @@ final class CanvasView: NSView {
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
     private weak var tipOwner: TerminalFrameView?
+    /// Area labels and empty boxes stay behind all terminal frames.
+    private let areasLayer = WorldView()
     /// Only frames, so that reordering them does not disturb what sits above.
     private let framesLayer = WorldView()
     private let previewLayer = WorldView()
@@ -77,6 +91,7 @@ final class CanvasView: NSView {
         self.theme = theme
         toolbar = ToolbarView(theme: theme)
         workspaceBar = WorkspaceBar(theme: theme)
+        worktreeBar = WorktreeBar(theme: theme)
         emptyCanvasView = EmptyCanvasView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
@@ -85,8 +100,8 @@ final class CanvasView: NSView {
         addSubview(emptyCanvasView)
         // From the bottom to the top.
         for layerView in [
-            framesLayer, previewLayer, arrange.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer, panelLayer,
-            openingLayer, dialogLayer,
+            areasLayer, framesLayer, previewLayer, arrange.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
+            panelLayer, openingLayer, dialogLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -94,6 +109,7 @@ final class CanvasView: NSView {
         }
         overlayLayer.addSubview(toolbar)
         overlayLayer.addSubview(workspaceBar)
+        overlayLayer.addSubview(worktreeBar)
         overlayLayer.addSubview(zoomControls)
         overlayLayer.addSubview(exitButton)
         for view in [arrange.bar, arrange.countTag, arrange.sizeTag] { overlayLayer.addSubview(view) }
@@ -103,6 +119,7 @@ final class CanvasView: NSView {
         zoomControls.show(scale: camera.scale)
         toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
+        worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
         // area asks for it.
         addTrackingArea(NSTrackingArea(
@@ -141,10 +158,33 @@ final class CanvasView: NSView {
         for frameView in frameViews {
             if let frame = frames[frameView.id] { frameView.frame = frame }
         }
+        onFramesPlaced?()
         contentChanged()
         // The X may still be under the pointer, in another place.
         if let tipOwner { showTip(for: tipOwner, true) }
         updateShowItems()
+    }
+
+    /// Updates the worktree area labels and empty boxes behind the terminal frames.
+    func show(areas: [AreaDisplay]) {
+        let existing = Dictionary(uniqueKeysWithValues: areaViews.map { ($0.areaID, $0) })
+        let updated: [AreaView] = areas.map { display in
+            if let view = existing[display.id] {
+                view.showsEmptyContent = !isToolActive
+                view.update(display)
+                return view
+            }
+            return AreaView(display, theme: theme, showsEmptyContent: !isToolActive)
+        }
+        areaViews = updated
+        areasLayer.subviews = updated
+        updateChromeVisibility()
+        updateShowItems()
+    }
+
+    /// Where a frame is in the document, also while the terminal takes the whole canvas.
+    func documentFrame(of frameView: TerminalFrameView) -> CGRect {
+        frameView === enlarged ? savedFrame : frameView.frame
     }
 
     /// Where a frame is on the canvas, in view points.
@@ -183,10 +223,12 @@ final class CanvasView: NSView {
     func clear() {
         window?.makeFirstResponder(self)
         show(panel: nil)
+        show(worktreePanel: nil)
         show(enlarged: nil)
         cancelGestures()
         cancelArranging()
         deactivateTool()
+        show(areas: [])
         frameViews = []
         show(selection: [], canUndo: false)
     }
@@ -207,6 +249,7 @@ final class CanvasView: NSView {
         cancelArranging()
         deactivateTool()
         show(panel: nil)
+        show(worktreePanel: nil)
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -229,9 +272,11 @@ final class CanvasView: NSView {
         let showCanvasChrome = welcomeView == nil && enlarged == nil
         toolbar.isHidden = !showCanvasChrome
         workspaceBar.isHidden = !showCanvasChrome
+        worktreeBar.isHidden = !showCanvasChrome
+        areasLayer.isHidden = !showCanvasChrome
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
-        emptyCanvasView.isHidden = !showCanvasChrome || !frameViews.isEmpty || isToolActive
+        emptyCanvasView.isHidden = !showCanvasChrome || !frameViews.isEmpty || !areaViews.isEmpty || isToolActive
     }
 
     private func hideOtherFrames() {
@@ -258,7 +303,7 @@ final class CanvasView: NSView {
     }
 
     private func applyCamera() {
-        [framesLayer, previewLayer].forEach { $0.show(shownCamera) }
+        [areasLayer, framesLayer, previewLayer].forEach { $0.show(shownCamera) }
         needsDisplay = true
     }
 
@@ -280,18 +325,22 @@ final class CanvasView: NSView {
 
     /// Zoom and fit, also from the menu.
     var canMoveCamera: Bool { takesGestures && enlarged == nil }
-    /// Whether the commands about the terminals work: the tool, undo and redo, and going from one to another. The panel has a
-    /// field, and its keys are not for the canvas.
-    var takesCommands: Bool { canMoveCamera && workspacePanel == nil }
+    /// Whether the commands about the terminals work: the tool, undo and redo, and going from one to another. The panels
+    /// take keys of their own.
+    var takesCommands: Bool { canMoveCamera && workspacePanel == nil && worktreePanel == nil }
     /// Whether there is a project to go to.
     var hasProjects = false
     var canSwitchProject: Bool {
         hasProjects && dialog == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
+    var canOpenWorktreePanel: Bool {
+        dialog == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+            && window?.attachedSheet == nil
+    }
 
     /// The SwiftUI cards on the canvas, the one on top first.
     private var cards: [NSView] {
-        let cards: [NSView?] = [openingView, workspacePanel, welcomeView]
+        let cards: [NSView?] = [openingView, workspacePanel, worktreePanel, welcomeView]
         return cards.compactMap { $0 }
     }
 
@@ -408,9 +457,10 @@ final class CanvasView: NSView {
     private func updateShowItems() {
         pendingShowItems?.cancel()
         pendingShowItems = nil
-        let count = frameViews.count
+        let itemFrames = frameViews.map(\.frame) + areaViews.filter(\.isEmpty).map(\.areaFrame)
+        let count = itemFrames.count
         let isAway = welcomeView == nil && enlarged == nil && count > 0
-            && !frameViews.contains { camera.shows($0.frame, in: bounds.size) }
+            && !itemFrames.contains { camera.shows($0, in: bounds.size) }
         let text = count == 1 ? "Mostrar o item do canvas" : "Mostrar os \(count) itens do canvas"
         if isAway, showItems?.label.text == text { return }
         let hadButton = showItems != nil
@@ -449,7 +499,8 @@ final class CanvasView: NSView {
     /// Something on the canvas has to leave before the terminals get the keyboard. A sheet is another window, with a keyboard
     /// of its own.
     var hasCard: Bool {
-        dialog != nil || loading != nil || workspacePanel != nil || openingView != nil || welcomeView != nil
+        dialog != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || openingView != nil
+            || welcomeView != nil
     }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for a terminal; once there is
@@ -484,6 +535,20 @@ final class CanvasView: NSView {
         }
     }
 
+    func show(worktreePanel replacement: WorktreePanelHostView?) {
+        guard replacement != nil || worktreePanel != nil else { return }
+        changeCards {
+            worktreePanel?.removeFromSuperview()
+            worktreePanel = replacement
+            guard let replacement else { return placePanelAndNotice() }
+            cancelArranging()
+            deactivateTool()
+            panelLayer.addSubview(replacement)
+            placePanelAndNotice()
+            window?.makeFirstResponder(self)
+        }
+    }
+
     func show(welcome replacement: WelcomeHostView?) {
         changeCards {
             welcomeView?.removeFromSuperview()
@@ -492,6 +557,7 @@ final class CanvasView: NSView {
                 cancelArranging()
                 deactivateTool()
                 show(panel: nil)
+                show(worktreePanel: nil)
                 welcomeLayer.addSubview(replacement)
                 replacement.place(in: bounds)
             }
@@ -510,6 +576,7 @@ final class CanvasView: NSView {
             cancelArranging()
             deactivateTool()
             show(panel: nil)
+            show(worktreePanel: nil)
             openingLayer.addSubview(replacement)
             replacement.place(in: bounds)
         }
@@ -524,6 +591,7 @@ final class CanvasView: NSView {
             cancelArranging()
             deactivateTool()
             show(panel: nil)
+            show(worktreePanel: nil)
             replacement.frame = bounds
             replacement.autoresizingMask = [.width, .height]
             loadingLayer.addSubview(replacement)
@@ -546,26 +614,36 @@ final class CanvasView: NSView {
         contentChanged()
     }
 
-    /// The notice goes lower than usual where it would cover the buttons of the welcome card, or be under the panel. The zoom
-    /// controls are not there with the first. With the second it goes beside them or, without room for all of it, right above
-    /// them. A panel that still gets to it, as in a small window, ends sooner.
+    /// The notice goes lower than usual where it would cover the buttons of the welcome card, or be under a panel. The bar of
+    /// the worktrees and the zoom controls are not there with the first. With a panel it goes between them or, without room
+    /// for all of it, right above them. A panel that still gets to it, as in a small window, ends sooner.
     func placePanelAndNotice() {
-        var panelArea = bounds
-        defer { workspacePanel?.place(in: panelArea) }
+        var panelArea = bounds, worktreesEnd = bounds.maxY
+        defer {
+            workspacePanel?.place(in: panelArea)
+            worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
+        }
         guard let notice else { return }
         notice.place(in: bounds)
         if let welcomeView, notice.frame.intersects(welcomeView.frame) {
             notice.place(in: bounds, bottomInset: Metrics.Welcome.margin)
         }
-        guard let panel = workspacePanel?.frame(fitting: bounds), notice.frame.intersects(panel) else { return }
+        guard let panel = workspacePanel?.frame(fitting: bounds) ?? worktreePanel?.frame(fitting: bounds),
+              notice.frame.intersects(panel) else { return }
         var free = bounds
-        if !zoomControls.isHidden { free.size.width = zoomControls.frame.minX }
+        if !zoomControls.isHidden {
+            free.origin.x = worktreeBar.frame.maxX
+            free.size.width = max(0, zoomControls.frame.minX - free.minX)
+        }
         if free.width - Metrics.Notice.margin * 2 >= notice.frame.width {
             notice.place(in: free, bottomInset: Metrics.WorkspacePanel.margin)
         } else {
             notice.place(in: bounds, bottomInset: bounds.maxY - zoomControls.frame.minY + Metrics.Notice.aboveZoomControls)
         }
-        if notice.frame.intersects(panel) { panelArea.size.height = notice.frame.minY }
+        if notice.frame.intersects(panel) {
+            panelArea.size.height = notice.frame.minY
+            worktreesEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
+        }
     }
 
     func show(dialog replacement: DialogView?) {
@@ -577,6 +655,7 @@ final class CanvasView: NSView {
         cancelArranging()
         deactivateTool()
         show(panel: nil)
+        show(worktreePanel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
@@ -610,6 +689,7 @@ final class CanvasView: NSView {
     private(set) var isToolActive = false {
         didSet {
             toolbar.terminalButton.isActive = isToolActive
+            areaViews.forEach { $0.showsEmptyContent = !isToolActive }
             updateChromeVisibility()
             updateCursor()
             onToolChange?(isToolActive)
@@ -658,19 +738,32 @@ final class CanvasView: NSView {
             }
             if let workspacePanel {
                 if workspacePanel.frame.contains(point) { return false }
+                if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
+                    forward(event, to: worktreeBar)
+                    return true
+                }
                 press = .cancelled
                 onDismissPanel?()
+                return true
+            }
+            if let worktreePanel {
+                if worktreePanel.frame.contains(point) { return false }
+                if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
+                    forward(event, to: workspaceBar)
+                    return true
+                }
+                press = .cancelled
+                onDismissWorktreePanel?()
                 return true
             }
             if welcomeView != nil { return false }
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
-                press = .drawing(AreaDrawing(
-                    from: camera.toDocument(point), slack: CanvasMetrics.clickSlack / camera.scale
-                ))
+                let start = camera.toDocument(point)
+                press = .drawing(AreaDrawing(from: start, slack: CanvasMetrics.clickSlack / camera.scale))
                 onGesture?()
-                onStartDrawing?()
+                onStartDrawing?(start)
             } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
                 press = .arranging
                 arrange.pressToSelect(frameView, at: point)
@@ -712,6 +805,8 @@ final class CanvasView: NSView {
                 // Before the tool turns off, which forgets the destination of this drawing.
                 onDrawArea?(area)
                 deactivateTool()
+            } else {
+                onCancelDrawing?()
             }
         case (.leftMouseDragged, .arranging):
             pointer = bounds.contains(point) ? point : nil
@@ -730,6 +825,10 @@ final class CanvasView: NSView {
             break
         case (.keyDown, _):
             if let panel = workspacePanel, dialog == nil, takesPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
+            if let panel = worktreePanel, dialog == nil, takesWorktreePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
@@ -774,6 +873,23 @@ final class CanvasView: NSView {
         }
     }
 
+    private func takesWorktreePanelKey(_ event: NSEvent, in panel: WorktreePanelHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            panel.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            panel.model.moveSelection(delta: -1)
+            return true
+        case "\r", "\u{03}":
+            if !event.isARepeat { panel.model.confirmSelection() }
+            return true
+        default:
+            return false
+        }
+    }
+
     /// A shortcut did its job. The key may still be down when ⌘ is not, and what it repeats is not for a program.
     func shortcutUsed() { tookKey = true }
 
@@ -790,6 +906,10 @@ final class CanvasView: NSView {
         }
         if workspacePanel != nil {
             onDismissPanel?()
+            return true
+        }
+        if worktreePanel != nil {
+            onDismissWorktreePanel?()
             return true
         }
         if isToolActive {
@@ -844,7 +964,10 @@ final class CanvasView: NSView {
     /// The bars, the button of the canvas and the one of the notice work the same with the tool on. The rest of the notice
     /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
-        [toolbar, workspaceBar, zoomControls, exitButton, showItems, arrange.bar, isToolActive ? nil : notice].contains {
+        [
+            toolbar, workspaceBar, worktreeBar, zoomControls, exitButton, showItems, arrange.bar,
+            isToolActive ? nil : notice,
+        ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
         } || noticeButton(at: point) != nil
     }
@@ -913,7 +1036,7 @@ final class CanvasView: NSView {
 
     /// A button drawn in SwiftUI. Only the card on top takes clicks. `found` is what a click at `point` reaches.
     private func isCardButton(_ found: NSView?, at point: CGPoint) -> Bool {
-        guard let card = openingView ?? workspacePanel ?? welcomeView, found?.isDescendant(of: card) == true else { return false }
+        guard let card = cards.first, found?.isDescendant(of: card) == true else { return false }
         return ClickArea.isShown(at: convert(point, to: nil), in: card)
     }
 
@@ -964,15 +1087,18 @@ final class CanvasView: NSView {
         needsDisplay = true
         toolbar.apply(newTheme)
         workspaceBar.apply(newTheme)
+        worktreeBar.apply(newTheme)
         emptyCanvasView.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
         exitButton.apply(newTheme)
+        areaViews.forEach { $0.apply(newTheme) }
         frameViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         arrange.apply(newTheme)
         tip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
+        worktreePanel?.apply(newTheme)
         welcomeView?.apply(newTheme)
         openingView?.apply(newTheme)
         notice?.apply(newTheme)
@@ -1020,6 +1146,7 @@ final class CanvasView: NSView {
         workspaceBar.place(in: bounds, toolbarMinX: toolbar.frame.minX)
         emptyCanvasView.frame = bounds
         zoomControls.place(in: bounds)
+        worktreeBar.place(in: bounds, zoomMinX: zoomControls.frame.minX)
         placeShowItems()
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)

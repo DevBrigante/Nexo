@@ -112,6 +112,7 @@ final class TestRepositories {
         #expect(await git.head(of: try repositories.create("docs")) == nil)
         #expect(await git.head(of: "/") == nil)
         #expect(await git.head(of: "/does/not/exist") == nil)
+        #expect(await git.look(at: try repositories.create("docs")) == .branch(nil))
     }
 
     @Test(arguments: [
@@ -120,7 +121,8 @@ final class TestRepositories {
     ])
     func `a HEAD that says nothing usable shows no branch`(head: String) async throws {
         let repositories = try TestRepositories()
-        #expect(await git.head(of: try repositories.repository("a", head: head)) == nil)
+        // It is in Git all the same, and that is not to be taken for a folder outside it.
+        #expect(await git.look(at: try repositories.repository("a", head: head)) == .unreadable)
     }
 
     @Test func `a hostile name loses the controls and is cut`() async throws {
@@ -150,7 +152,7 @@ final class TestRepositories {
         let device = try repositories.create("device")
         try Data("gitdir: /dev\n".utf8).write(to: URL(filePath: device + "/.git"))
         for path in [pipe, gitPipe, locked, folder, nowhere, device] {
-            let time = await SuspendingClock().measure { #expect(await git.head(of: path) == nil) }
+            let time = await SuspendingClock().measure { #expect(await git.look(at: path) == .unreadable) }
             #expect(time < .seconds(20))
         }
     }

@@ -125,7 +125,7 @@ public struct LayoutFile: Sendable {
         guard String(validating: data, as: UTF8.self) != nil else { return .damaged(data) }
 
         struct Header: Decodable { var version: Int }
-        /// A bad place, or a bad camera, takes only itself away.
+        /// A bad place, camera or area takes only itself away.
         struct Lenient<Value: Decodable>: Decodable {
             var value: Value?
             init(from decoder: any Decoder) { value = try? Value(from: decoder) }
@@ -134,6 +134,8 @@ public struct LayoutFile: Sendable {
             var id: UUID
             var nodes: [Lenient<CanvasNode>]
             var camera: Lenient<SavedCamera>?
+            var areas: Lenient<[Lenient<CanvasArea>]>?
+            var activeArea: Lenient<UUID>?
         }
         let decoder = JSONDecoder()
         // So that a NaN is a bad value like any other, and not the end of the file.
@@ -142,14 +144,32 @@ public struct LayoutFile: Sendable {
         if header.version > CanvasDocument.currentVersion { return .newer }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
-        var terminals: Set<UUID> = []
-        let nodes = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) && terminals.insert($0.terminal).inserted }
-        let document = CanvasDocument(id: id, nodes: nodes, camera: body.camera?.value)
+        let good = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) }
+        // A terminal has more to lose than something with its id that this build cannot show.
+        let terminals = Set(good.filter(\.isTerminal).map(\.id))
+        var ids: Set<UUID> = []
+        var nodes = good.filter { ($0.isTerminal || !terminals.contains($0.id)) && ids.insert($0.id).inserted }
+        var known: Set<UUID> = [], keys: Set<CanvasArea.Key> = []
+        let areas = (body.areas?.value ?? []).compactMap(\.value).filter { area in
+            area.isValid && !known.contains(area.id) && keys.insert(area.key).inserted && known.insert(area.id).inserted
+        }
+        // The terminals of an area that did not come back stay in their place, now in the area of the project.
+        for i in nodes.indices where nodes[i].area.map(known.contains) == false { nodes[i].area = nil }
+        // Whatever version it was, this one is what the next write makes.
+        let document = CanvasDocument(
+            id: id, nodes: nodes, camera: body.camera?.value, areas: areas,
+            activeArea: body.activeArea?.value.flatMap { known.contains($0) ? $0 : nil }
+        )
         return .valid(document, data, lost: body.nodes.count - nodes.count)
     }
 
     private func isValid(_ d: CanvasDocument) -> Bool {
-        d.id == id && d.version >= 1 && d.version <= CanvasDocument.currentVersion
-            && Set(d.nodes.map(\.terminal)).count == d.nodes.count && d.nodes.allSatisfy { CanvasMetrics.accepts($0.frame) }
+        guard d.id == id, d.version == CanvasDocument.currentVersion,
+              Set(d.nodes.map(\.id)).count == d.nodes.count, d.nodes.allSatisfy({ CanvasMetrics.accepts($0.frame) }),
+              Set(d.areas.map(\.key)).count == d.areas.count, d.areas.allSatisfy(\.isValid)
+        else { return false }
+        let known = Set(d.areas.map(\.id)), used = Set(d.nodes.compactMap(\.area))
+        guard known.count == d.areas.count, known.isSuperset(of: used) else { return false }
+        return d.activeArea.map(known.contains) != false
     }
 }

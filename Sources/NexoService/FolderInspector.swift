@@ -136,7 +136,8 @@ actor FolderInspector {
         )
     }
 
-    private static func problem(_ reason: Int32, _ folder: String) -> FolderReport {
+    /// What it means that a path could not be used. Opens nothing.
+    static func problem(_ reason: Int32, _ folder: String) -> FolderReport {
         switch reason {
         case EACCES, EPERM: return .denied
         case ENOENT, ENOTDIR, ENAMETOOLONG, ELOOP: return isVolumeMissing(folder) ? .volumeMissing : .missing

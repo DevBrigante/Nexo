@@ -210,7 +210,7 @@ private func arrange(
 
     private func model() -> (CanvasModel, UUID, UUID) {
         let nodes = frames.map { CanvasNode(terminal: UUID(), frame: $0) }
-        return (CanvasModel(document: CanvasDocument(id: UUID(), nodes: nodes)), nodes[0].terminal, nodes[1].terminal)
+        return (CanvasModel(document: CanvasDocument(id: UUID(), nodes: nodes)), nodes[0].id, nodes[1].id)
     }
 
     @Test func `undo and redo bring back exactly the frames, and leave the others and the order alone`() {
@@ -264,7 +264,7 @@ private func arrange(
         #expect(!m.canRedo)
         #expect(m.undo()?.after == [first: frames[0].offsetBy(dx: 10, dy: 0)])
         #expect(m.undo()?.after == [first: frames[0]])
-        #expect(!m.canUndo && m.document.nodes.map(\.terminal) == [first])
+        #expect(!m.canUndo && m.document.nodes.map(\.id) == [first])
 
         _ = m.apply([first: frames[1]], as: .move)
         m.load(CanvasDocument(id: UUID()))

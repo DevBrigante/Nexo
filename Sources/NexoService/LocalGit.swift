@@ -10,11 +10,13 @@ final class LocalGit: Sendable {
 
     private let timeout: Duration
     private let read: @Sendable (String) -> String?
-    private let readings: FreshReadings<String, String?>
+    private let readings: FreshReadings<String, Answer>
 
-    enum Answer: Equatable {
-        /// `nil` outside Git and on any failure.
+    enum Answer: Equatable, Sendable {
+        /// `nil` outside Git.
         case branch(String?)
+        /// The disk refused, or what Git left there tells no branch.
+        case unreadable
         /// The disk took too long, and nothing is known.
         case late
     }
@@ -35,12 +37,17 @@ final class LocalGit: Sendable {
 
     /// Always from a reading that starts after this.
     func look(at folder: String) async -> Answer {
-        let reading = await readings.read(folder, within: timeout) { [read] in read(folder) }
-        guard let branch = reading else { return .late }
-        return .branch(branch)
+        await readings.read(folder, within: timeout) { [read] in Self.answer(read(folder), folder) } ?? .late
     }
 
     // MARK: Files
+
+    private static func answer(_ branch: String?, _ folder: String) -> Answer {
+        if let branch { return .branch(branch) }
+        // Through a link, the repository is above the real folder.
+        let isOutside = GitCommand.repository(around: GitCommand.resolved(folder) ?? folder) == .none
+        return isOutside ? .branch(nil) : .unreadable
+    }
 
     static func readHead(of folder: String) -> String? {
         guard let resolved = realpath(folder, nil) else { return nil }
@@ -59,7 +66,7 @@ final class LocalGit: Sendable {
     }
 
     /// In a worktree, `.git` is a file that says where the folder is.
-    private static func gitFolder(_ base: String, _ mode: mode_t) -> String? {
+    static func gitFolder(_ base: String, _ mode: mode_t) -> String? {
         let path = base + "/.git"
         if mode & S_IFMT == S_IFDIR { return path }
         let prefix = "gitdir:"
@@ -71,7 +78,7 @@ final class LocalGit: Sendable {
 
     /// Without the line break at the end. The repository may come from anyone: only an ordinary and small file is read, and
     /// opening a pipe does not wait for the other side.
-    private static func content(of path: String) -> String? {
+    static func content(of path: String) -> String? {
         let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }

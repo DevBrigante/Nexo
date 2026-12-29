@@ -10,13 +10,18 @@ final class TextLabel: NSView {
     var font: NSFont { didSet { needsDisplay = true } }
     private let lines: Int
     private let centered: Bool
+    private let truncation: NSLineBreakMode
 
-    init(_ text: String = "", font: NSFont, color: NSColor, lines: Int = 1, centered: Bool = false) {
+    init(
+        _ text: String = "", font: NSFont, color: NSColor, lines: Int = 1, centered: Bool = false,
+        truncation: NSLineBreakMode = .byTruncatingTail
+    ) {
         self.text = text
         self.font = font
         self.color = color
         self.lines = lines
         self.centered = centered
+        self.truncation = truncation
         super.init(frame: .zero)
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
@@ -38,12 +43,12 @@ final class TextLabel: NSView {
     private var attributes: [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = centered ? .center : .natural
-        paragraph.lineBreakMode = lines > 1 ? .byWordWrapping : .byTruncatingTail
+        paragraph.lineBreakMode = lines > 1 ? .byWordWrapping : truncation
         return [.font: font, .foregroundColor: color, .paragraphStyle: paragraph]
     }
 
     var naturalWidth: CGFloat { (text as NSString).size(withAttributes: attributes).width.rounded(.up) }
-    private var lineHeight: CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
+    var lineHeight: CGFloat { (font.ascender - font.descender + font.leading).rounded(.up) }
 
     /// The height the text takes at this width, up to the line limit.
     func height(forWidth width: CGFloat) -> CGFloat {
@@ -57,9 +62,9 @@ final class TextLabel: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        (text as NSString).draw(
-            with: bounds, options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], attributes: attributes
-        )
+        let options: NSString.DrawingOptions = lines == 1 && truncation == .byTruncatingMiddle
+            ? [.usesLineFragmentOrigin] : [.usesLineFragmentOrigin, .truncatesLastVisibleLine]
+        (text as NSString).draw(with: bounds, options: options, attributes: attributes)
     }
 
     /// Puts the text on one line with its middle at `midY`.
@@ -376,4 +381,20 @@ func truncateMiddle(_ text: String, to maximum: Int) -> String {
     guard text.count > maximum, maximum > 0 else { return text }
     let end = (maximum - 1) / 2
     return text.prefix(maximum - 1 - end) + "…" + text.suffix(end)
+}
+
+/// Fits `text` inside `width` by cutting from the middle, as in paths and long branch names.
+@MainActor
+func fitMiddle(_ text: String, width: CGFloat, font: NSFont) -> String {
+    guard width > 0 else { return "" }
+    func fits(_ value: String) -> Bool {
+        (value as NSString).size(withAttributes: [.font: font]).width.rounded(.up) <= width
+    }
+    if fits(text) { return text }
+    var low = 0, high = text.count
+    while low < high {
+        let mid = (low + high + 1) / 2
+        if fits(truncateMiddle(text, to: mid)) { low = mid } else { high = mid - 1 }
+    }
+    return low > 0 ? truncateMiddle(text, to: low) : ""
 }

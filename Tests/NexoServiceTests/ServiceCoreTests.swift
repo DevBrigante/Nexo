@@ -714,7 +714,8 @@ func open(_ client: NexoClient, _ id: TerminalID = TerminalID(), project: UUID =
             try await client.request(.open(id: id, project: UUID(), folder: folder, expectedBranch: branch, grid: defaultGrid), as: TerminalState.self)
         }
         #expect(try await client.request(.inspect(folder: "/private/tmp"), as: FolderInfo.self) == FolderInfo(branch: "main"))
-        #expect(try await client.request(.inspect(folder: "/private/var"), as: FolderInfo.self) == FolderInfo(branch: nil))
+        let outside = FolderInfo(branch: nil, usesGit: false)
+        #expect(try await client.request(.inspect(folder: "/private/var"), as: FolderInfo.self) == outside)
         branches.set("/private/tmp", "other")
         await #expect(throws: NexoError.destinationChanged) { try await open(TerminalID(), "/private/tmp", "main") }
         // A folder that left Git changed too.

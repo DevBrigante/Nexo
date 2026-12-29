@@ -21,6 +21,17 @@ enum FolderBadge: Equatable, Sendable {
         }
     }
 
+    /// The same words, wherever a folder shows.
+    init?(_ folder: Worktree.Folder) {
+        switch folder {
+        case .ready: return nil
+        case .missing: self = .moved
+        case .volumeMissing: self = .volumeMissing
+        case .denied: self = .denied
+        case .notResponding: self = .notResponding
+        }
+    }
+
     var text: String {
         switch self {
         case .moved: "Pasta movida"
@@ -35,6 +46,11 @@ enum FolderBadge: Equatable, Sendable {
 @Observable
 @MainActor
 final class WorkspacePanelModel {
+    enum Selection: Hashable {
+        case project(UUID)
+        case worktree(String)
+    }
+
     var theme: Theme
     var list: WorkspaceList { didSet { syncSelection() } }
     var activeID: UUID?
@@ -42,44 +58,60 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
+    /// Without the main one, which the bar of the worktrees leads to.
+    var worktrees: [Worktree] = [] { didSet { syncSelection() } }
+    var worktreesTruncated = false
+    var onCanvasFolders: Set<String> = [] { didSet { syncSelection() } }
     /// Projects whose folder may be closed to Nexo. What the list says of their Git waits until Git says it again.
     var unconfirmed: Set<UUID> = []
     var query = "" {
         didSet {
             syncSelection(reset: true)
             // What a filter found, or that it found nothing, is at the top, whatever got selected.
-            scroll(to: isFiltering ? nil : selectedID)
+            scroll(to: isFiltering ? nil : selection)
         }
     }
-    var selectedID: UUID?
+    var selection: Selection?
 
-    /// Where the list was last asked to go: a project or, without one, the top. Each request counts, also to the same place.
+    var selectedID: UUID? {
+        get { if case .project(let id) = selection { id } else { nil } }
+        set { selection = newValue.map(Selection.project) }
+    }
+
+    var selectedWorktreePath: String? {
+        if case .worktree(let path) = selection { path } else { nil }
+    }
+
+    /// Where the list was last asked to go: a row or, without one, the top. Each request counts, also to the same place.
     struct Scroll: Equatable {
         fileprivate(set) var count = 0
-        fileprivate(set) var project: UUID?
+        fileprivate(set) var target: Selection?
     }
     private(set) var scroll = Scroll()
     /// The rows whose middle is out of the list. One that nobody measured yet is not here.
-    @ObservationIgnored private(set) var rowsOutOfView: Set<UUID> = []
+    @ObservationIgnored private(set) var rowsOutOfView: Set<Selection> = []
     /// To VoiceOver.
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
 
     let onSelect: (UUID) -> Void
+    let onSelectWorktree: (Worktree) -> Void
     let onOpenFolder: () -> Void
     let onClose: () -> Void
 
     init(
         theme: Theme, list: WorkspaceList, activeID: UUID?, home: String,
-        onSelect: @escaping (UUID) -> Void, onOpenFolder: @escaping () -> Void, onClose: @escaping () -> Void
+        onSelect: @escaping (UUID) -> Void, onOpenFolder: @escaping () -> Void, onClose: @escaping () -> Void,
+        onSelectWorktree: @escaping (Worktree) -> Void = { _ in }
     ) {
         self.theme = theme
         self.list = list
         self.activeID = activeID
         self.home = home
         self.onSelect = onSelect
+        self.onSelectWorktree = onSelectWorktree
         self.onOpenFolder = onOpenFolder
         self.onClose = onClose
-        selectedID = activeID ?? list.workspaces.first?.id
+        selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
     }
 
     var isFiltering: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -94,6 +126,21 @@ final class WorkspacePanelModel {
     }
 
     var visibleProjects: [Workspace] { results + backgroundProjects }
+
+    /// "Neste workspace" only shows without a filter, and when there is something besides the main worktree.
+    var showsWorktrees: Bool { !isFiltering && !worktrees.isEmpty }
+
+    func isWorktreeEnabled(_ worktree: Worktree) -> Bool {
+        WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)
+    }
+
+    var navigableItems: [Selection] {
+        var items = visibleProjects.map { Selection.project($0.id) }
+        if showsWorktrees {
+            items += worktrees.filter(isWorktreeEnabled).map { .worktree($0.path) }
+        }
+        return items
+    }
 
     var hasDuplicateNames: Bool {
         Set(list.workspaces.map(\.name)).count < list.workspaces.count
@@ -136,7 +183,7 @@ final class WorkspacePanelModel {
         CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: home))
     }
 
-    static let subtitleSeparator = "  ·  "
+    nonisolated static let subtitleSeparator = WorktreePresentation.subtitleSeparator
 
     /// The whole line, as VoiceOver reads it.
     func subtitle(of workspace: Workspace) -> String {
@@ -144,58 +191,70 @@ final class WorkspacePanelModel {
         return [parts.descriptor, parts.count].compactMap { $0 }.joined(separator: Self.subtitleSeparator)
     }
 
-    private func scroll(to project: UUID?) {
+    private func scroll(to target: Selection?) {
         scroll.count += 1
-        scroll.project = project
+        scroll.target = target
         // The list is about to bring the selected row, and what the person does next already counts on it.
-        if let selectedID { rowsOutOfView.remove(selectedID) }
+        if let selection { rowsOutOfView.remove(selection) }
     }
 
-    func rowMoved(_ project: UUID, isInView: Bool) {
-        if isInView { rowsOutOfView.remove(project) } else { rowsOutOfView.insert(project) }
+    func rowMoved(_ row: Selection, isInView: Bool) {
+        if isInView { rowsOutOfView.remove(row) } else { rowsOutOfView.insert(row) }
     }
 
     func moveSelection(delta: Int) {
-        let items = visibleProjects
+        let items = navigableItems
         guard !items.isEmpty else {
-            selectedID = nil
+            selection = nil
             return
         }
-        let index = items.firstIndex { $0.id == selectedID }
+        let index = items.firstIndex { $0 == selection }
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
-        let isAnother = chosen.id != selectedID
-        selectedID = chosen.id
-        scroll(to: chosen.id)
-        if isAnother { onAnnounce(spokenName(of: chosen)) }
+        let isAnother = chosen != selection
+        selection = chosen
+        scroll(to: chosen)
+        if isAnother, let name = spokenName(of: chosen) { onAnnounce(name) }
     }
 
     /// With the path, when the name alone does not tell which one it is.
-    private func spokenName(of workspace: Workspace) -> String {
-        let name = displayName(of: workspace)
-        return isDuplicateName(workspace) ? "\(name), \(path(of: workspace))" : name
+    private func spokenName(of row: Selection) -> String? {
+        switch row {
+        case .project(let id):
+            guard let workspace = list.workspace(id) else { return nil }
+            let name = displayName(of: workspace)
+            return isDuplicateName(workspace) ? "\(name), \(path(of: workspace))" : name
+        case .worktree(let path):
+            return worktrees.first { $0.path == path }.map { WorktreePresentation.spokenName(of: $0, isOnly: false) }
+        }
     }
 
     /// Opens only what the person sees selected. A selected row out of view just comes back into it.
     func confirmSelection() {
-        guard let selectedID, visibleProjects.contains(where: { $0.id == selectedID }) else { return }
-        if rowsOutOfView.contains(selectedID) { scroll(to: selectedID) } else { onSelect(selectedID) }
+        guard let selection, navigableItems.contains(selection) else { return }
+        guard !rowsOutOfView.contains(selection) else { return scroll(to: selection) }
+        switch selection {
+        case .project(let id): onSelect(id)
+        case .worktree(let path):
+            if let worktree = worktrees.first(where: { $0.path == path }) { onSelectWorktree(worktree) }
+        }
     }
 
     func clearFilter() {
         query = ""
-        selectedID = activeID ?? list.workspaces.first?.id
+        selection = (activeID ?? list.workspaces.first?.id).map(Selection.project)
     }
 
     private func syncSelection(reset: Bool = false) {
-        let items = visibleProjects
+        let items = navigableItems
+        let defaultSelection = activeID.map(Selection.project) ?? items.first
         if reset {
             // Only the arrows get to the projects in the background.
-            selectedID = isFiltering ? results.first?.id : (activeID ?? items.first?.id)
+            selection = isFiltering ? results.first.map { Selection.project($0.id) } : defaultSelection
             return
         }
-        if let selectedID, items.contains(where: { $0.id == selectedID }) { return }
+        if let selection, items.contains(selection) { return }
         // No other takes the place of a row that left the filter: a Return already on its way would open it.
-        selectedID = isFiltering ? nil : (activeID ?? items.first?.id)
+        selection = isFiltering ? nil : defaultSelection
     }
 }
 
@@ -365,7 +424,7 @@ private struct WorkspacePanelView: View {
                     } else {
                         ForEach(results) { workspace in
                             workspaceRow(workspace)
-                                .id(workspace.id)
+                                .id(WorkspacePanelModel.Selection.project(workspace.id))
                         }
                     }
                     if !background.isEmpty {
@@ -383,9 +442,10 @@ private struct WorkspacePanelView: View {
                         ForEach(background) { workspace in
                             workspaceRow(workspace)
                                 .padding(.trailing, shape.sectionRowTrailing)
-                                .id(workspace.id)
+                                .id(WorkspacePanelModel.Selection.project(workspace.id))
                         }
                     }
+                    if model.showsWorktrees { worktreesSection }
                 }
                 .padding(.leading, shape.listLeading)
                 .padding(.trailing, shape.listTrailing)
@@ -395,14 +455,48 @@ private struct WorkspacePanelView: View {
             // A bar that always shows, as with a mouse, would take its width from the rows.
             .scrollIndicators(.never)
             .onChange(of: model.scroll) { _, scroll in
-                if let project = scroll.project {
-                    proxy.scrollTo(project)
+                if let target = scroll.target {
+                    proxy.scrollTo(target)
                 } else {
                     proxy.scrollTo(Self.listTop, anchor: .top)
                 }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var worktreesSection: some View {
+        VStack(alignment: .leading, spacing: P.worktreeSpacing) {
+            Text("Neste workspace")
+                .font(Fonts.worktreesHeader.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .padding(.leading, P.rowLeading)
+                .padding(.top, P.worktreesTitleTop)
+                .padding(.bottom, P.worktreesTitleBottom)
+            ForEach(model.worktrees, id: \.path) { worktree in
+                WorktreeRowView(
+                    worktree: worktree,
+                    isSelected: model.selectedWorktreePath == worktree.path,
+                    isEnabled: model.isWorktreeEnabled(worktree),
+                    isOnly: false,
+                    selectedTitle: tokens.text,
+                    tokens: tokens
+                ) {
+                    model.onSelectWorktree(worktree)
+                }
+                .onRowMoved { model.rowMoved(.worktree(worktree.path), isInView: $0) }
+                .padding(.trailing, shape.sectionRowTrailing)
+                .id(WorkspacePanelModel.Selection.worktree(worktree.path))
+            }
+            if model.worktreesTruncated {
+                Text(WorktreePresentation.truncatedNotice(count: model.worktrees.count))
+                    .font(Fonts.rowSubtitle.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+                    .lineLimit(1)
+                    .padding(.leading, P.rowLeading)
+                    .padding(.top, P.rowSpacing)
+            }
+        }
     }
 
     private var emptyResults: some View {
@@ -473,13 +567,7 @@ private struct WorkspacePanelView: View {
         .buttonStyle(.clickable)
         .accessibilityLabel(isRunning ? "\(title), \(subtitle), programa rodando" : "\(title), \(subtitle)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
-        .onGeometryChange(for: Bool.self) { row in
-            let middle = row.frame(in: .scrollView).midY
-            guard let list = row.bounds(of: .scrollView) else { return true }
-            return middle >= 0 && middle <= list.height
-        } action: { isInView in
-            model.rowMoved(workspace.id, isInView: isInView)
-        }
+        .onRowMoved { model.rowMoved(.project(workspace.id), isInView: $0) }
     }
 
     private var footer: some View {
@@ -493,6 +581,19 @@ private struct WorkspacePanelView: View {
         .padding(.horizontal, shape.footerPadding)
         .padding(.top, P.footerTop)
         .padding(.bottom, shape.footerBottom)
+    }
+}
+
+extension View {
+    /// Whether the middle of this row is in the part of the list that shows.
+    func onRowMoved(_ action: @escaping (_ isInView: Bool) -> Void) -> some View {
+        onGeometryChange(for: Bool.self) { row in
+            let middle = row.frame(in: .scrollView).midY
+            guard let list = row.bounds(of: .scrollView) else { return true }
+            return middle >= 0 && middle <= list.height
+        } action: { isInView in
+            action(isInView)
+        }
     }
 }
 

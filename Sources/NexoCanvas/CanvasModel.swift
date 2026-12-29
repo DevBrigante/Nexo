@@ -12,6 +12,12 @@ public enum CanvasMetrics {
     public static let clickSlack: CGFloat = 4
     /// Up to this, in view points, the edges and the middles of the terminals attract each other.
     public static let snapDistance: CGFloat = 6
+    /// Of an area without terminals.
+    public static let emptyArea = CGSize(width: 560, height: 334)
+    /// From all there is on the canvas to a new area.
+    public static let areaGap: CGFloat = 140
+    /// Of the strip above an area, with its name.
+    public static let areaLabel: CGFloat = 32
     /// The farthest a frame may start from zero, and the longest side it may have.
     static let positionLimit: CGFloat = 1_000_000
     static let sizeLimit: CGFloat = 100_000
@@ -30,6 +36,33 @@ public enum CanvasMetrics {
     }
 }
 
+/// What Git says of a worktree, for the area that has its folder.
+public struct ListedWorktree: Equatable, Sendable {
+    public var folder: String
+    /// The branch or, with a detached HEAD, the start of the commit.
+    public var title: String
+    /// The one of the project, which has no area of its own.
+    public var isCurrent: Bool
+    /// Whether its folder can be used now.
+    public var isReady: Bool
+    /// The same wherever Git moves it. `nil` when nobody could tell.
+    public var identity: String?
+    /// Its folder may be there, but nobody can look now. When it comes back it may be any that Git moved.
+    public var isOutOfReach: Bool
+
+    public init(
+        folder: String, title: String, isCurrent: Bool = false, isReady: Bool = true, identity: String? = nil,
+        isOutOfReach: Bool = false
+    ) {
+        self.folder = folder
+        self.title = title
+        self.isCurrent = isCurrent
+        self.isReady = isReady
+        self.identity = identity
+        self.isOutOfReach = isOutOfReach
+    }
+}
+
 private let gap: CGFloat = 20
 private let cascadeStep: CGFloat = 20
 
@@ -39,13 +72,23 @@ public final class CanvasModel {
     /// The terminals the next action is about. Like the history, it is only in memory.
     public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
-    /// The places of terminals the service could not bring back for now. They are not on the canvas.
-    private var waiting: [CanvasNode] = []
+    /// The place of a terminal the service could not bring back for now. It is not on the canvas.
+    private struct Waiting {
+        var node: CanvasNode
+        /// What it is right in front of, which may be another that waits. `nil` behind everything.
+        var above: UUID?
+    }
 
-    /// What goes to the file.
+    /// From back to front.
+    private var waiting: [Waiting] = []
+
+    /// What goes to the file. The order is the one of the drawing, also for what waits.
     public var savedDocument: CanvasDocument {
         var saved = document
-        saved.nodes = waiting + document.nodes
+        for place in waiting {
+            let below = saved.nodes.firstIndex { $0.id == place.above }
+            saved.nodes.insert(place.node, at: below.map { $0 + 1 } ?? 0)
+        }
         return saved
     }
 
@@ -70,15 +113,20 @@ public final class CanvasModel {
         document.camera = SavedCamera(camera: camera, viewport: viewport)
     }
 
-    /// The area all terminals take. `nil` without any.
-    public func contentBounds() -> CGRect? {
-        document.nodes.map(\.frame).reduce(nil) { $0?.union($1) ?? $1 }
+    /// Of the terminals and of the empty areas.
+    var items: [CGRect] {
+        document.nodes.map(\.frame) + document.areas.filter { isEmpty($0.id) }.compactMap { bounds(of: $0.id) }
     }
 
-    /// The saved camera, unless this canvas is too small for it: with a terminal that was in view now completely out,
-    /// shows them all. Without a saved camera, that goes for every terminal.
+    /// The area all items take. `nil` without any.
+    public func contentBounds() -> CGRect? { Self.union(items) }
+
+    static func union(_ frames: [CGRect]) -> CGRect? { frames.reduce(nil) { $0?.union($1) ?? $1 } }
+
+    /// The saved camera, unless this canvas is too small for it: with an item that was in view now completely out, shows
+    /// them all. Without a saved camera, that goes for every item.
     public func reopeningCamera(in viewport: CGSize) -> Camera {
-        let expected = document.nodes.map(\.frame).filter { frame in
+        let expected = items.filter { frame in
             document.camera.map { $0.camera.shows(frame, in: $0.viewport) } ?? true
         }
         if expected.allSatisfy({ camera.shows($0, in: viewport) }) { return camera }
@@ -94,10 +142,10 @@ public final class CanvasModel {
 
     // MARK: Terminals
 
-    /// Goes in front; a repeated id is not duplicated.
-    public func add(_ terminal: UUID, at frame: CGRect) {
-        guard !document.nodes.contains(where: { $0.terminal == terminal }) else { return }
-        document.nodes.append(CanvasNode(terminal: terminal, frame: frame))
+    /// Goes in front; a repeated id is not duplicated. With an area that is not on the canvas, it is of the project.
+    public func add(_ terminal: UUID, at frame: CGRect, in area: UUID? = nil) {
+        guard !document.nodes.contains(where: { $0.id == terminal }) else { return }
+        document.nodes.append(CanvasNode(terminal: terminal, frame: frame, area: self.area(area)?.id))
     }
 
     /// `true` if the order changed.
@@ -108,27 +156,229 @@ public final class CanvasModel {
     @discardableResult
     public func bringToFront(_ terminals: Set<UUID>) -> Bool {
         let before = document.nodes
-        document.nodes = before.filter { !terminals.contains($0.terminal) } + before.filter { terminals.contains($0.terminal) }
+        document.nodes = before.filter { !terminals.contains($0.id) } + before.filter { terminals.contains($0.id) }
         return document.nodes != before
     }
 
     /// In place of the previous selection. Unknown terminals are left out.
     public func select(_ terminals: Set<UUID>) {
-        selection = terminals.intersection(document.nodes.map(\.terminal))
+        selection = terminals.intersection(document.nodes.filter(\.isTerminal).map(\.id))
     }
 
     /// Also a place that waits: the terminal is not coming back.
     @discardableResult
     public func remove(_ terminal: UUID) -> Bool {
-        if let i = waiting.firstIndex(where: { $0.terminal == terminal }) {
-            waiting.remove(at: i)
-            return true
-        }
-        guard let i = document.nodes.firstIndex(where: { $0.terminal == terminal }) else { return false }
-        document.nodes.remove(at: i)
+        let saved = savedDocument.nodes
+        guard let place = saved.firstIndex(where: { $0.id == terminal && $0.isTerminal }) else { return false }
+        // What waits in front of it is now in front of what was behind it.
+        let below = place > 0 ? saved[place - 1].id : nil
+        for i in waiting.indices where waiting[i].above == terminal { waiting[i].above = below }
+        waiting.removeAll { $0.node.id == terminal }
+        document.nodes.removeAll { $0.id == terminal }
+        leave(saved[place])
         selection.remove(terminal)
         history.forget(terminal)
         return true
+    }
+
+    // MARK: Areas
+
+    // In all of this, `nil` is the area of the project.
+
+    public var activeArea: UUID? { document.activeArea }
+
+    /// `nil` also when it is not on the canvas.
+    public func area(_ id: UUID?) -> CanvasArea? { document.areas.first { $0.id == id } }
+    /// The one of the worktree with this identity, wherever it was. The folder tells only while one of them has no identity:
+    /// it may have an area of now and another of a worktree that left.
+    public func area(of folder: String, identity: String?) -> CanvasArea? {
+        if let identity, let known = document.areas.first(where: { $0.identity == identity }) { return known }
+        let here = document.areas.filter { $0.folder == folder }
+        return here.first { $0.identity == nil } ?? (identity == nil ? here.last : nil)
+    }
+
+    /// The one in front among its terminals.
+    public func frontTerminal(in area: UUID?) -> UUID? { document.nodes.last { $0.area == area && $0.isTerminal }?.id }
+    /// With nothing in it to see. Terminals that wait may still have a place there.
+    public func isEmpty(_ area: UUID?) -> Bool { !document.nodes.contains { $0.area == area } }
+
+    /// What all there is in it takes or, with nothing, its own place, which is the one of the terminals that wait. The one of
+    /// the project has no place of its own.
+    public func bounds(of area: UUID?) -> CGRect? {
+        if let taken = Self.union(document.nodes.filter { $0.area == area }.map(\.frame)) { return taken }
+        guard let known = self.area(area) else { return nil }
+        return Self.union(waiting.map(\.node).filter { $0.area == area }.map(\.frame)) ?? known.frame
+    }
+
+    /// The same, with the strip of its name.
+    public func labelledBounds(of area: UUID?) -> CGRect? {
+        guard let bounds = self.bounds(of: area) else { return nil }
+        let label = CanvasMetrics.areaLabel
+        return CGRect(x: bounds.minX, y: bounds.minY - label, width: bounds.width, height: bounds.height + label)
+    }
+
+    /// The area of a drawing that starts here: the one of the terminal under it, the smallest one around it or, on free
+    /// space, the active one.
+    public func destination(from point: CGPoint) -> UUID? {
+        if let node = document.nodes.last(where: { $0.frame.contains(point) }) { return node.area }
+        var smallest: (area: UUID?, size: CGFloat)?
+        let areas: [UUID?] = [nil] + document.areas.map { Optional($0.id) }
+        for area in areas {
+            guard let bounds = self.bounds(of: area), bounds.contains(point) else { continue }
+            let size = bounds.width * bounds.height
+            if smallest.map({ size < $0.size }) ?? true { smallest = (area, size) }
+        }
+        if let smallest { return smallest.area }
+        return activeArea
+    }
+
+    /// `true` if it was another one.
+    @discardableResult
+    public func activate(_ area: UUID?) -> Bool {
+        let before = document.activeArea
+        document.activeArea = self.area(area)?.id
+        return document.activeArea != before
+    }
+
+    /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: to the right of all
+    /// there is, from its top, or in the middle of the visible area of an empty canvas. `nil` for the one of the project, and
+    /// for one whose folder cannot be used now.
+    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect) -> UUID? {
+        if let known = area(of: worktree.folder, identity: worktree.identity) {
+            // A list with something missing did not take it there, and now the person asks for this one.
+            if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
+                document.areas[i].folder = worktree.folder
+                document.areas[i].branch = worktree.title
+                document.areas[i].identity = worktree.identity
+            }
+            return known.id
+        }
+        guard worktree.isReady, !worktree.isCurrent else { return nil }
+        let size = CanvasMetrics.emptyArea, limit = CanvasMetrics.positionLimit
+        var origin = CGPoint(
+            x: (visibleArea.midX - size.width / 2).rounded(), y: (visibleArea.midY - size.height / 2).rounded()
+        )
+        if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
+        origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
+        let new = CanvasArea(
+            folder: worktree.folder, branch: worktree.title, identity: worktree.identity,
+            frame: CGRect(origin: origin, size: size)
+        )
+        // What the file would refuse would stop everything else from being saved.
+        guard new.isValid else { return nil }
+        document.areas.append(new)
+        return new.id
+    }
+
+    /// What Git said of the worktrees. An area is of the one with its identity, and the folder only tells while it has none:
+    /// another worktree may come to the same folder, and gets nothing of what was there. Only a complete reading takes
+    /// something from one place to another: the area of one that Git moved goes along to its new folder, the one the project
+    /// is in now becomes the one of the project, and an empty one whose worktree is no longer there leaves. Never one that is
+    /// in `busy`, nor one that still has terminals, which stays as it is. Returns `true` if something in the file changed.
+    @discardableResult
+    public func update(
+        with worktrees: [ListedWorktree], isComplete: Bool, busy: Set<UUID> = [], project: String
+    ) -> Bool {
+        let before = savedDocument, used = Set(before.nodes.compactMap(\.area))
+        let identities = Set(before.areas.compactMap(\.identity)), folders = Set(before.areas.map(\.folder))
+        var movable: [String: ListedWorktree] = [:]
+        for worktree in worktrees where isComplete && worktree.isReady && !worktree.isCurrent {
+            if let identity = worktree.identity { movable[identity] = worktree }
+        }
+        // It may be any of those that are not where they were. The folder of an area says who is in it only until Git shows
+        // the one of that area somewhere else.
+        let found = Set(worktrees.compactMap(\.identity))
+        let left = Set(before.areas.filter { $0.identity.map(found.contains) == true }.map(\.folder))
+        let hasStranger = worktrees.contains {
+            $0.isOutOfReach && (!folders.contains($0.folder) || left.contains($0.folder))
+        }
+
+        for (i, area) in before.areas.enumerated().reversed() {
+            let moved = busy.contains(area.id) ? nil : area.identity.flatMap { movable[$0] }
+            if let worktree = moved ?? worktrees.first(where: { $0.folder == area.folder }) {
+                let isNewlyKnown = area.identity == nil && worktree.identity.map(identities.contains) == false
+                if worktree.identity == area.identity || isNewlyKnown {
+                    document.areas[i].folder = worktree.folder
+                    document.areas[i].branch = worktree.title
+                    document.areas[i].identity = worktree.identity
+                    if worktree.isCurrent, isComplete { mergeIntoProject(at: i) }
+                    continue
+                }
+                // It may still be the one of this area.
+                if worktree.identity == nil { continue }
+            }
+            guard isComplete, !busy.contains(area.id), !used.contains(area.id), area.identity == nil || !hasStranger
+            else { continue }
+            // After the project moves, Git goes on with the old path of what was inside until someone repairs it.
+            let hasOldPath = FolderPath.rest(of: area.folder, in: project).map { rest in
+                worktrees.contains {
+                    !$0.isReady && $0.folder.hasSuffix(rest) && FolderPath.rest(of: $0.folder, in: project) == nil
+                }
+            }
+            if hasOldPath == true { continue }
+            document.areas.remove(at: i)
+            if document.activeArea == area.id { document.activeArea = nil }
+        }
+        return savedDocument != before
+    }
+
+    /// The project is now in the worktree of this area. Its terminals stay where they are.
+    private func mergeIntoProject(at i: Int) {
+        let id = document.areas.remove(at: i).id
+        for i in document.nodes.indices where document.nodes[i].area == id { document.nodes[i].area = nil }
+        for i in waiting.indices where waiting[i].node.area == id { waiting[i].node.area = nil }
+        if document.activeArea == id { document.activeArea = nil }
+    }
+
+    /// The folder of the project went from one place to another, and so did the worktrees inside it. Returns `true` if
+    /// something changed.
+    @discardableResult
+    public func moveAreas(from old: String, to new: String) -> Bool {
+        let before = document.areas
+        for i in before.indices {
+            guard let rest = FolderPath.rest(of: before[i].folder, in: old) else { continue }
+            var moved = before[i]
+            moved.folder = FolderPath.joining(new, rest)
+            if moved.isValid, !document.areas.contains(where: { $0.id != moved.id && $0.key == moved.key }) {
+                document.areas[i] = moved
+            }
+        }
+        return document.areas != before
+    }
+
+    /// The area of the innermost worktree that has this folder. `project` is the folder of the one of the project.
+    private func innermostArea(with folder: String, project: String?) -> UUID? {
+        func depth(_ worktree: String) -> Int? {
+            FolderPath.rest(of: folder, in: worktree) == nil ? nil : FolderPath.normal(worktree).utf8.count
+        }
+        var innermost: UUID?, deepest = project.flatMap(depth) ?? 0
+        for area in document.areas {
+            guard let depth = depth(area.folder), depth > deepest else { continue }
+            (innermost, deepest) = (area.id, depth)
+        }
+        return innermost
+    }
+
+    /// An area left with nothing is where the last thing was.
+    private func leave(_ node: CanvasNode) {
+        guard let i = document.areas.firstIndex(where: { $0.id == node.area }),
+              !savedDocument.nodes.contains(where: { $0.area == node.area }) else { return }
+        document.areas[i].frame = CGRect(origin: node.frame.origin, size: CanvasMetrics.emptyArea)
+    }
+
+    /// The same camera while the whole area is in view, with its name. Otherwise it moves only as far as it takes, and gets
+    /// farther only when the area does not fit.
+    public func cameraShowing(_ area: UUID?, in viewport: CGSize) -> Camera {
+        guard let content = labelledBounds(of: area) else { return camera }
+        let top = CanvasMetrics.topInset
+        // Half a point is more than any rounding error, and too little for anyone to see.
+        let visible = CGRect(x: 0, y: top, width: viewport.width, height: viewport.height - top).insetBy(dx: -0.5, dy: -0.5)
+        if visible.contains(camera.toView(content)) { return camera }
+        let space = CGRect(origin: .zero, size: viewport).insetBy(dx: CanvasMetrics.fitMargin, dy: top)
+        let fits = min(space.width / content.width, space.height / content.height)
+        let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        let near = fits < camera.scale ? camera.zoomed(to: fits, at: middle) : camera
+        return near.revealing(content, in: space)
     }
 
     // MARK: Arrange
@@ -139,7 +389,7 @@ public final class CanvasModel {
     /// Puts these terminals in these places, as one step to undo. Returns `nil` when nothing changes. An unknown terminal
     /// or a frame the layout file would refuse stops all of it.
     public func apply(_ frames: [UUID: CGRect], as kind: LayoutChange.Kind) -> LayoutChange? {
-        let current = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.terminal, $0.frame) })
+        let current = Dictionary(uniqueKeysWithValues: document.nodes.map { ($0.id, $0.frame) })
         guard frames.allSatisfy({ current[$0.key] != nil && CanvasMetrics.accepts($0.value) }) else { return nil }
         let after = frames.filter { current[$0.key] != $0.value }
         guard !after.isEmpty else { return nil }
@@ -151,7 +401,7 @@ public final class CanvasModel {
 
     /// The same, to the selected ones.
     public func arrange(_ arrangement: Arrangement) -> LayoutChange? {
-        let selected = document.nodes.filter { selection.contains($0.terminal) }.map { ($0.terminal, $0.frame) }
+        let selected = document.nodes.filter { selection.contains($0.id) }.map { ($0.id, $0.frame) }
         let kind: LayoutChange.Kind = switch arrangement {
         case .alignTop: .align
         case .distribute: .distribute
@@ -174,35 +424,46 @@ public final class CanvasModel {
 
     private func place(_ frames: [UUID: CGRect]) {
         for i in document.nodes.indices {
-            if let frame = frames[document.nodes[i].terminal] { document.nodes[i].frame = frame }
+            if let frame = frames[document.nodes[i].id] { document.nodes[i].frame = frame }
         }
     }
 
-    /// The service says what exists; the layout says where it goes. A terminal without a place gets one in the visible
-    /// area. With `keepingPlaces`, a terminal that is not there may still come back, and its place waits in the file.
-    /// Returns `true` if something in the file changed.
+    /// The service says which terminals exist; the layout says where they go. A terminal without a place gets one in the
+    /// visible area, and goes to the worktree its folder is in: `folders` has the ones of the terminals, and `project` is the
+    /// one of the project. With `keepingPlaces`, a terminal that is not there may still come back, and its place waits in the
+    /// file. What is not a terminal is none of the service's business. Returns `true` if something in the file changed.
     @discardableResult
     public func reconcile(
-        alive: [(id: UUID, size: CGSize)], visibleArea: CGRect, keepingPlaces: Bool = false
+        alive: [(id: UUID, size: CGSize)], visibleArea: CGRect, folders: [UUID: String] = [:], project: String? = nil,
+        keepingPlaces: Bool = false
     ) -> Bool {
         let existing = Set(alive.map(\.id))
-        let before = savedDocument.nodes
-        document.nodes = before
-        waiting = []
+        let before = savedDocument
         // In whole points, so that the frame is sharp at its real size.
         let left = visibleArea.minX.rounded(.up), top = visibleArea.minY.rounded(.up)
         let area = CGRect(
             x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
         )
-        // As when each one closes, so that no step to undo is left about a terminal that did not come back.
-        for node in before where !existing.contains(node.terminal) { remove(node.terminal) }
-        for (terminal, size) in alive where !document.nodes.contains(where: { $0.terminal == terminal }) {
-            let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
-            add(terminal, at: frame)
+        func isHere(_ node: CanvasNode) -> Bool { !node.isTerminal || existing.contains(node.id) }
+        var known = before.nodes
+        // The id is of the terminal, which would stay out of the canvas, and so the place is of it too.
+        for i in known.indices where existing.contains(known[i].id) { known[i].kind = .terminal }
+        let absent = known.filter { !isHere($0) }
+        document.nodes = known.filter(isHere)
+        waiting = !keepingPlaces ? [] : known.indices.filter { !isHere(known[$0]) }.map {
+            Waiting(node: known[$0], above: $0 > 0 ? known[$0 - 1].id : nil)
         }
-        // Only now, or the loop above would take them away.
-        if keepingPlaces { waiting = before.filter { !existing.contains($0.terminal) } }
-        return savedDocument.nodes != before
+        // As when each one closes, so that no step to undo is left about a terminal that did not come back.
+        for node in absent {
+            selection.remove(node.id)
+            history.forget(node.id)
+            leave(node)
+        }
+        for (terminal, size) in alive where !document.nodes.contains(where: { $0.id == terminal }) {
+            let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
+            add(terminal, at: frame, in: folders[terminal].flatMap { innermostArea(with: $0, project: project) })
+        }
+        return savedDocument != before
     }
 
     static func freeSpot(of size: CGSize, among occupied: [CGRect], visibleArea area: CGRect) -> CGRect {

@@ -1,0 +1,384 @@
+import AppKit
+import NexoProtocol
+import Observation
+import SwiftUI
+
+/// Shared state between `WorkspaceController` and the SwiftUI worktrees panel.
+@Observable
+@MainActor
+final class WorktreePanelModel {
+    enum Content: Equatable {
+        case loading
+        case noRepository
+        case unreadable
+        case list([Worktree], truncated: Bool)
+    }
+
+    var theme: Theme
+    var report: WorktreeReport? { didSet { syncSelection() } }
+    var isReading: Bool
+    /// Folder of the active area, or `nil` for the project area.
+    var activeFolder: String? {
+        didSet {
+            // Every update of the window writes it again, also between an arrow and Return.
+            guard activeFolder != oldValue else { return }
+            isChosen = false
+            syncSelection()
+        }
+    }
+    var onCanvasFolders: Set<String> { didSet { syncSelection() } }
+    private(set) var selectedPath: String?
+    /// The arrows chose the selected row. Until then it is the one of the active area.
+    private var isChosen = false
+
+    struct Scroll: Equatable {
+        fileprivate(set) var count = 0
+        fileprivate(set) var path: String?
+    }
+    private(set) var scroll = Scroll()
+    /// The rows whose middle is out of the list. One that nobody measured yet is not here.
+    @ObservationIgnored private(set) var rowsOutOfView: Set<String> = []
+    /// To VoiceOver.
+    @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
+
+    let onSelect: (Worktree) -> Void
+    let onRetry: () -> Void
+    let onClose: () -> Void
+
+    init(
+        theme: Theme, report: WorktreeReport?, isReading: Bool, activeFolder: String?, onCanvasFolders: Set<String>,
+        onSelect: @escaping (Worktree) -> Void, onRetry: @escaping () -> Void, onClose: @escaping () -> Void
+    ) {
+        self.theme = theme
+        self.report = report
+        self.isReading = isReading
+        self.activeFolder = activeFolder
+        self.onCanvasFolders = onCanvasFolders
+        self.onSelect = onSelect
+        self.onRetry = onRetry
+        self.onClose = onClose
+        syncSelection()
+    }
+
+    var content: Content {
+        switch report {
+        case .repository(let items, let extent): .list(WorktreePresentation.ordered(items), truncated: extent == .truncated)
+        case .noRepository: .noRepository
+        // Also when there was nobody to ask.
+        case .unreadable, nil: isReading ? .loading : .unreadable
+        }
+    }
+
+    var worktrees: [Worktree] {
+        if case .list(let items, _) = content { items } else { [] }
+    }
+
+    var activePath: String? {
+        worktrees.first { WorktreePresentation.matches($0, activeFolder: activeFolder) }?.path
+    }
+
+    func isEnabled(_ worktree: Worktree) -> Bool {
+        WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)
+    }
+
+    var enabledWorktrees: [Worktree] { worktrees.filter(isEnabled) }
+
+    func select(_ worktree: Worktree) {
+        guard isEnabled(worktree) else { return }
+        onSelect(worktree)
+    }
+
+    func rowMoved(_ path: String, isInView: Bool) {
+        if isInView { rowsOutOfView.remove(path) } else { rowsOutOfView.insert(path) }
+    }
+
+    func moveSelection(delta: Int) {
+        let items = enabledWorktrees
+        guard !items.isEmpty else {
+            selectedPath = nil
+            return
+        }
+        isChosen = true
+        let index = items.firstIndex { $0.path == selectedPath }
+        let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
+        let isAnother = chosen.path != selectedPath
+        selectedPath = chosen.path
+        scroll(to: chosen.path)
+        if isAnother { onAnnounce(WorktreePresentation.spokenName(of: chosen, isOnly: worktrees.count == 1)) }
+    }
+
+    /// Goes only to what the person sees selected. A selected row out of view just comes back into it.
+    func confirmSelection() {
+        guard let target = enabledWorktrees.first(where: { $0.path == selectedPath }) else { return }
+        if rowsOutOfView.contains(target.path) { scroll(to: target.path) } else { onSelect(target) }
+    }
+
+    var shape: Metrics.WorktreePanel.Shape { content == .noRepository ? .noGit : .regular }
+
+    var desiredHeight: CGFloat {
+        typealias P = Metrics.WorktreePanel
+        let body: CGFloat = switch content {
+        case .loading: P.loadingHeight
+        case .noRepository: P.noGitHeight
+        case .unreadable: P.errorHeight
+        case .list(let items, let truncated):
+            P.listTop + P.listBottom
+                + CGFloat(items.count) * P.rowHeight
+                + CGFloat(max(0, items.count - 1)) * P.rowSpacing
+                + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
+        }
+        return P.header + Metrics.border + body
+    }
+
+    private func scroll(to path: String?) {
+        scroll.count += 1
+        scroll.path = path
+        // The list is about to bring it, and what the person does next already counts on it.
+        if let path { rowsOutOfView.remove(path) }
+    }
+
+    private func syncSelection() {
+        let paths = enabledWorktrees.map(\.path)
+        if isChosen, let selectedPath, paths.contains(selectedPath) { return }
+        isChosen = false
+        selectedPath = activePath.flatMap { paths.contains($0) ? $0 : nil } ?? paths.first
+    }
+}
+
+/// AppKit container for the SwiftUI worktrees panel.
+final class WorktreePanelHostView: NSView {
+    let model: WorktreePanelModel
+    private let hosting: NSHostingView<WorktreePanelView>
+
+    init(model: WorktreePanelModel) {
+        self.model = model
+        hosting = NSHostingView(rootView: WorktreePanelView(model: model))
+        super.init(frame: .zero)
+        hosting.autoresizingMask = [.width, .height]
+        addSubview(hosting)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        model.theme = theme
+    }
+
+    /// Above the bar of the worktrees, growing with its rows up to the free space. `end` is where something else starts.
+    func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
+        typealias P = Metrics.WorktreePanel
+        typealias B = Metrics.WorktreeBar
+        let shape = model.shape
+        let bottom = min(area.height - B.margin - B.size.height - shape.barGap, end ?? area.height)
+        let width = min(shape.width, max(0, area.width - shape.x * 2))
+        let height = min(model.desiredHeight, max(0, bottom - P.topMargin))
+        return CGRect(x: shape.x, y: bottom - height, width: width, height: height)
+    }
+
+    func place(in area: CGRect, endingBefore end: CGFloat) {
+        frame = frame(fitting: area, endingBefore: end)
+        hosting.frame = bounds
+    }
+
+    override var isFlipped: Bool { true }
+    override var mouseDownCanMoveWindow: Bool { false }
+}
+
+private struct WorktreePanelView: View {
+    private typealias P = Metrics.WorktreePanel
+    @Bindable var model: WorktreePanelModel
+
+    private var tokens: Tokens { Tokens.of(model.theme) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            PanelDivider(color: tokens.frameBorder)
+            contentSection
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
+    }
+
+    private var header: some View {
+        HStack(spacing: 0) {
+            Text("Worktrees")
+                .font(Fonts.worktreePanelTitle.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .lineLimit(1)
+            Spacer()
+            Button(action: model.onClose) {
+                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
+                    .frame(width: P.closeHit, height: P.closeHit)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.clickable)
+            .accessibilityLabel("Fechar")
+        }
+        .padding(.leading, P.headerLeading)
+        .padding(.trailing, P.closeTrailing)
+        .padding(.top, P.headerDrop * 2)
+        .frame(height: P.header)
+    }
+
+    @ViewBuilder
+    private var contentSection: some View {
+        switch model.content {
+        case .loading:
+            messageBox {
+                Text("Localizando as worktrees…")
+                    .font(Fonts.secondaryText.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+            }
+        case .noRepository:
+            messageBox(horizontal: P.noGitHorizontal, vertical: P.noGitVertical, gap: P.noGitGap) {
+                Text("Esta pasta não usa Git.")
+                    .font(Fonts.noGitTitle.swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                Text("Abra um repositório para ver as branches.")
+                    .font(Fonts.noGitText.swiftUI)
+                    .foregroundStyle(tokens.secondary.swiftUI)
+            }
+        case .unreadable:
+            messageBox {
+                Text("Não foi possível ler as worktrees.")
+                    .font(Fonts.emptyPanel.swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                SwiftUIButton(title: "Tentar de novo", style: .normal, tokens: tokens, width: P.retryWidth) {
+                    model.onRetry()
+                }
+                .padding(.top, P.retryTop - P.messageGap)
+            }
+        case .list(let items, let truncated):
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: P.rowSpacing) {
+                        ForEach(items, id: \.path) { worktree in
+                            WorktreeRowView(
+                                worktree: worktree,
+                                isSelected: model.selectedPath == worktree.path,
+                                isEnabled: model.isEnabled(worktree),
+                                isOnly: items.count == 1,
+                                selectedTitle: tokens.blue,
+                                tokens: tokens
+                            ) {
+                                model.select(worktree)
+                            }
+                            .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
+                            .id(worktree.path)
+                        }
+                        if truncated {
+                            Text(WorktreePresentation.truncatedNotice(count: items.count))
+                                .font(Fonts.rowSubtitle.swiftUI)
+                                .foregroundStyle(tokens.secondary.swiftUI)
+                                .lineLimit(1)
+                                .padding(.leading, P.rowLeading)
+                                .padding(.top, P.truncatedTop - P.rowSpacing)
+                        }
+                    }
+                    .padding(.leading, P.listLeading)
+                    .padding(.trailing, P.listTrailing)
+                    .padding(.top, P.listTop)
+                    .padding(.bottom, P.listBottom)
+                }
+                .scrollIndicators(.never)
+                // The one in use may be far down, and the main one is always the last.
+                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
+                .onChange(of: model.scroll) { _, scroll in
+                    if let path = scroll.path { proxy.scrollTo(path) }
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func messageBox<Message: View>(
+        horizontal: CGFloat = P.messageHorizontal, vertical: CGFloat = P.messageVertical, gap: CGFloat = P.messageGap,
+        @ViewBuilder _ content: () -> Message
+    ) -> some View {
+        VStack(alignment: .leading, spacing: gap) {
+            content()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.horizontal, horizontal)
+        .padding(.vertical, vertical)
+    }
+}
+
+/// One worktree row, shared between the worktrees panel and "Neste workspace" in the projects panel.
+struct WorktreeRowView: View {
+    private typealias P = Metrics.WorktreePanel
+    let worktree: Worktree
+    let isSelected: Bool
+    let isEnabled: Bool
+    /// The project has no other worktree.
+    let isOnly: Bool
+    /// The two panels differ in it.
+    let selectedTitle: ColorValue
+    let tokens: Tokens
+    let action: () -> Void
+
+    private var title: String { WorktreePresentation.title(of: worktree) }
+    private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
+    private var spokenName: String { WorktreePresentation.spokenName(of: worktree, isOnly: isOnly) }
+    private var titleColor: ColorValue {
+        guard isEnabled else { return tokens.secondary }
+        return isSelected ? selectedTitle : tokens.text
+    }
+
+    var body: some View {
+        if isEnabled {
+            Button(action: action) {
+                rowContent
+            }
+            .buttonStyle(.clickable)
+            .accessibilityLabel(spokenName)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        } else {
+            rowContent
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(spokenName)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+    }
+
+    private var rowContent: some View {
+        HStack(spacing: 0) {
+            SwiftUIIcon(icon: .branch, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
+                .padding(.trailing, P.rowIconGap)
+                .padding(.bottom, P.rowLift * 2)
+            VStack(alignment: .leading, spacing: P.rowTextGap) {
+                Text(title)
+                    .font(Fonts.worktreeTitle.swiftUI)
+                    .foregroundStyle(titleColor.swiftUI)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                HStack(spacing: 0) {
+                    if let state = parts.state {
+                        Text(state + WorktreePresentation.subtitleSeparator)
+                            .fixedSize()
+                    }
+                    Text(parts.folder)
+                        .truncationMode(.middle)
+                }
+                .font(Fonts.rowSubtitle.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .lineLimit(1)
+            }
+            .padding(.bottom, P.rowLift * 2)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if isEnabled {
+                SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
+            }
+        }
+        .padding(.leading, P.rowLeading)
+        .padding(.trailing, P.rowTrailing)
+        .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: P.rowRadius)
+                .fill((isSelected ? tokens.selectedRowBackground : tokens.dialogBackground).swiftUI)
+        )
+        .contentShape(Rectangle())
+    }
+}

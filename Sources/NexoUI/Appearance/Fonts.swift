@@ -42,6 +42,12 @@ enum Fonts {
     static var tip: NSFont { inter(12, weight: 500) }
     static var preview: NSFont { mono(12, weight: 450) }
     static var workspaceBar: NSFont { inter(13, weight: 600) }
+    static var worktreeBar: NSFont { inter(13, weight: 400) }
+    static var areaLabel: NSFont { inter(14, weight: 600) }
+    static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
+    static var worktreeTitle: NSFont { inter(14, weight: 400) }
+    /// Of "Neste workspace", in the panel of the projects.
+    static var worktreesHeader: NSFont { inter(13, weight: 400) }
     static var fieldLabel: NSFont { inter(13, weight: 550) }
     static var fieldText: NSFont { inter(14, weight: 450) }
     static var rowTitle: NSFont { inter(14, weight: 560) }
@@ -57,6 +63,8 @@ enum Fonts {
     static var emptyHint: NSFont { inter(14, weight: 400) }
     static var emptyFootnote: NSFont { inter(13, weight: 400) }
     static var emptyPanel: NSFont { inter(15, weight: 550) }
+    static var noGitTitle: NSFont { inter(14, weight: 400) }
+    static var noGitText: NSFont { inter(13, weight: 400) }
     static var sizeTag: NSFont { mono(12, weight: 500) }
 
     private struct Key: Hashable {

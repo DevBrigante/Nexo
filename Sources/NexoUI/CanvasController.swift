@@ -18,9 +18,18 @@ final class CanvasController {
     var onLocateProject: (() async -> Void)?
     /// The tool is on, and the next terminal is about to start in the folder of the project.
     var onToolActivate: (() -> Void)?
+    /// The worktrees, active area or area set of this project changed.
+    var onWorktreesChange: (() -> Void)?
     /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
     /// branch may be newer in a reading of the preview.
-    var gitLabel: String? { didSet { if isActive, gitLabel != oldValue { showDestination() } } }
+    var gitLabel: String? {
+        didSet {
+            guard isActive, gitLabel != oldValue else { return }
+            showDestination()
+            showAreas()
+            onWorktreesChange?()
+        }
+    }
 
     private let canvasView: CanvasView
     private let connection: ServiceConnection
@@ -31,12 +40,17 @@ final class CanvasController {
     private let layoutFile: LayoutFile
     private let environment: () -> WindowEnvironment
     private let model: CanvasModel
+    private(set) lazy var worktrees = WorktreeController(connection: connection) { [weak self] in
+        self.flatMap { $0.isActive && $0.isSettled ? $0.workspace.folder : nil }
+    }
 
     /// Whether this project is the one on the screen.
     private var isActive = false
     /// The layout was put together with the terminals of the service. Until then the file stays as it is: the folder may
     /// have a problem, and the places in it are all there is to come back to.
     private(set) var isSettled = false
+    /// Chosen before that, it waits.
+    private var pendingChoice: Worktree?
     private var isLayoutRead = false
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
@@ -71,24 +85,38 @@ final class CanvasController {
         }
     }
 
+    private var loading: LoadingState?
+
+    /// Where a terminal opens. Without an area, it is in the one of the project.
+    private struct Destination {
+        var area: UUID?
+        var folder: String
+        /// Of the worktree of the area.
+        var identity: String?
+    }
+
     /// What the service said when the stroke began.
     private enum StrokeBranch {
-        /// `nil` outside Git, and also when the folder has a problem: opening in it tells which.
+        /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
         case known(String?)
         /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
         case lost
     }
 
-    private var loading: LoadingState?
-    /// Which look at the folder of the project counts, for the dashed preview.
+    /// Of the drawing going on, from its start to its end.
+    private var drawing: Destination?
+    /// Which look at the folder of a destination counts, for the dashed preview.
     private var inspectGeneration = 0
     /// The branch when the stroke began, which may still be on its way when it ends.
     private var strokeBranch: Task<StrokeBranch, Never>?
-    private var destinationBranch: String?
+    /// What the last look said.
+    private var inspected: (folder: String, info: FolderInfo)?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
     private var receivedChange: Set<TerminalID> = []
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
-    private var opening: Set<TerminalID> = []
+    private var opening: [TerminalID: Destination] = [:]
+    /// The last branch of each terminal, and in which folder.
+    private var lastBranches: [TerminalID: (folder: String, branch: String)] = [:]
     /// The first terminals of each visit may ask for another camera, and the one in front gets the keyboard. Later ones find
     /// the canvas as it is.
     private var isVisitSettled = false
@@ -100,6 +128,8 @@ final class CanvasController {
     /// its drawing. `inUse` cannot tell: it also changes without a click, and a click on the terminal already in use does not
     /// change it.
     private var keyboardChoice = 0
+    /// The one that made the active area what it is. A terminal drawn before it does not change the area when it opens.
+    private var areaChoice = 0
     /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
     private weak var inUseBeforeDialog: TerminalFrameView?
     /// What was selected then.
@@ -111,6 +141,9 @@ final class CanvasController {
             outlinedUnderDialog?.keepsOutline = true
         }
     }
+
+    /// The last known branch of the project, kept when Git becomes unreadable so the bar does not lose it.
+    private var lastKnownProjectBranch: String?
 
     init(
         workspace: Workspace, canvasView: CanvasView, connection: ServiceConnection, notices: NoticeBoard,
@@ -125,10 +158,73 @@ final class CanvasController {
         self.secureInput = secureInput
         self.layoutFile = layoutFile
         self.environment = environment
+        lastKnownProjectBranch = workspace.branch
         model = CanvasModel(document: CanvasDocument(id: workspace.id))
+        worktrees.onAnswer = { [weak self] in self?.worktreesRead($0) }
+        worktrees.onChange = { [weak self] in self?.worktreesChanged() }
     }
 
     var document: CanvasDocument { model.document }
+    /// Also while the folder of the project is still opening, which comes first.
+    var isReadingWorktrees: Bool { worktrees.isReading || (!isSettled && connection.client != nil) }
+    // For the panels, which have the folders of now. Another worktree may be in the one of an area.
+    /// Empty for a worktree that is not in the list, and `nil` for the one of the project.
+    var activeAreaFolder: String? {
+        model.area(model.activeArea).map { area in
+            reported.first { model.area(of: $0.path, identity: $0.identity)?.id == area.id }?.path ?? ""
+        }
+    }
+    var onCanvasAreaFolders: Set<String> {
+        Set(reported.filter { model.area(of: $0.path, identity: $0.identity) != nil }.map(\.path))
+    }
+    /// The worktrees of the last good list.
+    private var reported: [Worktree] {
+        if case .repository(let items, _)? = worktrees.report { items } else { [] }
+    }
+
+    /// The innermost one that has this folder.
+    private func worktree(around folder: String) -> Worktree? {
+        reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }
+    }
+
+    /// Keeps Git metadata from `WorkspaceController` in sync with this canvas.
+    func syncWorkspace(_ updated: Workspace) {
+        guard updated.id == workspace.id else { return }
+        let changed = workspace.usesGit != updated.usesGit || workspace.branch != updated.branch
+            || workspace.firstCommit != updated.firstCommit
+        workspace.usesGit = updated.usesGit
+        workspace.branch = updated.branch
+        workspace.firstCommit = updated.firstCommit
+        if updated.usesGit == false {
+            lastKnownProjectBranch = nil
+        } else if let branch = updated.branch, !branch.isEmpty {
+            lastKnownProjectBranch = branch
+        }
+        if changed, isActive { showAreas() }
+    }
+
+    /// What the bottom-left bar shows for the active area.
+    var worktreeBarLabel: String {
+        if let area = model.area(model.activeArea) {
+            return area.branch.map(WorktreePresentation.cleanBranch) ?? ProgramList.name(ofFolder: area.folder, home: "")
+        }
+        switch worktrees.report {
+        case .noRepository: return WorkspacePanelModel.noGit
+        case .repository(let items, _):
+            if let current = items.first(where: \.isCurrent) { return WorktreePresentation.title(of: current) }
+        case .unreadable: break
+        case nil:
+            if workspace.usesGit == false { return WorkspacePanelModel.noGit }
+        }
+        return projectFallbackLabel
+    }
+
+    private var projectFallbackLabel: String {
+        if let branch = lastKnownProjectBranch, !branch.isEmpty {
+            return WorktreePresentation.cleanBranch(branch)
+        }
+        return CleanName.clean(workspace.name)
+    }
 
     // MARK: On the screen
 
@@ -182,6 +278,8 @@ final class CanvasController {
         isVisitSettled = false
         // Even if it did not change here: the canvas shows the camera of another project.
         canvasView.show(model.camera)
+        showAreas()
+        onWorktreesChange?()
         if isLayoutNewer { notices.notify(.newerLayout) }
         if isLayoutUnreadable { notices.notify(.damagedLayout) }
         if saveFailed { showSaveFailure() }
@@ -194,16 +292,21 @@ final class CanvasController {
         (canvasView.window as? CanvasWindow)?.controller = self
         canvasView.onDrawArea = { [weak self] frame in
             guard let self else { return }
-            let folder = self.workspace.folder
+            let destination = self.drawing ?? self.destination(in: self.model.activeArea)
             let branch = self.strokeBranch
             self.strokeBranch = nil
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
-            Task { await self.openTerminal(at: frame, folder: folder, expecting: branch, choice: choice) }
+            // From now on: a reading of the worktrees may come before the task starts.
+            let id = TerminalID()
+            self.opening[id] = destination
+            Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
-        canvasView.onStartDrawing = { [weak self] in self?.startDrawing() }
+        canvasView.onStartDrawing = { [weak self] in self?.startDrawing(at: $0) }
+        canvasView.onCancelDrawing = { [weak self] in self?.cancelDrawing() }
+        canvasView.onFramesPlaced = { [weak self] in self?.showAreas() }
         canvasView.onEmptyClick = { [weak self] in
             self?.keyboardChoice += 1
             self?.inUse = nil
@@ -223,13 +326,27 @@ final class CanvasController {
         showDestination()
     }
 
-    /// The folder of the project is another one from here on. The terminals already open do not move.
-    func move(to folder: String) {
+    /// The folder of the project is another one from here on. The terminals already open do not move. With `takingAreas`, it
+    /// is the same folder in a new place, with the worktrees that were inside it.
+    func move(to folder: String, takingAreas: Bool = false) {
+        let old = workspace.folder
         // The notice names the project, which takes its name from the folder.
         if saveFailed { dismissSaveFailure() }
         workspace.folder = folder
         if saveFailed { showSaveFailure() }
-        if isActive { showDestination() }
+        if folder != old {
+            lastKnownProjectBranch = nil
+            worktrees.forget()
+        }
+        // Before the list of projects goes to the disk: with only one of the two there, showing the folder again works.
+        if takingAreas, model.moveAreas(from: old, to: folder) {
+            if isSettled { save() } else { layoutPending = true }
+        }
+        if isActive {
+            showDestination()
+            showAreas()
+            onWorktreesChange?()
+        }
     }
 
     /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
@@ -249,6 +366,8 @@ final class CanvasController {
         canvasView.clear()
         updateSecureInput()
         isActive = false
+        pendingChoice = nil
+        worktrees.leave()
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
             switch $0 {
@@ -272,17 +391,19 @@ final class CanvasController {
     /// Shows again what was left open, where it was. Also after another service brought the terminals back.
     func showTerminals() {
         guard let client = connection.client else { return }
+        let isEntering = !isSettled
         isSettled = true
         canvasView.layoutSubtreeIfNeeded()
         // The frames are about to be replaced, and the canvas shows them all again.
         canvasView.show(enlarged: nil)
-        let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
-        let placed = Set(model.savedDocument.nodes.map(\.terminal))
+        let alive = connection.terminals.filter { $0.project == workspace.id && opening[$0.id] == nil }
+        let placed = Set(model.savedDocument.nodes.map(\.id))
         let changed = model.reconcile(
             alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea,
+            folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
             keepingPlaces: connection.keepsPlaces
         )
-        let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
+        let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
         loadingAfterList(alive.map(\.id))
         for state in alive {
@@ -292,12 +413,15 @@ final class CanvasController {
             showFrameView(state, client, at: frame, fittingGrid: needsGrid)
         }
         reorder()
+        showAreas()
         showSelection()
         if !isVisitSettled {
             isVisitSettled = true
             setCamera(model.reopeningCamera(in: canvasView.bounds.size))
-            inUse = canvasView.frameViews.last?.id
+            // What is typed is for the area in use, and one without terminals takes no keys.
+            inUse = model.frontTerminal(in: model.activeArea).map { TerminalID($0) }
         }
+        onWorktreesChange?()
         if changed || layoutPending { save() }
         if canvasView.dialog == nil {
             giveKeyboardBack()
@@ -312,6 +436,12 @@ final class CanvasController {
         }
         showSituations(checkingAgain: true)
         updateSecureInput()
+        guard isEntering else { return }
+        worktrees.refresh()
+        if let choice = pendingChoice {
+            pendingChoice = nil
+            choose(choice)
+        }
     }
 
     /// Only for the project on the screen. What is about the others finds nothing here. Of those only the end of a terminal
@@ -325,6 +455,7 @@ final class CanvasController {
         case .event(.changed(let state)):
             receivedChange.insert(state.id)
             canvasView.frameView(state.id)?.update(state)
+            noteBranch(state)
             showSituations()
             updateSecureInput()
         case .event(.ended(let id)): removeTerminal(id)
@@ -351,55 +482,233 @@ final class CanvasController {
 
     // MARK: Where the next terminal starts
 
+    private func destination(in area: UUID?) -> Destination {
+        let area = model.area(area)
+        return Destination(area: area?.id, folder: area?.folder ?? workspace.folder, identity: area?.identity)
+    }
+
+    /// The project or the worktree may have gone to another folder since then.
+    private func isStillThere(_ destination: Destination) -> Bool {
+        destination.area == nil
+            ? workspace.folder == destination.folder : model.area(destination.area)?.folder == destination.folder
+    }
+
     private func showDestination() {
-        let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: environment().home))
+        let destination = drawing ?? self.destination(in: model.activeArea)
+        let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(destination.folder, home: environment().home))
+        let info = inspected.flatMap { $0.folder == destination.folder ? $0.info : nil }
+        if destination.area != nil {
+            let branch = info?.branch ?? (drawing == nil ? model.area(destination.area)?.branch : nil)
+            return canvasView.setPreviewDestination(folder: folder, branch: branch.map(CleanName.withoutControls))
+        }
         // The reading of the terminals only looks at a file. It may have a newer name for the branch, but Git is who says
         // that there is one: the file is there even when Git cannot be read, and without a branch it has the commit.
         let isOnBranch = ![nil, WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(gitLabel)
-        canvasView.setPreviewDestination(folder: folder, branch: isOnBranch ? destinationBranch ?? gitLabel : gitLabel)
+        let label = drawing != nil ? strokeLabel(info) : isOnBranch ? info?.branch ?? gitLabel : gitLabel
+        canvasView.setPreviewDestination(folder: folder, branch: label)
+    }
+
+    /// The service opens the terminal only on the branch it told when the stroke began. Until then, and when it could not
+    /// tell, the stroke shows no other, whatever was true before.
+    private func strokeLabel(_ info: FolderInfo?) -> String? {
+        guard gitLabel != nil, let info else { return nil }
+        if info.usesGit == false { return WorkspacePanelModel.noGit }
+        // Of a detached HEAD, the files tell the start of the commit.
+        let isCommit = info.branch.map { $0.count == 7 && $0.allSatisfy(\.isHexDigit) } ?? false
+        return isCommit && gitLabel == WorkspacePanelModel.detachedHead ? gitLabel : info.branch
     }
 
     private func toolChanged(_ active: Bool) {
         inspectGeneration += 1
+        drawing = nil
         strokeBranch = nil
-        destinationBranch = nil
+        inspected = nil
         showDestination()
+        showAreas()
         guard active else { return }
         inspectDestination()
+        worktrees.refresh()
         onToolActivate?()
     }
 
-    private func startDrawing() { strokeBranch = inspectDestination() }
+    private func startDrawing(at point: CGPoint) {
+        drawing = destination(in: model.destination(from: point))
+        inspected = nil
+        showDestination()
+        showAreas()
+        strokeBranch = inspectDestination()
+    }
+
+    private func cancelDrawing() {
+        drawing = nil
+        strokeBranch = nil
+        showDestination()
+        showAreas()
+    }
 
     /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
     @discardableResult
     private func inspectDestination() -> Task<StrokeBranch, Never>? {
         guard let client = connection.client else { return nil }
         inspectGeneration += 1
-        let current = inspectGeneration, folder = workspace.folder
+        let current = inspectGeneration, destination = drawing ?? self.destination(in: model.activeArea)
         return Task {
             let info: FolderInfo
             do {
-                info = try await client.request(.inspect(folder: folder), as: FolderInfo.self)
+                info = try await client.request(.inspect(folder: destination.folder), as: FolderInfo.self)
             } catch NexoError.channelClosed {
                 return .lost
             } catch {
                 return .known(nil)
             }
-            if current == inspectGeneration, workspace.folder == folder, connection.client === client, isActive {
-                destinationBranch = info.branch
+            if current == inspectGeneration, isStillThere(destination), connection.client === client, isActive {
+                inspected = (destination.folder, info)
                 showDestination()
             }
             return .known(info.branch)
         }
     }
 
+    // MARK: Worktrees
+
+    /// The person chose this one: its area is the active one from here on, and comes into view. This is the only way for a
+    /// worktree to get an area: a repository may have many, and they would fill the canvas. Nothing is asked of Git.
+    func choose(_ worktree: Worktree) {
+        guard isActive else { return }
+        guard isSettled else {
+            pendingChoice = worktree
+            return
+        }
+        let before = model.document, area: UUID?
+        if worktree.isCurrent {
+            area = nil
+        } else {
+            // One without its folder has nowhere to open a terminal, and only an area it already has can be shown.
+            guard let own = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea) else { return }
+            area = own
+        }
+        leaveEnlarged()
+        if let front = model.frontTerminal(in: area) {
+            focus(TerminalID(front))
+        } else {
+            keyboardChoice += 1
+            areaChoice = keyboardChoice
+            model.activate(area)
+            // What is typed next is not for a terminal of another worktree.
+            inUse = nil
+            select([])
+            canvasView.window?.makeFirstResponder(canvasView)
+        }
+        setCamera(model.cameraShowing(area, in: canvasView.bounds.size))
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+        if model.document != before { save() }
+    }
+
+    private func worktreesRead(_ report: WorktreeReport) {
+        if case .noRepository = report {
+            lastKnownProjectBranch = nil
+        } else if case .repository(let worktrees, _) = report, let current = worktrees.first(where: \.isCurrent) {
+            lastKnownProjectBranch = current.title
+        }
+        guard isActive, isSettled, case .repository(let worktrees, let extent) = report else { return }
+        let busy = Set((Array(opening.values) + [drawing].compactMap { $0 }).compactMap(\.area))
+        if model.update(with: worktrees.map(listed), isComplete: extent == .complete, busy: busy, project: workspace.folder) {
+            save()
+            showDestination()
+        }
+        // The project hears of its own folder in `folderIsBack`.
+        checkFolders(Set(badFolders.keys.filter { folder in
+            worktree(around: folder).map { !$0.isCurrent && $0.folder == .ready } ?? false
+        }))
+    }
+
+    private func listed(_ worktree: Worktree) -> ListedWorktree {
+        ListedWorktree(
+            folder: worktree.path, title: worktree.title, isCurrent: worktree.isCurrent, isReady: worktree.folder == .ready,
+            identity: worktree.identity,
+            isOutOfReach: [.volumeMissing, .denied, .notResponding].contains(worktree.folder)
+        )
+    }
+
+    private func worktreesChanged() {
+        guard isActive else { return }
+        showAreas()
+        onWorktreesChange?()
+    }
+
+    /// Where the frames are now, also halfway through a gesture.
+    private func liveBounds(of area: UUID?) -> CGRect? {
+        let ids = Set(model.document.nodes.filter { $0.area == area }.map(\.id))
+        let live = canvasView.frameViews.filter { ids.contains($0.id.value) }.map(canvasView.documentFrame)
+        let taken: CGRect? = live.reduce(nil) { $0?.union($1) ?? $1 }
+        return taken ?? (area == nil ? nil : model.bounds(of: area))
+    }
+
+    /// `nil` outside a repository: the terminals of such a project have nothing to be told apart from.
+    private var projectAreaLabel: String? {
+        switch worktrees.report {
+        case .noRepository: return nil
+        case .repository(let items, _):
+            if let current = items.first(where: \.isCurrent) { return WorktreePresentation.title(of: current) }
+        case .unreadable, nil:
+            if model.document.areas.isEmpty, workspace.usesGit != true { return nil }
+        }
+        return projectFallbackLabel
+    }
+
+    private func showAreas() {
+        guard isActive else { return }
+        let home = environment().home, reported = self.reported
+        /// The one in use and, during a drawing, also the one it is for.
+        func isHighlighted(_ area: UUID?) -> Bool {
+            if area == model.activeArea { return true }
+            // Without an area it is the one of the project, and not the lack of a drawing.
+            return drawing.map { $0.area == area } ?? false
+        }
+        var displays: [AreaDisplay] = []
+        if let frame = liveBounds(of: nil), let label = projectAreaLabel {
+            displays.append(AreaDisplay(
+                id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
+                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil)
+            ))
+        }
+        for area in model.document.areas {
+            let title = area.branch.map(WorktreePresentation.cleanBranch)
+                ?? ProgramList.name(ofFolder: area.folder, home: "")
+            // By the title too: another worktree may be in this folder now.
+            let isDetached = reported.contains { $0.branch == nil && $0.path == area.folder && $0.title == area.branch }
+            displays.append(AreaDisplay(
+                id: area.id, title: title, isDetached: isDetached,
+                folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
+                areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
+                isHighlighted: isHighlighted(area.id)
+            ))
+        }
+        canvasView.show(areas: displays)
+    }
+
+    /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come
+    /// at once, and then the branch is not the one the list has. The names always come from Git: the terminal may be in
+    /// another repository inside the worktree.
+    private func noteBranch(_ state: TerminalState) {
+        guard state.project == workspace.id, let branch = state.branch else { return }
+        let last = lastBranches.updateValue((state.folder, branch), forKey: state.id)
+        if let last, last.folder == state.folder, last.branch == branch { return }
+        // The list may be about to change to what was there before this.
+        let isListOld = worktree(around: state.folder).map { $0.title != branch || (last != nil && worktrees.isReading) }
+        if last?.folder == state.folder || isListOld == true { worktrees.refresh() }
+    }
+
     // MARK: Open
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(
-        at frame: CGRect, folder: String, expecting branch: Task<StrokeBranch, Never>?, choice: Int
+        _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
+        choice: Int
     ) async {
+        defer { opening[id] = nil }
         // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
         var expectedBranch: String?
         switch await branch?.value {
@@ -409,13 +718,11 @@ final class CanvasController {
         case nil: break
         }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
-        guard let client = await connection.connect(), workspace.folder == folder else { return }
+        guard let client = await connection.connect(), isStillThere(destination) else { return }
 
-        let id = TerminalID()
-        opening.insert(id)
-        defer { opening.remove(id) }
         let request = Request.open(
-            id: id, project: workspace.id, folder: folder, expectedBranch: expectedBranch,
+            id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,
+            worktree: destination.area.map { _ in WorktreeClaim(project: workspace.folder, identity: destination.identity) },
             grid: TerminalFrameView.grid(for: frame.size)
         )
         do {
@@ -427,8 +734,12 @@ final class CanvasController {
             switch error as? NexoError {
             case .channelClosed: connection.lost()
             case .destinationChanged: if isActive { notices.notify(.destinationChanged) }
+            // The folder of the worktree was gone before the release.
+            case .invalidFolder where destination.area != nil: if isActive { notices.notify(.destinationChanged) }
             default: await onOpenFailed?()
             }
+            // What the person saw may be old.
+            if destination.area != nil { worktrees.refresh() }
             return
         }
         guard connection.client === client else { return }
@@ -439,10 +750,17 @@ final class CanvasController {
         if !isSettled, isActive { showTerminals() }
         // Its shell may have exited already.
         guard let known = connection.terminals.first(where: { $0.id == id }) else { return }
-        model.add(id.value, at: frame)
+        model.add(id.value, at: frame, in: destination.area)
+        if choice > areaChoice {
+            areaChoice = choice
+            model.activate(destination.area)
+        }
         if isActive {
             showFrameView(known, client, at: frame)
             reorder()
+            showAreas()
+            showDestination()
+            onWorktreesChange?()
         }
         save()
         guard isActive, choice == keyboardChoice, canvasView.enlarged == nil, !canvasView.isArranging,
@@ -460,6 +778,7 @@ final class CanvasController {
     ) {
         let id = state.id, environment = environment()
         receivedChange.remove(id)
+        noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
         frameView.surface.onInput = { client.sendInput(id, $0) }
@@ -487,6 +806,7 @@ final class CanvasController {
                 if !receivedChange.contains(id) {
                     connection.know(attached)
                     shown.update(attached)
+                    noteBranch(attached)
                     showSituations()
                     updateSecureInput()
                 }
@@ -506,9 +826,10 @@ final class CanvasController {
     /// Only when there are places to fill.
     func beginLoading() {
         finishLoading()
-        guard !model.document.nodes.isEmpty else { return }
+        let expected = model.document.nodes.count(where: \.isTerminal)
+        guard expected > 0 else { return }
         let delay = environment().loadingDelay
-        var state = LoadingState(expected: model.document.nodes.count)
+        var state = LoadingState(expected: expected)
         state.delayTask = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
@@ -669,10 +990,17 @@ final class CanvasController {
     /// Only for what the person does: a terminal that is still opening no longer gets the keyboard.
     private func focus(_ id: TerminalID) {
         keyboardChoice += 1
-        if model.bringToFront(id.value) {
-            reorder()
-            save()
+        areaChoice = keyboardChoice
+        let node = model.document.nodes.first { $0.id == id.value }
+        let isOtherArea = node.map { model.activate($0.area) } ?? false
+        let isOtherOrder = model.bringToFront(id.value)
+        if isOtherOrder { reorder() }
+        if isOtherArea {
+            showAreas()
+            showDestination()
+            onWorktreesChange?()
         }
+        if isOtherArea || isOtherOrder { save() }
         if let frameView = canvasView.frameView(id) { giveKeyboard(frameView) }
     }
 
@@ -770,7 +1098,7 @@ final class CanvasController {
 
     private func reorder() {
         let byID = Dictionary(uniqueKeysWithValues: canvasView.frameViews.map { ($0.id.value, $0) })
-        canvasView.frameViews = model.document.nodes.compactMap { byID[$0.terminal] }
+        canvasView.frameViews = model.document.nodes.compactMap { byID[$0.id] }
     }
 
     // MARK: Enlarge
@@ -872,12 +1200,15 @@ final class CanvasController {
         }
         // Its undo would be of something else now.
         notices.dropMessage(about: id.value)
+        lastBranches[id] = nil
         if model.remove(id.value) { save() }
         guard isActive else { return }
+        showAreas()
         showSituations()
         // After the document, so that the selection comes back without it.
         if canvasView.dialog?.terminal == id { questions.answer(nil) }
         showSelection()
+        onWorktreesChange?()
     }
 
     // MARK: Arrange
@@ -897,7 +1228,7 @@ final class CanvasController {
     private func arrange(_ gesture: ArrangeGesture.Kind, _ frames: [TerminalID: CGRect]) {
         let kind: LayoutChange.Kind = if case .move = gesture { .move } else { .resize }
         let change = model.apply(Dictionary(uniqueKeysWithValues: frames.map { ($0.key.value, $0.value) }), as: kind)
-        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.terminal), $0.frame) }))
+        canvasView.place(Dictionary(uniqueKeysWithValues: model.document.nodes.map { (TerminalID($0.id), $0.frame) }))
         if let change { finish(change, .done(kind, count: change.after.count)) }
     }
 
@@ -1023,14 +1354,19 @@ final class CanvasController {
         dismissSaveFailure()
     }
 
+    /// Without what Git said of the project, which changes while the notice is there: it would no longer be the same one.
+    private var otherLayoutNotSaved: CanvasNotice {
+        .otherLayoutNotSaved(Workspace(id: workspace.id, folder: workspace.folder))
+    }
+
     private func dismissSaveFailure() {
-        notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
+        notices.dismiss(isActive ? .layoutNotSaved : otherLayoutNotSaved)
     }
 
     /// The notice names the project only when it is not the one on the screen. Out of it, the one without a name is of
     /// another project.
     private func showSaveFailure() {
-        if isActive { notices.dismiss(.otherLayoutNotSaved(workspace)) }
-        notices.notify(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
+        if isActive { notices.dismiss(otherLayoutNotSaved) }
+        notices.notify(isActive ? .layoutNotSaved : otherLayoutNotSaved)
     }
 }

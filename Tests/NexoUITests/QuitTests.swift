@@ -272,13 +272,14 @@ struct QuitFlowTests {
         (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        // Another build with the same number.
         (12, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (13, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        // Another build with the same number.
+        (13, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (14, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 12)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 13)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)
@@ -518,9 +519,9 @@ struct QuitTests {
         scene.mouse(.leftMouseUp, 150, 217)
         #expect(frames.map(\.frame) == places)
         guard case .current(let saved) = scene.layoutFile.read() else { return try #require(Bool(false), "no layout") }
-        #expect(Set(saved.nodes.map { TerminalID($0.terminal) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
+        #expect(Set(saved.nodes.map { TerminalID($0.id) }) == Set(frames.map(\.id)) && saved.nodes.count == 3)
         for (frame, place) in zip(frames, places) {
-            #expect(saved.nodes.first { $0.terminal == frame.id.value }?.frame == place)
+            #expect(saved.nodes.first { $0.id == frame.id.value }?.frame == place)
         }
     }
 

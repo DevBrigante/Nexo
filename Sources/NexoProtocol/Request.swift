@@ -10,7 +10,9 @@ public enum Request: Equatable, Sendable {
     case inspect(folder: String)
     /// Repeating the same id returns the terminal that already exists. With an `expectedBranch`, opens only if the folder
     /// is still on it. The terminal stays in `project`, which nothing changes.
-    case open(id: TerminalID, project: UUID, folder: String, expectedBranch: String?, grid: Grid)
+    case open(
+        id: TerminalID, project: UUID, folder: String, expectedBranch: String?, worktree: WorktreeClaim? = nil, grid: Grid
+    )
     /// From here on the window gets the text of this terminal, starting with a snapshot. Answers the state of now.
     case attach(TerminalID)
     /// Ends `attach`. The terminal goes on. Does nothing to one that is not attached.
@@ -19,6 +21,9 @@ public enum Request: Equatable, Sendable {
     case close(TerminalID, evenIfRunning: Bool)
     /// The answer is a `FolderReport`, and may take as long as the disk and Git do. Everything else goes on meanwhile.
     case inspectFolder(String, FolderCheck)
+    /// The worktrees of the repository of this folder, as Git has them now. The answer is a `WorktreeReport`, and may take
+    /// a few seconds. Everything else goes on meanwhile.
+    case worktrees(folder: String)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -109,6 +114,7 @@ extension Request: Codable {
                 project: try payload.decode(UUID.self, forKey: Key("project")),
                 folder: try payload.decode(String.self, forKey: Key("folder")),
                 expectedBranch: try payload.decodeIfPresent(String.self, forKey: Key("expectedBranch")),
+                worktree: try payload.decodeIfPresent(WorktreeClaim.self, forKey: Key("worktree")),
                 grid: try payload.decode(Grid.self, forKey: Key("grid"))
             )
         case "attach":
@@ -130,6 +136,8 @@ extension Request: Codable {
                 try payload.decode(String.self, forKey: Key("folder")),
                 try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
+        case "worktrees":
+            self = .worktrees(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -169,12 +177,13 @@ extension Request: Codable {
         case .inspect(let folder):
             var payload = payload("inspect")
             try payload.encode(folder, forKey: Key("folder"))
-        case .open(let id, let project, let folder, let expectedBranch, let grid):
+        case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid):
             var payload = payload("open")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(project, forKey: Key("project"))
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encodeIfPresent(expectedBranch, forKey: Key("expectedBranch"))
+            try payload.encodeIfPresent(worktree, forKey: Key("worktree"))
             try payload.encode(grid, forKey: Key("grid"))
         case .attach(let id):
             var payload = payload("attach")
@@ -194,6 +203,9 @@ extension Request: Codable {
             var payload = payload("inspectFolder")
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(check, forKey: Key("check"))
+        case .worktrees(let folder):
+            var payload = payload("worktrees")
+            try payload.encode(folder, forKey: Key("folder"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))
