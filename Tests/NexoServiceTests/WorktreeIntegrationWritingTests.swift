@@ -106,26 +106,34 @@ import Testing
         }
     }
 
-    @Test func `what comes in the way at the last moment is found, and stays`() async throws {
+    /// After the last look of the app, and right before the command of Git.
+    @Test(arguments: [
+        ("echo mine > x.log", "x.log"), ("mkdir x.log; echo mine > x.log/deep.log", "x.log/deep.log"),
+        ("echo mine > dir.log", "dir.log"), ("echo mine > src/mine.log", "src/mine.log"),
+    ])
+    func `an ignored file that comes after the last look is found by Git, and stays`(work: String, path: String) async throws {
         let pair = try await Pair(), project = pair.project
-        try await pair.commit("echo f > x.log; echo f > a.txt", in: pair.source)
-        // The last command before Git writes.
-        let late = try pair.disk.git(at: "update-index --refresh", "echo mine > '\(project)/x.log'")
+        try await pair.commit("echo f > a.txt; echo f > x.log; mkdir dir.log; echo f > dir.log/f; git rm -rq src; echo f > src", in: pair.source)
         let old = try await pair.commit(of: "main")
+        let late = try pair.disk.git(at: Disk.merging, "(cd '\(project)'; \(work))")
         #expect(try await pair.integrate(git: late) == .problem(.wouldOverwrite))
-        #expect(pair.text(project + "/x.log") == "mine\n" && pair.text(project + "/a.txt") == "a\n")
+        #expect(pair.text(project + "/" + path) == "mine\n" && pair.text(project + "/a.txt") == "a\n")
         #expect(try await pair.commit(of: "main") == old)
-        try FileManager.default.removeItem(atPath: project + "/x.log")
+        #expect(try await pair.disk.run(project, "status", "--porcelain").isEmpty)
+    }
 
-        let dirty = try pair.disk.git(at: "update-index --refresh", "echo mine > '\(project)/a.txt'")
+    @Test func `a file that changes after the last look is found by Git, and stays`() async throws {
+        let pair = try await Pair(), project = pair.project
+        try await pair.commit("echo f > a.txt; echo f > new.txt", in: pair.source)
+        let old = try await pair.commit(of: "main"), dirty = try pair.disk.git(at: Disk.merging, "echo mine > '\(project)/a.txt'")
         #expect(try await pair.integrate(git: dirty) == .problem(.targetDirty))
-        #expect(pair.text(project + "/a.txt") == "mine\n" && !isPresent(project + "/x.log"))
+        #expect(pair.text(project + "/a.txt") == "mine\n" && !isPresent(project + "/new.txt"))
         #expect(try await pair.commit(of: "main") == old)
     }
 
     // MARK: What changes in the middle
 
-    /// Someone makes a commit in the target after its files were written, and before its branch moves.
+    /// A commit in the target while Git writes the files, which it only finds when it moves the branch.
     @Test(arguments: [false, true])
     func `a branch that moves in the middle keeps the commit of the person, and the files go back`(isFast: Bool) async throws {
         let pair = try await Pair(), project = pair.project
@@ -133,12 +141,9 @@ import Testing
         if !isFast { try await pair.commit("echo m > m.txt", in: project) }
         try await pair.shell("echo mine > x.log", in: project)
         let old = try await pair.commit(of: "main"), files = try pair.disk.files(project)
-        let git = try pair.disk.git(at: "update-ref -m Nexo", """
-        if [ ! -e '\(pair.disk.base)/once' ]; then
-            touch '\(pair.disk.base)/once'
-            new=$(git -C '\(project)' commit-tree -p '\(old)' -m theirs '\(old)^{tree}')
-            git -C '\(project)' update-ref refs/heads/main "$new"
-        fi
+        let git = try pair.disk.gitChanging("""
+        cd '\(project)'
+        git update-ref refs/heads/main $(git -c user.name=Ana -c user.email=ana commit-tree -p main -m theirs 'main^{tree}')
         """)
         let outcome = try await pair.integrate(git: git), now = try await pair.commit(of: "main")
         #expect(now != old && outcome == .headChanged(branch: "main", currentCommit: now))
@@ -147,13 +152,48 @@ import Testing
         #expect(try await pair.disk.run(project, "status", "--porcelain").isEmpty)
     }
 
+    /// Git goes ahead from there too. No file is lost, and it does not say that all went well.
+    @Test func `a branch that goes back, or gives its place to another one, right before is not taken for a success`() async throws {
+        for (work, problem) in [
+            ("git update-ref refs/heads/main main~1; git read-tree -m -u HEAD~0", IntegrationProblem.unconfirmed),
+            ("git switch -q -c other", .targetUnfinished),
+        ] {
+            let pair = try await Pair(), project = pair.project
+            try await pair.commit("echo f > a.txt", in: pair.source)
+            try await pair.disk.run(project, "commit", "--allow-empty", "-m", "empty")
+            let git = try pair.disk.git(at: Disk.merging, "(cd '\(project)'; \(work)) >&2")
+            #expect(try await pair.integrate(git: git) == .problem(problem))
+            #expect(pair.text(project + "/a.txt") == "f\n")
+        }
+    }
+
+    /// Git could not move the branch, with the files already there.
+    private func gitStopping(_ pair: Pair, then work: String) throws -> GitCommand {
+        let lock = pair.project + "/.git/refs/heads/main.lock"
+        return try pair.disk.git(at: Disk.merging, """
+        touch '\(lock)'
+        git "$@"
+        code=$?
+        rm '\(lock)'
+        cd '\(pair.project)'
+        { \(work); } >/dev/null 2>&1
+        exit $code
+        """)
+    }
+
+    @Test func `a branch that is locked stays, and the files go back`() async throws {
+        let pair = try await Pair()
+        try await pair.commit("echo f > a.txt; echo f > new.txt; git rm -q run.sh", in: pair.source)
+        try await pair.shell("echo mine > x.log", in: pair.project)
+        try await pair.expectRefusal(.gitBusy, git: try gitStopping(pair, then: ":"))
+    }
+
     /// The new files are already part of what they did.
     @Test func `a commit that the person makes with the new files in the middle keeps them`() async throws {
         let pair = try await Pair(), project = pair.project
         try await pair.commit("echo f > a.txt; echo f > new.txt", in: pair.source)
-        let git = try pair.disk.git(at: "update-ref -m Nexo", "git -C '\(project)' -c user.name=Ana -c user.email=ana commit -qm theirs")
-        let outcome = try await pair.integrate(git: git), now = try await pair.commit(of: "main")
-        #expect(outcome == .headChanged(branch: "main", currentCommit: now))
+        let outcome = try await pair.integrate(git: try gitStopping(pair, then: "git -c user.name=Ana -c user.email=ana commit -qm theirs"))
+        #expect(outcome == .headChanged(branch: "main", currentCommit: try await pair.commit(of: "main")))
         #expect(try await pair.disk.run(project, "log", "-1", "--format=%s", "main") == "theirs")
         #expect(pair.text(project + "/a.txt") == "f\n" && pair.text(project + "/new.txt") == "f\n")
         #expect(try await pair.disk.run(project, "status", "--porcelain").isEmpty)
@@ -167,43 +207,48 @@ import Testing
         let pair = try await Pair(), project = pair.project
         try await pair.commit("echo f > a.txt; git rm -q run.sh", in: pair.source)
         let old = try await pair.commit(of: "main")
-        let git = try pair.disk.git(at: "update-ref -m Nexo", """
-        cd '\(project)'
-        \(work)
-        exit 1
-        """)
-        #expect(try await pair.integrate(git: git) == .problem(.targetUnfinished))
+        #expect(try await pair.integrate(git: try gitStopping(pair, then: work)) == .problem(.targetUnfinished))
         #expect(pair.text(project + "/" + path) == "mine\n")
         #expect(try await pair.commit(of: "main") == old)
     }
 
     @Test func `the branch tells whether it moved, and not the command`() async throws {
-        let pair = try await Pair()
-        try await pair.commit("echo f > a.txt", in: pair.source)
-        let refusing = try pair.disk.git(at: "update-ref -m Nexo", "exit 1"), before = try await pair.everything()
-        #expect(try await pair.integrate(git: refusing) == .problem(.failed))
-        #expect(try await pair.everything() == before)
-        let lying = try pair.disk.git(at: "update-ref -m Nexo", "git \"$@\"; exit 1")
-        try await pair.expectMerged(try await pair.integrate(git: lying), isFast: true)
+        for isOpen in [true, false] {
+            let pair = try await Pair(), part = isOpen ? Disk.merging : "update-ref -m Nexo"
+            if !isOpen { try await pair.disk.run(pair.project, "switch", "-c", "livre") }
+            try await pair.commit("echo f > a.txt", in: pair.source)
+            try await pair.expectRefusal(.failed, git: try pair.disk.git(at: part, "exit 1"))
+            let outcome = try await pair.integrate(git: try pair.disk.git(at: part, "git \"$@\"; exit 1"))
+            guard case .merged(let result) = outcome else { throw NexoError.invalidResponse }
+            #expect(try await pair.commit(of: "main") == result.commit)
+        }
     }
 
+    /// A limit on the size of a file stops Git in the same place as a full disk: in the middle of a file.
     @Test func `files that stop halfway leave everything where it is, the branch too, and say so`() async throws {
         let pair = try await Pair(), project = pair.project
-        try await pair.commit("echo f > a.txt; echo f > b.txt", in: pair.source)
+        try await pair.commit("echo f > a.txt; head -c 300000 /dev/urandom > big.bin; echo f > z.txt", in: pair.source)
+        try await pair.shell("echo mine > x.log", in: project)
         let old = try await pair.commit(of: "main")
-        for (text, expected) in [
-            ("echo f > '\(project)/a.txt'; echo 'fatal: No space left on device' >&2; exit 128", IntegrationProblem.targetUnfinished),
-            // It says no before the first file.
-            ("echo 'fatal: No space left on device' >&2; exit 128", .noSpace),
-        ] {
-            #expect(try await pair.integrate(git: try pair.disk.git(at: Disk.filling, text)) == .problem(expected))
-            #expect(try await pair.commit(of: "main") == old)
-            if expected == .targetUnfinished {
-                #expect(pair.text(project + "/a.txt") == "f\n" && !isPresent(project + "/b.txt"))
-                try await pair.shell("git checkout -q -- a.txt", in: project)
-            }
-        }
+        let small = try pair.disk.git(at: Disk.merging, "trap '' XFSZ; ulimit -f 100; git \"$@\"; exit $?")
+        #expect(try await pair.integrate(git: small) == .problem(.targetUnfinished))
+        #expect(try await pair.commit(of: "main") == old)
+        #expect(pair.text(project + "/a.txt") == "f\n" && pair.text(project + "/x.log") == "mine\n" && pair.text(project + "/src/b c.txt") != nil)
+        #expect(!isPresent(project + "/.git/index.lock"))
+        try await pair.shell("git reset -q --hard; git clean -fdq", in: project)
+
+        // It says no before the first file.
+        let full = try pair.disk.git(at: Disk.merging, "echo 'fatal: No space left on device' >&2; exit 128")
+        try await pair.expectRefusal(.noSpace, git: full)
         try await pair.expectMerged(try await pair.integrate(), isFast: true)
+    }
+
+    @Test func `only the first line of Git, whole, tells that no file was written`() {
+        let changes = "error: Your local changes to the following files would be overwritten by merge:"
+        #expect(GitCommand.obstacle(Data((changes + "\n\ta.txt\n").utf8)) == .changes)
+        for words in ["error: unable to write file \(changes)\n", "error: x\n\(changes)\n", changes + " x\n", ""] {
+            #expect(GitCommand.obstacle(Data(words.utf8)) == nil)
+        }
     }
 
     @Test func `a target that is opened or changed right before is found`() async throws {
@@ -277,7 +322,7 @@ import Testing
     }
 
     @Test func `stopping it before it writes changes nothing, and later it goes to the end`() async throws {
-        for (part, isLate) in [("rev-list --objects", false), (Disk.filling, true)] {
+        for (part, isLate) in [("rev-list --objects", false), (Disk.merging, true)] {
             for isEnding in [true, false] {
                 let pair = try await Pair()
                 try await pair.commit("echo f > f.txt", in: pair.source)

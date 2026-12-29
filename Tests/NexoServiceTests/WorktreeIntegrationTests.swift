@@ -6,6 +6,28 @@ import Testing
 /// Time for a busy machine, where the limits of the app would say something about the machine.
 let patientIntegration = WorktreeIntegration.Limits(check: .seconds(60), contents: .seconds(60), adding: .seconds(60), files: .seconds(60))
 
+extension Disk {
+    /// In the command that changes the files and the branch of a target that is open, and in no other.
+    static let merging = "merge --quiet --ff-only"
+
+    /// Runs `text` in the middle of that command, after Git looked at every file and before it moves the branch.
+    func gitChanging(_ text: String) throws -> GitCommand {
+        try "* filter=late\n".write(toFile: base + "/late-attributes", atomically: true, encoding: .utf8)
+        let filter = try script("late.sh", """
+        /bin/cat
+        [ ! -e '\(base)/once' ] || exit 0
+        /usr/bin/touch '\(base)/once'
+        unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_PREFIX
+        git() { '\(git.executable)' "$@"; }
+        { \(text); } >/dev/null 2>&1
+        """)
+        return try git(at: Self.merging, """
+        git -c core.attributesFile='\(base)/late-attributes' -c filter.late.smudge='\(filter)' "$@"
+        exit $?
+        """)
+    }
+}
+
 /// A project in `main`, and a worktree in `feat/a` that left it one commit ago.
 struct Pair {
     let disk: Disk
@@ -167,6 +189,47 @@ struct Pair {
         guard case .merged = try await pair.integrate(plan) else { throw NexoError.invalidResponse }
         #expect(pair.text(pair.source + "/m.txt") == "m\n")
         #expect(try await disk.run(pair.source, "status", "--porcelain").isEmpty)
+    }
+
+    /// Git takes the ones of the branch before those of the command.
+    @Test(arguments: [
+        ("pull.twohead", "ours"), ("branch.main.mergeOptions", "-s ours"), ("branch.main.mergeOptions", "--no-ff --squash --autostash"),
+        ("branch.main.mergeOptions", "--no-commit --log --edit --stat"), ("merge.ff", "false"), ("merge.autoStash", "true"),
+    ])
+    func `no setting of how to merge leaves anything of the source out`(name: String, value: String) async throws {
+        for isFast in [true, false] {
+            let pair = try await Pair()
+            try await pair.commit("echo f > a.txt; echo f > new.txt", in: pair.source)
+            if !isFast { try await pair.commit("echo m > m.txt", in: pair.project) }
+            try await pair.disk.run(pair.project, "config", name, value)
+            try await pair.expectMerged(try await pair.integrate(), isFast: isFast)
+            #expect(pair.text(pair.project + "/a.txt") == "f\n" && pair.text(pair.project + "/new.txt") == "f\n")
+        }
+    }
+
+    @Test func `it leaves behind what a common merge does, and starts no cleaning`() async throws {
+        let pair = try await Pair(), disk = pair.disk, project = pair.project, trace = disk.base + "/trace"
+        try await pair.commit("echo f > a.txt", in: pair.source)
+        for (name, value) in [("gc.auto", "1"), ("maintenance.auto", "true"), ("gc.autoDetach", "false")] {
+            try await disk.run(project, "config", name, value)
+        }
+        let old = try await pair.commit(of: "main"), new = try await pair.commit(of: Pair.branch)
+        func left() async throws -> [String] {
+            [
+                try await disk.run(project, "log", "-1", "-g", "--format=%gs %H", "main"),
+                try await disk.run(project, "log", "-1", "-g", "--format=%gs %H", "HEAD"), try await disk.run(project, "rev-parse", "ORIG_HEAD"),
+                try FileManager.default.contentsOfDirectory(atPath: project + "/.git").sorted().joined(separator: " "),
+            ]
+        }
+        let git = try disk.git(at: Disk.merging, "GIT_TRACE='\(trace)' git \"$@\"; exit $?")
+        try await pair.expectMerged(try await pair.integrate(git: git), isFast: true)
+        let ours = try await left()
+        #expect(ours[2] == old)
+        #expect(try #require(pair.text(trace)).contains("run_command") == false)
+
+        try await pair.shell("git reset -q --hard \(old); rm .git/ORIG_HEAD '\(trace)'; GIT_TRACE='\(trace)' git merge -q --ff-only \(new)", in: project)
+        try #require(try #require(pair.text(trace)).contains("run_command"))
+        #expect(try await left() == ours)
     }
 
     @Test func `names of every kind get there as they are, and do nothing else`() async throws {
@@ -357,6 +420,11 @@ struct Pair {
         try await disk.run(pair.project, "config", "user.email", "ana")
 
         let settings = disk.base + "/.gitconfig"
+        try await disk.run(pair.project, "config", "branch.main.mergeOptions", "--no-ff --verify-signatures")
+        try await pair.expectRefusal(.signatureRequired)
+        try await disk.run(pair.project, "config", "branch.main.mergeOptions", "-Sabc")
+        try await pair.expectRefusal(.signatureRequired)
+        try await disk.run(pair.project, "config", "--unset", "branch.main.mergeOptions")
         for text in ["[commit]\n\tgpgSign = true\n", "[commit]\n\tgpgsign\n", "[merge]\n\tverifySignatures = yes\n"] {
             try text.write(toFile: settings, atomically: true, encoding: .utf8)
             try await pair.expectRefusal(.signatureRequired)

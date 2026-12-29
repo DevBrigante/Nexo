@@ -208,7 +208,9 @@ import Testing
 
         let main = try await pair.commit(of: "main"), files = try disk.files(pair.project)
         // Going back works with it too.
-        #expect(try await pair.integrate(git: try disk.git(at: "update-ref -m Nexo", "exit 1")) == .problem(.failed))
+        let lock = pair.project + "/.git/refs/heads/main.lock"
+        let locked = try disk.git(at: Disk.merging, "touch '\(lock)'; git \"$@\"; code=$?; rm '\(lock)'; exit $code")
+        #expect(try await pair.integrate(git: locked) == .problem(.gitBusy))
         #expect(try await pair.commit(of: "main") == main)
         #expect(try await disk.run(pair.project, "rev-parse", ":sub") == old)
         guard case .merged(let result) = try await pair.integrate() else { throw NexoError.invalidResponse }

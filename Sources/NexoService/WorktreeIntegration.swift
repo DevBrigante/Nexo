@@ -179,7 +179,7 @@ struct WorktreeIntegration {
         guard try read(found.programs.off).programs.isOff else { throw .problem(.needsPrograms) }
         return End(
             commit: commit, folder: folder, record: record, identity: identity, place: place, programs: found.programs,
-            rules: IntegrationSettings(found.data)
+            rules: IntegrationSettings(found.data, target: plan.targetBranch)
         )
     }
 
@@ -228,7 +228,7 @@ struct WorktreeIntegration {
 
         guard let folder = target.folder else { return }
         guard access(folder, W_OK | X_OK) == 0 else { throw .problem(.noAccess) }
-        for name in ["index", "HEAD", "logs/HEAD"] {
+        for name in ["index", "HEAD", "logs/HEAD", "ORIG_HEAD"] {
             guard !WorktreeCreation.hasLink(in: target.record, to: name) else { throw .problem(.failed) }
         }
         let steps = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
@@ -468,16 +468,8 @@ struct WorktreeIntegration {
 
     private func write(_ merge: Merge, _ ends: Ends, _ repository: WorktreeCreation.Repository) throws(Refusal) {
         let target = ends.target
-        if target.folder != nil { try fill(merge, target) }
-
-        // Git compares and changes in one step. Whether it went well, the branch itself tells.
-        let answer = try? ask(
-            [
-                "update-ref", "-m", "Nexo: merge \(plan.sourceBranch) into \(plan.targetBranch)", "refs/heads/\(plan.targetBranch)",
-                merge.commit, target.commit,
-            ],
-            at: target, keeping: plan.targetBranch, until: .init(awakeFor: limits.adding), isWriting: true
-        )
+        // Whether it went well, the branch itself tells, and not the command.
+        let answer = target.folder == nil ? try? move(merge, target) : try advance(merge, target)
         let current: String?, hasMoved: Bool
         do throws(Refusal) {
             current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check)))
@@ -487,10 +479,39 @@ struct WorktreeIntegration {
             throw .problem(target.folder == nil ? .unconfirmed : .targetUnfinished)
         }
         if hasMoved { return try confirmWritten(merge, target, repository) }
-        if target.folder != nil { try takeBack(merge, target, current) }
+        if target.folder != nil { try leave(merge, target, current, answer) }
         guard let current else { throw .problem(.branchMissing) }
         guard current == target.commit else { throw .headChanged(current) }
         throw answer.map(Self.refusal) ?? .problem(.failed)
+    }
+
+    /// Without a folder there is only the branch. Git compares and changes it in one step.
+    private func move(_ merge: Merge, _ target: End) throws(Refusal) -> GitCommand.Answer {
+        try ask(
+            [
+                "update-ref", "-m", "Nexo: merge \(plan.sourceBranch) into \(plan.targetBranch)", "refs/heads/\(plan.targetBranch)",
+                merge.commit, target.commit,
+            ],
+            at: target, keeping: plan.targetBranch, until: .init(awakeFor: limits.adding), isWriting: true
+        )
+    }
+
+    /// The files of the target and then its branch, as when the person merges a commit that is ahead. Git looks at every file
+    /// before the first one it writes, also at the ignored ones. `nil` when nobody knows how it ended.
+    private func advance(_ merge: Merge, _ target: End) throws(Refusal) -> GitCommand.Answer? {
+        guard !merge.places(in: target.place).areTaken() else { throw .problem(.wouldOverwrite) }
+        // The options of the branch go before the ones here and could choose another way of merging, which would leave out
+        // the files of the source and still end well. One is always chosen here, over the one of `pull.twohead`.
+        let settings = [
+            ("branch.\(plan.targetBranch).mergeOptions", ""), ("merge.autoStash", "false"), ("gc.auto", "0"), ("maintenance.auto", "false"),
+        ].map { (name: $0.0, value: $0.1) }
+        return try? ask(
+            [
+                "merge", "--quiet", "--ff-only", "--no-overwrite-ignore", "-s", "ort", "--no-autostash", "--no-stat", "--no-squash",
+                "--commit", "--no-verify-signatures", merge.commit,
+            ],
+            at: target, settings: settings, until: .init(awakeFor: limits.files), isWriting: true
+        )
     }
 
     /// Also when somebody already made another commit over it.
@@ -506,36 +527,26 @@ struct WorktreeIntegration {
         return answer.code == 0
     }
 
-    /// The files of the target, from the commit it has to the new one.
-    private func fill(_ merge: Merge, _ target: End) throws(Refusal) {
-        // Git takes a file that was only touched for a changed one, unless it looks at it first. Only its own notes change.
-        let looked = try ask(
-            ["update-index", "--refresh"], at: target, until: .init(awakeFor: limits.contents), isWriting: true
-        )
-        guard looked.code == 0 else { throw looked.code == 1 ? .problem(.targetDirty) : Self.refusal(looked) }
-        guard !merge.places(in: target.place).areTaken() else { throw .problem(.wouldOverwrite) }
-
-        let failure: Refusal
-        do throws(Refusal) {
-            let answer = try ask(
-                Self.reading(target.commit, merge.commit), at: target, until: .init(awakeFor: limits.files), isWriting: true
-            )
-            if answer.code == 0 { return }
-            failure = Self.refusal(answer)
-        } catch {
-            failure = error
+    /// The branch did not move. Returns when the folder is as it was before, and otherwise tells what is there.
+    private func leave(_ merge: Merge, _ target: End, _ current: String?, _ answer: GitCommand.Answer?) throws(Refusal) {
+        switch answer?.obstacle {
+        case .changes: throw .problem(.targetDirty)
+        case .untracked: throw .problem(.wouldOverwrite)
+        case nil: break
         }
-        // Git looks at everything before the first file, so it may have refused in time. Otherwise nothing is taken back:
-        // nobody can tell what is of whom.
-        guard let changed = try? changedFiles(of: target, untracked: "all", until: .init(awakeFor: limits.check)) else {
-            throw .problem(.targetUnfinished)
+        // Git writes the index after the last file, and moves the branch after that.
+        let deadline = GitCommand.Deadline(awakeFor: limits.contents)
+        if let index = try? ask(["diff-index", "--cached", "--quiet", target.commit, "--"], at: target, until: deadline), index.code == 0 {
+            guard let changed = try? changedFiles(of: target, untracked: "all", until: deadline),
+                  !merge.places(in: target.place).areTaken(), Set(merge.changes.map(\.path)).isDisjoint(with: changed)
+            else { throw .problem(.targetUnfinished) }
+            if !changed.isEmpty { throw .problem(.targetDirty) }
+            return
         }
-        let touched = Set(merge.changes.map(\.path))
-        guard !merge.places(in: target.place).areTaken(), touched.isDisjoint(with: changed) else { throw .problem(.targetUnfinished) }
-        throw changed.isEmpty ? failure : .problem(.targetDirty)
+        try takeBack(merge, target, current)
     }
 
-    /// The way back of `fill`, only when the folder is exactly as it left it.
+    /// The way back, only when the folder is exactly as Git leaves it.
     private func takeBack(_ merge: Merge, _ target: End, _ current: String?) throws(Refusal) {
         let deadline = GitCommand.Deadline(awakeFor: limits.contents)
         do throws(Refusal) {
@@ -546,7 +557,8 @@ struct WorktreeIntegration {
             }
             let back = try changes(from: merge.commit, to: target.commit, target, until: deadline)
             guard !IntegrationPlaces(folder: target.place, back).areTaken(), try ask(
-                Self.reading(merge.commit, target.commit), at: target, until: .init(awakeFor: limits.files), isWriting: true
+                ["read-tree", "-m", "-u", "--no-recurse-submodules", merge.commit, target.commit], at: target,
+                until: .init(awakeFor: limits.files), isWriting: true
             ).code == 0, try isExactly(target.commit, merge, target, until: .init(awakeFor: limits.contents))
             else { throw .problem(.targetUnfinished) }
         } catch {
@@ -581,6 +593,9 @@ struct WorktreeIntegration {
                 return
             }
             try confirmHead(target, is: plan.targetBranch, or: .unconfirmed, until: deadline)
+            // Git also goes ahead from an older commit, when the branch went back right before. This is where it was.
+            let old = try demand(["rev-parse", "--verify", "--quiet", "ORIG_HEAD^{commit}"], at: target, until: deadline)
+            guard old.data.elementsEqual(Data("\(target.commit)\n".utf8)) else { throw .problem(.unconfirmed) }
             guard try changedFiles(of: target, until: deadline)?.allSatisfy(merge.isLeft) == true else { throw .problem(.unconfirmed) }
         } catch {
             throw .problem(.unconfirmed)
@@ -591,10 +606,6 @@ struct WorktreeIntegration {
 
     private static let metadataLimit = 8 << 20
     private static let listLimit = 64 << 20
-
-    private static func reading(_ old: String, _ new: String) -> [String] {
-        ["read-tree", "-m", "-u", "--no-recurse-submodules", old, new]
-    }
 
     private struct Version: Comparable {
         var major: Int, minor: Int
