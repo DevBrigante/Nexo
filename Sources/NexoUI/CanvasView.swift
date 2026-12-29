@@ -1113,6 +1113,7 @@ final class CanvasView: NSView {
     private var tookSpace = false
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
+        panel.model.pendingAccent = PendingAccent(in: window?.firstResponder, before: event)
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
             panel.model.hideFocusRing()
@@ -1191,6 +1192,7 @@ final class CanvasView: NSView {
     }
 
     private func takesSearchPanelKey(_ event: NSEvent, in panel: SearchPanelHostView) -> Bool {
+        panel.model.pendingAccent = PendingAccent(in: window?.firstResponder, before: event)
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
             panel.model.hideFocusRing()
