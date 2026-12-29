@@ -816,6 +816,23 @@ struct RealServiceTests {
         }
     }
 
+    /// A worktree with any of them inside is not removed.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `the folder of everything a shell started is known, also of what opened another session`() async throws {
+        var shell = UserShell(path: "/bin/zsh", environment: [:])
+        // A child, one whose parent exited, and one with a session of its own.
+        shell.options = ["-f", "-c", """
+            (cd /usr; exec /bin/sleep 60) &
+            (cd /sbin; /bin/sleep 60 &)
+            (cd /bin; exec /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); sleep 30') &
+            wait
+            """]
+        let queue = DispatchQueue(label: "folders"), process = try PTYProcess(shell: shell, folder: "/", grid: defaultGrid, queue: queue)
+        defer { queue.sync { process.terminate() } }
+        queue.sync { process.monitor(onOutput: { _ in }, onFinish: {}) }
+        #expect(await waitUntil { queue.sync { process.folders() } == ["/", "/usr", "/sbin", "/bin"] })
+    }
+
     /// As `sudo` and `ssh` do: the terminal goes on giving whole lines, without showing them.
     @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
     func `a password typed in a real terminal is hidden for the window, and is kept nowhere`() async throws {

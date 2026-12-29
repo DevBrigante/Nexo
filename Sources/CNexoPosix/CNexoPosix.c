@@ -257,9 +257,11 @@ pid_t nexo_parent(pid_t pid) {
 
 int nexo_process_folder(pid_t pid, char *folder, size_t size) {
     struct proc_vnodepathinfo info;
-    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) != sizeof info) return -1;
-    if (info.pvi_cdir.vip_path[0] == 0) return -1;
-    return strlcpy(folder, info.pvi_cdir.vip_path, size) < size ? 0 : -1;
+    errno = 0;
+    if (whole_record(proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info), sizeof info) != 0) return -1;
+    if (info.pvi_cdir.vip_path[0] != 0 && strlcpy(folder, info.pvi_cdir.vip_path, size) < size) return 0;
+    errno = EIO;
+    return -1;
 }
 
 int nexo_system_name(pid_t pid, char *name, size_t size) {
@@ -323,6 +325,38 @@ int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity) {
         if (session == shell && group != shell) groups[jobs++] = group;
     }
     return jobs;
+}
+
+// Adds to a list what is not there yet. -1 when it does not fit.
+static int add_process(pid_t *list, int count, int capacity, pid_t pid) {
+    for (int i = 0; i < count; i++) {
+        if (list[i] == pid) return count;
+    }
+    if (count == capacity) {
+        errno = E2BIG;
+        return -1;
+    }
+    list[count] = pid;
+    return count + 1;
+}
+
+int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity) {
+    int total, found = 0;
+    pid_t *all = all_processes(&total);
+    if (!all) return -1;
+    if (total <= 0) found = -1;
+    for (int i = 0; i < total && found >= 0; i++) {
+        if (all[i] > 1 && all[i] != shell && getsid(all[i]) == shell) found = add_process(programs, found, capacity, all[i]);
+    }
+    free(all);
+    // What one of them started may have opened another session.
+    for (int i = -1; i < found; i++) {
+        pid_t children[256];
+        int count = nexo_children(i < 0 ? shell : programs[i], children, 256);
+        if (count < 0) return -1;
+        for (int j = 0; j < count && found >= 0; j++) found = add_process(programs, found, capacity, children[j]);
+    }
+    return found;
 }
 
 void nexo_signal_session(pid_t session, int number) {

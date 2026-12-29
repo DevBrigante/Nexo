@@ -26,6 +26,8 @@ protocol TerminalProcess: AnyObject {
     /// Delivers now what was already printed and not read yet.
     func drain()
     func currentFolder() -> String?
+    /// Where the shell and everything it started are. `nil` when the system does not tell of any of them.
+    func folders() -> Set<String>?
     /// Whether anything the shell started is alive, even a helper, also in the background, suspended or in the place of the
     /// shell. True when the system does not tell.
     func hasPrograms() -> Bool
@@ -41,6 +43,7 @@ extension TerminalProcess {
     func jobs() -> Set<pid_t>? { [] }
     func readsKeys() -> Bool { true }
     func drain() {}
+    func folders() -> Set<String>? { currentFolder().map { [$0] } }
 }
 
 typealias ProcessOpener = (UserShell, _ folder: String, Grid, DispatchQueue) throws(NexoError) -> any TerminalProcess
@@ -192,7 +195,24 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
     /// The shell, or the program that took its place.
     private func occupant() -> Foreground { ProgramName.occupant(of: pid, openedAs: shellName) }
 
-    func currentFolder() -> String? {
+    func currentFolder() -> String? { Self.folder(of: pid) }
+
+    func folders() -> Set<String>? {
+        var programs = [pid_t](repeating: 0, count: 1024), folders: Set<String> = []
+        let count = nexo_shell_programs(pid, &programs, Int32(programs.count))
+        guard count >= 0 else { return nil }
+        for program in (exited ? [] : [pid]) + programs.prefix(Int(count)) {
+            guard let folder = Self.folder(of: program) else {
+                // It has just exited.
+                if errno == ESRCH { continue }
+                return nil
+            }
+            folders.insert(folder)
+        }
+        return folders
+    }
+
+    private static func folder(of pid: pid_t) -> String? {
         var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
         guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
         return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
