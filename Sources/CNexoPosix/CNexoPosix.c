@@ -305,6 +305,22 @@ int nexo_shell_has_programs(pid_t shell) {
     return found;
 }
 
+int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity) {
+    int count = nexo_children(shell, groups, capacity), jobs = 0;
+    if (count < 0) return -1;
+    for (int i = 0; i < count; i++) {
+        // Each group goes to a place already read.
+        pid_t child = groups[i], group = getpgid(child), session = group < 0 ? -1 : getsid(child);
+        if (session < 0) {
+            // It has just exited.
+            if (errno == ESRCH) continue;
+            return -1;
+        }
+        if (session == shell && group != shell) groups[jobs++] = group;
+    }
+    return jobs;
+}
+
 void nexo_signal_session(pid_t session, int number) {
     int count;
     pid_t *all = all_processes(&count);

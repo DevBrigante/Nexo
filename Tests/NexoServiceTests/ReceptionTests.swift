@@ -474,6 +474,14 @@ struct StrangerWithRealShellTests {
         })
         let told = try await window.hello().terminals
         #expect(try RunningShells.of(service: service.pid) == told)
+        // Behind the shell too, and only the question tells it: the state has what is in front.
+        window.sendInput(idle, Data("sleep 600 &\n".utf8))
+        #expect(try await waitUntil {
+            try await window.hello().terminals.map(\.program) == ["sleep", "sleep"]
+        })
+        let toldBehind = try await window.hello().terminals
+        #expect(try RunningShells.of(service: service.pid) == toldBehind)
+        #expect(try await window.request(.list, as: Session.self).terminals.map(\.program) == ["sleep", nil])
 
         for request in [
             Request.hello(version: protocolVersion), .list, .attach(busy), .close(busy, evenIfRunning: true), .shutdownService,

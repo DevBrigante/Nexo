@@ -19,7 +19,9 @@ import Foundation
 /// 12: the text of the last session, and its mark, stay above a new shell that clears the screen while it opens.
 /// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
 /// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
-public let protocolVersion = 13
+/// 15: `close`, `quit` and `hello` also tell of a program in the background or suspended. The state of a terminal still has
+/// only the one in the foreground.
+public let protocolVersion = 15
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -141,7 +143,7 @@ public struct TerminalState: Codable, Equatable, Sendable {
     public var shell: String
     public var agent: Agent?
     /// `nil` when only the shell is in use; empty when there is a program without a readable name, or no way to tell.
-    /// With an agent, its display name. For the questions, never for the header.
+    /// With an agent, its display name. Only the one in the foreground, and never for the header.
     public var program: String?
     public var grid: Grid
     public var situation: Situation
@@ -202,7 +204,7 @@ public struct RunningProgram: Codable, Equatable, Sendable {
 
 public enum QuitResult: Codable, Equatable, Sendable {
     case ended
-    /// Every program in the foreground. Nothing was ended.
+    /// One program for each terminal with any, also in the background or suspended. Nothing was ended.
     case busy([RunningProgram])
 }
 

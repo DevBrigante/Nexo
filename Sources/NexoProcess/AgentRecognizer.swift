@@ -74,6 +74,29 @@ public enum Foreground: Equatable, Sendable {
         return ProgramName.hasExited(shell) ? .shell : .unknown
     }
 
+    /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell.
+    public static func jobs(of shell: pid_t) -> Set<pid_t>? {
+        var groups = [pid_t](repeating: 0, count: 1024)
+        let count = nexo_shell_jobs(shell, &groups, Int32(groups.count))
+        return count < 0 ? nil : Set(groups.prefix(Int(count)))
+    }
+
+    /// With the shell in front, what it still has in the background or suspended: the job of the lowest number that has a
+    /// name, or `.shell` without any.
+    public static func background(of shell: pid_t) -> Foreground {
+        for attempt in 0..<3 {
+            // A job may have just exited, or be on its way to another program.
+            if attempt > 0 { usleep(1000) }
+            guard let groups = jobs(of: shell) else { continue }
+            if groups.isEmpty { return .shell }
+            for group in groups.sorted() {
+                let found = decide(group: group, shell: shell, members: SeenProcess.members(of: group))
+                if found != .unknown { return found }
+            }
+        }
+        return ProgramName.hasExited(shell) ? .shell : .unknown
+    }
+
     /// `group` is what the terminal reports, zero or less when it reports nothing.
     static func decide(
         group: pid_t, shell: pid_t, members: [SeenProcess],

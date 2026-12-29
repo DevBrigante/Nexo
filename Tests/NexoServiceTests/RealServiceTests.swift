@@ -293,14 +293,15 @@ struct RealServiceTests {
         withExtendedLifetime(service) {}
     }
 
-    @Test func `closing asks only with a program in the foreground and ends everything`() async throws {
+    @Test func `closing asks only with a program running and ends everything`() async throws {
         let (service, window, _) = try service()
         let idle = try await open(window), background = try await open(window)
         let busy = try await open(window), stubborn = try await open(window), other = try await open(window)
 
         _ = try await window.run(background.id, "sleep 300 &")
         #expect(try await close(window, idle.id, evenIfRunning: false) == .closed)
-        #expect(try await close(window, background.id, evenIfRunning: false) == .closed)
+        try await expectBusy(window, background.id, with: "sleep")
+        #expect(try await close(window, background.id, evenIfRunning: true) == .closed)
 
         try await makeBusy(window, busy.id, "cd /private/tmp; sleep 300", with: "sleep")
         #expect(try await close(window, busy.id, evenIfRunning: false) == .busy(program: "sleep", folder: "/private/tmp"))
@@ -321,6 +322,80 @@ struct RealServiceTests {
 
         window.sendInput(other.id, "exit\n")
         #expect(await waitUntil { await window.inbox.events.contains(.ended(other.id)) })
+        withExtendedLifetime(service) {}
+    }
+
+    /// Asks to close until the answer has this name: right after the shell launches it, a program still has the name of the
+    /// shell. Only for a terminal that has something running already, or it would be closed.
+    private func expectBusy(_ session: Connection, _ id: TerminalID, with program: String) async throws {
+        #expect(try await waitUntil {
+            try await close(session, id, evenIfRunning: false) == .busy(program: program, folder: "/")
+        })
+    }
+
+    /// Kills each of these process groups.
+    private func end(_ jobs: Set<pid_t>?) throws {
+        let jobs = try #require(jobs)
+        for group in jobs where group > 1 { kill(-group, SIGKILL) }
+    }
+
+    @Test func `whatever the person left running brings a question, however it was left`() async throws {
+        let (service, window, _) = try service()
+        var states: [TerminalState] = []
+        // The second one does what `nohup` does.
+        for command in [
+            "sleep 300 &", "(trap '' HUP; exec sleep 300) &", "sleep 300 & disown", "sleep 300 &!", "sleep 300 | cat &",
+        ] {
+            let state = try await open(window)
+            _ = try await window.run(state.id, command)
+            states.append(state)
+        }
+        let suspended = try await open(window)
+        try await makeBusy(window, suspended.id, "sleep 300", with: "sleep")
+        window.sendInput(suspended.id, "\u{1A}")
+        states.append(suspended)
+        let idle = try await open(window)
+        // In front there is only the shell, and the header shows nothing else.
+        #expect(try await waitUntil {
+            try await window.client.request(.list, as: Session.self).terminals.allSatisfy { $0.program == nil }
+        })
+
+        for state in states { try await expectBusy(window, state.id, with: "sleep") }
+        let running = states.map { RunningProgram(id: $0.id, program: "sleep", folder: "/") }
+        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .busy(running))
+        // One that the person did not see in the question is enough to ask again.
+        let most = Request.quit(confirmed: states.dropLast().map(\.id))
+        #expect(try await window.client.request(most, as: QuitResult.self) == .busy(running))
+        #expect((states + [idle]).allSatisfy { isAlive($0.pid) })
+
+        // With the job over, there is nothing to ask.
+        for state in states {
+            try end(Foreground.jobs(of: state.pid))
+            #expect(await waitUntil { Foreground.jobs(of: state.pid) == [] })
+            #expect(try await close(window, state.id, evenIfRunning: false) == .closed)
+        }
+        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        #expect(await waitUntil { service.hasExited() })
+    }
+
+    /// What the shell or its prompt keeps alive would bring the question every time.
+    @Test func `a helper of the shell brings no question`() async throws {
+        let (service, window, _) = try service()
+        for command in [
+            // As the prompts of powerlevel10k leave theirs: who started it has exited.
+            "exec {fd}< <(exec 0</dev/null 2>/dev/null; sleep 300 & exec true)", "(sleep 300 </dev/null >/dev/null 2>&1 &)",
+            // As zsh-async does: in a terminal, and so a session, of its own.
+            "zmodload zsh/zpty; zpty -b helper sleep 300",
+        ] {
+            let state = try await open(window)
+            _ = try await window.run(state.id, command)
+            // It is there, and Nexo knows.
+            #expect(nexo_shell_has_programs(state.pid) == 1)
+            #expect(await waitUntil { Foreground.jobs(of: state.pid) == [] })
+            #expect(try await close(window, state.id, evenIfRunning: false) == .closed)
+            // It ends with the terminal, and nothing of the test stays in the Mac.
+            #expect(await waitUntil { nexo_shell_has_programs(state.pid) == 0 })
+        }
         withExtendedLifetime(service) {}
     }
 
@@ -372,6 +447,33 @@ struct RealServiceTests {
         kill(replaced.pid, SIGKILL)
         for await _ in ended { break }
         #expect(await waitUntil { !isAlive(idle.pid) })
+    }
+
+    @Test func `behind the shell, a job keeps the service from ending by itself, also suspended`() async throws {
+        let hasEnded = Mutex(false)
+        let core = ServiceCore(
+            shell: {
+                var shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin", "TERM": "xterm-256color"])
+                shell.options = ["-f"]
+                return shell
+            },
+            timing: .init(quietLimit: .milliseconds(500), quietCheck: .milliseconds(50)),
+            onFinish: { hasEnded.withLock { $0 = true } }, power: FakePower()
+        )
+        let window = Connection(try connect(core))
+        let background = try await open(window), suspended = try await open(window)
+        _ = try await window.run(background.id, "sleep 300 &")
+        try await makeBusy(window, suspended.id, "sleep 300", with: "sleep")
+        window.sendInput(suspended.id, "\u{1A}")
+        #expect(await waitUntil { foregroundGroup(of: suspended.pid) == suspended.pid })
+        window.client.close()
+        for state in [background, suspended] {
+            try await Task.sleep(for: .seconds(2))
+            #expect(!hasEnded.withLock { $0 } && isAlive(background.pid) && isAlive(suspended.pid))
+            try end(Foreground.jobs(of: state.pid))
+        }
+        #expect(await waitUntil { hasEnded.withLock { $0 } })
+        #expect(await waitUntil { !isAlive(background.pid) && !isAlive(suspended.pid) })
     }
 
     @Test func `changing the theme changes the responses without touching the process`() async throws {
@@ -721,13 +823,13 @@ struct RealServiceTests {
     func `quitting leaves no process behind within 3 seconds, not even the stubborn ones`() async throws {
         let (service, window) = try start()
         let idle = try await open(window), background = try await open(window)
-        // No longer a job of the shell.
+        // The shell let go of it, and it is still a child of the shell.
         let stubborn = try await startStubborn(window, background.id, ending: " &!")
         #expect(nexo_shell_has_programs(background.pid) == 1)
         #expect(nexo_shell_has_programs(idle.pid) == 0)
 
         let start = SuspendingClock.now
-        #expect(try await window.client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        #expect(try await window.client.request(.quit(confirmed: [background.id]), as: QuitResult.self) == .ended)
         #expect(await waitUntil { service.hasExited() && [idle.pid, background.pid, stubborn].allSatisfy { !isAlive($0) } })
         #expect(SuspendingClock.now - start < .seconds(3))
 
@@ -832,6 +934,8 @@ struct RealServiceTests {
         }
         #expect(await waitUntil { nexo_shell_has_programs(parent) == 1 && nexo_shell_has_programs(orphaned) == 1 })
         #expect(nexo_shell_has_programs(alone) == 0)
+        // Neither has job control: what they started is in their own group.
+        #expect(Foreground.jobs(of: parent) == [] && Foreground.jobs(of: alone) == [])
     }
 }
 

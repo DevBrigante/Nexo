@@ -18,6 +18,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _foregroundGroup: pid_t?
     private var _nextGroups: [pid_t] = []
     private var _inBackground = false
+    private var _job = Foreground.shell
+    private var _jobs: Set<pid_t>? = []
     private var _ignoresHangUp = false
     private var _hidesInput = false
     private var _readsKeys = true
@@ -55,7 +57,17 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     }
     /// The next answers about the group, one each, before `group` again.
     func answerGroups(_ groups: [pid_t]) { lock.withLock { _nextGroups = groups } }
-    /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
+    /// What the shell has in the background or suspended, as with `&` or Ctrl+Z.
+    var job: Foreground {
+        get { lock.withLock { _job } }
+        set { lock.withLock { _job = newValue } }
+    }
+    /// The groups of the jobs, which do not follow `job` by themselves.
+    var jobGroups: Set<pid_t>? {
+        get { lock.withLock { _jobs } }
+        set { lock.withLock { _jobs = newValue } }
+    }
+    /// Something alive that is no job, as a helper of the prompt.
     var inBackground: Bool {
         get { lock.withLock { _inBackground } }
         set { lock.withLock { _inBackground = newValue } }
@@ -134,7 +146,9 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         unread = ""
         if !text.isEmpty { onOutput?(Data(text.utf8)) }
     }
-    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
+    func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell || _job != .shell } }
+    func background() -> Foreground { job }
+    func jobs() -> Set<pid_t>? { jobGroups }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }
 }
