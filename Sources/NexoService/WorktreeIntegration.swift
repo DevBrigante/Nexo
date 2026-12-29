@@ -4,9 +4,10 @@ import NexoProtocol
 /// Takes the branch of a worktree into another one, when there is no conflict. The repository may come from anyone: none of
 /// its programs runs.
 ///
-/// The merge is made only among the objects of Git, without a folder. Until everything was looked at twice nothing that the
-/// person can see changes, and what is refused stays as it was. Then come the files of the target, if a worktree has it, and
-/// only then the branch. The source never changes.
+/// The merge is made only among the objects of Git, without a folder. Then Git holds the branch of the target and the worktree
+/// that has it, and only with both held everything is looked at again: until then nothing that the person can see changes, and
+/// what is refused stays as it was. Then come the files of the target, if a worktree has it, and only then the branch. What
+/// stops halfway stays where it is, and nothing is taken back. The source never changes.
 ///
 /// Blocks its thread until it is done.
 struct WorktreeIntegration {
@@ -16,7 +17,7 @@ struct WorktreeIntegration {
         /// For looking at every file, and for the merge.
         var contents = Duration.seconds(60)
         var adding = Duration.seconds(30)
-        /// As in `WorktreeCreation`: ending it halfway is worse than waiting.
+        /// While the target is held. As in `WorktreeCreation`: ending it halfway is worse than waiting.
         var files = Duration.seconds(600)
     }
 
@@ -39,15 +40,7 @@ struct WorktreeIntegration {
         do throws(Refusal) {
             let ends = try look(repository, until: .init(awakeFor: limits.check))
             let merge = try merge(ends)
-            // The files may have taken long, and another program, commit or worktree may have come in the meantime.
-            let now = try look(repository, until: .init(awakeFor: limits.check))
-            guard now.isSame(as: ends) else { throw .problem(.failed) }
-            if let open = now.target.folder, merge.places(in: open).areTaken() { throw .problem(.wouldOverwrite) }
-            guard mayWrite() else { throw .problem(.cancelled) }
-            // From here on it is one that nobody can ask: halfway is worse than late.
-            var writer = self
-            writer.stop = GitCommand.Stop()
-            try writer.write(merge, now, repository)
+            try write(merge, ends, repository)
             return .merged(MergeResult(
                 sourceBranch: plan.sourceBranch, targetBranch: plan.targetBranch, commit: merge.commit,
                 wasFastForward: merge.commit == ends.source.commit
@@ -75,16 +68,26 @@ struct WorktreeIntegration {
         var place: String
         var programs: GitPrograms
         var rules: IntegrationSettings
+        /// Which file says the branch of the worktree.
+        var head: FileMark?
+        /// Whether a file can be run is a thing of the disk itself, whatever the repository says of it.
+        var keepsModes: Bool
 
         /// Before every command: with both folders written here, no setting takes the files anywhere else.
         var prefix: [String] { ["--git-dir", record] + (folder.map { ["--work-tree", $0] } ?? []) }
-        var settings: [(name: String, value: String)] { programs.off + WorktreeIntegration.settings }
+        var settings: [(name: String, value: String)] {
+            programs.off + WorktreeIntegration.settings + (keepsModes ? [(name: "core.fileMode", value: "true")] : [])
+        }
     }
 
     /// So that `status` tells of every change, whatever the repository says, and a merge runs no filter to compare lines.
     private static let settings = [
         ("core.untrackedCache", "false"), ("core.checkStat", "default"), ("core.trustctime", "true"), ("core.ignoreStat", "false"),
-        ("merge.renormalize", "false"), ("i18n.commitEncoding", "UTF-8"),
+        ("merge.renormalize", "false"), ("i18n.commitEncoding", "UTF-8"), ("diff.autoRefreshIndex", "true"),
+        // A file that tells the history in the place of the commits, and may tell another one.
+        ("core.commitGraph", "false"),
+        // In milliseconds, for a lock of another Git.
+        ("core.filesRefLockTimeout", "1000"), ("core.packedRefsTimeout", "1000"),
     ].map { (name: $0.0, value: $0.1) }
 
     private struct Ends {
@@ -97,7 +100,7 @@ struct WorktreeIntegration {
             source.record == other.source.record && source.identity == other.source.identity
                 && target.record == other.target.record && target.identity == other.target.identity
                 && target.folder == other.target.folder && target.rules == other.target.rules && isAhead == other.isAhead
-                && Set(target.programs.changedFiles) == Set(other.target.programs.changedFiles)
+                && target.head == other.target.head && target.keepsModes == other.target.keepsModes
         }
     }
 
@@ -115,6 +118,7 @@ struct WorktreeIntegration {
         guard GitCommand.isPath(plan.sourcePath), let folder = GitCommand.resolved(plan.sourcePath) else {
             throw .problem(.sourceMissing)
         }
+        try confirmPlaces(repository.records.common)
         let source = try end(sourceCommit, folder, repository, missing: .sourceMissing, until: deadline)
         let open = try targetFolder(branches, repository, deadline)
         let target = try end(targetCommit, open, repository, missing: .targetMissing, until: deadline)
@@ -137,12 +141,14 @@ struct WorktreeIntegration {
         let ends = Ends(source: source, target: target, isAhead: ancestor == targetCommit)
 
         guard !target.rules.verifiesSignatures else { throw .problem(.signatureRequired) }
+        guard !source.rules.hasMovingAttributes, !target.rules.hasMovingAttributes else { throw .problem(.needsPrograms) }
         if !ends.isAhead {
             // Only a commit made here would need one.
             guard !target.rules.signsCommits else { throw .problem(.signatureRequired) }
-            guard !target.rules.hasDefaultDriver else { throw .problem(.needsPrograms) }
+            guard !target.rules.hasDefaultDriver, !target.rules.hasReplacedDriver else { throw .problem(.needsPrograms) }
         }
-        guard try changedFiles(of: source, until: deadline) == [] else { throw .problem(.sourceDirty) }
+        guard try showsEverything(source, until: deadline), try changedFiles(of: source, until: deadline) == []
+        else { throw .problem(.sourceDirty) }
         try confirmTarget(target, repository, until: deadline)
         return ends
     }
@@ -152,7 +158,8 @@ struct WorktreeIntegration {
         _ commit: String, _ folder: String?, _ repository: WorktreeCreation.Repository, missing: IntegrationProblem,
         until deadline: GitCommand.Deadline
     ) throws(Refusal) -> End {
-        var record = repository.records.own, identity: String?
+        // Without a worktree, the one of the project has nothing to say about it.
+        var record = repository.records.common, identity: String?
         if let folder {
             switch repository.records.owner(of: folder) {
             case .main: break
@@ -174,12 +181,20 @@ struct WorktreeIntegration {
             guard !programs.isPartialClone else { throw .problem(.partialClone) }
             return (programs, answer.data)
         }
+        // There are many ways of writing a yes, and only Git knows them all.
+        let promises = try run(
+            prefix + ["config", "--includes", "--type=bool", "-z", "--get-regexp", "^remote\\..*\\.promisor$"], in: place,
+            until: deadline, limit: GitPrograms.limit, .init(stop: stop)
+        )
+        let isNo = promises.data.split(separator: 0).allSatisfy { $0.suffix(6).elementsEqual("\nfalse".utf8) }
+        guard promises.code == 1 || promises.code == 0 && isNo else { throw .problem(.partialClone) }
         let found = try read([])
         // One that stays on, for any reason, is found here and not when it runs.
         guard try read(found.programs.off).programs.isOff else { throw .problem(.needsPrograms) }
         return End(
             commit: commit, folder: folder, record: record, identity: identity, place: place, programs: found.programs,
-            rules: IntegrationSettings(found.data, target: plan.targetBranch)
+            rules: IntegrationSettings(found.data, target: plan.targetBranch), head: folder.flatMap { _ in FileMark(record + "/HEAD") },
+            keepsModes: Self.keepsModes(place)
         )
     }
 
@@ -192,10 +207,13 @@ struct WorktreeIntegration {
             ["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20, .init(stop: stop)
         )
         guard answer.code == 0 else { throw Self.refusal(answer) }
-        // The disk of a Mac does not tell `Feat` from `feat`, unless both are there.
-        let open = answer.data.split(separator: 0).map { String(decoding: $0, as: UTF8.self) }.filter { field in
-            guard field.lowercased() == "branch \(reference)".lowercased() else { return false }
-            let name = String(field.dropFirst("branch refs/heads/".count))
+        // The disk of a Mac does not tell `Feat` from `feat`, unless both are there. The start goes by its bytes: an accent
+        // right after the bar is one letter with it.
+        let start = Data("branch refs/heads/".utf8)
+        let open = answer.data.split(separator: 0).filter { field in
+            guard field.starts(with: start) else { return false }
+            let name = String(decoding: field.dropFirst(start.count), as: UTF8.self)
+            guard name.lowercased() == target.lowercased() else { return false }
             return name.utf8.elementsEqual(target.utf8) || !branches.contains { $0.isNamed(name) }
         }
         guard open.count <= 1 else { throw .problem(.targetOpenTwice) }
@@ -210,7 +228,7 @@ struct WorktreeIntegration {
         let left = Duration.seconds(max(0, deadline.remaining()))
         guard case .repository(let worktrees, _) = git.worktrees(of: repository.top, until: ContinuousClock.now + left),
               let worktree = worktrees.first(where: { $0.branch?.utf8.elementsEqual(target.utf8) == true })
-        else { throw .problem(.targetMissing) }
+        else { throw .problem(deadline.remaining() > 0 ? .targetMissing : .timedOut) }
         guard worktree.folder == .ready else { throw .problem(worktree.folder == .denied ? .noAccess : .targetMissing) }
         guard worktree.creation == .done else { throw .problem(.targetBusy) }
         guard let folder = GitCommand.resolved(worktree.path) else { throw .problem(.targetMissing) }
@@ -221,28 +239,55 @@ struct WorktreeIntegration {
     private func confirmTarget(
         _ target: End, _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
     ) throws(Refusal) {
-        let common = repository.records.common, reference = "refs/heads/" + plan.targetBranch
-        guard !WorktreeCreation.hasLink(in: common, to: reference), !WorktreeCreation.hasLink(in: common, to: "logs/" + reference)
-        else { throw .problem(.failed) }
-        guard !isUnderway(in: common) else { throw .problem(.targetBusy) }
-
+        guard !isUnderway(in: repository.records.common) else { throw .problem(.targetBusy) }
         guard let folder = target.folder else { return }
+        // There one lock is for all the branches, and Git would not get to write where the folder was.
+        guard target.rules.keepsBranchesInFiles else { throw .problem(.unsupportedStorage) }
         guard access(folder, W_OK | X_OK) == 0 else { throw .problem(.noAccess) }
-        for name in ["index", "HEAD", "logs/HEAD", "ORIG_HEAD"] {
-            guard !WorktreeCreation.hasLink(in: target.record, to: name) else { throw .problem(.failed) }
+        for name in ["HEAD", "ORIG_HEAD", "index", "logs/HEAD", "logs/ORIG_HEAD"] {
+            guard Self.isOwn(name, in: target.record) else { throw .problem(.failed) }
         }
+        // Git writes there where the folder was, and one that is another name for a branch would take that branch along.
+        guard try ask(["symbolic-ref", "--quiet", "ORIG_HEAD"], at: target, until: deadline).code == 1 else { throw .problem(.failed) }
         let steps = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer"]
         guard !steps.contains(where: { Self.isThere(target.record + "/" + $0) }) else { throw .problem(.targetBusy) }
         try confirmHead(target, is: plan.targetBranch, or: .targetBusy, until: deadline)
 
-        guard !target.rules.isSparse else { throw .problem(.targetPartial) }
-        let files = try demand(["ls-files", "-v", "-z"], at: target, until: deadline, limit: Self.listLimit).data
-        let capitals = UInt8(ascii: "A")...UInt8(ascii: "Z")
-        // A small letter is of a file that Git was told to take as unchanged, and an `S` of one that it does not look at.
-        guard files.split(separator: 0).allSatisfy({ capitals.contains($0[$0.startIndex]) && $0[$0.startIndex] != UInt8(ascii: "S") })
-        else { throw .problem(.targetPartial) }
+        guard !target.rules.isSparse, try showsEverything(target, until: deadline) else { throw .problem(.targetPartial) }
         guard try changedFiles(of: target, until: deadline) == [] else { throw .problem(.targetDirty) }
         guard !busyFolders().contains(where: { isInside($0, folder, repository) }) else { throw .problem(.targetTerminalRunning) }
+    }
+
+    /// That everything Git writes in its own folder stays in it, also the new objects and what it adds to a file. A file with
+    /// more than one name would change in the other places too.
+    private func confirmPlaces(_ common: String) throws(Refusal) {
+        let digits = Array("0123456789abcdef"), objects = digits.flatMap { one in digits.map { "objects/\(one)\($0)" } }
+        let folders = ["objects/pack", "objects/info", "reftable"] + objects
+        let files = ["HEAD", "ORIG_HEAD", "index", "packed-refs", "logs/HEAD", "logs/refs/heads/" + plan.targetBranch]
+        guard !folders.contains(where: { WorktreeCreation.hasLink(in: common, to: $0) }), files.allSatisfy({ Self.isOwn($0, in: common) }),
+              !WorktreeCreation.hasLink(in: common, to: "refs/heads/" + plan.targetBranch) else { throw .problem(.failed) }
+    }
+
+    /// Whether the file is not there, or is one with a single name and no link on the way.
+    private static func isOwn(_ path: String, in folder: String) -> Bool {
+        guard !WorktreeCreation.hasLink(in: folder, to: path) else { return false }
+        // An empty folder may be left from another branch, and Git takes it away.
+        return WorktreeCreation.links(ofFile: folder + "/" + path) <= 1
+    }
+
+    /// Whether Git looks at every file. A small letter is of one that it was told to take as unchanged, and an `S` of one that
+    /// it does not look at.
+    private func showsEverything(_ end: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
+        let files = try demand(["ls-files", "-v", "-z"], at: end, until: deadline, limit: Self.metadataLimit).data
+        let capitals = UInt8(ascii: "A")...UInt8(ascii: "Z")
+        return files.split(separator: 0).allSatisfy { capitals.contains($0[$0.startIndex]) && $0[$0.startIndex] != UInt8(ascii: "S") }
+    }
+
+    /// The disks of a Mac keep whether a file can be run. On another one, only the repository knows whether to look.
+    private static func keepsModes(_ folder: String) -> Bool {
+        var info = statfs()
+        guard statfs(folder, &info) == 0 else { return false }
+        return withUnsafeBytes(of: info.f_fstypename) { ["apfs", "hfs"].contains(String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self)) }
     }
 
     /// Whether a rebase or a bisect of any worktree goes back to the target when it ends. Meanwhile the list does not show it
@@ -308,15 +353,12 @@ struct WorktreeIntegration {
         var commit: String
         /// From the target to it.
         var changes: [TreeChange]
+        /// As Git itself says it, in what it keeps of where the branch was.
+        var note: String
 
-        func places(in folder: String) -> IntegrationPlaces { IntegrationPlaces(folder: folder, changes) }
-
-        /// Whether Git may tell of this file after everything went well. The folder of a submodule stays as it was, as in any
-        /// merge: getting the other commit, or taking the folder away, is up to the person.
-        func isLeft(_ path: Data) -> Bool {
-            let path = path.last == UInt8(ascii: "/") ? path.dropLast() : path
-            return changes.contains { $0.isSubmodule && $0.path == path }
-        }
+        /// What Git may tell of after everything went well. The folder of a submodule stays as it was, as in any merge:
+        /// getting the other commit is up to the person.
+        var left: Set<Data> { Set(changes.filter { $0.newMode == TreeChange.submodule }.map(\.path)) }
     }
 
     private func merge(_ ends: Ends) throws(Refusal) -> Merge {
@@ -344,19 +386,13 @@ struct WorktreeIntegration {
             tree = try mergedTree(ends, empty, until: deadline)
         }
         let changes = try changes(from: target.commit, to: tree, target, until: deadline)
-        let filtered = target.programs.changedFiles
-        if !filtered.isEmpty {
-            let touched = Set(changes.map(\.path))
-            for one in Set([target.commit, source.commit, tree]) {
-                guard try files(filtered, of: one, empty, until: deadline).isDisjoint(with: touched) else { throw .problem(.needsPrograms) }
-            }
+        let touched = Set(changes.map(\.path))
+        for one in Set([target.commit, source.commit, tree]) {
+            guard try files(IntegrationSettings.filtered, of: one, empty, until: deadline).isDisjoint(with: touched)
+            else { throw .problem(.needsPrograms) }
         }
-        if let folder = target.folder {
-            let places = IntegrationPlaces(folder: folder, changes)
-            guard !places.areTaken() else { throw .problem(.wouldOverwrite) }
-            guard places.areOpen() else { throw .problem(.noAccess) }
-        }
-        guard !ends.isAhead else { return Merge(commit: source.commit, changes: changes) }
+        if let folder = target.folder { try confirmFree(folder, changes, until: deadline) }
+        guard !ends.isAhead else { return Merge(commit: source.commit, changes: changes, note: "Fast-forward") }
 
         let answer = try demand(
             [
@@ -367,7 +403,20 @@ struct WorktreeIntegration {
         )
         let commit = answer.text.trimmingCharacters(in: .newlines)
         guard GitCommand.isCommit(commit) else { throw .problem(.failed) }
-        return Merge(commit: commit, changes: changes)
+        return Merge(commit: commit, changes: changes, note: "Merge made by the 'ort' strategy.")
+    }
+
+    private func confirmFree(_ folder: String, _ changes: [TreeChange], until deadline: GitCommand.Deadline) throws(Refusal) {
+        let places = IntegrationPlaces(folder: folder, changes, until: deadline, stop)
+        let areTaken: Bool, areOpen: Bool
+        do throws(GitCommand.Failure) {
+            areTaken = try places.areTaken()
+            areOpen = try places.areOpen()
+        } catch {
+            throw Self.refusal(error)
+        }
+        guard !areTaken else { throw .problem(.wouldOverwrite) }
+        guard areOpen else { throw .problem(.noAccess) }
     }
 
     /// A folder with nothing in it, and an index for one commit at a time.
@@ -432,9 +481,12 @@ struct WorktreeIntegration {
         _ wanted: [String], _ ends: Ends, _ empty: Empty, until deadline: GitCommand.Deadline
     ) throws(Refusal) -> Set<Data> {
         let target = ends.target, commits = [target.commit, ends.source.commit]
-        let base = try demand(["merge-base", "--"] + commits, at: target, until: deadline).text.trimmingCharacters(in: .newlines)
+        // Branches that were merged both ways have more than one.
+        let bases = try demand(["merge-base", "--all", "--"] + commits, at: target, until: deadline).text.split(separator: "\n")
         var touched: Set<Data> = [], found: Set<Data> = []
-        for commit in commits { touched.formUnion(try changes(from: base, to: commit, target, until: deadline).map(\.path)) }
+        for base in bases {
+            for commit in commits { touched.formUnion(try changes(from: String(base), to: commit, target, until: deadline).map(\.path)) }
+        }
         for commit in commits { found.formUnion(try files(wanted, of: commit, empty, until: deadline)) }
         return found.intersection(touched)
     }
@@ -459,144 +511,181 @@ struct WorktreeIntegration {
     ) throws(Refusal) -> Set<Data> {
         try demand(["read-tree", tree], at: empty.end, index: empty.index, until: deadline)
         let answer = try demand(
-            ["ls-files", "-z", "--"] + patterns, at: empty.end, index: empty.index, until: deadline, limit: Self.listLimit
+            ["ls-files", "-z", "--"] + patterns, at: empty.end, index: empty.index, until: deadline, limit: Self.metadataLimit
         )
         return Set(answer.data.split(separator: 0).map { Data($0) })
     }
 
     // MARK: Writing
 
-    private func write(_ merge: Merge, _ ends: Ends, _ repository: WorktreeCreation.Repository) throws(Refusal) {
-        let target = ends.target
-        // Whether it went well, the branch itself tells, and not the command.
-        let answer = target.folder == nil ? try? move(merge, target) : try advance(merge, target)
-        let current: String?, hasMoved: Bool
-        do throws(Refusal) {
-            current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check)))
-            hasMoved = try current.map { commit throws(Refusal) in try self.hasMoved(to: merge.commit, commit, target) } ?? false
-        } catch {
-            // Nobody can tell whether it moved, so going back could be the wrong way.
-            throw .problem(target.folder == nil ? .unconfirmed : .targetUnfinished)
+    /// Git gets the branch and the worktree of the target ready first, and holds them until the end. With both held, everything
+    /// is looked at again. Whatever ends this gives the branch up where it is.
+    private func write(_ merge: Merge, _ seen: Ends, _ repository: WorktreeCreation.Repository) throws(Refusal) {
+        let deadline = GitCommand.Deadline(awakeFor: limits.files)
+        // Its settings may have changed while the objects were looked at.
+        let ready = try end(seen.target.commit, seen.target.folder, repository, missing: .targetMissing, until: deadline.within(limits.check))
+        let change = try hold(merge, ready, repository, until: deadline.within(limits.adding))
+        defer { change.giveUp() }
+
+        let ends = try look(repository, until: deadline.within(limits.check)), target = ends.target
+        // With the same file saying the branch of the worktree all along, it is the one that Git holds.
+        guard ends.isSame(as: seen) else { throw .problem(.failed) }
+        if let folder = target.folder {
+            guard target.head != nil, Self.isThere(target.record + "/HEAD.lock") else { throw .problem(.gitBusy) }
+            // Of another merge, that waits for its commit.
+            guard !Self.isThere(target.record + "/SQUASH_MSG") else { throw .problem(.targetBusy) }
+            try confirmFree(folder, merge.changes, until: deadline.within(limits.contents))
         }
-        if hasMoved { return try confirmWritten(merge, target, repository) }
-        if target.folder != nil { try leave(merge, target, current, answer) }
-        guard let current else { throw .problem(.branchMissing) }
-        guard current == target.commit else { throw .headChanged(current) }
-        throw answer.map(Self.refusal) ?? .problem(.failed)
+        guard mayWrite() else { throw .problem(.cancelled) }
+        // From here on it is one that nobody can ask: halfway is worse than late.
+        var writer = self
+        writer.stop = GitCommand.Stop()
+        if target.folder != nil { try writer.fill(merge, target, until: deadline) }
+        try writer.make(change, merge, target, repository, until: deadline)
+        try writer.confirmWritten(merge, target, repository)
     }
 
-    /// Without a folder there is only the branch. Git compares and changes it in one step.
-    private func move(_ merge: Merge, _ target: End) throws(Refusal) -> GitCommand.Answer {
-        try ask(
-            [
-                "update-ref", "-m", "Nexo: merge \(plan.sourceBranch) into \(plan.targetBranch)", "refs/heads/\(plan.targetBranch)",
-                merge.commit, target.commit,
-            ],
-            at: target, keeping: plan.targetBranch, until: .init(awakeFor: limits.adding), isWriting: true
-        )
+    /// Nothing changed when it does not get there.
+    private func hold(
+        _ merge: Merge, _ target: End, _ repository: WorktreeCreation.Repository, until deadline: GitCommand.Deadline
+    ) throws(Refusal) -> GitCommand.BranchChange {
+        let held: GitCommand.Held
+        do throws(GitCommand.Failure) {
+            held = try git.hold(
+                plan.targetBranch, from: target.commit, to: merge.commit, note: "merge \(plan.sourceBranch): \(merge.note)", target.prefix,
+                in: target.place, until: deadline, .init(settings: target.settings + Self.keeping(plan.targetBranch), stop: stop)
+            )
+        } catch {
+            throw Self.refusal(error)
+        }
+        switch held {
+        case .ready(let change): return change
+        case .refused(let answer):
+            let current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check)))
+            guard let current else { throw .problem(.branchMissing) }
+            guard current == target.commit else { throw .headChanged(current) }
+            throw answer.complaint == nil ? .problem(.gitBusy) : Self.refusal(answer)
+        }
     }
 
-    /// The files of the target and then its branch, as when the person merges a commit that is ahead. Git looks at every file
-    /// before the first one it writes, also at the ignored ones. `nil` when nobody knows how it ended.
-    private func advance(_ merge: Merge, _ target: End) throws(Refusal) -> GitCommand.Answer? {
-        guard !merge.places(in: target.place).areTaken() else { throw .problem(.wouldOverwrite) }
+    /// The files of the target and its index, and nothing of its branch. Git looks at every file before the first one it
+    /// writes, also at the ignored ones.
+    private func fill(_ merge: Merge, _ target: End, until deadline: GitCommand.Deadline) throws(Refusal) {
         // The options of the branch go before the ones here and could choose another way of merging, which would leave out
         // the files of the source and still end well. One is always chosen here, over the one of `pull.twohead`.
         let settings = [
             ("branch.\(plan.targetBranch).mergeOptions", ""), ("merge.autoStash", "false"), ("gc.auto", "0"), ("maintenance.auto", "false"),
         ].map { (name: $0.0, value: $0.1) }
-        return try? ask(
-            [
-                "merge", "--quiet", "--ff-only", "--no-overwrite-ignore", "-s", "ort", "--no-autostash", "--no-stat", "--no-squash",
-                "--commit", "--no-verify-signatures", merge.commit,
-            ],
-            at: target, settings: settings, until: .init(awakeFor: limits.files), isWriting: true
-        )
-    }
-
-    /// Also when somebody already made another commit over it.
-    private func hasMoved(
-        to commit: String, _ current: String, _ target: End
-    ) throws(Refusal) -> Bool {
-        if current == commit { return true }
-        if current == target.commit { return false }
-        let answer = try ask(
-            ["merge-base", "--is-ancestor", commit, current], at: target, until: .init(awakeFor: limits.check)
-        )
-        guard answer.isYesOrNo else { throw Self.refusal(answer) }
-        return answer.code == 0
-    }
-
-    /// The branch did not move. Returns when the folder is as it was before, and otherwise tells what is there.
-    private func leave(_ merge: Merge, _ target: End, _ current: String?, _ answer: GitCommand.Answer?) throws(Refusal) {
+        let answer: GitCommand.Answer?, refusal: Refusal
+        do throws(Refusal) {
+            let found = try ask(
+                [
+                    "merge", "--quiet", "--squash", "--ff-only", "--no-overwrite-ignore", "-s", "ort", "--no-autostash", "--no-stat",
+                    "--no-verify-signatures", merge.commit,
+                ],
+                at: target, settings: settings, until: deadline, isWriting: true
+            )
+            (answer, refusal) = (found, Self.refusal(found))
+        } catch {
+            (answer, refusal) = (nil, error)
+        }
+        if answer?.code == 0 {
+            let isWhole = (try? isExactly(merge, target, until: deadline)) == true
+            clearMessage(merge, target)
+            guard isWhole else { throw .problem(.targetUnfinished) }
+            return
+        }
         switch answer?.obstacle {
         case .changes: throw .problem(.targetDirty)
         case .untracked: throw .problem(.wouldOverwrite)
         case nil: break
         }
-        // Git writes the index after the last file, and moves the branch after that.
-        let deadline = GitCommand.Deadline(awakeFor: limits.contents)
-        if let index = try? ask(["diff-index", "--cached", "--quiet", target.commit, "--"], at: target, until: deadline), index.code == 0 {
-            guard let changed = try? changedFiles(of: target, untracked: "all", until: deadline),
-                  !merge.places(in: target.place).areTaken(), Set(merge.changes.map(\.path)).isDisjoint(with: changed)
-            else { throw .problem(.targetUnfinished) }
-            if !changed.isEmpty { throw .problem(.targetDirty) }
-            return
-        }
-        try takeBack(merge, target, current)
+        // It may have ended before the first file, and only the folder tells.
+        guard (try? isUntouched(merge, target, until: .init(awakeFor: limits.check))) == true else { throw .problem(.targetUnfinished) }
+        throw refusal
     }
 
-    /// The way back, only when the folder is exactly as Git leaves it.
-    private func takeBack(_ merge: Merge, _ target: End, _ current: String?) throws(Refusal) {
-        let deadline = GitCommand.Deadline(awakeFor: limits.contents)
-        do throws(Refusal) {
-            guard try isExactly(merge.commit, merge, target, until: deadline) else { throw .problem(.targetUnfinished) }
-            // Somebody made a commit in the folder meanwhile, with the new files. They are already where they belong.
-            if let current, try ask(["diff-tree", "--quiet", current, merge.commit, "--"], at: target, until: deadline).code == 0 {
-                return
-            }
-            let back = try changes(from: merge.commit, to: target.commit, target, until: deadline)
-            guard !IntegrationPlaces(folder: target.place, back).areTaken(), try ask(
-                ["read-tree", "-m", "-u", "--no-recurse-submodules", merge.commit, target.commit], at: target,
-                until: .init(awakeFor: limits.files), isWriting: true
-            ).code == 0, try isExactly(target.commit, merge, target, until: .init(awakeFor: limits.contents))
-            else { throw .problem(.targetUnfinished) }
-        } catch {
-            throw .problem(.targetUnfinished)
-        }
-    }
-
-    /// Whether the folder and its index have this commit and nothing else that is not ignored.
-    private func isExactly(
-        _ commit: String, _ merge: Merge, _ target: End, until deadline: GitCommand.Deadline
-    ) throws(Refusal) -> Bool {
-        try confirmHead(target, is: plan.targetBranch, or: .targetUnfinished, until: deadline)
-        guard try ask(["diff-index", "--cached", "--quiet", commit, "--"], at: target, until: deadline).code == 0 else { return false }
-        for arguments in [
-            ["diff-files", "--name-only", "--ignore-submodules=dirty", "-z"], ["ls-files", "--others", "--exclude-standard", "-z"],
-        ] {
-            let files = try demand(arguments, at: target, until: deadline, limit: Self.metadataLimit).data
-            guard files.split(separator: 0).allSatisfy({ merge.isLeft(Data($0)) }) else { return false }
-        }
+    /// Whether the folder is as it was, and nothing of Git is left in the middle.
+    private func isUntouched(_ merge: Merge, _ target: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
+        guard !Self.isThere(target.record + "/index.lock"), !Self.isThere(target.record + "/SQUASH_MSG") else { return false }
+        guard try changedFiles(of: target, untracked: "all", until: deadline) == [] else { return false }
+        // A new file that is ignored is in no list.
+        try confirmFree(target.place, merge.changes, until: deadline)
         return true
     }
 
-    private func confirmWritten(
-        _ merge: Merge, _ target: End, _ repository: WorktreeCreation.Repository
+    /// Whether the index has the new commit, and the files are the ones of the index. A new file of the person is in nobody's
+    /// way.
+    private func isExactly(_ merge: Merge, _ target: End, until deadline: GitCommand.Deadline) throws(Refusal) -> Bool {
+        try confirmHead(target, is: plan.targetBranch, or: .targetUnfinished, until: deadline)
+        guard try ask(["diff-index", "--cached", "--quiet", merge.commit, "--"], at: target, until: deadline).code == 0 else { return false }
+        // Unlike `diff-files`, it looks inside a file that was only touched.
+        let changed = try demand(
+            ["diff", "--name-only", "-z", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=dirty", "-O/dev/null", "--"],
+            at: target, until: deadline, limit: Self.metadataLimit
+        )
+        return Set(changed.data.split(separator: 0).map { Data($0) }).isSubset(of: merge.left)
+    }
+
+    /// Git leaves a message for the commit that the person would still make, and there is none to make. Only the one of this
+    /// merge: Git starts it always in the same way, in its own words.
+    private func clearMessage(_ merge: Merge, _ target: End) {
+        let path = target.record + "/SQUASH_MSG", start = Data("Squashed commit of the following:\n\ncommit \(merge.commit)\n".utf8)
+        guard let mark = FileMark(path), let file = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? file.close() }
+        guard (try? file.read(upToCount: start.count)) == start, FileMark(path) == mark else { return }
+        unlink(path)
+    }
+
+    /// The branch, that Git already holds. In any doubt, the branch itself tells whether it moved.
+    private func make(
+        _ change: GitCommand.BranchChange, _ merge: Merge, _ target: End, _ repository: WorktreeCreation.Repository,
+        until deadline: GitCommand.Deadline
     ) throws(Refusal) {
+        let refusal: Refusal
+        do throws(GitCommand.Failure) {
+            guard let answer = try change.make(until: deadline) else { return }
+            refusal = Self.refusal(answer)
+        } catch {
+            refusal = Self.refusal(error)
+        }
+        let current: String?, hasMoved: Bool
+        do throws(Refusal) {
+            current = Self.commit(of: plan.targetBranch, try branches(repository, until: .init(awakeFor: limits.check)))
+            hasMoved = try current.map { commit throws(Refusal) in try self.hasMoved(to: merge.commit, commit, target) } ?? false
+        } catch {
+            throw .problem(.unconfirmed)
+        }
+        if hasMoved { return }
+        guard target.folder == nil else { throw .problem(.targetUnfinished) }
+        guard let current else { throw .problem(.branchMissing) }
+        throw current == target.commit ? refusal : .headChanged(current)
+    }
+
+    /// Also when somebody already made another commit over it.
+    private func hasMoved(to commit: String, _ current: String, _ target: End) throws(Refusal) -> Bool {
+        if current == commit { return true }
+        if current == target.commit { return false }
+        let answer = try ask(["merge-base", "--is-ancestor", commit, current], at: target, until: .init(awakeFor: limits.check))
+        guard answer.isYesOrNo else { throw Self.refusal(answer) }
+        return answer.code == 0
+    }
+
+    /// The change is made. What cannot be read now only cannot be confirmed.
+    private func confirmWritten(_ merge: Merge, _ target: End, _ repository: WorktreeCreation.Repository) throws(Refusal) {
         let deadline = GitCommand.Deadline(awakeFor: limits.contents)
         do throws(Refusal) {
+            let branches = try branches(repository, until: deadline)
+            guard let current = Self.commit(of: plan.targetBranch, branches), try hasMoved(to: merge.commit, current, target)
+            else { throw .problem(.unconfirmed) }
             guard target.folder != nil else {
                 // One that opened it right before would have the files of the old commit.
-                let branches = try branches(repository, until: deadline)
                 guard try targetFolder(branches, repository, deadline) == nil else { throw .problem(.unconfirmed) }
                 return
             }
             try confirmHead(target, is: plan.targetBranch, or: .unconfirmed, until: deadline)
-            // Git also goes ahead from an older commit, when the branch went back right before. This is where it was.
-            let old = try demand(["rev-parse", "--verify", "--quiet", "ORIG_HEAD^{commit}"], at: target, until: deadline)
-            guard old.data.elementsEqual(Data("\(target.commit)\n".utf8)) else { throw .problem(.unconfirmed) }
-            guard try changedFiles(of: target, until: deadline)?.allSatisfy(merge.isLeft) == true else { throw .problem(.unconfirmed) }
+            guard let changed = try changedFiles(of: target, untracked: "no", until: deadline), Set(changed).isSubset(of: merge.left)
+            else { throw .problem(.unconfirmed) }
         } catch {
             throw .problem(.unconfirmed)
         }
@@ -605,7 +694,6 @@ struct WorktreeIntegration {
     // MARK: Git
 
     private static let metadataLimit = 8 << 20
-    private static let listLimit = 64 << 20
 
     private struct Version: Comparable {
         var major: Int, minor: Int
