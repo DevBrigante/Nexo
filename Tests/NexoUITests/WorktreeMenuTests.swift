@@ -147,6 +147,53 @@ struct WorktreeMenuTests {
         #expect(choices.made.isEmpty)
     }
 
+    struct Switch: CustomTestStringConvertible, Sendable {
+        var before: String?
+        var after: String?
+        /// Of the second one.
+        var isNewCommit = false
+        var isSame = false
+        var testDescription: String {
+            "\(before ?? "detached") to \(after ?? "detached")" + (isNewCommit ? ", another commit" : "")
+        }
+    }
+
+    /// The menu says the branch, or the commit when there is none. A new commit in the same branch is what the person sees there.
+    @Test(arguments: [
+        Switch(before: "feat/b", after: "feat/nova"),
+        Switch(before: "feat/\u{E9}", after: "feat/e\u{301}"),
+        Switch(before: "feat/b", after: nil),
+        Switch(before: nil, after: "feat/b"),
+        Switch(before: nil, after: nil, isNewCommit: true),
+        Switch(before: "feat/b", after: "feat/b", isNewCommit: true, isSame: true),
+        Switch(before: nil, after: nil, isSame: true),
+    ])
+    func `a menu does nothing to another branch that came to its worktree`(change: Switch) async throws {
+        func b(_ branch: String?, _ commit: String) -> Worktree {
+            Worktree(path: "/wt/b", branch: branch, commit: commit, identity: "b@1")
+        }
+        let model = show([worktree("a"), b(change.before, commit)])
+        let now = b(change.after, change.isNewCommit ? String(repeating: "1b", count: 20) : commit)
+        let menu = try await scene.openMenu(of: "/wt/b"), canCompare = change.isSame && change.before != nil
+        var expected: [Choice] = []
+        if canCompare { expected.append(.compare(now, "main")) }
+        if change.isSame { expected.append(.remove(now)) }
+        model.report = .repository([main, worktree("a"), now], .complete)
+        // Before the window hears of it, and after.
+        for hasHeard in [false, true] {
+            choices.made = []
+            if hasHeard {
+                scene.canvas.worktreePanel?.updateMenu()
+                #expect(menu.items[2].isEnabled == canCompare && menu.items[3].isEnabled == change.isSame)
+            }
+            for item in 2...3 { menu.performActionForItem(at: item) }
+            #expect(choices.made == expected)
+        }
+        // It is still the same worktree, and the service goes on looking at it.
+        model.removal = .checking(b(change.before, commit))
+        #expect(model.isChecking(now))
+    }
+
     @Test func `what stops being possible while the menu is open is not done`() async throws {
         let model = show([worktree("a")])
         let menu = try await scene.openMenu(of: "/wt/a")
@@ -190,6 +237,61 @@ struct WorktreeMenuTests {
         #expect(model.focus == .close)
     }
 
+    /// Tab opens the menu of the row it comes back to, and that one is not the last when its folder is gone.
+    @Test(arguments: [true, false])
+    func `Shift and Tab stop at the menu of the worktree they come back to`(isListed: Bool) async throws {
+        let (a, b) = (worktree("a"), worktree("b")), model = show([a, b])
+        var gone = b
+        gone.folder = .missing
+        model.moveSelection(delta: 1)
+        for _ in 1...2 { scene.key("\t", code: 48) }
+        #expect(model.focus == .create && model.selectedWithMenu == b)
+        // The one of the active area is in its place.
+        model.report = .repository([main, a] + (isListed ? [gone] : []), .complete)
+        #expect(model.focus == .create && model.selectedWithMenu == a)
+        #expect(model.focusOrder == [.list, .actions, .create, .close])
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(model.focus == .actions && model.selectedPath == a.path)
+        _ = try await scene.menuButton(of: a.path)
+        var names: [String] = []
+        scene.whenMenuOpens { names.append($0.items[0].title) }
+        scene.key("\r", code: 36)
+        #expect(names == ["feat/a"])
+    }
+
+    @Test func `there is no stop for a menu when Tab comes back to the main worktree`() async throws {
+        let model = show([worktree("a")])
+        var gone = worktree("a")
+        gone.folder = .missing
+        for _ in 1...2 { scene.key("\t", code: 48) }
+        #expect(model.focus == .create)
+        model.report = .repository([main, gone], .complete)
+        #expect(model.focusOrder == [.list, .create, .close])
+        scene.key("\u{19}", .shift, code: 48)
+        #expect(model.focus == .list && model.selectedPath == main.path)
+    }
+
+    /// While a menu is open macOS may not tell that the pointer left.
+    @Test func `the three dots are grey after their menu only with the pointer still there`() async throws {
+        scene.window.orderFront(nil)
+        defer { scene.window.orderOut(nil) }
+        scene.window.setContentSize(Metrics.minWindow)
+        let model = show([worktree("a"), worktree("b")]), button = try await scene.menuButton(of: "/wt/b")
+        let inside = button.convert(CGPoint(x: button.bounds.midX, y: button.bounds.midY), to: nil)
+        let outside = CGPoint(x: inside.x - 200, y: inside.y)
+        for end in [outside, inside] {
+            button.mouseEntered(with: try #require(NSEvent.mouseEvent(
+                with: .mouseMoved, location: inside, modifierFlags: [], timestamp: 0, windowNumber: scene.window.windowNumber,
+                context: nil, eventNumber: 0, clickCount: 0, pressure: 0
+            )))
+            #expect(button.isHovered)
+            // The panel keeps this, and the window keeps the panel.
+            scene.whenMenuOpens { [weak window = scene.window] _ in window?.pointer = end }
+            try #require(button.accessibilityPerformPress())
+            #expect(button.isHovered == (end == inside) && model.menuWorktree == nil)
+        }
+    }
+
     /// As the arrows do with the row.
     @Test func `the menu of a row out of view waits for it to come back`() async throws {
         let model = show([worktree("a"), worktree("b")])
@@ -227,23 +329,32 @@ struct WorktreeMenuTests {
         // macOS may make it smaller to fit the screen, and in this size it always fits.
         scene.window.setContentSize(Metrics.minWindow)
         let model = show([worktree("a"), worktree("b")])
-        let button = scene.center(try await scene.menuButton(of: "/wt/b"))
+        let b = scene.center(try await scene.menuButton(of: "/wt/b")), a = scene.center(try await scene.menuButton(of: "/wt/a"))
         var names: [String] = []
         scene.whenMenuOpens { names.append($0.items[0].title) }
-        for x in [button.x, button.x - 200] {
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                // It also needs a moment to see the press before the release.
-                try await Task.sleep(for: .milliseconds(20))
-                let place = scene.canvas.convert(CGPoint(x: x, y: button.y), to: nil)
-                scene.window.sendEvent(try #require(NSEvent.mouseEvent(
-                    with: kind, location: place, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
-                )))
-            }
-            #expect(await waitUntil { names == ["feat/b"] })
-            if x == button.x { #expect(choices.made.isEmpty && model.selectedPath == "/wt/a") }
+        #expect(await click(at: b) { !names.isEmpty })
+        #expect(choices.made.isEmpty && model.selectedPath == "/wt/a")
+        // In the other row, which tells this click from the one before.
+        #expect(await click(at: CGPoint(x: a.x - 200, y: a.y)) { !choices.made.isEmpty })
+        #expect(Set(names) == ["feat/b"] && choices.made.allSatisfy { $0 == .area(worktree("a")) })
+    }
+
+    /// SwiftUI needs a moment to see the press before the release, and does not say when it did. A click that came too early
+    /// does nothing, and then there is another.
+    private func click(at point: CGPoint, until isDone: () -> Bool) async -> Bool {
+        let place = scene.canvas.convert(point, to: nil)
+        var isPressed = false
+        return await waitUntil {
+            if isDone() { return true }
+            guard let event = NSEvent.mouseEvent(
+                with: isPressed ? .leftMouseUp : .leftMouseDown, location: place, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: scene.window.windowNumber, context: nil,
+                eventNumber: 0, clickCount: 1, pressure: 1
+            ) else { return false }
+            isPressed.toggle()
+            scene.window.sendEvent(event)
+            return isDone()
         }
-        #expect(await waitUntil { choices.made == [.area(worktree("b"))] })
     }
 
     // MARK: While the service looks

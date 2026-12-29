@@ -248,6 +248,12 @@ class Clickable: NSView {
         isHovered = content.hitTest(content.superview?.convert(pointer, from: nil) ?? pointer) === self
     }
 
+    /// For after a menu, which may keep to itself that the pointer left.
+    func findPointer() {
+        let point = window?.mouseLocationOutsideOfEventStream
+        pointerMoved(to: point.flatMap { visibleRect.contains(convert($0, from: nil)) ? $0 : nil })
+    }
+
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {

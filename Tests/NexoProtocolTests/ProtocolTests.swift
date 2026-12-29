@@ -427,6 +427,11 @@ import Testing
         #expect(CleanName.clean("\u{07}\u{1B}\u{202E}" + String(repeating: "a", count: 100)) == String(repeating: "a", count: 80))
         #expect(CleanName.clean("ação") == "ação")
     }
+
+    @Test func `what is not seen in a name may have a sign in its place`() {
+        #expect(CleanName.withSigns("a\tb\r\n\u{1B}c\u{7F}\u{202E}d\u{2028}") == "a␉b␍␊␛c\u{FFFD}\u{FFFD}d\u{FFFD}")
+        #expect(CleanName.withSigns("~/Minha ação") == "~/Minha ação")
+    }
 }
 
 @Suite struct SequenceTests {

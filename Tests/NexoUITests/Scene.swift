@@ -392,7 +392,10 @@ final class TestWindow: CanvasWindow {
     var scale: CGFloat?
     /// Stands for the folder panel, which only opens over a window that is on a screen.
     var folderPanel: NSWindow?
+    /// Where the pointer is, when the test does not leave it to the machine.
+    var pointer: CGPoint?
 
+    override var mouseLocationOutsideOfEventStream: NSPoint { pointer ?? super.mouseLocationOutsideOfEventStream }
     override var attachedSheet: NSWindow? { folderPanel }
     override var backingScaleFactor: CGFloat { scale ?? super.backingScaleFactor }
     override func performDrag(with event: NSEvent) { actions.append(.move) }

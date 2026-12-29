@@ -17,7 +17,7 @@ final class RemovalQuestionView: CardModalView {
     private let files: String
     private var hasFiles: Bool { !files.isEmpty }
 
-    /// `branch`, `folder` and `files` have nothing that is not to be seen.
+    /// `branch`, `folder` and `files` have nothing that cannot be seen.
     init(branch: String, folder: String, files: [String], theme: Theme, onAnswer: @escaping (Int) -> Void) {
         typealias R = Metrics.Removal
         let tokens = Tokens.of(theme), question = "Remover esta worktree?"

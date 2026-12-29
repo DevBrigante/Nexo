@@ -139,9 +139,15 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
-    /// The selected one, when it has a menu. The main one has none. Keeps the last row while Tab visits `Nova worktree`.
+    /// The worktree that Tab comes back to, also from `Nova worktree`. The last one may lead nowhere by now.
+    private var pathForTab: String? {
+        let enabled = enabledWorktrees.map(\.path)
+        return [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) } ?? enabled.first
+    }
+
+    /// That one, when it has a menu. The main one has none.
     var selectedWithMenu: Worktree? {
-        let path = selectedPath == Self.createRow ? lastWorktreePath : selectedPath
+        let path = pathForTab
         return worktrees.first { $0.path == path && !$0.isMain }
     }
 
@@ -149,9 +155,17 @@ final class WorktreePanelModel {
         if case .checking(let checked) = removal { WorktreePresentation.isSame(checked, worktree) } else { false }
     }
 
-    /// The same worktree as the list has it now. `nil` when it is not there anymore, whatever took its folder.
+    /// The same worktree as the list has it now. `nil` when it is not there anymore, whatever took its folder, or when it is in
+    /// another branch: the menu said the one of before, or the commit when there was none.
     private func listed(_ worktree: Worktree) -> Worktree? {
-        worktrees.first { WorktreePresentation.isSame($0, worktree) }
+        worktrees.first {
+            guard WorktreePresentation.isSame($0, worktree) else { return false }
+            // By the bytes, as Git: two names that look the same may be two branches.
+            guard let before = worktree.branch, let now = $0.branch else {
+                return worktree.branch == nil && $0.branch == nil && $0.commit == worktree.commit
+            }
+            return now.utf8.elementsEqual(before.utf8)
+        }
     }
 
     func canCompare(_ worktree: Worktree) -> Bool {
@@ -192,9 +206,7 @@ final class WorktreePanelModel {
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
         case .list, .actions:
-            let enabled = enabledWorktrees.map(\.path)
-            let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
-                ?? enabled.first
+            let restored = pathForTab
             selectedPath = restored
             if let restored { scroll(to: restored) }
             if next == .actions, let worktree = selectedWithMenu {
@@ -385,10 +397,12 @@ final class WorktreePanelHostView: NSView {
 
     /// Below its button.
     private func openMenu(of worktree: Worktree) {
-        guard let button = first(WorktreeMenuButton.self, in: self, where: {
-            WorktreePresentation.isSame($0.worktree, worktree)
-        }) else { return }
+        guard let button = button(of: worktree) else { return }
         openMenu(of: worktree, at: CGPoint(x: 0, y: button.bounds.maxY), in: button)
+    }
+
+    private func button(of worktree: Worktree) -> WorktreeMenuButton? {
+        first(WorktreeMenuButton.self, in: self) { WorktreePresentation.isSame($0.worktree, worktree) }
     }
 
     /// Where the person clicked, in window points. Returns whether there is a row with a menu there.
@@ -405,10 +419,12 @@ final class WorktreePanelHostView: NSView {
     /// would hold every other one.
     private func openMenu(of worktree: Worktree, at point: CGPoint, in view: NSView) {
         let opened = WorktreeMenu(of: worktree, in: model) { [weak self] in self?.window != nil }
+        let button = button(of: worktree)
         openedMenu = opened
         model.menuWorktree = worktree
         showMenu(opened.menu, point, view)
         model.menuWorktree = nil
+        button?.findPointer()
     }
 
     /// What can be done may have changed while the menu is open.

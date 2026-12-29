@@ -645,6 +645,19 @@ struct WorktreeRemovalScreensTests {
         }
     }
 
+    /// Without it, the question would be about another folder, which may be there too.
+    @Test func `what is not seen in a folder has a sign in the question, and the service gets the real one`() async throws {
+        let odd = Worktree(path: "/wt/expor\ttar\u{202E}", branch: "feat/exportar", commit: commit, identity: "odd@1")
+        removals.change { $0.worktrees = [main, worktree("timeout"), odd] }
+        let scene = try await start()
+        _ = try await scene.openPanel(on: "timeout")
+        try await scene.openMenu(of: odd.path).performActionForItem(at: 3)
+        let question = try await scene.removalQuestion(of: "feat/exportar")
+        #expect(question.folder.text == "/wt/expor␉tar\u{FFFD}")
+        #expect(question.folder.accessibilityValue() as? String == "/wt/expor␉tar\u{FFFD}")
+        #expect(removals.looks.map(\.folder) == [odd.path])
+    }
+
     /// No window that small has room for it. The buttons stay, and VoiceOver has all of it.
     @Test func `a folder longer than the window loses its middle, and comes back in a larger one`() {
         let folder = "/" + String(repeating: "pasta/", count: 160) + "fim"

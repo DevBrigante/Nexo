@@ -17,8 +17,8 @@ private final class CompareStub: Sendable {
         var compareReport: WorktreeCompareReport = .problem(.failed)
         var summaries: [String: WorktreeDiffSummaryReport] = [:]
         var compareRequests: [WorktreeCompareRequest] = []
-        /// What there is in every folder. `nil` for a repository.
-        var folder: FolderReport?
+        /// What there is in each folder. A repository in any other.
+        var folders: [String: FolderReport] = [:]
     }
 
     private let state = Mutex(State())
@@ -31,8 +31,8 @@ private final class CompareStub: Sendable {
         state.withLock { $0.compareReport = report }
     }
 
-    func setFolder(_ report: FolderReport) {
-        state.withLock { $0.folder = report }
+    func setFolder(_ report: FolderReport, at folder: String) {
+        state.withLock { $0.folders[folder] = report }
     }
 
     func setSummary(_ report: WorktreeDiffSummaryReport, for sourcePath: String) {
@@ -44,7 +44,7 @@ private final class CompareStub: Sendable {
     func service() -> TestService {
         TestService(
             inspectFolder: { [self] folder, _ in
-                state.withLock { $0.folder }
+                state.withLock { $0.folders[folder] }
                     ?? .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
             },
             readWorktrees: { [self] folder in
@@ -632,28 +632,98 @@ struct WorktreeCompareViewTests {
         }
     }
 
-    @Test(arguments: [
+    /// The one of the project, or the main one of a project in a linked worktree, which may be in another disk.
+    @Test(arguments: [homePath, "/disco/app"], [
         (.volumeMissing, .sourceMissing), (.missing, .sourceMissing), (.notResponding, .sourceMissing), (.denied, .noAccess),
         (.ready(path: homePath, git: .none), .notRepository),
     ] as [(FolderReport, WorktreeCompareProblem)])
     func `only a folder that is there is said to have no repository`(
-        folder: FolderReport, expected: WorktreeCompareProblem
+        away: String, answer: (FolderReport, WorktreeCompareProblem)
     ) async throws {
-        let stub = CompareStub()
-        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
+        let stub = CompareStub(), (folder, expected) = answer
+        let main = Worktree(path: away, branch: "main", commit: commitB, isMain: true, isCurrent: away == homePath)
+        let project = Worktree(path: homePath, branch: "feat/projeto", commit: commitA, isCurrent: true, identity: "projeto@1")
         let linked = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: commitA)
-        stub.setWorktrees(.repository([main, linked], .complete), for: homePath)
+        stub.setWorktrees(.repository([main] + (away == homePath ? [] : [project]) + [linked], .complete), for: homePath)
         stub.setCompare(.problem(.notRepository))
         let scene = Scene(service: stub.service())
         await scene.controller.start()
         try await scene.settleReadings()
-        stub.setFolder(folder)
+        stub.setFolder(folder, at: away)
         scene.project.comparer.open(for: linked, targetBranch: "main")
         let modal = try #require(scene.compareModal)
         #expect(await waitUntil { modal.state.content == .problem(expected) })
-        let copy = WorktreeCompareView.problemCopy(for: expected)
         #expect(scene.project.comparer.lastReport == .problem(expected))
-        #expect((copy.title == "Repositório indisponível") == (expected == .notRepository))
+        let sentence = switch expected {
+        case .notRepository: "Repositório indisponível. Esta pasta não faz parte de um repositório Git."
+        case .noAccess: "Sem acesso à pasta. O macOS recusou a leitura dos arquivos deste repositório."
+        default: "Worktree não encontrada. A pasta da worktree não está acessível neste Mac."
+        }
+        let copy = WorktreeCompareView.problemCopy(for: expected)
+        #expect("\(copy.title). \(copy.subtitle)" == sentence && scene.announcements.contains(sentence))
+    }
+
+    /// The menu was open when the service stopped.
+    @Test func `a comparison without the service fails, waits for the next one, and works again after it`() async throws {
+        let stub = CompareStub(), link = Mutex(Link.up), service = stub.service()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
+        let linked = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: commitA)
+        stub.setWorktrees(.repository([main, linked], .complete), for: homePath)
+        let header = WorktreeDiffHeader(
+            sourceBranch: "feat/filtros", targetBranch: "main", sourceCommit: commitA, targetCommit: commitB,
+            mergeBase: commitB, sourceStatus: .clean
+        )
+        stub.setCompare(.identical(header))
+        let scene = Scene(service: service, noticeDuration: .seconds(60)) {
+            while link.withLock({ $0.isHeld() }) { try await Task.sleep(for: .milliseconds(5)) }
+            if link.withLock({ $0 == .down }) { throw NexoError.serviceUnavailable }
+            return try service.connect()
+        }
+        await scene.controller.start()
+        try await scene.settleReadings()
+        let connection = scene.controller.connection
+        scene.click(scene.canvas.worktreeBar)
+        let menu = try await scene.openMenu(of: linked.path)
+        link.withLock { $0 = .down }
+        service.crash()
+        try #require(await waitUntil { connection.client == nil && scene.canvas.notice?.button != nil })
+        menu.performActionForItem(at: 2)
+        let modal = try #require(scene.compareModal)
+        #expect(await waitUntil { modal.state.content == .problem(.failed) })
+        let sentence = "Não foi possível comparar. Não foi possível ler as alterações da worktree agora."
+        #expect(stub.compareRequests.isEmpty && scene.announcements.contains(sentence))
+
+        // On its way back.
+        link.withLock { $0 = .coming }
+        let isBack = Task { await connection.retry() }
+        // The test always lets the other end, also when it stops here.
+        defer { link.withLock { $0 = .up } }
+        try #require(await waitUntil { link.withLock { $0 == .held } })
+        modal.confirmButton.onClick?()
+        #expect(modal.state.content == .loading && stub.compareRequests.isEmpty)
+        link.withLock { $0 = .up }
+        await isBack.value
+        #expect(await waitUntil { modal.state.content == .identical(header) })
+        #expect(scene.compareModal === modal && stub.compareRequests.count == 1)
+
+        scene.key("\u{1B}", code: 53)
+        try await scene.settleReadings()
+        scene.click(scene.canvas.worktreeBar)
+        try await scene.openMenu(of: linked.path).performActionForItem(at: 2)
+        let after = try #require(scene.compareModal)
+        #expect(await waitUntil { after.state.content == .identical(header) })
+        #expect(after !== modal && stub.compareRequests.map(\.sourcePath) == [linked.path, linked.path])
+    }
+
+    private enum Link {
+        case up, down
+        /// Whoever connects waits, and from then on it is `held`.
+        case coming, held
+
+        mutating func isHeld() -> Bool {
+            if self == .coming { self = .held }
+            return self == .held
+        }
     }
 
     @Test func `treesSingle height is 211 with clean subtitle and treesDetached drops folder only when unique`() async throws {
