@@ -231,11 +231,14 @@ extension DialogContent {
                 secondary: "Nada foi alterado. Abra a versão mais nova para continuar.",
                 buttons: [quit]
             )
-        case .unreadable:
+        case .accessDenied, .unreadable, .serviceRunning:
+            let denied = problem == .accessDenied
             return DialogContent(
-                title: "Não foi possível verificar a versão dos dados",
-                text: "O Nexo não conseguiu ler a versão dos seus projetos.",
-                secondary: "Nada foi alterado. Confira a permissão da pasta e tente de novo.",
+                title: "Não foi possível abrir os dados do Nexo",
+                text: denied ? "O Nexo não tem acesso à pasta dos dados." : "O Nexo não conseguiu ler a pasta dos dados.",
+                secondary: denied
+                    ? "Nada foi alterado. Confira a permissão da pasta e tente de novo."
+                    : "Nada foi alterado. Tente de novo.",
                 buttons: [quit, retry]
             )
         case .noSpace:
@@ -244,7 +247,7 @@ extension DialogContent {
         case .noAccess:
             text = "O Nexo não tem acesso à pasta dos dados."
             note = "Confira a permissão da pasta e tente de novo."
-        case .other, .serviceRunning:
+        case .other:
             text = "Os dados continuam como estavam."
             note = "Tente de novo."
         }

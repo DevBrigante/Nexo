@@ -79,7 +79,7 @@ final class TerminalStore: Sendable {
         var isUnread = false
     }
 
-    private static let version = 1
+    private static let version = FileVersion.terminals
     private static let listLimit = 1 << 20
     private static let list = "terminals.json"
     private static let previousList = list + ".previous"

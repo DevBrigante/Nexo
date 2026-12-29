@@ -4,7 +4,8 @@ import NexoTestSupport
 import Testing
 
 private struct DataFixture {
-    let base = TestFolder.new()
+    let base: URL
+    init(base: URL = TestFolder.new()) { self.base = base }
     var folder: PrivateFolder { PrivateFolder(base) }
     var marker: URL { base.appending(path: DataStore.marker) }
     var backups: URL { RestorePoints(base: base, disk: .init()).root }
@@ -26,8 +27,6 @@ private struct DataFixture {
     @Test(arguments: [
         #"{"version":99}"#,
         #"{"version":1,"writtenBy":"0.10.0","minimumReader":"0.10.0"}"#,
-        #"{"version":1,"writtenBy":"0.2.0","minimumReader":"0.x.0"}"#,
-        #"{"version":0}"#, "{", "",
     ])
     func versionBoundary(marker: String) throws {
         let f = DataFixture()
@@ -51,7 +50,7 @@ private struct DataFixture {
         try f.first.openWindow().close()
         let before = try Data(contentsOf: f.marker)
         try #require(chmod(f.marker.path, 0) == 0)
-        #expect(throws: DataStore.Problem.unreadable) { try f.store(2).openWindow() }
+        #expect(throws: DataStore.Problem.accessDenied) { try f.store(2).openWindow() }
         try #require(chmod(f.marker.path, 0o600) == 0)
         #expect(try Data(contentsOf: f.marker) == before)
         let other = f.base.appending(path: "other")
@@ -59,6 +58,97 @@ private struct DataFixture {
         try FileManager.default.createSymbolicLink(at: f.marker, withDestinationURL: other)
         #expect(throws: DataStore.Problem.unreadable) { try f.first.openService() }
         #expect(try Data(contentsOf: other) == before)
+    }
+
+    @Test(arguments: ["1.2", "1.2.0", "development"])
+    func appVersions(_ version: String) throws {
+        let f = DataFixture()
+        let store = DataStore(base: f.base, appVersion: version)
+        try store.openWindow().close()
+        let marker = Data(#"{"version":1,"writtenBy":"1.2","minimumReader":"1.2.0"}"#.utf8)
+        try f.folder.write(DataStore.marker, marker)
+        try store.openWindow().close()
+        #expect(try Data(contentsOf: f.marker) == marker)
+        #expect(throws: DataStore.Problem.newer) { try f.first.openWindow() }
+    }
+
+    @Test func parentDirectory() throws {
+        let parent = TestFolder.new()
+        let f = DataFixture(base: parent.appending(path: "data"))
+        try f.seed()
+        try #require(chmod(parent.path, 0o500) == 0)
+        defer { chmod(parent.path, 0o700) }
+        try f.first.openWindow().close()
+        try f.first.openService().close()
+        #expect(PrivateFolder(parent).names() == ["data"])
+        let fd = open(parent.path, O_RDONLY | O_DIRECTORY)
+        try #require(fd >= 0)
+        defer { close(fd) }
+        try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+        var store = f.first
+        store.openingTimeout = .zero
+        #expect(throws: DataStore.Problem.unreadable) { try store.openWindow() }
+    }
+
+    @Test(arguments: [
+        "workspaces.json", "workspaces.json.previous", "projects/a.json", "projects/a.json.previous",
+        "service/terminals.json", "service/terminals.json.previous", "service/removals/a.json",
+    ])
+    func inspectHeaders(_ path: String) throws {
+        let f = DataFixture()
+        try f.seed()
+        try f.folder.write(DataStore.marker, Data([0xff]))
+        let file = f.base.appending(path: path)
+        let version = path.hasPrefix("projects/") ? 3 : 2
+        let newer = Data("{\"version\":\(version)}".utf8)
+        try PrivateFolder(file.deletingLastPathComponent()).write(file.lastPathComponent, newer)
+        let names = f.folder.names()
+        #expect(throws: DataStore.Problem.newer) { try f.first.openWindow() }
+        #expect(throws: DataStore.Problem.newer) { try f.first.openService() }
+        #expect(try Data(contentsOf: f.marker) == Data([0xff]))
+        #expect(try Data(contentsOf: file) == newer)
+        try #require(chmod(file.path, 0) == 0)
+        defer { chmod(file.path, 0o600) }
+        #expect(throws: DataStore.Problem.accessDenied) { try f.first.openWindow() }
+        #expect(Set(names) == Set(f.folder.names()))
+    }
+
+    @Test(arguments: ["", "{", #"{"version":0}"#, #"{"version":1,"writtenBy":"0.2.0","minimumReader":"0.x.0"}"#])
+    func markerRecovery(_ marker: String) throws {
+        let f = DataFixture()
+        try f.seed()
+        let service = try f.first.openService()
+        defer { try? service.close() }
+        // The initial format needs no service replacement, with or without a readable marker.
+        try FileManager.default.removeItem(at: f.marker)
+        try f.first.openWindow().close()
+        try f.folder.write(DataStore.marker, Data(marker.utf8))
+        #expect(throws: DataStore.Problem.serviceRunning) { try f.store(2).openWindow() }
+        try f.first.openWindow().close()
+        let aside = try #require(f.folder.names().first { $0.hasSuffix(".corrupted") })
+        #expect(f.folder.read(aside, limit: 256) == .data(Data(marker.utf8)))
+        #expect(f.folder.read("workspaces.json", limit: 4) == .data(Data([0, 1, 2])))
+        #expect(f.names.isEmpty)
+    }
+
+    @Test func recoveryWithUpgrade() throws {
+        let f = DataFixture()
+        try f.seed()
+        let window = try f.first.openWindow()
+        try Data([0xff]).write(to: f.marker)
+        #expect(throws: DataStore.Problem.unreadable) { try f.store(2).openWindow() }
+        #expect(f.names.isEmpty)
+        try window.close()
+        var store = f.store(2)
+        store.disk.write = { _, _ in throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC)) }
+        #expect(throws: DataStore.Problem.noSpace) { try store.openWindow() }
+        #expect(try Data(contentsOf: f.marker) == Data([0xff]))
+        #expect(!f.folder.names().contains { $0.hasSuffix(".corrupted") })
+        try f.store(2).openService().close()
+        let name = try #require(f.names.first)
+        let saved = PrivateFolder(f.backups).subfolder(name).subfolder("data")
+        #expect(saved.read(DataStore.marker, limit: 1) == .data(Data([0xff])))
+        #expect(throws: DataStore.Problem.newer) { try f.first.openWindow() }
     }
 
     @Test func firstOpen() throws {
@@ -194,7 +284,7 @@ private struct DataFixture {
             if to.hasSuffix(DataStore.marker) { errno = ENOSPC; return -1 }
             return Darwin.rename(from, to)
         }
-        #expect(throws: DataStore.Problem.noSpace) { try store.openWindow() }
+        #expect(throws: DataStore.Problem.unreadable) { try store.openWindow() }
         #expect(try Data(contentsOf: f.marker) == before)
         #expect(f.folder.read("workspaces.json", limit: 5) == .data(Data([0, 1, 2])))
         let published = try #require(f.names.first)

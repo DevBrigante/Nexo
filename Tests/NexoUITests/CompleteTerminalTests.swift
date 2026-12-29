@@ -1012,6 +1012,46 @@ struct OtherVersionSwitchTests {
         #expect(folder.read("workspaces.json", limit: 4) == .data(Data([0xff])))
     }
 
+    @Test(arguments: [true, false])
+    func initialDataWithLiveService(sameBuild: Bool) async throws {
+        let current = TestService()
+        let old = FakeOtherVersionService(version: protocolVersion, isRecognized: false, terminals: [])
+        let scene = Scene(service: current) { sameBuild ? try current.connect() : try await old.connect() }
+        let lock = try DataStore(base: scene.base, appVersion: "0.1.0").openService()
+        defer { try? lock.close() }
+        try FileManager.default.removeItem(at: scene.base.appending(path: "data-version.json"))
+        scene.controller.environment.connectIfRunning = { throw NexoError.serviceUnavailable }
+        scene.controller.environment.runningShells = { _ throws(NexoError) in [.init(program: "demo", folder: "/demo")] }
+        let starting = Task { await scene.controller.start() }
+        if !sameBuild {
+            let dialog = try await scene.dialog(Self.title)
+            scene.click(dialog.cancelButton)
+        }
+        await starting.value
+        #expect(scene.controller.list.workspaces.count == 1)
+        #expect(scene.quitRequests == (sameBuild ? 0 : 1))
+        #expect(current.connections == (sameBuild ? 1 : 0))
+        #expect(await old.requests.endings == 0)
+        #expect(PrivateFolder(scene.base).names().contains("data-version.json"))
+        scene.controller.shutDown()
+    }
+
+    @Test(arguments: [true, false])
+    func openingDataNotice(denied: Bool) async throws {
+        let scene = Scene()
+        scene.controller.environment.openData = { _, _ in
+            throw denied ? DataStore.Problem.accessDenied : DataStore.Problem.unreadable
+        }
+        let starting = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog("Não foi possível abrir os dados do Nexo")
+        #expect(dialog.text.text == (denied ? "O Nexo não tem acesso à pasta dos dados." : "O Nexo não conseguiu ler a pasta dos dados."))
+        #expect(scene.window.firstResponder === dialog.cancelButton)
+        #expect(dialog.buttons.map(\.label.text) == ["Encerrar", "Tentar de novo"])
+        scene.esc()
+        await starting.value
+        #expect(scene.quitRequests == 1 && scene.service.connections == 0)
+    }
+
     @Test func dataOpeningRetry() async throws {
         let scene = Scene()
         let problems = Mutex<[DataStore.Problem]>([.noSpace, .noAccess, .other])

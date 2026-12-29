@@ -167,7 +167,7 @@ final class WorkspaceController {
                 guard await connection.replaceBeforeOpening() else { return false }
                 mayReplace = false
             } catch {
-                let problem = error as? DataStore.Problem ?? .other
+                let problem = error as? DataStore.Problem ?? .unreadable
                 guard let answer = await questions.ask(.openingData(problem)) else { return false }
                 if answer == 0 {
                     environment.quit()
