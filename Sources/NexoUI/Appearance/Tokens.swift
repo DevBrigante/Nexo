@@ -37,7 +37,8 @@ struct Tokens: Sendable {
     let fieldBackground, fieldBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
-    let dialogOverlay, closeHighlight, previewFill, shadow: AlphaColor
+    let emptyAreaBorder: ColorValue
+    let dialogOverlay, closeHighlight, previewFill, emptyAreaFill, shadow: AlphaColor
     /// Where a frame that is being moved came from.
     let previousPlace: AlphaColor
     /// Inside the box around the group, and inside the lasso.
@@ -87,9 +88,11 @@ struct Tokens: Sendable {
             brandDot: color(0x6FAFFF, 0x6FAFFF),
             tipBackground: color(0x303135, 0x3A3B40),
             tipText: color(0xFFFFFF, 0xFFFFFF),
+            emptyAreaBorder: color(0xADB6C2, 0x4E525A),
             dialogOverlay: AlphaColor(color: ColorValue(0x182333), alpha: 0.25),
             closeHighlight: AlphaColor(color: color(0x202124, 0xFFFFFF), alpha: theme == .light ? 0.10 : 0.13),
             previewFill: AlphaColor(color: ColorValue(0x007AFF), alpha: 0.04),
+            emptyAreaFill: AlphaColor(color: color(0xFFFFFF, 0x1C1D20), alpha: 0.5),
             shadow: AlphaColor(color: ColorValue(0x18212B), alpha: 0.16),
             previousPlace: AlphaColor(color: blue, alpha: 0.4),
             groupFill: AlphaColor(color: blue, alpha: 0.024),

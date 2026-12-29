@@ -47,6 +47,8 @@ enum CanvasNotice: Equatable, Sendable {
     case shellFailedToReopen
     /// With the whole path, and only the name shows.
     case folderMissing(String)
+    /// The folder of the worktree where the drawing started was gone before release.
+    case destinationMissing(String)
     case destinationChanged
     case noService
     case reconnecting
@@ -84,6 +86,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService: "Não foi possível iniciar o serviço do Nexo."
         case .folderMissing(let folder):
             "A pasta \(ProgramList.short(ProgramList.name(ofFolder: folder, home: ""))) não foi encontrada."
+        case .destinationMissing(let folder):
+            "A pasta \(short(ProgramList.name(ofFolder: folder, home: ""))) não foi encontrada. Nenhum terminal foi aberto."
         case .reconnecting: "Reconectando…"
         case .serviceStopped: "O serviço parou. Os terminais voltaram com um shell novo."
         case .otherVersion: "Os terminais abertos são de outra versão do Nexo."
@@ -113,7 +117,7 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
-        case .folderMissing, .destinationChanged: .warning
+        case .folderMissing, .destinationMissing, .destinationChanged: .warning
         case .reconnecting, .layout, .alreadyOpen: .neutral
         case .folderLocated: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
@@ -129,8 +133,8 @@ enum CanvasNotice: Equatable, Sendable {
             "Tentar de novo"
         case .folderMissing: "Localizar"
         case .reconnecting, .textNotSaved: nil
-        case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList, .listFull,
-             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+        case .shellFailedToOpen, .destinationMissing, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout,
+             .newerList, .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
         case .layout(let message): message.action

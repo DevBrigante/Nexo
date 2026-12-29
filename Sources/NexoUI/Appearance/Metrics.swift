@@ -444,4 +444,81 @@ enum Metrics {
         static let noCommitsGap: CGFloat = 90
         static let pathLetters = 68
     }
+
+    enum WorktreeBar {
+        static let size = CGSize(width: 176, height: 38)
+        /// To the left and to the bottom of the canvas.
+        static let margin: CGFloat = 16
+        static let gapBeforeZoom: CGFloat = 12
+        static let icon: CGFloat = 18
+        static let iconX: CGFloat = 12
+        static let nameX: CGFloat = 38
+        static let arrow: CGFloat = 15
+        /// From the left edge of the arrow to the right edge of the bar.
+        static let arrowInset: CGFloat = 28
+        static let nameTrailingGap: CGFloat = 8
+    }
+
+    enum WorktreePanel {
+        /// The panel is smaller, and closer to the edge, when the folder has no Git.
+        struct Shape {
+            let x, width: CGFloat
+            /// Above the worktree bar.
+            let barGap: CGFloat
+
+            static let regular = Shape(x: 20, width: 396, barGap: 17)
+            static let noGit = Shape(x: 16, width: 344, barGap: 22)
+        }
+
+        static let topMargin: CGFloat = 62
+        static let radius: CGFloat = 17
+        static let header: CGFloat = 56
+        static let headerLeading: CGFloat = 22
+        static let headerDrop: CGFloat = 1
+        static let closeSize: CGFloat = 18
+        static let closeHit: CGFloat = 32
+        static let closeTrailing: CGFloat = 13
+        static let listLeading: CGFloat = 16
+        static let listTrailing: CGFloat = 16
+        static let listTop: CGFloat = 17
+        static let listBottom: CGFloat = 17
+        static let rowHeight: CGFloat = 57
+        static let rowSpacing: CGFloat = 7
+        static let rowRadius: CGFloat = 8
+        static let rowLeading: CGFloat = 12
+        static let rowTrailing: CGFloat = 15
+        static let rowIcon: CGFloat = 21
+        static let rowIconGap: CGFloat = 13
+        static let rowTextGap: CGFloat = 5
+        static let rowLift: CGFloat = 1
+        static let rowArrow: CGFloat = 16
+        static let truncatedTop: CGFloat = 10
+        static let truncatedHeight: CGFloat = 20
+        static let messageHorizontal: CGFloat = 22
+        static let messageVertical: CGFloat = 24
+        static let messageGap: CGFloat = 8
+        static let retryTop: CGFloat = 18
+        static let retryWidth: CGFloat = 140
+        static let loadingHeight: CGFloat = 76
+        static let noGitHeight: CGFloat = 102
+        static let noGitHorizontal: CGFloat = 23
+        static let noGitVertical: CGFloat = 19
+        static let noGitGap: CGFloat = 12
+        static let errorHeight: CGFloat = 132
+        static let shadow: CGFloat = 30
+    }
+
+    enum Area {
+        static let radius: CGFloat = 12
+        static let dash: [CGFloat] = [6, 5]
+        static let labelTop: CGFloat = 0
+        static let labelIcon: CGFloat = 18
+        static let labelGap: CGFloat = 7
+        static let emptyIcon: CGFloat = 36
+        /// From the top of the dashed box to the top of the folder icon.
+        static let emptyIconTop: CGFloat = 110
+        /// From the bottom of the folder icon to the top of the path.
+        static let pathGap: CGFloat = 22
+        static let pathPadding: CGFloat = 24
+    }
 }

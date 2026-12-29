@@ -3,7 +3,7 @@ import NexoProtocol
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow
+    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch
 
     private static let box: CGFloat = 20
 
@@ -80,6 +80,12 @@ enum Icon: String, CaseIterable {
         case .arrow:
             move(3, 10); line(17, 10)
             move(11, 4); line(17, 10); line(11, 16)
+        case .branch:
+            move(5, 6); line(5, 14)
+            move(5, 13); drawing.addCurve(to: point(15, 6), control1: point(5, 8), control2: point(15, 13), transform: t)
+            drawing.addEllipse(in: CGRect(x: 3, y: 2, width: 4, height: 4), transform: t)
+            drawing.addEllipse(in: CGRect(x: 13, y: 2, width: 4, height: 4), transform: t)
+            drawing.addEllipse(in: CGRect(x: 3, y: 14, width: 4, height: 4), transform: t)
         }
         return drawing
     }
