@@ -1,0 +1,97 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import Testing
+
+@Suite(.serialized, .timeLimit(.minutes(3))) struct LocalFileLimitTests {
+    @Test func fullListsAndSelectionsAreNeverSilentlyTruncated() async throws {
+        let site = try await LocalSite()
+        for i in 0..<1_000 { try site.put("item-\(i)", "") }
+        let survey = try await site.survey()
+        #expect(survey.choices.count == 1_000)
+        let ids = survey.choices.map(\.file.id)
+        #expect(try survey.select(site.plan, ids: Array(ids.prefix(500))).count == 500)
+        #expect(throws: LocalFilesProblem.selectionTooLarge) {
+            _ = try survey.select(site.plan, ids: Array(ids.prefix(501)))
+        }
+        try site.put("item-1000", "")
+        #expect(try await site.inspect() == .blocked(.tooManyFiles))
+        #expect(!isPresent(site.plan.folder))
+    }
+
+    @Test func fileAndAggregateBytes() async throws {
+        let site = try await LocalSite()
+        try site.put("large", "")
+        let file = try FileHandle(forWritingTo: URL(filePath: site.project + "/large"))
+        defer { try? file.close() }
+        try file.truncate(atOffset: 50 << 20)
+        let survey = try await site.survey()
+        let choice = try #require(survey.choices.first)
+        #expect(choice.file.size == 50 << 20)
+        // Exercise the aggregate check without allocating half a gigabyte.
+        var copies: [LocalChoice] = []
+        for i in 0...10 {
+            let item = LocalFile(id: UUID(), path: "item-\(i)", size: i == 10 ? 1 : choice.file.size)
+            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, base: nil, tracked: false))
+        }
+        let full = LocalSurvey(
+            plan: survey.plan, source: survey.source, destination: survey.destination, ancestor: survey.ancestor,
+            index: survey.index, choices: copies, preview: survey.preview
+        )
+        let ids = copies.map(\.file.id)
+        #expect(try full.select(site.plan, ids: Array(ids.prefix(10))).count == 10)
+        #expect(throws: LocalFilesProblem.selectionTooLarge) { _ = try full.select(site.plan, ids: ids) }
+        try file.truncate(atOffset: (50 << 20) + 1)
+        #expect(try await site.inspect() == .blocked(.fileTooLarge))
+    }
+
+    @Test func unavailableSourceAndOverlappingDestination() async throws {
+        var site = try await LocalSite()
+        let plan = site.plan
+        site.plan.folder = site.project + "/new"
+        #expect(try await site.inspect() == .git(.folderInvalid))
+        site.plan = plan
+        try await site.disk.run(site.project, "checkout", "--detach")
+        #expect(try await site.inspect() == .blocked(.unavailable))
+        try await site.disk.run(site.project, "checkout", "main")
+        try await site.disk.run(site.project, "sparse-checkout", "set", "none")
+        #expect(try await site.inspect() == .blocked(.unsafeIndex))
+    }
+
+    @Test func gitlinksAreExcludedButDoNotPreventOtherChanges() async throws {
+        let site = try await LocalSite()
+        let commit = try await site.disk.run(site.project, "rev-parse", "HEAD")
+        try await site.disk.run(site.project, "update-index", "--add", "--cacheinfo", "160000,\(commit),module")
+        try await site.disk.run(site.project, "commit", "-m", "gitlink")
+        try site.put("selected")
+        #expect(try await site.survey().preview.files.map(\.path) == ["selected"])
+    }
+
+    @Test func inspectionNeverRunsRepositoryPrograms() async throws {
+        let site = try await LocalSite(), disk = site.disk, project = site.project
+        let folder = try disk.folder("hooks"), marker = disk.base + "/ran"
+        let script = "touch '\(marker)'\ncat >/dev/null"
+        for hook in ["reference-transaction", "post-checkout", "post-index-change", "post-merge"] {
+            _ = try disk.script("hooks/" + hook, script)
+        }
+        try await disk.run(project, "config", "core.hooksPath", folder)
+        try await disk.run(project, "branch", "control")
+        try #require(isPresent(marker))
+        try FileManager.default.removeItem(atPath: marker)
+        let program = try disk.script("program", script)
+        for key in ["core.fsmonitor", "diff.external", "diff.unsafe.textconv", "merge.unsafe.driver", "core.pager",
+                    "credential.helper", "filter.we=ird.clean", "filter.ú.smudge", "filter.lfs.process"] {
+            try await disk.run(project, "config", key, program)
+        }
+        try site.put("a.txt")
+        let survey = try await site.survey()
+        guard case .created = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        #expect(!isPresent(marker))
+        var next = site
+        next.plan.start = .new(branch: "second", from: .branch("main"))
+        next.plan.folder = disk.base + "/second"
+        try site.put(".gitattributes", "a.txt filter=we=ird\n")
+        #expect(try await next.inspect() == .git(.needsPrograms))
+        #expect(!isPresent(marker))
+    }
+}
