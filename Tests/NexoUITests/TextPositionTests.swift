@@ -106,6 +106,39 @@ struct TextPositionTests {
         }
     }
 
+    @Test func `the first recent row and the button without results start where the design has them`() async throws {
+        let scene = Scene()
+        let recent = SearchItem(
+            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
+            subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: nil, action: .area(UUID())
+        )
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app-pedidos", items: [], recentItems: [recent], onOpen: { _ in }, onClose: {}
+        )
+        let panel = SearchPanelHostView(model: model)
+        scene.canvas.show(searchPanel: panel)
+        let background = Tokens.of(.light).dialogBackground
+        /// Where something is drawn below the hint, in this column.
+        func top(_ x: Int) async throws -> Int? {
+            await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+            let screenshot = try scene.screenshot(panel)
+            try #require(screenshot.color(x, 325).isClose(background))
+            return (325..<430).first { !screenshot.color(x, $0).isClose(background) }
+        }
+        // Between the text of the row and its arrow.
+        try #require(await waitUntil { (try? await top(700)) != nil })
+        let row = try #require(try await top(700))
+        #expect(abs(CGFloat(row) - 334) <= 1.5, "\(row)")
+        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+
+        model.query = "reembolso"
+        try #require(await waitUntil { (try? await top(700)) == nil })
+        // Between the edge of the button and its text.
+        let button = try #require(try await top(325))
+        #expect(abs(CGFloat(button) - 353.5) <= 1.5, "\(button)")
+        #expect(panel.cardFrame.height == Metrics.SearchPanel.minHeight)
+    }
+
     /// The form of the design is taller, with a part that is still to come. Here everything counts from the top of the card.
     @Test func `the texts of the form of a worktree and of the list of the branches sit where the design has them`() {
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
