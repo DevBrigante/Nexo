@@ -57,7 +57,7 @@ final class WorkspaceController {
     private var deniedProjects: Set<UUID> = []
     /// Counts the readings of folders, in the order they were asked for.
     private var lastReading = 0
-    /// Of each project, the last complete reading that answered.
+    /// Of each project, the last reading that told whether macOS lets Nexo in: any that was denied, or a complete one.
     private var newestReadings: [UUID: (number: Int, report: FolderReport)] = [:]
     /// The terminals whose shell did not open, and the last reading asked for before one of a project failed.
     private var failedShells: Set<TerminalID> = []
@@ -499,7 +499,7 @@ final class WorkspaceController {
         // The project of this folder may be in the list that could not be read.
         readListAgain()
         let earlier = lastReading, reading = nextReading()
-        let answer = await read(folder, .git(knownCommit: nil), choice) {
+        let answer = await read(folder, .git(knownCommit: nil), reading, choice) {
             $0.ask(.cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
         }
         guard let report = answer else { return }
@@ -565,7 +565,7 @@ final class WorkspaceController {
         let earlier = lastReading, reading = nextReading()
         // With a known commit, Git is what decides.
         let check = FolderCheck.git(knownCommit: workspace.firstCommit, waitsForGit: workspace.firstCommit != nil)
-        let answer = await read(folder, check, choice) {
+        let answer = await read(folder, check, reading, choice) {
             $0.ask(.cannotOpen, project: workspace.name, folder: folder) { await $0.locate(id) }
         }
         guard let report = answer else { return }
@@ -625,7 +625,8 @@ final class WorkspaceController {
     /// What the service says of a folder the person has just chosen. `nil` without an answer, or if meanwhile the person
     /// chose something else. With one, the card stays until `stopOpeningIndicator`: there may be more to wait for.
     private func read(
-        _ folder: String, _ check: FolderCheck, _ choice: Int, onSilence: @escaping @MainActor (WorkspaceController) -> Void
+        _ folder: String, _ check: FolderCheck, _ reading: Int, _ choice: Int,
+        onSilence: @escaping @MainActor (WorkspaceController) -> Void
     ) async -> FolderReport? {
         guard await connection.connect() != nil, choice == self.choice else { return nil }
         startOpeningIndicator(for: folder, choice: choice, onSilence: onSilence)
@@ -635,7 +636,9 @@ final class WorkspaceController {
             return nil
         }
         // The folder may come with a slash at the end.
-        if report == .denied, let known = list.workspace(at: URL(filePath: folder).path) { deniedProjects.insert(known.id) }
+        if report == .denied, let known = list.workspace(at: URL(filePath: folder).path) {
+            know(report, from: reading, of: known.id)
+        }
         return report
     }
 
@@ -700,9 +703,10 @@ final class WorkspaceController {
         // The person may have shown another folder meanwhile.
         guard list.workspace(workspace.id)?.folder == workspace.folder else { return report }
         if case .git = check { return know(report, from: reading, of: workspace.id) }
-        // A quick one says little, and nothing when a complete one that began later has already answered.
+        // Being denied is as certain in a quick one, and what began before it no longer gives the access back.
+        if report == .denied { return know(report, from: reading, of: workspace.id) }
+        // Otherwise it says little, and nothing when one that began later has already answered.
         if let newest = newestReadings[workspace.id], newest.number > reading { return newest.report }
-        if report == .denied { deniedProjects.insert(workspace.id) }
         return report
     }
 

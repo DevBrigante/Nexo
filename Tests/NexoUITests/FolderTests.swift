@@ -518,6 +518,44 @@ struct FolderProblemTests {
         #expect(scene.controller.list.workspace(app.id)?.branch == "fix" && scene.canvas.dialog == nil)
     }
 
+    /// The denial comes from choosing the same folder or, with `isQuick`, from the quick look on the way into the project.
+    @Test(arguments: [true, false])
+    func `a reading from before a denial does not give the access back`(isQuick: Bool) async throws {
+        defer { disk.cleanUp() }
+        let app = project(try disk.folder("app-pedidos")), other = project(try disk.folder("other"))
+        let readings = Record<Bool>(), released = Record<Bool>(), closed = Record<Bool>(), answers = FolderAnswers()
+        let service = TestService(inspectFolder: { folder, check in
+            let ready = FolderReport.ready(path: folder, git: .none)
+            guard folder == app.folder else { return ready }
+            guard case .git = check else { return isQuick && !closed.all.isEmpty ? .denied : ready }
+            readings.add(true)
+            switch readings.all.count {
+            case 1: return ready
+            case 2:
+                // The folder opened, and Git goes on.
+                while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                return ready
+            default: return .denied
+            }
+        })
+        let scene = Scene(service: service, projects: [app, other]) { try await answers.connect(to: service.connect()) }
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(await waitUntil { readings.all.count == 2 })
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+
+        closed.add(true)
+        if isQuick { await scene.controller.enter(app.id) } else { await scene.choose(app.folder) }
+        #expect(scene.said?.first == "Sem acesso à pasta")
+        scene.esc()
+        released.add(true)
+        try await scene.wait(for: answers)
+        scene.window.switchProject(nil)
+        #expect(try #require(scene.canvas.workspacePanel).model.folderBadges == [app.id: .denied])
+        #expect(scene.controller.document.id == other.id)
+    }
+
     // MARK: Locating
 
     @Test func `a folder that is not of the project is refused, and nothing changes`() async throws {
