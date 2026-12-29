@@ -398,16 +398,22 @@ struct WorktreeCompareViewTests {
         let font = Fonts.diffCode
         func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
         let texts = [
-            String(repeating: "a", count: 40), String(repeating: "e\u{301}", count: 39), String(repeating: "ã", count: 38),
+            String(repeating: "a", count: 48), String(repeating: "e\u{301}", count: 39), String(repeating: "ã", count: 38),
             String(repeating: "\u{65E5}", count: 30), String(repeating: "\u{1F600}", count: 25),
             String(repeating: "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", count: 12), "",
         ]
         #expect(CodeLinesView.width(of: texts, font) == texts.map(width).max())
-        for text in texts { #expect(CodeLinesView.width(of: [text, "a"], font) == max(width(text), width("a"))) }
+        for text in texts {
+            for other in ["a", texts[0]] { #expect(CodeLinesView.width(of: [text, other], font) == max(width(text), width(other))) }
+        }
         #expect(CodeLinesView.width(of: [], font) == 0)
         // Only some of them are measured, and none is wider than what the others may take.
         let many = (0..<40_000).map { String(repeating: "\u{1F600}", count: 20 + $0 % 7) }
         #expect(CodeLinesView.width(of: many, font) >= width(many[6]))
+        for letters in ["\u{65E5}", "e\u{301}"] {
+            let first = Array(repeating: String(repeating: letters, count: 30), count: CodeLinesView.measuredLines * 2)
+            #expect(CodeLinesView.width(of: first + [texts[0]], font) >= width(texts[0]))
+        }
     }
 
     @Test func `single binary diff shows Ver arquivo in footer and falls back or disables when missing`() async throws {
