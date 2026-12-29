@@ -91,6 +91,11 @@ extension GitCommand {
         path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= pathLimit
     }
 
+    /// Of a path or of a reference. By the bytes, as the disk does: a mark after a bar makes one character with it.
+    static func parts(_ path: String) -> [String] {
+        path.utf8.split(separator: UInt8(ascii: "/")).map { String(decoding: $0, as: UTF8.self) }
+    }
+
     /// Blocks its thread until it is done, and starts nothing after `deadline`.
     ///
     /// `worktree list` only reads: it runs no hook and no filter, and `run` turns off the rest that a repository may ask for.
@@ -184,6 +189,12 @@ extension GitCommand {
         return (worktrees, isWhole)
     }
 
+    /// Also of one that `parseWorktrees` leaves out. The disk of a Mac does not tell `Feat` from `feat`.
+    static func hasWorktree(of branch: String, in data: Data) -> Bool {
+        let field = "branch refs/heads/\(branch)".lowercased()
+        return data.split(separator: 0).contains { String(decoding: $0, as: UTF8.self).lowercased() == field }
+    }
+
     /// Instead of the main worktree, the entry of a repository that has none.
     private static func isBare(_ values: [Data.SubSequence]) -> Bool { values.contains { $0.elementsEqual("bare".utf8) } }
 
@@ -197,7 +208,8 @@ extension GitCommand {
               let commit = value("HEAD").map({ String(decoding: $0, as: UTF8.self) }), isCommit(commit)
         else { return nil }
         let branch = value("branch").flatMap { LocalGit.branchName(ofReference: String(decoding: $0, as: UTF8.self)) }
-        return Worktree(path: path, branch: branch, commit: commit, isMain: isMain)
+        let isWhole = !WorktreeCreation.unfinishedLocks.contains { values.contains(Data("locked \($0)".utf8)) }
+        return Worktree(path: path, branch: branch, commit: commit, isMain: isMain, creation: isWhole ? .done : .unfinished)
     }
 
     /// Whether a shell can go in, and which worktree it finds there.

@@ -157,6 +157,10 @@ enum Metrics {
             var lineSpacing: CGFloat = 8
             /// From its middle to the middle of the canvas.
             var aboveMiddle: CGFloat = 0
+            /// From one line of the secondary text to the next. `nil` as the font has it.
+            var secondaryPitch: CGFloat?
+            /// `nil` for all the room there is.
+            var secondaryWidth: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -181,6 +185,13 @@ enum Metrics {
                 size: CGSize(width: 438, height: 260), textY: 77, secondaryY: 101, titleX: 22, buttonsRight: 23,
                 buttonsBottom: 26, buttonSpacing: 8, lineSpacing: 7, aboveMiddle: 7
             )
+            static let occupied = {
+                var shape = locate
+                shape.secondaryPitch = 24
+                // The first line ends at "Escolha outro": it takes 278, the second one 304, and with one more word 339.
+                shape.secondaryWidth = 321
+                return shape
+            }()
         }
 
         static let radius: CGFloat = 17
@@ -568,6 +579,12 @@ enum Metrics {
         static let rowArrow: CGFloat = 16
         static let truncatedTop: CGFloat = 10
         static let truncatedHeight: CGFloat = 20
+        /// From the last worktree to the line above "Nova worktree", and from it to the row.
+        static let createDividerTop: CGFloat = 24
+        static let createTop: CGFloat = 9
+        /// Of the line, more than the rows.
+        static let createDividerLeading: CGFloat = 6
+        static let createDividerTrailing: CGFloat = 10
         static let messageHorizontal: CGFloat = 22
         static let messageVertical: CGFloat = 24
         static let messageGap: CGFloat = 8
@@ -595,6 +612,79 @@ enum Metrics {
         static let pathGap: CGFloat = 22
         static let pathHeight: CGFloat = 21
         static let pathPadding: CGFloat = 24
+        /// Between the name and where it came from.
+        static let originGap: CGFloat = 54
+        static let originMiddle: CGFloat = 9.5
+        /// From the top of the dashed box, while the worktree is being made.
+        static let statusMiddle: CGFloat = 232.5
+        static let statusPadding: CGFloat = 12
+        static let barTop: CGFloat = 271
+        static let barWidth: CGFloat = 340
+    }
+
+    /// Of a new worktree. The Y of each thing counts from the top of the card.
+    enum WorktreeForm {
+        static let size = CGSize(width: 506, height: 477)
+        /// From its middle to the middle of the canvas.
+        static let aboveMiddle: CGFloat = 4
+        static let titleX: CGFloat = 22
+        static let x: CGFloat = 26
+        static let fieldSize = CGSize(width: 451, height: 34)
+        static let fieldRadius: CGFloat = 7
+        static let fieldInset: CGFloat = 11
+        /// What the text field of AppKit puts before its text.
+        static let fieldPadding: CGFloat = 2
+        static let icon: CGFloat = 18
+        /// In its field.
+        static let iconX: CGFloat = 424
+        static let iconY: CGFloat = 9
+        /// The middle of the name of the first field, its top, and from one field to the next.
+        static let labelMiddle: CGFloat = 85.5
+        static let fieldTop: CGFloat = 100
+        static let step: CGFloat = 73
+        /// From the bottom of a field to the middle of what is wrong with it, and how much that pushes the next one.
+        static let problemMiddle: CGFloat = 36.5
+        static let problemHeight: CGFloat = 41
+        /// The same, for what is below the last field.
+        static let helpMiddle: CGFloat = 33.5
+        static let existingX: CGFloat = 313
+        /// From the top of "Usar existente" to its field. It sits a little higher than the name of the field.
+        static let existingAboveField: CGFloat = 25
+        static let existingHeight: CGFloat = 17
+        static let lineX: CGFloat = 25
+        static let lineWidth: CGFloat = 452
+        /// At the least, from the top of the card and from the bottom of the last field.
+        static let lineTop: CGFloat = 364
+        static let fieldToLine: CGFloat = 43
+        static let lineToButtons: CGFloat = 46
+        static let cancelWidth: CGFloat = 103
+        static let createWidth: CGFloat = 185
+        static let buttonSpacing: CGFloat = 10
+        static let buttonsRight: CGFloat = 29
+        static let buttonsBottom: CGFloat = 35
+        /// Around the card, in a window with little room.
+        static let margin: CGFloat = 12
+        /// How much of the space above the buttons may go away there.
+        static let slack: CGFloat = 60
+    }
+
+    /// Of the branches that exist.
+    enum BranchList {
+        static let size = CGSize(width: 442, height: 424)
+        static let aboveMiddle: CGFloat = 13
+        static let titleX: CGFloat = 22
+        static let listHeight: CGFloat = 228
+        static let listTop: CGFloat = 24
+        static let listBottom: CGFloat = 15
+        static let listSide: CGFloat = 19
+        static let rowSpacing: CGFloat = 9
+        static let footerX: CGFloat = 25
+        static let footerMiddle: CGFloat = 305.5
+        static let backWidth: CGFloat = 112
+        static let confirmWidth: CGFloat = 154
+        static let buttonSpacing: CGFloat = 10
+        static let buttonsRight: CGFloat = 24
+        static let buttonsBottom: CGFloat = 36
     }
 
     enum SearchPanel {

@@ -85,7 +85,9 @@ final class CanvasView: NSView {
     private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
     private(set) var loading: LoadingView?
-    private(set) var dialog: DialogView?
+    /// The question or the form over everything else.
+    private(set) var modal: ModalView?
+    var dialog: DialogView? { modal as? DialogView }
     private(set) var preview: TerminalPreviewView?
     private(set) var tip: TipView?
     private weak var tipOwner: TerminalFrameView?
@@ -377,7 +379,7 @@ final class CanvasView: NSView {
     private var takesGestures: Bool {
         if case .drawing = press { return false }
         // The panel leaves most of the canvas in view.
-        return !isArranging && dialog == nil && loading == nil && searchPanel == nil && openingView == nil
+        return !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
             && welcomeView == nil && window?.attachedSheet == nil
     }
 
@@ -389,10 +391,10 @@ final class CanvasView: NSView {
     /// Whether there is a project to go to.
     var hasProjects = false
     var canSwitchProject: Bool {
-        hasProjects && dialog == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
+        hasProjects && modal == nil && openingView == nil && loading == nil && window?.attachedSheet == nil
     }
     var canOpenWorktreePanel: Bool {
-        dialog == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
     var canOpenSearchPanel: Bool {
@@ -404,9 +406,9 @@ final class CanvasView: NSView {
             && window?.attachedSheet == nil
     }
 
-    /// The SwiftUI cards on the canvas, the one on top first.
+    /// What has a list of its own, the one on top first. A question has nothing to scroll.
     private var cards: [NSView] {
-        let cards: [NSView?] = [openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
+        let cards: [NSView?] = [dialog == nil ? modal : nil, openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
         return cards.compactMap { $0 }
     }
 
@@ -565,7 +567,7 @@ final class CanvasView: NSView {
     /// Something on the canvas has to leave before the terminals get the keyboard. A sheet is another window, with a keyboard
     /// of its own.
     var hasCard: Bool {
-        dialog != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
+        modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
             || openingView != nil || welcomeView != nil
     }
 
@@ -768,11 +770,12 @@ final class CanvasView: NSView {
         }
     }
 
-    func show(dialog replacement: DialogView?) {
+    func show(dialog replacement: ModalView?) {
         defer { contentChanged() }
-        if dialog != nil || replacement != nil { ignoresSecondClick = true }
-        dialog?.removeFromSuperview()
-        dialog = replacement
+        if modal != nil || replacement != nil { ignoresSecondClick = true }
+        modal?.removeFromSuperview()
+        modal = replacement
+        cancelGesturesOfGoneCards()
         guard let replacement else { return takeLostKeyboard() }
         cancelArranging()
         deactivateTool()
@@ -856,7 +859,7 @@ final class CanvasView: NSView {
                 press = .cancelled
                 return true
             }
-            guard dialog == nil, loading == nil else { return false }
+            guard modal == nil, loading == nil else { return false }
             if let openingView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
@@ -899,6 +902,11 @@ final class CanvasView: NSView {
             if isControl(point) {
                 forward(event, to: view(at: point) as? Clickable)
             } else if isToolActive {
+                // There is no folder for a terminal yet.
+                guard !isPreparing(at: point) else {
+                    press = .cancelled
+                    break
+                }
                 let start = camera.toDocument(point)
                 press = .drawing(AreaDrawing(from: start, slack: CanvasMetrics.clickSlack / camera.scale))
                 onGesture?()
@@ -964,23 +972,26 @@ final class CanvasView: NSView {
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
-            if let panel = searchPanel, dialog == nil, takesSearchPanelKey(event, in: panel) {
+            if let panel = searchPanel, modal == nil, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = workspacePanel, dialog == nil, takesPanelKey(event, in: panel) {
+            if let panel = workspacePanel, modal == nil, takesPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = worktreePanel, dialog == nil, takesWorktreePanelKey(event, in: panel) {
+            if let panel = worktreePanel, modal == nil, takesWorktreePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
-            if let panel = mapPanel, dialog == nil, !isArranging, !isDrawing,
+            if let panel = mapPanel, modal == nil, !isArranging, !isDrawing,
                !(window?.firstResponder is TerminalScreenView), takesMapPanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
+            // Held down, it may be the one that brought this card, or that took away the one before.
+            let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
+            if event.isARepeat, modal != nil, answers { return true }
             let isForTerminal = window?.firstResponder is TerminalScreenView
             // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
             // terminal got the keyboard meanwhile.
@@ -1079,15 +1090,15 @@ final class CanvasView: NSView {
 
     private func takes(_ event: NSEvent) -> Bool {
         let isEsc = event.charactersIgnoringModifiers == "\u{1B}"
-        if isArranging, dialog == nil {
+        if isArranging, modal == nil {
             if isEsc, case .resize? = cancelArranging() { onCancelResize?() }
             return true
         }
-        if isDrawing, dialog == nil {
+        if isDrawing, modal == nil {
             if isEsc { deactivateTool() }
             return true
         }
-        guard isEsc, dialog == nil else { return false }
+        guard isEsc, modal == nil else { return false }
         if openingView != nil {
             onCancelReading?()
             return true
@@ -1145,7 +1156,7 @@ final class CanvasView: NSView {
 
     /// Whether a press here may be for the frame of a terminal.
     func canArrange(at point: CGPoint) -> Bool {
-        guard dialog == nil, enlarged == nil, !isToolActive, !isControl(point) else { return false }
+        guard modal == nil, enlarged == nil, !isToolActive, !isControl(point) else { return false }
         if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
         guard let found = view(at: point), !(found is Clickable) else { return false }
         return found === self || found.isDescendant(of: framesLayer)
@@ -1173,6 +1184,12 @@ final class CanvasView: NSView {
         } || noticeButton(at: point) != nil
     }
 
+    /// Whether this is in the area of a worktree that is still being made.
+    private func isPreparing(at point: CGPoint) -> Bool {
+        let place = camera.toDocument(point)
+        return areaViews.contains { $0.isPreparing && $0.areaFrame.contains(place) }
+    }
+
     private func showPreview(_ area: CGRect, from start: CGPoint) {
         let preview = preview ?? TerminalPreviewView(theme: theme, folder: previewFolder, branch: previewBranch)
         preview.frame = area
@@ -1190,7 +1207,7 @@ final class CanvasView: NSView {
     }
 
     private func noticeButton(at point: CGPoint) -> Clickable? {
-        guard dialog == nil, let button = notice?.button, view(at: point) === button else { return nil }
+        guard modal == nil, let button = notice?.button, view(at: point) === button else { return nil }
         return button
     }
 
@@ -1235,14 +1252,15 @@ final class CanvasView: NSView {
         case .macButton: return .arrow
         case .canvas, nil: break
         }
+        if isToolActive, !isControl(point), isPreparing(at: point) { return .arrow }
         if isToolActive, !isControl(point) { return Cursors.drawing }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         switch found {
-        case is Clickable: return .pointingHand
+        case let button as Clickable: return button.isEnabled ? .pointingHand : .arrow
         case let screen as TerminalScreenView: return screen.textCursor
         default:
-            if isFilterField(found, at: point) { return .iBeam }
+            if isFilterField(found, at: point) || isModalField(found) { return .iBeam }
             return isCardButton(found, at: point) ? .pointingHand : .arrow
         }
     }
@@ -1262,6 +1280,10 @@ final class CanvasView: NSView {
             return convert(field.bounds, from: field).contains(point)
         }
         return false
+    }
+
+    private func isModalField(_ found: NSView?) -> Bool {
+        modal?.textFields.contains { found?.isDescendant(of: $0) == true } ?? false
     }
 
     /// Whether the pointer gets to the text of this terminal, with nothing on top.
@@ -1323,12 +1345,12 @@ final class CanvasView: NSView {
         openingView?.apply(newTheme)
         notice?.apply(newTheme)
         loading?.apply(newTheme)
-        dialog?.apply(newTheme)
+        modal?.apply(newTheme)
         onThemeChange?(newTheme)
     }
 
     override func accessibilityChildren() -> [Any]? {
-        if let dialog { return [dialog] }
+        if let modal { return [modal] }
         if let loading { return [loading] }
         if let searchPanel { return [searchPanel] }
         return super.accessibilityChildren()

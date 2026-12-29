@@ -79,6 +79,9 @@ public final class CanvasModel {
         var above: UUID?
     }
 
+    /// The place of an area that is still to come. It counts for everything but the file.
+    public var reserved: CGRect?
+
     /// From back to front.
     private var waiting: [Waiting] = []
 
@@ -116,6 +119,7 @@ public final class CanvasModel {
     /// Of the terminals and of the empty areas.
     var items: [CGRect] {
         document.nodes.map(\.frame) + document.areas.filter { isEmpty($0.id) }.compactMap { bounds(of: $0.id) }
+            + [reserved].compactMap(\.self)
     }
 
     /// The area all items take. `nil` without any.
@@ -228,8 +232,9 @@ public final class CanvasModel {
     }
 
     /// The same, with the strip of its name.
-    public func labelledBounds(of area: UUID?) -> CGRect? {
-        guard let bounds = self.bounds(of: area) else { return nil }
+    public func labelledBounds(of area: UUID?) -> CGRect? { bounds(of: area).map(Self.labelled) }
+
+    private static func labelled(_ bounds: CGRect) -> CGRect {
         let label = CanvasMetrics.areaLabel
         return CGRect(x: bounds.minX, y: bounds.minY - label, width: bounds.width, height: bounds.height + label)
     }
@@ -257,10 +262,21 @@ public final class CanvasModel {
         return document.activeArea != before
     }
 
-    /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: to the right of all
-    /// there is, from its top, or in the middle of the visible area of an empty canvas. `nil` for the one of the project, and
-    /// for one whose folder cannot be used now.
-    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect) -> UUID? {
+    /// Where a new area goes: to the right of all there is, from its top, or in the middle of the visible area of an empty
+    /// canvas.
+    public func placeForArea(visibleArea: CGRect) -> CGRect {
+        let size = CanvasMetrics.emptyArea, limit = CanvasMetrics.positionLimit
+        var origin = CGPoint(
+            x: (visibleArea.midX - size.width / 2).rounded(), y: (visibleArea.midY - size.height / 2).rounded()
+        )
+        if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
+        origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
+        return CGRect(origin: origin, size: size)
+    }
+
+    /// The area of this worktree. One that is not on the canvas yet gets its place, without terminals: `place`, or the one of
+    /// any new area. `nil` for the one of the project, and for one whose folder cannot be used now.
+    public func addArea(for worktree: ListedWorktree, visibleArea: CGRect, at place: CGRect? = nil) -> UUID? {
         if let known = area(of: worktree.folder, identity: worktree.identity) {
             // A list with something missing did not take it there, and now the person asks for this one.
             if worktree.identity != nil, worktree.isReady, let i = document.areas.firstIndex(where: { $0.id == known.id }) {
@@ -271,15 +287,9 @@ public final class CanvasModel {
             return known.id
         }
         guard worktree.isReady, !worktree.isCurrent else { return nil }
-        let size = CanvasMetrics.emptyArea, limit = CanvasMetrics.positionLimit
-        var origin = CGPoint(
-            x: (visibleArea.midX - size.width / 2).rounded(), y: (visibleArea.midY - size.height / 2).rounded()
-        )
-        if let content = contentBounds() { origin = CGPoint(x: content.maxX + CanvasMetrics.areaGap, y: content.minY) }
-        origin = CGPoint(x: min(max(origin.x, -limit), limit), y: min(max(origin.y, -limit), limit))
         let new = CanvasArea(
             folder: worktree.folder, branch: worktree.title, identity: worktree.identity,
-            frame: CGRect(origin: origin, size: size)
+            frame: place ?? placeForArea(visibleArea: visibleArea)
         )
         // What the file would refuse would stop everything else from being saved.
         guard new.isValid else { return nil }
@@ -386,8 +396,12 @@ public final class CanvasModel {
     /// The same camera while the whole area is in view, with its name. Otherwise it moves only as far as it takes, and gets
     /// farther only when the area does not fit.
     public func cameraShowing(_ area: UUID?, in viewport: CGSize) -> Camera {
-        guard let content = labelledBounds(of: area) else { return camera }
-        return cameraShowing(content, in: viewport)
+        bounds(of: area).map { cameraShowing(areaIn: $0, in: viewport) } ?? camera
+    }
+
+    /// For an area with this place, even if it is still to come.
+    public func cameraShowing(areaIn place: CGRect, in viewport: CGSize) -> Camera {
+        cameraShowing(Self.labelled(place), in: viewport)
     }
 
     /// The same camera while this terminal is whole in view. Otherwise it moves only as far as it takes, and gets farther

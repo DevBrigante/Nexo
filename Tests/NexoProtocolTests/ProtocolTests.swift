@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 16 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 17 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -49,6 +49,12 @@ import Testing
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),
             .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
+            .branches(folder: "/tmp/naïve folder"),
+            .checkWorktree(WorktreePlan(
+                project: "/tmp/a", start: .new(branch: "feat/\"a\"", from: .branch("main")), folder: "/wt/naïve folder"
+            )),
+            .createWorktree(WorktreePlan(project: "/tmp/a", start: .new(branch: "a", from: .commit("0a")), folder: "/wt/a")),
+            .createWorktree(WorktreePlan(project: "/tmp/a", start: .existing(branch: "--detach"), folder: "/wt/a")),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),
@@ -85,23 +91,78 @@ import Testing
     @Test(arguments: [
         (WorktreeReport.noRepository, #"{"noRepository":{}}"#), (.unreadable, #"{"unreadable":{}}"#),
         (.repository([], .truncated), #"{"repository":{"extent":"truncated","worktrees":[]}}"#),
-        (
-            .repository([
-                Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
-                Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
-                Worktree(path: "/c", branch: "c", commit: "0c", identity: "c@1.2"),
-            ], .partial),
-            #"{"repository":{"extent":"partial","worktrees":["#
-                + #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"\/a"},"#
-                + #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"\/b"},"#
-                + #"{"branch":"c","commit":"0c","folder":"ready","identity":"c@1.2","isCurrent":false,"isMain":false,"path":"\/c"}]}}"#
-        ),
     ])
     func `the format of the worktrees does not change`(report: WorktreeReport, json: String) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
         #expect(try JSONDecoder().decode(WorktreeReport.self, from: Data(json.utf8)) == report)
+    }
+
+    @Test func `the format of each worktree of a report does not change`() throws {
+        let worktrees: [Worktree] = [
+            Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
+            Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
+            Worktree(path: "/c", branch: "c", commit: "0c", identity: "c@1.2"),
+            Worktree(path: "/d", branch: "d", commit: "0d", identity: "d@1.2", creation: .unfinished),
+        ]
+        // Added up in one expression, the compiler gives up on them.
+        let texts: [String] = [
+            #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"/a"}"#,
+            #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"/b"}"#,
+            #"{"branch":"c","commit":"0c","folder":"ready","identity":"c@1.2","isCurrent":false,"isMain":false,"path":"/c"}"#,
+            [
+                #"{"branch":"d","commit":"0d","creation":"unfinished","folder":"ready","identity":"d@1.2","#,
+                #""isCurrent":false,"isMain":false,"path":"/d"}"#,
+            ].joined(),
+        ]
+        let json: String = #"{"repository":{"extent":"partial","worktrees":["# + texts.joined(separator: ",") + "]}}"
+        try expect(WorktreeReport.repository(worktrees, .partial), json)
+    }
+
+    private func expect<Value: Codable & Equatable>(_ value: Value, _ json: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        #expect(String(decoding: try encoder.encode(value), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(Value.self, from: Data(json.utf8)) == value)
+    }
+
+    @Test func `the format of what it takes to make a worktree does not change`() throws {
+        try expect(
+            WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b"),
+            #"{"folder":"/b","project":"/a","start":{"new":{"branch":"b","from":{"branch":"main"}}}}"#
+        )
+        try expect(
+            WorktreePlan(project: "/a", start: .existing(branch: "b"), folder: "/b"),
+            #"{"folder":"/b","project":"/a","start":{"existing":{"branch":"b"}}}"#
+        )
+        try expect(BranchReport.unreadable, #"{"unreadable":{}}"#)
+        try expect(
+            BranchReport.branches([Branch(name: "a"), Branch(name: "b", isInUse: true, worktree: "/b")], isTruncated: true),
+            #"{"branches":{"isTruncated":true,"list":[{"isInUse":false,"name":"a"},{"isInUse":true,"name":"b","worktree":"/b"}]}}"#
+        )
+        try expect(WorktreeCheck(problem: .branchInUse(folder: nil)), #"{"problem":{"branchInUse":null}}"#)
+        try expect(WorktreeCheck(problem: nil), "{}")
+        try expect(WorktreeCheck(problem: .nameConflict(branch: "feat")), #"{"problem":{"nameConflict":"feat"}}"#)
+        try expect(
+            WorktreeOutcome.failed(.branchInUse(folder: "/b"), leavesWorktree: false),
+            #"{"failed":{"leavesWorktree":false,"problem":{"branchInUse":"/b"}}}"#
+        )
+        try expect(
+            WorktreeOutcome.created(Worktree(path: "/b", branch: "b", commit: "0b")),
+            #"{"created":{"branch":"b","commit":"0b","folder":"ready","isCurrent":false,"isMain":false,"path":"/b"}}"#
+        )
+    }
+
+    @Test(arguments: [
+        (WorktreeProblem.blankName, "blankName"), (.invalidName, "invalidName"), (.branchExists, "branchExists"),
+        (.branchMissing, "branchMissing"), (.folderInvalid, "folderInvalid"), (.folderOccupied, "folderOccupied"),
+        (.folderDenied, "folderDenied"), (.needsPrograms, "needsPrograms"), (.conditionalSettings, "conditionalSettings"),
+        (.filesMissing, "filesMissing"), (.gitBusy, "gitBusy"), (.noSpace, "noSpace"), (.denied, "denied"),
+        (.tooSlow, "tooSlow"), (.interrupted, "interrupted"), (.other, "other"),
+    ])
+    func `every reason not to make a worktree arrives as it left`(problem: WorktreeProblem, name: String) throws {
+        try expect(WorktreeOutcome.failed(problem, leavesWorktree: true), #"{"failed":{"leavesWorktree":true,"problem":{"\#(name)":{}}}}"#)
     }
 
     @Test func `what the service answers and tells comes back equal after encoding`() throws {

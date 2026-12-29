@@ -26,6 +26,10 @@ struct WindowEnvironment {
     var openingDelay: Duration = .milliseconds(300)
     /// Of what goes away on its own.
     var noticeDuration: Duration = .seconds(5)
+    /// After the last key in the form of a new worktree, before the service looks at it.
+    var typingPause: Duration = .milliseconds(300)
+    /// Between one look at the worktrees and the next, while one of them is being made.
+    var creationCheck: Duration = .seconds(2)
     /// To VoiceOver.
     var announce: @MainActor (String) -> Void = { text in
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [

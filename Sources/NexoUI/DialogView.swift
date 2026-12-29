@@ -1,8 +1,8 @@
 import AppKit
 import NexoProtocol
 
-/// A question with two or three answers. Covers the whole canvas, and nothing behind it gets clicks or keys.
-final class DialogView: NSView {
+/// A question with two or three answers.
+final class DialogView: ModalView {
     let terminal: TerminalID?
     let card: DialogCard
     let title: TextLabel
@@ -13,7 +13,6 @@ final class DialogView: NSView {
     let closeButton: IconButton
     private let shape: Metrics.Dialog.Shape
     private let widths: [CGFloat]
-    private var tokens: Tokens
     private let onAnswer: (Int) -> Void
 
     init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
@@ -21,41 +20,35 @@ final class DialogView: NSView {
         terminal = content.terminal
         self.onAnswer = onAnswer
         let tokens = Tokens.of(theme)
-        self.tokens = tokens
         card = DialogCard(theme: theme)
-        title = TextLabel(content.title, font: Fonts.dialogTitle, color: tokens.text.ns)
+        title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
         func small(_ text: String) -> TextLabel {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines)
         }
         secondary = small(content.secondary)
+        secondary.linePitch = shape.secondaryPitch
         note = content.note.map(small)
         buttons = content.buttons.map { ActionButton($0.title, style: $0.style, theme: theme) }
+        for button in buttons { button.label.font = content.layout.buttonFont }
         widths = zip(content.buttons, buttons).map { content, button in
             let fitted = button.label.naturalWidth + Metrics.Dialog.buttonPadding * 2
             return max(content.width ?? Metrics.Dialog.minButtonWidth, fitted)
         }
         closeButton = IconButton(.close, size: Metrics.Dialog.close, label: content.buttons[0].title, theme: theme)
-        super.init(frame: .zero)
+        super.init(theme: theme)
         for view in [title, text, secondary] + [note].compactMap(\.self) + buttons + [closeButton] { card.addSubview(view) }
         addSubview(card)
         for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
         closeButton.onClick = { onAnswer(0) }
         secondary.setAccessibilityElement(!content.secondary.isEmpty)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.group)
-        setAccessibilitySubrole(.dialog)
-        setAccessibilityModal(true)
         setAccessibilityLabel(title.text)
         // It does the same as the first button, which would be read twice.
         closeButton.setAccessibilityElement(false)
     }
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    func apply(_ theme: Theme) {
-        tokens = .of(theme)
+    override func apply(_ theme: Theme) {
+        super.apply(theme)
         card.apply(theme)
         title.color = tokens.text.ns
         text.color = tokens.text.ns
@@ -63,10 +56,7 @@ final class DialogView: NSView {
         note?.color = tokens.secondary.ns
         buttons.forEach { $0.apply(theme) }
         closeButton.apply(theme)
-        needsDisplay = true
     }
-
-    override var isFlipped: Bool { true }
 
     override func layout() {
         super.layout()
@@ -82,9 +72,10 @@ final class DialogView: NSView {
 
         text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: text.height(forWidth: width))
         // A long name takes more lines and pushes the text below.
+        let secondaryWidth = min(width, shape.secondaryWidth ?? width)
         secondary.frame = CGRect(
             x: D.margin, y: max(shape.secondaryY, text.frame.maxY + shape.lineSpacing),
-            width: width, height: secondary.height(forWidth: width)
+            width: secondaryWidth, height: secondary.height(forWidth: secondaryWidth)
         )
         note?.frame = CGRect(
             x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: note?.height(forWidth: width) ?? 0
@@ -115,18 +106,10 @@ final class DialogView: NSView {
         }
     }
 
-    override func draw(_ dirtyRect: NSRect) {
-        tokens.dialogOverlay.ns.setFill()
-        bounds.fill()
-    }
-
-    // MARK: Keyboard and mouse
+    // MARK: Keyboard
 
     /// The keyboard starts at the button that changes nothing.
-    func takeKeyboard() { window?.makeFirstResponder(buttons[0]) }
-
-    override var mouseDownCanMoveWindow: Bool { false }
-    override func mouseDown(with event: NSEvent) {}
+    override func takeKeyboard() { window?.makeFirstResponder(buttons[0]) }
 
     /// What the button in focus did not want, and it only wants Space. Return does not confirm: someone typing in the
     /// terminal could close it by accident.

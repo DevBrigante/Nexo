@@ -23,7 +23,8 @@ import Foundation
 /// a terminal still has only the one in the foreground.
 /// 16: a terminal opened in a worktree gets no new shell while another one is in its folder, unless `reopen` says that the
 /// person chose it.
-public let protocolVersion = 16
+/// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
+public let protocolVersion = 17
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

@@ -7,6 +7,15 @@ public struct Worktree: Equatable, Sendable {
         case ready, missing, volumeMissing, denied, notResponding
     }
 
+    /// How far Nexo went in making it.
+    public enum Creation: String, Codable, Sendable {
+        /// Also of any that was made somewhere else.
+        case done
+        case underway
+        /// It stopped halfway, and files of the branch are missing in the folder.
+        case unfinished
+    }
+
     /// Absolute, as Git has it.
     public var path: String
     /// `nil` with a detached HEAD. It carries no control characters and has a limit.
@@ -20,12 +29,13 @@ public struct Worktree: Equatable, Sendable {
     /// Which worktree this is, wherever Git moves it: `mainIdentity`, or one that only this linked one has. `nil` when nobody
     /// could tell.
     public var identity: String?
+    public var creation: Creation
     /// No linked one has it: theirs always have an `@`.
     public static let mainIdentity = "main"
 
     public init(
         path: String, branch: String?, commit: String, isMain: Bool = false, isCurrent: Bool = false, folder: Folder = .ready,
-        identity: String? = nil
+        identity: String? = nil, creation: Creation = .done
     ) {
         self.path = path
         self.branch = branch
@@ -34,6 +44,7 @@ public struct Worktree: Equatable, Sendable {
         self.isCurrent = isCurrent
         self.folder = folder
         self.identity = identity
+        self.creation = creation
     }
 
     /// The branch or, without one, the start of the commit: what `TerminalState.branch` says of a terminal in it.
@@ -81,6 +92,7 @@ extension Worktree: Codable {
         isCurrent = try container.decode(Bool.self, forKey: Key("isCurrent"))
         folder = try container.decode(Folder.self, forKey: Key("folder"))
         identity = try container.decodeIfPresent(String.self, forKey: Key("identity"))
+        creation = try container.decodeIfPresent(Creation.self, forKey: Key("creation")) ?? .done
     }
 
     public func encode(to encoder: any Encoder) throws {
@@ -92,6 +104,7 @@ extension Worktree: Codable {
         try container.encode(isCurrent, forKey: Key("isCurrent"))
         try container.encode(folder, forKey: Key("folder"))
         try container.encodeIfPresent(identity, forKey: Key("identity"))
+        if creation != .done { try container.encode(creation, forKey: Key("creation")) }
     }
 }
 

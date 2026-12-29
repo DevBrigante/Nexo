@@ -38,6 +38,7 @@ enum Fonts {
     static var button: NSFont { inter(13, weight: 600) }
     /// Of the ones in the panels, in the opening of a project and on the canvas.
     static var panelButton: NSFont { inter(13, weight: 400) }
+    static var unavailableButton: NSFont { inter(13, weight: 500) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
     static var selectionCount: NSFont { inter(13, weight: 600) }
@@ -49,6 +50,9 @@ enum Fonts {
     static var workspaceBar: NSFont { inter(13, weight: 600) }
     static var worktreeBar: NSFont { inter(13, weight: 400) }
     static var areaLabel: NSFont { inter(14, weight: 600) }
+    /// After the name, while the area is empty.
+    static var areaOrigin: NSFont { inter(13, weight: 400) }
+    static var areaStatus: NSFont { inter(14, weight: 500) }
     static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
     static var searchPanelTitle: NSFont { inter(18, weight: 400) }
@@ -62,6 +66,9 @@ enum Fonts {
     static var worktreesHeader: NSFont { inter(13, weight: 400) }
     static var fieldLabel: NSFont { inter(13, weight: 400) }
     static var fieldText: NSFont { inter(14, weight: 400) }
+    /// The title of a card with a form.
+    static var formTitle: NSFont { inter(18, weight: 400) }
+    static var branchPath: NSFont { mono(13, weight: 400) }
     static var rowTitle: NSFont { inter(14, weight: 400) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }

@@ -149,7 +149,8 @@ final class TestService: @unchecked Sendable {
             inspectFolder: inspectFolder ?? { await inspector.inspect($0, $1) },
             lookInto: lookInto,
             readWorktrees: readWorktrees ?? { await reader.read($0) },
-            checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true }
+            checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
+            maker: WorktreeMaker(git: git)
         )
     }
 
