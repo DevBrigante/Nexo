@@ -25,7 +25,7 @@ private final class MapSearchGit: @unchecked Sendable {
                 case .unreadable:
                     return .ready(path: folder, git: .unreadable)
                 case .repository(let items, _):
-                    let branch = items.first(where: \.isCurrent)?.branch
+                    let branch = items.first { $0.isCurrent }?.branch
                     return .ready(path: folder, git: .repository(branch: branch, hasCommits: true, firstCommit: nil))
                 case nil:
                     return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
@@ -35,6 +35,43 @@ private final class MapSearchGit: @unchecked Sendable {
                 lock.withLock { _reports[folder] ?? .noRepository }
             }
         )
+    }
+}
+
+/// Stands between the window and the service so a test can hold a `.close` request until search is open.
+private actor CloseRelay {
+    private var isHolding = false
+    private(set) var held: [Frame] = []
+    private var far: Channel?
+
+    var hasHeld: Bool { !held.isEmpty }
+    func hold() { isHolding = true }
+    func release() {
+        isHolding = false
+        let queued = held
+        held = []
+        for frame in queued { far?.send(frame) }
+    }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        self.far = far
+        Task {
+            while let frame = try? await near.next() {
+                if isHolding, frame.kind == .control, case .close? = try? Message.readCall(frame.body).request {
+                    held.append(frame)
+                } else {
+                    far.send(frame)
+                }
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(frame) }
+            near.close()
+        }
+        return windowSide
     }
 }
 
@@ -96,9 +133,9 @@ struct SearchAndMapTests {
         scene.service.shells[1].emit("ok")
         try #require(await waitUntil { filtrosTerm.state.agent == .codex })
 
-        // Return to main and pan left so filtrosTerm is off-screen before opening it from search.
+        // Return to main and pan far enough left so filtrosTerm is completely off-screen before opening it from search.
         scene.project.choose(worktrees[0])
-        scene.scroll(300, 0)
+        scene.scroll(1200, 0)
         try #require(mainTerm.isFocused && scene.project.activeAreaFolder == nil)
         try #require(!scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.bounds.size))
         let cameraBeforeSearch = scene.canvas.camera
@@ -117,12 +154,12 @@ struct SearchAndMapTests {
         panel.model.query = "filtros"
         #expect(scene.canvas.camera == cameraBeforeSearch)
         let results = panel.model.results
-        #expect(results.map(\.target) == [.worktree(path: "/wt/filtros"), .terminal(filtrosTerm.id.value)])
+        #expect(results.map(\.target) == [.worktree(CanvasController.worktreeKey(worktrees[1])), .terminal(filtrosTerm.id.value)])
         #expect(results[0].subtitle == "Worktree  ·  1 terminal")
         #expect(results[1].title == "Codex")
         #expect(results[1].subtitleLeading == "feat/filtros")
 
-        // Arrow down selects Codex and announces it; Return opens it and moves the camera to it.
+        // Arrow down selects Codex and announces it; Return opens it and brings the whole terminal into view.
         scene.downArrow()
         #expect(panel.model.selectedTarget == .terminal(filtrosTerm.id.value))
         #expect(scene.announcements.last?.contains("Codex") == true)
@@ -132,13 +169,13 @@ struct SearchAndMapTests {
         #expect(filtrosTerm.isFocused)
         #expect(scene.project.activeAreaFolder == "/wt/filtros")
         #expect(scene.canvas.camera != cameraBeforeSearch)
-        #expect(scene.canvas.camera.shows(filtrosTerm.frame, in: scene.canvas.bounds.size))
+        #expect(scene.canvas.bounds.contains(scene.shownFrame(filtrosTerm)))
 
         // Searching a worktree that is not on canvas yet creates and focuses its area on Return.
         scene.click(scene.canvas.searchButton)
         let panel2 = try #require(scene.canvas.searchPanel)
         panel2.model.query = "timeout"
-        #expect(panel2.model.results.map(\.target) == [.worktree(path: "/wt/timeout")])
+        #expect(panel2.model.results.map(\.target) == [.worktree(CanvasController.worktreeKey(worktrees[2]))])
         scene.pressReturn()
         #expect(scene.canvas.searchPanel == nil)
         #expect(scene.project.activeAreaFolder == "/wt/timeout")
@@ -157,9 +194,10 @@ struct SearchAndMapTests {
     @Test func `search handles accents, Unicode forms, clean names, no results and clear button`() async throws {
         let git = MapSearchGit()
         let hostileBranch = "feat/relato\u{0301}rio\u{07}\u{1B}[31m-ac\u{0327}a\u{0303}o"
+        let hostileWorktree = Worktree(path: "/wt/rel", branch: hostileBranch, commit: sampleCommit)
         git.set(.repository([
             Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true),
-            Worktree(path: "/wt/rel", branch: hostileBranch, commit: sampleCommit),
+            hostileWorktree,
         ], .complete), for: projectFolder)
 
         let scene = Scene(service: git.service())
@@ -172,7 +210,7 @@ struct SearchAndMapTests {
         // Precomposed query matches decomposed branch name and strips control characters.
         panel.model.query = "RELATÓRIO AÇÃO"
         let match = try #require(panel.model.results.first)
-        #expect(match.target == .worktree(path: "/wt/rel"))
+        #expect(match.target == .worktree(CanvasController.worktreeKey(hostileWorktree)))
         #expect(!match.title.unicodeScalars.contains { $0.properties.generalCategory == .control })
 
         // Unmatched query enters no-results state and clearSearch returns to blank state.
@@ -205,10 +243,11 @@ struct SearchAndMapTests {
         scene.key("f", .command)
         #expect(scene.canvas.searchPanel == nil)
 
-        // Open search, type and navigate arrows, press Esc -> camera, focus and active area stay intact, nothing typed in shell.
+        // Open search, type immediately and navigate arrows, press Esc -> query captured, nothing typed in shell, focus returns.
         scene.click(scene.canvas.searchButton)
         let p1 = try #require(scene.canvas.searchPanel)
         scene.key("x")
+        #expect(p1.model.query == "x")
         p1.model.query = "filtros"
         scene.downArrow()
         scene.esc()
@@ -216,7 +255,11 @@ struct SearchAndMapTests {
         #expect(scene.canvas.camera == savedCamera)
         #expect(scene.project.activeAreaFolder == savedArea)
         #expect(terminal.isFocused)
+        // Wait for a round-trip on the same channel before checking that nothing leaked to the shell.
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
         #expect(scene.service.shells[0].typed.isEmpty)
+        scene.key("z")
+        try #require(await waitUntil { scene.service.shells[0].typed == "z" })
 
         // Click on the dimming backdrop outside the card closes search and restores focus.
         scene.click(scene.canvas.searchButton)
@@ -234,7 +277,9 @@ struct SearchAndMapTests {
     }
 
     @Test func `search and map are blocked over dialogs and hidden when enlarged`() async throws {
-        let scene = Scene()
+        let relay = CloseRelay()
+        let service = TestService()
+        let scene = Scene(service: service) { try await relay.connect(to: service) }
         await scene.controller.start()
         let terminal = try await scene.open(at: 100, 120)
 
@@ -248,11 +293,21 @@ struct SearchAndMapTests {
         try #require(scene.canvas.enlarged == nil)
         #expect(!scene.canvas.searchButton.isHidden)
 
-        // Opening a dialog closes search and prevents reopening search or map over the question.
+        // Clicking outside search (even over a close button) only dismisses search.
+        service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.click(scene.canvas.searchButton)
         try #require(scene.canvas.searchPanel != nil)
-        scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.click(terminal.closeButton)
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.canvas.searchPanel == nil && scene.canvas.dialog == nil)
+
+        // A dialog arriving while search is open dismisses search and blocks reopening search or map over the question.
+        await relay.hold()
+        scene.click(terminal.closeButton)
+        try #require(await waitUntil { await relay.hasHeld })
+        scene.click(scene.canvas.searchButton)
+        try #require(scene.canvas.searchPanel != nil)
+        await relay.release()
         try #require(await waitUntil { scene.canvas.dialog != nil })
         #expect(scene.canvas.searchPanel == nil)
         #expect(!scene.controller.openSearchPanel())
@@ -287,9 +342,9 @@ struct SearchAndMapTests {
         scene.click(scene.canvas.zoomControls.mapButton)
         let map = try #require(scene.canvas.mapPanel)
         #expect(map.model.branches.map(\.title) == ["feat/filtros", "fix/timeout", "main"])
-        #expect(map.model.branches.first(where: \.isActive)?.title == "feat/filtros")
+        #expect(map.model.branches.first { $0.isActive }?.title == "feat/filtros")
         #expect(map.model.terminals.count == 2)
-        #expect(map.model.areas.contains(where: \.isActive))
+        #expect(map.model.areas.contains { $0.isActive })
 
         // Esc closes map preserving camera and focus.
         let camBeforeEsc = scene.canvas.camera
@@ -307,7 +362,7 @@ struct SearchAndMapTests {
         let map2 = try #require(scene.canvas.mapPanel)
         scene.downArrow() // fix/timeout
         scene.downArrow() // main
-        #expect(map2.model.selectedID == projectFolder)
+        #expect(map2.model.selectedID == CanvasController.worktreeKey(wtMain))
         scene.pressReturn()
         #expect(scene.canvas.mapPanel == nil)
         #expect(scene.project.activeAreaFolder == nil)
@@ -409,5 +464,285 @@ struct SearchAndMapTests {
             #expect(area.frame.width >= Metrics.MapPanel.mapMinArea.width)
             #expect(area.frame.height >= Metrics.MapPanel.mapMinArea.height)
         }
+    }
+
+    @Test func `map keyboard follows focus: terminal keeps arrows, Return and Esc while map stays open without highlight`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let terminal = try await scene.open(in: CGRect(x: 80, y: 100, width: 420, height: 260))
+
+        // Opening the map gives the canvas the keyboard so arrows move its highlight.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        scene.upArrow()
+        #expect(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
+
+        // Clicking the terminal moves keyboard focus there, clears the map highlight, and keeps the map open.
+        scene.click(terminal.surface)
+        #expect(terminal.isFocused)
+        #expect(scene.canvas.mapPanel === map)
+        #expect(map.model.selectedID == nil)
+
+        // All keys, including arrows, Return and Esc, go to the terminal while the map stays open and unhighlighted.
+        scene.downArrow()
+        scene.pressReturn()
+        scene.esc()
+        #expect(scene.canvas.mapPanel === map && map.model.selectedID == nil)
+        try #require(await waitUntil { scene.service.shells[0].typed == "\u{1B}[B\r\u{1B}" })
+
+        // Closing via the map button dismisses the map while preserving terminal focus.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        #expect(scene.canvas.mapPanel == nil && terminal.isFocused)
+    }
+
+    @Test func `map arrows and Return do nothing during drawing or arranging while Esc cancels the gesture`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let first = try await scene.open(in: CGRect(x: 80, y: 120, width: 300, height: 200))
+
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        #expect(map.model.selectedID == nil)
+
+        // During drawing, arrows and Return do nothing and Esc cancels the drawing while leaving the map open.
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 120, 420)
+        scene.mouse(.leftMouseDragged, 360, 580)
+        scene.upArrow()
+        scene.pressReturn()
+        #expect(scene.canvas.mapPanel === map && map.model.selectedID == nil)
+        scene.esc()
+        #expect(!scene.canvas.isToolActive && scene.canvas.mapPanel === map)
+        scene.mouse(.leftMouseUp, 360, 580)
+        #expect(scene.canvas.frameViews.count == 1)
+
+        // During arranging, arrows and Return do nothing and Esc cancels the move while leaving the map open.
+        let initialFrame = first.frame
+        let dragStart = CGPoint(x: first.frame.minX + 120, y: first.frame.minY + 14)
+        scene.mouse(.leftMouseDown, dragStart.x, dragStart.y)
+        scene.mouse(.leftMouseDragged, dragStart.x + 60, dragStart.y + 40)
+        try #require(scene.canvas.isArranging)
+        scene.upArrow()
+        scene.pressReturn()
+        #expect(scene.canvas.mapPanel === map && map.model.selectedID == nil)
+        scene.esc()
+        scene.mouse(.leftMouseUp, dragStart.x + 60, dragStart.y + 40)
+        #expect(scene.canvas.mapPanel === map && first.frame == initialFrame)
+    }
+
+    @Test func `vanished selected search item clears selection until a new selection or query`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        let mainTerm = try await scene.open(at: 80, 100)
+        scene.project.choose(wtFiltros)
+        let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
+        let shown = scene.canvas.shown(area.frame)
+        let filtrosTerm = try await scene.open(in: CGRect(x: shown.minX + 20, y: shown.minY + 20, width: 320, height: 220))
+        scene.service.shells[1].inForeground = .program(name: "codex", agent: .codex)
+        scene.service.shells[1].emit("ok")
+        try #require(await waitUntil { filtrosTerm.state.agent == .codex })
+        scene.project.choose(wtMain)
+        try #require(mainTerm.isFocused)
+
+        scene.click(scene.canvas.searchButton)
+        let panel = try #require(scene.canvas.searchPanel)
+        panel.model.query = "filtros"
+        scene.downArrow()
+        #expect(panel.model.selectedTarget == .terminal(filtrosTerm.id.value))
+
+        // The chosen terminal vanishes while search is open: selection clears so a Return does not open another row.
+        scene.service.shells[1].exit()
+        try #require(await waitUntil { panel.model.results.count == 1 })
+        #expect(panel.model.selectedTarget == nil)
+        scene.pressReturn()
+        #expect(scene.canvas.searchPanel === panel && scene.project.activeAreaFolder == nil)
+
+        // Pressing an arrow or changing the query restores selection.
+        scene.downArrow()
+        #expect(panel.model.selectedTarget == .worktree(CanvasController.worktreeKey(wtFiltros)))
+    }
+
+    @Test func `preserved area and new worktree in the same folder are distinct items in search and map`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let oldWt = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: sampleCommit, identity: "exportar@1")
+        let newWt = Worktree(path: "/wt/exportar", branch: "feat/exportar", commit: sampleCommit, identity: "exportar@2")
+        git.set(.repository([wtMain, oldWt], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        scene.project.choose(oldWt)
+        let preserved = try #require(scene.controller.document.areas.first { $0.folder == "/wt/exportar" })
+        let shown = scene.canvas.shown(preserved.frame)
+        _ = try await scene.open(in: CGRect(x: shown.minX + 20, y: shown.minY + 20, width: 300, height: 200))
+
+        // Replace the worktree at the same folder with a new identity; the old area with its terminal stays preserved.
+        git.set(.repository([wtMain, newWt], .complete), for: projectFolder)
+        scene.project.worktrees.refresh()
+        try await scene.settleWorktrees()
+
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        search.model.query = "exportar"
+        let worktreeResults = search.model.results.filter { $0.kind == .worktree }
+        #expect(worktreeResults.map(\.target) == [.worktree(CanvasController.worktreeKey(newWt)), .area(preserved.id)])
+        scene.esc()
+
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        let branchIDs = map.model.branches.map(\.id)
+        #expect(branchIDs.contains(CanvasController.worktreeKey(newWt)))
+        #expect(branchIDs.contains("area:\(preserved.id.uuidString)"))
+        #expect(Set(branchIDs).count == branchIDs.count)
+    }
+
+    @Test func `worktree read failure keeps areas navigable with failure state and retry even after a good reading`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        scene.project.choose(wtFiltros)
+
+        // A later read fails after a good reading: branches remain navigable and readFailed turns on.
+        git.set(.unreadable, for: projectFolder)
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        try await scene.settleWorktrees()
+        #expect(map.model.branches.map(\.title) == ["feat/filtros", "main"])
+        #expect(map.model.readFailed)
+
+        // Retrying after Git recovers clears the failure state while keeping the branches.
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+        map.model.onRetry()
+        try await scene.settleWorktrees()
+        #expect(!map.model.readFailed && map.model.branches.map(\.title) == ["feat/filtros", "main"])
+    }
+
+    @Test func `search and map geometry match the frozen design boards at 1120 by 780`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        let wtTimeout = Worktree(path: "/wt/timeout", branch: "fix/timeout", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros, wtTimeout], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        scene.window.setContentSize(Metrics.window)
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        scene.window.layoutIfNeeded()
+
+        // Search magnifying glass icon starts at x=1073.
+        let iconX = scene.canvas.searchButton.frame.minX + (Metrics.SearchButton.size.width - Metrics.SearchButton.icon) / 2
+        #expect(iconX == 1073)
+
+        // Recent item row starts at x=298 with width 480.
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        scene.window.layoutIfNeeded()
+        #expect(search.cardFrame.minX + Metrics.SearchPanel.recentRowLeading == 298)
+        #expect(Metrics.SearchPanel.recentRowWidth == 480)
+        scene.esc()
+
+        // Map card starts at x=735 with 18pt right margin, and its first branch icon starts at y=582.
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        scene.window.layoutIfNeeded()
+        #expect(map.frame.minX == 735)
+        #expect(Metrics.window.width - map.frame.maxX == 18)
+        typealias P = Metrics.MapPanel
+        let firstBranchIconY = map.frame.minY + P.header + Metrics.border + P.mapTop + P.mapHeight + P.listTop
+            + (P.rowHeight - P.rowIcon) / 2
+        #expect(firstBranchIconY == 582)
+    }
+
+    @Test("search and map navigation reveal the whole target from a panned canvas at 42%, 100% and 156%", arguments: [0.42, 1.0, 1.56] as [CGFloat])
+    func navigationAtScales(scale: CGFloat) async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        let wtFiltros = Worktree(path: "/wt/filtros", branch: "feat/filtros", commit: sampleCommit)
+        git.set(.repository([wtMain, wtFiltros], .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        _ = try await scene.open(at: 80, 100)
+        scene.project.choose(wtFiltros)
+        let area = try #require(scene.controller.document.areas.first { $0.folder == "/wt/filtros" })
+        let shownArea = scene.canvas.shown(area.frame)
+        let filtrosTerm = try await scene.open(in: CGRect(x: shownArea.minX + 20, y: shownArea.minY + 20, width: 320, height: 220))
+        scene.service.shells[1].inForeground = .program(name: "codex", agent: .codex)
+        scene.service.shells[1].emit("ok")
+        try #require(await waitUntil { filtrosTerm.state.agent == .codex })
+
+        let visible = CGRect(
+            x: 0, y: CanvasMetrics.topInset,
+            width: scene.canvas.bounds.width, height: scene.canvas.bounds.height - CanvasMetrics.topInset
+        ).insetBy(dx: -1, dy: -1)
+
+        // Pan away and zoom, then navigate to the terminal via search.
+        scene.project.choose(wtMain)
+        scene.pinch(to: scale, at: CGPoint(x: 560, y: 390))
+        scene.scroll(1600, 900)
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        search.model.query = "codex"
+        scene.pressReturn()
+        #expect(scene.canvas.searchPanel == nil && filtrosTerm.isFocused)
+        #expect(visible.contains(scene.shownFrame(filtrosTerm)), "search at \(scale)")
+
+        // Pan away and zoom again, then navigate back to the area via the map.
+        scene.project.choose(wtMain)
+        scene.pinch(to: scale, at: CGPoint(x: 560, y: 390))
+        scene.scroll(1600, 900)
+        scene.click(scene.canvas.zoomControls.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        scene.upArrow()
+        try #require(map.model.selectedID == CanvasController.worktreeKey(wtFiltros))
+        scene.pressReturn()
+        #expect(scene.canvas.mapPanel == nil && scene.project.activeAreaFolder == "/wt/filtros")
+        #expect(visible.contains(scene.shownFrame(filtrosTerm)), "map at \(scale)")
+    }
+
+    @Test func `first characters typed immediately after opening search populate the query without reaching the terminal`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let terminal = try await scene.open(at: 100, 120)
+        try #require(terminal.isFocused)
+
+        scene.click(scene.canvas.searchButton)
+        let panel = try #require(scene.canvas.searchPanel)
+        scene.key("f")
+        scene.key("i")
+        scene.key("l")
+        #expect(panel.model.query == "fil")
+
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.service.shells[0].typed.isEmpty)
+        scene.esc()
+        #expect(scene.canvas.searchPanel == nil && terminal.isFocused)
     }
 }

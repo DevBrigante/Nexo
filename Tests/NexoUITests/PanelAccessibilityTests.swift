@@ -77,7 +77,7 @@ struct PanelAccessibilityTests {
     func `search panel reports only the selected row and closes via X`() async throws {
         let scene = Scene()
         let first = SearchItem(
-            target: .worktree(path: "/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
+            target: .worktree("path:/wt/filtros"), kind: .worktree, icon: .branch, title: "feat/filtros",
             subtitleLeading: "Worktree", subtitleTrailing: "1 terminal", searchableContext: "filtros",
             action: .area(UUID())
         )

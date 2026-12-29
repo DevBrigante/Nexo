@@ -9,13 +9,13 @@ struct ProjectSearchTests {
         let composed = "feat/relatório-ação" // NFC
         let decomposed = "feat/relato\u{0301}rio-ac\u{0327}a\u{0303}o" // NFD
         let candidates = [
-            SearchCandidate(target: .worktree(path: "/wt/nfc"), kind: .worktree, name: composed, order: 0),
-            SearchCandidate(target: .worktree(path: "/wt/nfd"), kind: .worktree, name: decomposed, order: 1),
+            SearchCandidate(target: .worktree("path:/wt/nfc"), kind: .worktree, name: composed, order: 0),
+            SearchCandidate(target: .worktree("path:/wt/nfd"), kind: .worktree, name: decomposed, order: 1),
         ]
 
         for query in ["RELATORIO", "relatório", "relato\u{0301}rio", "ACAO", "ação", "ac\u{0327}a\u{0303}o"] {
             let matches = ProjectSearch.results(for: query, in: candidates)
-            #expect(matches.map(\.target) == [.worktree(path: "/wt/nfc"), .worktree(path: "/wt/nfd")], "\(query)")
+            #expect(matches.map(\.target) == [.worktree("path:/wt/nfc"), .worktree("path:/wt/nfd")], "\(query)")
         }
     }
 
@@ -24,17 +24,17 @@ struct ProjectSearchTests {
         let candidates = [
             SearchCandidate(target: .terminal(t1), kind: .terminal, name: "Codex", context: "feat/filtros", order: 0),
             SearchCandidate(target: .project(p1), kind: .project, name: "subfiltros-app", order: 1),
-            SearchCandidate(target: .worktree(path: "/wt/f"), kind: .worktree, name: "feat/filtros", order: 2),
-            SearchCandidate(target: .worktree(path: "/wt/p"), kind: .worktree, name: "filtros-v2", order: 3),
-            SearchCandidate(target: .worktree(path: "/wt/e"), kind: .worktree, name: "filtros", order: 4),
+            SearchCandidate(target: .worktree("path:/wt/f"), kind: .worktree, name: "feat/filtros", order: 2),
+            SearchCandidate(target: .worktree("path:/wt/p"), kind: .worktree, name: "filtros-v2", order: 3),
+            SearchCandidate(target: .worktree("path:/wt/e"), kind: .worktree, name: "filtros", order: 4),
             SearchCandidate(target: .terminal(t2), kind: .terminal, name: "zsh", context: "main", order: 5),
         ]
 
         let results = ProjectSearch.results(for: "filtros", in: candidates)
         #expect(results.map(\.target) == [
-            .worktree(path: "/wt/e"),      // exact name
-            .worktree(path: "/wt/p"),      // prefix name
-            .worktree(path: "/wt/f"),      // segment boundary in name
+            .worktree("path:/wt/e"),       // exact name
+            .worktree("path:/wt/p"),       // prefix name
+            .worktree("path:/wt/f"),       // segment boundary in name
             .project(p1),                  // substring in name
             .terminal(t1),                 // context match
         ])
@@ -53,7 +53,7 @@ struct ProjectSearchTests {
     }
 
     @Test func `blank and whitespace queries return empty results`() {
-        let candidates = [SearchCandidate(target: .worktree(path: "/wt/main"), kind: .worktree, name: "main")]
+        let candidates = [SearchCandidate(target: .worktree("path:/wt/main"), kind: .worktree, name: "main")]
         #expect(ProjectSearch.results(for: "", in: candidates).isEmpty)
         #expect(ProjectSearch.results(for: "   \n\t  ", in: candidates).isEmpty)
     }
@@ -62,10 +62,20 @@ struct ProjectSearchTests {
         let terminalID = UUID()
         let candidates = [
             SearchCandidate(target: .terminal(terminalID), kind: .terminal, name: "timeout", order: 0),
-            SearchCandidate(target: .worktree(path: "/wt/timeout"), kind: .worktree, name: "timeout", order: 1),
+            SearchCandidate(target: .worktree("path:/wt/timeout"), kind: .worktree, name: "timeout", order: 1),
         ]
         let results = ProjectSearch.results(for: "timeout", in: candidates)
-        #expect(results.map(\.target) == [.worktree(path: "/wt/timeout"), .terminal(terminalID)])
+        #expect(results.map(\.target) == [.worktree("path:/wt/timeout"), .terminal(terminalID)])
+    }
+
+    @Test func `preserved area and new worktree with the same branch name stay distinct`() {
+        let preservedID = UUID()
+        let candidates = [
+            SearchCandidate(target: .worktree("id:exportar@2"), kind: .worktree, name: "feat/exportar", order: 0),
+            SearchCandidate(target: .area(preservedID), kind: .worktree, name: "feat/exportar", order: 1),
+        ]
+        let results = ProjectSearch.results(for: "exportar", in: candidates)
+        #expect(results.map(\.target) == [.worktree("id:exportar@2"), .area(preservedID)])
     }
 }
 
@@ -76,7 +86,7 @@ struct ProjectMapLayoutTests {
     @Test func `empty canvas produces empty layout`() {
         let layout = ProjectMapLayout.compute(areas: [], terminals: [], in: mapSize)
         #expect(layout.isEmpty && layout.worldBounds == nil)
-        #expect(layout.area(at: CGPoint(x: 50, y: 50)) == nil)
+        #expect(layout.hit(at: CGPoint(x: 50, y: 50)) == nil)
     }
 
     @Test func `positions areas and terminals proportionally with active highlight enclosing its terminals`() throws {
@@ -102,7 +112,7 @@ struct ProjectMapLayoutTests {
 
         #expect(layout.terminals.count == 3)
         #expect(layout.areas.count == 2)
-        let active = try #require(layout.areas.first(where: \.isActive))
+        let active = try #require(layout.areas.first { $0.isActive })
         let inactive = try #require(layout.areas.first { !$0.isActive })
         let mt1 = try #require(layout.terminals.first { $0.id == t1 })
         let mt2 = try #require(layout.terminals.first { $0.id == t2 })
@@ -116,7 +126,7 @@ struct ProjectMapLayoutTests {
         let box = CGRect(origin: .zero, size: mapSize)
         for area in layout.areas { #expect(box.contains(area.frame)) }
         for term in layout.terminals { #expect(box.contains(term.frame)) }
-        #expect(layout.area(at: CGPoint(x: inactive.frame.midX, y: inactive.frame.midY))?.id == areaB)
+        #expect(layout.hit(at: CGPoint(x: inactive.frame.midX, y: inactive.frame.midY)) == MapHit(areaID: areaB))
     }
 
     @Test func `very distant areas remain visible and inside the minimap box`() throws {
@@ -155,7 +165,97 @@ struct ProjectMapLayoutTests {
         #expect(layout.areas.count == 1 && layout.terminals.isEmpty)
         let area = try #require(layout.areas.first)
         #expect(area.isEmpty && area.isActive)
-        #expect(layout.area(at: CGPoint(x: area.frame.midX, y: area.frame.midY))?.id == emptyArea)
+        #expect(layout.hit(at: CGPoint(x: area.frame.midX, y: area.frame.midY)) == MapHit(areaID: emptyArea))
+    }
+
+    @Test func `hit picks frontmost terminal first, then smallest area with deterministic tie-breaker`() {
+        let large = UUID(), small = UUID()
+        let tBack = UUID(), tFront = UUID()
+        let shared = CGRect(x: 20, y: 20, width: 40, height: 30)
+        let layout = ProjectMapLayout(
+            areas: [
+                MapAreaLayout(id: large, frame: CGRect(x: 0, y: 0, width: 200, height: 100), isActive: false, isEmpty: false),
+                MapAreaLayout(id: small, frame: CGRect(x: 10, y: 10, width: 60, height: 50), isActive: false, isEmpty: false),
+            ],
+            terminals: [
+                MapTerminalLayout(id: tBack, areaID: small, frame: shared, isInActiveArea: false),
+                MapTerminalLayout(id: tFront, areaID: large, frame: shared, isInActiveArea: false),
+            ],
+            worldBounds: CGRect(x: 0, y: 0, width: 1000, height: 500)
+        )
+        // Inside overlapping terminals, the frontmost terminal's area wins even though its area is larger.
+        #expect(layout.hit(at: CGPoint(x: 40, y: 35)) == MapHit(areaID: large))
+        // Outside terminals, the smallest containing area wins.
+        #expect(layout.hit(at: CGPoint(x: 15, y: 15)) == MapHit(areaID: small))
+        // Outside small area, large area wins.
+        #expect(layout.hit(at: CGPoint(x: 150, y: 80)) == MapHit(areaID: large))
+
+        // Equal-size tie-breakers: active first, then project area (nil), then UUID order.
+        let idA = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+        let idB = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+        let sameBox = CGRect(x: 10, y: 10, width: 50, height: 40)
+        let activeTie = ProjectMapLayout(
+            areas: [
+                MapAreaLayout(id: idA, frame: sameBox, isActive: false, isEmpty: true),
+                MapAreaLayout(id: idB, frame: sameBox, isActive: true, isEmpty: true),
+            ],
+            terminals: [],
+            worldBounds: sameBox
+        )
+        #expect(activeTie.hit(at: CGPoint(x: 30, y: 30)) == MapHit(areaID: idB))
+
+        let projectTie = ProjectMapLayout(
+            areas: [
+                MapAreaLayout(id: idA, frame: sameBox, isActive: false, isEmpty: true),
+                MapAreaLayout(id: nil, frame: sameBox, isActive: false, isEmpty: false),
+            ],
+            terminals: [],
+            worldBounds: sameBox
+        )
+        #expect(projectTie.hit(at: CGPoint(x: 30, y: 30)) == MapHit(areaID: nil))
+
+        let uuidTie = ProjectMapLayout(
+            areas: [
+                MapAreaLayout(id: idB, frame: sameBox, isActive: false, isEmpty: true),
+                MapAreaLayout(id: idA, frame: sameBox, isActive: false, isEmpty: true),
+            ],
+            terminals: [],
+            worldBounds: sameBox
+        )
+        #expect(uuidTie.hit(at: CGPoint(x: 30, y: 30)) == MapHit(areaID: idA))
+    }
+
+    @Test @MainActor func `boundsByArea matches bounds(of:) for project, populated, empty and waiting areas`() {
+        let populated = CanvasArea(folder: "/wt/a", branch: "feat/a", frame: CGRect(x: 0, y: 0, width: 560, height: 334))
+        let empty = CanvasArea(folder: "/wt/b", branch: "feat/b", frame: CGRect(x: 1200, y: 0, width: 560, height: 334))
+        let waitingArea = CanvasArea(folder: "/wt/c", branch: "feat/c", frame: CGRect(x: 2400, y: 0, width: 560, height: 334))
+        let tProj = UUID(), tPop1 = UUID(), tPop2 = UUID(), tWait = UUID()
+        let model = CanvasModel(document: CanvasDocument(
+            id: UUID(),
+            nodes: [
+                CanvasNode(terminal: tProj, frame: CGRect(x: 10, y: 20, width: 300, height: 200), area: nil),
+                CanvasNode(terminal: tPop1, frame: CGRect(x: 600, y: 100, width: 300, height: 200), area: populated.id),
+                CanvasNode(terminal: tPop2, frame: CGRect(x: 950, y: 150, width: 200, height: 180), area: populated.id),
+                CanvasNode(terminal: tWait, frame: CGRect(x: 2450, y: 80, width: 400, height: 260), area: waitingArea.id),
+            ],
+            areas: [populated, empty, waitingArea]
+        ))
+        // Keep tWait as a waiting terminal while removing it from live document.nodes.
+        model.reconcile(
+            alive: [
+                (tProj, CGSize(width: 300, height: 200)),
+                (tPop1, CGSize(width: 300, height: 200)),
+                (tPop2, CGSize(width: 200, height: 180)),
+            ],
+            visibleArea: CGRect(x: 0, y: 0, width: 1120, height: 780),
+            keepingPlaces: true
+        )
+
+        let grouped = model.boundsByArea()
+        #expect(grouped[nil] == model.bounds(of: nil))
+        #expect(grouped[populated.id] == model.bounds(of: populated.id))
+        #expect(grouped[empty.id] == model.bounds(of: empty.id))
+        #expect(grouped[waitingArea.id] == model.bounds(of: waitingArea.id))
     }
 
     @Test @MainActor func `cameraShowing terminal reveals off-screen terminal and preserves camera when already visible`() {
@@ -171,5 +271,29 @@ struct ProjectMapLayoutTests {
 
         model.setCamera(moved, viewport: viewport)
         #expect(model.cameraShowing(terminal: id, in: viewport) == moved)
+    }
+
+    @Test("cameraShowing reveals whole terminal and area from panned canvas at 42%, 100% and 156%", arguments: [0.42, 1.0, 1.56] as [CGFloat])
+    @MainActor func cameraShowingAtScales(scale: CGFloat) throws {
+        let area = CanvasArea(folder: "/wt/far", branch: "feat/far", frame: CGRect(x: 1800, y: 900, width: 560, height: 334))
+        let terminalID = UUID()
+        let terminalFrame = CGRect(x: 1840, y: 940, width: 320, height: 220)
+        let model = CanvasModel(document: CanvasDocument(
+            id: UUID(),
+            nodes: [CanvasNode(terminal: terminalID, frame: terminalFrame, area: area.id)],
+            areas: [area]
+        ))
+        let viewport = CGSize(width: 1120, height: 780)
+        let visible = CGRect(x: 0, y: CanvasMetrics.topInset, width: viewport.width, height: viewport.height - CanvasMetrics.topInset)
+            .insetBy(dx: -1, dy: -1)
+        let panned = Camera(origin: CGPoint(x: -900, y: -500), scale: scale)
+        model.setCamera(panned, viewport: viewport)
+
+        let toTerminal = model.cameraShowing(terminal: terminalID, in: viewport)
+        #expect(visible.contains(toTerminal.toView(terminalFrame)), "terminal at \(scale)")
+
+        let toArea = model.cameraShowing(area.id, in: viewport)
+        let areaBounds = try #require(model.labelledBounds(of: area.id))
+        #expect(visible.contains(toArea.toView(areaBounds)), "area at \(scale)")
     }
 }
