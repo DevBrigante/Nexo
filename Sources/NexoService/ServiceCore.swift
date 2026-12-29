@@ -1414,8 +1414,10 @@ public actor ServiceCore {
     /// Waits for the disk. False when something could not be saved, and then it is tried again as usual.
     private func saveEverything() -> Bool {
         guard persists, let store else { return true }
+        // A live process may have printed before or after it was set aside. Flush it here, without ever
+        // replacing a text we have not loaded with the contents of an empty emulator.
         let unsaved = (Array(terminals.values) + Array(exited.values)).filter {
-            $0.kept == nil && $0.savedRevision != $0.textRevision
+            !$0.needsText && $0.savedRevision != $0.textRevision
         }
         let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
         defer { if store.takeLateTextToRemove() { didFailToRemoveText() } }
