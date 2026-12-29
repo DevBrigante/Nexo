@@ -88,7 +88,7 @@ extension GitCommand {
 
     /// Absolute, and short enough for macOS to open.
     static func isPath(_ path: String) -> Bool {
-        path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= pathLimit
+        FolderPlace.isAbsolute(path) && !path.utf8.contains(0) && path.utf8.count <= pathLimit
     }
 
     /// Of a path or of a reference. By the bytes, as the disk does: a mark after a bar makes one character with it.
