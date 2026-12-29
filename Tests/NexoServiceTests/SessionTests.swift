@@ -53,7 +53,8 @@ import Testing
         init(
             _ folder: StoreFolder, idleTimeout: Duration = .seconds(60), timing: ServiceCore.Timing = .init(listLimit: .seconds(60)),
             power: FakePower = FakePower(), inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
-            using store: TerminalStore? = nil
+            using store: TerminalStore? = nil,
+            shell: @escaping @Sendable () -> UserShell = { UserShell(path: "/bin/zsh", environment: [:]) }
         ) {
             let (ended, notify) = AsyncStream.makeStream(of: Void.self)
             self.ended = ended
@@ -61,7 +62,7 @@ import Testing
             let store = store ?? TerminalStore(folder: folder.url)
             self.store = store
             core = ServiceCore(
-                shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store,
+                shell: shell, store: store,
                 idleTimeout: idleTimeout, timing: timing, now: { morning }, onFinish: { notify.yield() }, power: power,
                 opener: { _, path, _, queue throws(NexoError) in
                     if shells.refuses { throw .shellFailedToOpen }
@@ -1224,8 +1225,12 @@ import Testing
         try #require(!String(contentsOf: folder.previous, encoding: .utf8).contains(b.value.uuidString))
         let damaged = try folder.addDamagedRecord()
 
-        folder.setWritable(false)
-        let second = Service(folder, timing: .init(firstSave: .seconds(600), retry: .seconds(600), listLimit: .seconds(60)))
+        // The shell is asked for between reading the list and saving it. Before that, the disk would let the list move.
+        let timing = ServiceCore.Timing(firstSave: .seconds(600), retry: .seconds(600), listLimit: .seconds(60))
+        let second = Service(folder, timing: timing, shell: { [folder] in
+            folder.setWritable(false)
+            return UserShell(path: "/bin/zsh", environment: [:])
+        })
         let (window, told) = try second.window()
         let session = try await list(window)
         #expect(session.terminals.map(\.id) == [a, b] && session.lost == 1)

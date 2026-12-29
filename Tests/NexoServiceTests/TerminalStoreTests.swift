@@ -201,12 +201,13 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(store.load().isUnread == isLate)
         chmod(folder.list.path, 0o600)
         let opened = isLate ? [entry("/private/tmp/new")] : [a, b]
+        // More than what would be read back. With the folder writable, nothing but the store keeps the list in its place.
+        let many = (0..<TerminalStore.maxTerminals).map { entry("/private/tmp/\($0)") }
+        #expect(throws: NexoError.storageFailed) { try store.saveAll(opened + many, texts: [:]) }
+        #expect(try Data(contentsOf: folder.list) == damaged)
         folder.setWritable(false)
         #expect(throws: NexoError.storageFailed) { try store.saveAll(opened, texts: [:]) }
         folder.setWritable(true)
-        // More than what would be read back.
-        let many = (0..<TerminalStore.maxTerminals).map { entry("/private/tmp/\($0)") }
-        #expect(throws: NexoError.storageFailed) { try store.saveAll(opened + many, texts: [:]) }
         #expect(try Data(contentsOf: folder.list) == damaged)
 
         let next = TerminalStore(folder: folder.url)
