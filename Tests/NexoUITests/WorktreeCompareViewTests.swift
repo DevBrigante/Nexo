@@ -324,11 +324,15 @@ struct WorktreeCompareViewTests {
         #expect(code.contentView.bounds.origin == end)
         select(1, in: &state)
         modal.show(state)
+        var place = end
         try #require(await waitUntil {
             scene.window.layoutIfNeeded()
+            // Read before the width of the table, which would make it take a new one.
+            place = code.contentView.bounds.origin
             return table.frame.width == code.contentSize.width
         })
-        #expect(table.numberOfRows == 2 && code.contentView.bounds.origin == .zero)
+        #expect(table.numberOfRows == 2 && place == .zero && code.contentView.bounds.origin == .zero)
+        #expect(table.visibleRect.origin == .zero && table.rows(in: table.visibleRect).length == 2)
     }
 
     @Test func `the keyboard scrolls the code while the files have it, and the arrows still change the file`() async throws {

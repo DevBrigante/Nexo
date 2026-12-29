@@ -120,7 +120,11 @@ final class CodeLinesView: NSScrollView, NSTableViewDataSource, NSTableViewDeleg
         table.tile()
         tile()
         let width = max(contentSize.width, textWidth)
-        if column.width != width { column.width = width }
+        if column.width != width {
+            column.width = width
+            // Before any scroll. Otherwise the place of the last file, when it was to the side, can leave this one out of view.
+            table.tile()
+        }
         guard let row = firstRow else { return }
         firstRow = nil
         let height = look.lineHeight, end = CGFloat(rows.count) * height - contentSize.height

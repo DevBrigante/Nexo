@@ -649,6 +649,30 @@ struct WorktreeConflictViewTests {
         #expect(short.frame.width == line.frame.width)
     }
 
+    @Test func `what a choice gives is in view, however far to the side its versions were`() throws {
+        let scene = Scene(), long = String(repeating: "W", count: 400)
+        var state = makeState([list])
+        state.text = ConflictText(segments: [.conflict(target: ["curta"], source: [long])])
+        let view = WorktreeConflictView(state: state, theme: .light) { _ in }
+        scene.canvas.show(dialog: view)
+        let lines = view.lines
+        for choice in [.target, nil, .target] as [ConflictChoice.Side?] {
+            state.choices[list.pathBytes] = choice
+            view.show(state)
+            scene.window.layoutIfNeeded()
+            // Read before the width of the table, which would make it take a new one.
+            let place = lines.contentView.bounds.origin
+            #expect(place == .zero && lines.table.visibleRect.origin == .zero)
+            #expect(lines.table.rows(in: lines.table.visibleRect).contains(0))
+            guard choice == nil else { continue }
+            let end = lines.table.frame.width - lines.contentSize.width
+            try #require(end > 0)
+            lines.contentView.scroll(to: CGPoint(x: end, y: 0))
+            lines.reflectScrolledClipView(lines.contentView)
+            try #require(lines.contentView.bounds.origin.x == end)
+        }
+    }
+
     @Test func `the keyboard scrolls what is on the screen, of a file in conflict or of another`() throws {
         let scene = Scene(), long = Array(repeating: String(repeating: "W", count: 400), count: 80)
         let other = DiffFile(path: "other.txt", change: .modified, kind: .text, hunks: [
