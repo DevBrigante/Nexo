@@ -734,16 +734,19 @@ final class CanvasController {
         setCamera(model.cameraShowing(areaIn: place, in: canvasView.bounds.size))
         showAreas()
         onWorktreesChange?()
+        if let shown = canvasView.areaViews.first(where: \.isPreparing) { environment().announce(shown.statusLabel.text) }
     }
 
     /// `nil` when it was not made. Another project may be on the screen by now.
     func finishMaking(_ worktree: Worktree?) {
         guard let making else { return }
         let isInUse = isMakingInUse
+        var ready: UUID?
         self.making = nil
         model.reserved = nil
         if let worktree,
            let area = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place) {
+            ready = area
             origins[area] = making.plan.origin
             if isInUse { model.activate(area) }
             save()
@@ -752,6 +755,9 @@ final class CanvasController {
         showAreas()
         showDestination()
         onWorktreesChange?()
+        // A failure is told by the question about it.
+        let area = ready.flatMap { id in canvasView.areaViews.first { $0.areaID == id } }
+        if let label = area?.accessibilityLabel() { environment().announce(label) }
     }
 
     /// Not now: whatever was over the canvas is still leaving.
