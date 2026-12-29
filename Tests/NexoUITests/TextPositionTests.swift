@@ -95,7 +95,7 @@ struct TextPositionTests {
             view.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/tmp", gitHint: hint)
             view.frame = CGRect(origin: .zero, size: Metrics.window)
             view.layout()
-            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)))
+            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)), "\(view.hint.frame), \(view.hint.baseline)")
             #expect(isClose(view.title.baseline, line(middle: 362.5, 27)))
             #expect(isClose(view.path.baseline, line(middle: 403.5, 14, isMono: true)))
             #expect(isClose(view.footnote.baseline, line(middle: middle, size)))

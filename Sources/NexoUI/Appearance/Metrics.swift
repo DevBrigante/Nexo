@@ -497,9 +497,10 @@ enum Metrics {
         static let icon: CGFloat = 46
         /// From its top to the middle of the canvas.
         static let aboveMiddle: CGFloat = 118
-        static let titleGap: CGFloat = 28
-        static let pathGap: CGFloat = 15
-        static let hintGap: CGFloat = 47
+        /// From the middle of each line to the middle of the canvas.
+        static let titleAboveMiddle: CGFloat = 27.5
+        static let pathBelowMiddle: CGFloat = 13.5
+        static let hintBelowMiddle: CGFloat = 79.5
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
         /// From the left edge of the icon of the hint to the middle of the canvas. The two together are not centered.
