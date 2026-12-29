@@ -830,10 +830,13 @@ public actor ServiceCore {
     /// The text of a closed terminal is still on the disk.
     private var hasTextToRemove = false
     private var removalRetry: Task<Void, Never>?
+    /// An attempt asked before the last of these says nothing about it.
+    private var removalFailures = 0
 
     /// Told for each terminal: the person may have dismissed the notice about another one.
     private func didFailToRemoveText() {
         hasTextToRemove = true
+        removalFailures += 1
         for window in windows.values { send(.textRemoval(done: false), window) }
         retryRemovals()
     }
@@ -843,15 +846,16 @@ public actor ServiceCore {
         removalRetry = Task {
             try? await Task.sleep(for: timing.retry)
             guard phase != .ending, let store else { return }
+            let failures = removalFailures
             store.retryRemovals { done in
-                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done) } }
+                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done, failures) } }
             }
         }
     }
 
-    private func didRetryRemovals(_ done: Bool) {
+    private func didRetryRemovals(_ done: Bool, _ failures: Int) {
         removalRetry = nil
-        guard done else { return retryRemovals() }
+        guard done, failures == removalFailures else { return retryRemovals() }
         hasTextToRemove = false
         for window in windows.values { send(.textRemoval(done: true), window) }
     }

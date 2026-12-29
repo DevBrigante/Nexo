@@ -788,6 +788,62 @@ import Testing
         #expect(folder.listed == [old, new] && folder.exists(folder.textFile(old)))
     }
 
+    /// The attempt worked, and its answer waits while the service, saving everything, finds another text that stays.
+    @Test func `an attempt that worked does not hide a text that was found after it`() async throws {
+        let first = Service(folder)
+        let (client, _) = try first.window()
+        let old = try await open(client), found = folder.textFile(TerminalID())
+        #expect(try await quit(client) == .ended)
+        try Data("closed".utf8).write(to: found)
+        let list = folder.list.path
+        try #require(chmod(list, 0) == 0)
+
+        let name = found.lastPathComponent, isStuck = Mutex(true), disk = DispatchSemaphore(value: 0)
+        let attempts = Mutex((closed: 0, found: 0))
+        let store = TerminalStore(folder: folder.url, delete: { place, file in
+            if file == name {
+                attempts.withLock { $0.found += 1 }
+                return !isStuck.withLock { $0 } && place.remove(file)
+            }
+            let count = attempts.withLock { value in
+                value.closed += 1
+                return value.closed
+            }
+            // The first two are of who closes it, and the third is the attempt.
+            if count == 3 { disk.wait() }
+            return count > 2 && place.remove(file)
+        }, pause: {})
+        let second = Service(folder, timing: .init(retry: .milliseconds(50), listLimit: .seconds(60)), using: store)
+        let (window, inbox) = try second.window()
+        #expect(try await self.list(window).previous == .unreadable)
+        let closed = try await open(window)
+        #expect(try await window.request(.close(closed, evenIfRunning: true), as: CloseResult.self) == .closed)
+        try #require(await waitUntil { attempts.withLock { $0.closed } == 3 })
+        #expect(await waitUntil { await removals(inbox) == [false] })
+
+        // Its list goes to the disk before the last session can be read, so only quitting finds the other text.
+        let new = try await open(window), shell = second.shells.created[1]
+        store.save(text: Data(), of: new) { _ in
+            chmod(list, 0o600)
+            shell.inForeground = .program(name: "vim", agent: nil)
+        }
+        let checks = shell.checks
+        let quitting = Task { try await window.quit(confirmed: [], saving: true, before: .now + .seconds(60)) }
+        // One for the answer about what is running, and one right before saving.
+        try #require(await waitUntil { shell.checks >= checks + 2 })
+        disk.signal()
+        #expect(try await quitting.value == .busy([RunningProgram(id: new, program: "vim", folder: api)]))
+
+        let count = attempts.withLock { $0.found }
+        #expect(await waitUntil { attempts.withLock { $0.found } >= count + 2 })
+        #expect(await removals(inbox).last == false)
+        #expect(folder.exists(found))
+        isStuck.withLock { $0 = false }
+        #expect(await waitUntil { await removals(inbox).last == true })
+        #expect(!folder.exists(found))
+        #expect(folder.listed == [old, new])
+    }
+
     @Test func `after quitting fails, saving only the list does not count as recovered`() async throws {
         let service = Service(folder, timing: .init(retry: .milliseconds(50)))
         let (client, inbox) = try service.window()
