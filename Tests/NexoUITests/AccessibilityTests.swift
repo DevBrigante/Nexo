@@ -329,9 +329,10 @@ struct VoiceOverAccessibilityTests {
 /// A text with an accent waiting, whose keys never get to macOS.
 private final class ComposingText: NSTextView {
     private(set) var keys = 0
+    var isComposing = true
 
-    override func hasMarkedText() -> Bool { true }
-    override func markedRange() -> NSRange { NSRange(location: 0, length: 1) }
+    override func hasMarkedText() -> Bool { isComposing }
+    override func markedRange() -> NSRange { isComposing ? NSRange(location: 0, length: 1) : NSRange(location: NSNotFound, length: 0) }
     override func keyDown(with event: NSEvent) { keys += 1 }
 }
 
@@ -851,6 +852,7 @@ struct KeyboardAccessibilityTests {
         editor.string = "alfa"
         scene.esc()
         #expect(editor.keys == 1 && panel.isOpen())
+        editor.isComposing = false
         // As `⌘.` does, after something else was pasted.
         editor.string = "alfa e beta"
         #expect(field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true)
