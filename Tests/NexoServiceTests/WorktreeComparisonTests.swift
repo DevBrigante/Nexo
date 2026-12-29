@@ -373,6 +373,30 @@ struct WorktreeComparisonTests {
         #expect(quoted.hunks.flatMap(\.lines).map(\.text) == ["+quoted-only"])
     }
 
+    @Test func `blank context survives repository settings and a missing individual patch is truncated`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+        let path = project + "/a.txt"
+        try "a\n\nb\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await disk.run(project, "commit", "-am", "blank context")
+        try await disk.run(project, "switch", "-c", "feature")
+        try "a\n\nc\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await disk.run(project, "commit", "-am", "change last line")
+        try await disk.run(project, "config", "diff.suppressBlankEmpty", "true")
+
+        let report = await compare(disk, project: project, sourcePath: project, sourceBranch: "feature", targetBranch: "main")
+        guard case .diff(let diff) = report else { Issue.record("Expected a patch"); return }
+        #expect(diff.files.first?.hunks.first?.lines.map(\.text) == [" a", " ", "-b", "+c"])
+
+        // Neither the bulk nor the individual read returns a section, despite the raw change.
+        let emptyGit = try disk.git(at: "diff -U3", "exit 0")
+        let missing = await compare(
+            disk, project: project, sourcePath: project, sourceBranch: "feature", targetBranch: "main", git: emptyGit
+        )
+        guard case .diff(let partial) = missing else { Issue.record("Expected an incomplete patch"); return }
+        #expect(partial.isTruncated && partial.files.first?.isTruncated == true)
+    }
+
     @Test func `literal pathspecs isolate glob-named files in per-file diff reads`() async throws {
         let disk = try Disk()
         let project = try await disk.project()
@@ -557,6 +581,7 @@ struct WorktreeComparisonTests {
             Issue.record("Expected .diff, got \(report)")
             return
         }
+        #expect(diff.header.sourceStatus == .clean)
         let subFile = try #require(diff.files.first(where: { $0.path == "vendor/sub" }))
         #expect(subFile.kind == .submodule && subFile.change == .modified)
 
@@ -571,6 +596,17 @@ struct WorktreeComparisonTests {
             disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "main"
         )
         #expect(sum == .summary(WorktreeDiffSummary(files: 2, addedLines: 2, removedLines: 2)))
+
+        // The nested repository has a different HEAD than the recorded gitlink.
+        _ = try await disk.repository("wt-sub-t/vendor/sub")
+        let changed = await compare(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "main"
+        )
+        guard case .diff(let dirty) = changed else { Issue.record("Expected a submodule diff"); return }
+        #expect(dirty.header.sourceStatus == .dirty)
+        #expect(await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "feat/sub-t"
+        ) == .unavailable)
     }
 
     @Test func `single worktree summary checks clean status while full compare still rejects same branch`() async throws {

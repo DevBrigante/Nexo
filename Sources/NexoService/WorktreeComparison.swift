@@ -419,7 +419,7 @@ struct WorktreeComparison {
             let answer = try git.run(
                 context.prefix + [
                     "--work-tree", context.sourcePath, "status", "--porcelain=v1", "-z",
-                    "--untracked-files=normal", "--ignore-submodules=all",
+                    "--untracked-files=normal", "--ignore-submodules=dirty",
                 ],
                 in: context.sourcePath, until: deadline, limit: limits.statusLimit,
                 GitCommand.Options(settings: context.off, stop: stop)
@@ -536,7 +536,7 @@ struct WorktreeComparison {
                 let matched = Self.splitDiffSections(answer.data).filter {
                     Self.parseDiffHeaderPath($0) == rawEntries[i].path
                 }
-                if matched.isEmpty, !answer.data.isEmpty {
+                guard !matched.isEmpty else {
                     files[i].isTruncated = true
                     isTruncated = true
                     continue
