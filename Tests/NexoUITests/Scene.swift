@@ -522,6 +522,19 @@ final class Scene {
                 window.makeFirstResponder(text)
                 pressed = nil
             }
+            // In a field that is not being edited yet the press is of the app, so the release already waits in the queue.
+            if let field = pressed as? NSTextField, field.isEditable, field.isEnabled {
+                pressed = nil
+                let release = NSEvent.mouseEvent(
+                    with: .leftMouseUp, location: event.locationInWindow, modifierFlags: modifiers, timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 0
+                )!
+                NSApplication.shared.postEvent(release, atStart: true)
+                field.mouseDown(with: event)
+                _ = NSApplication.shared.nextEvent(
+                    matching: .leftMouseUp, until: .distantPast, inMode: .eventTracking, dequeue: true
+                )
+            }
             pressed?.mouseDown(with: event)
         case .leftMouseDragged: pressed?.mouseDragged(with: event)
         default:
