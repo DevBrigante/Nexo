@@ -80,6 +80,22 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: site.plan.folder).contains { $0.hasPrefix(".nexo-copy-") })
     }
 
+    @Test func aDirtyCheckoutCannotBecomeTheBaseline() async throws {
+        let site = try await LocalSite(), target = site.plan.folder
+        try site.put("a.txt")
+        try site.put("another")
+        let git = try site.disk.git(at: Disk.filling, """
+        git "$@" || exit 1
+        printf 'outside' > '\(target)/a.txt'
+        exit 0
+        """)
+        let result = await site.copy(try await site.survey(), with: site.maker(git))
+        #expect(result.phase == .copying && result.problem == .reviewRequired)
+        #expect(result.outcome == .failed(.other, leavesWorktree: true))
+        #expect(try String(contentsOfFile: target + "/a.txt", encoding: .utf8) == "outside")
+        #expect(!isPresent(target + "/another"))
+    }
+
     @Test(arguments: ["a.txt", "late"])
     func anEditArrivingAfterCheckoutSurvivesExclusiveRenameOrSwap(path: String) async throws {
         let site = try await LocalSite(), destination = site.plan.folder + "/" + path

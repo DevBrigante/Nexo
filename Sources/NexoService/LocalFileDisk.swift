@@ -51,6 +51,7 @@ struct LocalBudget {
     let stop: GitCommand.Stop
     let deadline: GitCommand.Deadline
     private(set) var remaining = 1 << 30
+    var onProgress: (() throws -> Void)? = nil
 
     func check() throws {
         if stop.isAsked { throw WorktreeProblem.interrupted }
@@ -143,6 +144,7 @@ final class LocalDirectory {
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         while true {
             try budget.check()
+            try budget.onProgress?()
             let count = Darwin.read(file, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count >= 0 else { throw WorktreeProblem.denied }

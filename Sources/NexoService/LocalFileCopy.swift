@@ -94,7 +94,7 @@ final class LocalFileCopy {
             guard try worker.source(for: source.branch, outside: nil) == source else { throw LocalFilesProblem.reviewRequired }
             let commands = try worker.commands(for: source)
             let paths = selected.map { $0.file.path }
-            var nextCheck = SuspendingClock.now
+            var nextCheck = SuspendingClock.now + .seconds(2)
             func verifyBatch() throws {
                 try worker.verify(source)
                 try verifyTarget()
@@ -103,6 +103,10 @@ final class LocalFileCopy {
                 try commands.checkFilters(paths)
                 nextCheck = .now + .seconds(2)
             }
+            // A single large checkout file can take longer than the interval between Git checks.
+            budget.onProgress = {
+                if SuspendingClock.now >= nextCheck { try verifyBatch() }
+            }
             let root = try LocalDirectory.root(folder)
             guard root.identity == destination else { throw LocalFilesProblem.reviewRequired }
             let target = try worker.commands(in: folder, record: record)
@@ -110,7 +114,6 @@ final class LocalFileCopy {
             guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
             var originals: [UUID: LocalReading] = [:]
             for choice in selected where choice.replacesFile {
-                if SuspendingClock.now >= nextCheck { try verifyBatch() }
                 let path = choice.file.path
                 guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
                       let original = try parent.read(name, for: .checkout, budget: &budget)
@@ -128,7 +131,6 @@ final class LocalFileCopy {
                       let input = try LocalDirectory.root(source.folder).parent(of: path), input.chain == choice.parents,
                       let file = try input.read(name, for: .copy, budget: &budget),
                       file.reading == choice.reading, !file.reading.sensitive else { throw LocalFilesProblem.reviewRequired }
-                if SuspendingClock.now >= nextCheck { try verifyBatch() }
                 try verifyRegistration()
                 guard let checked = try LocalDirectory.root(source.folder).parent(of: path), checked.chain == input.chain,
                       try checked.stamp(name) == choice.reading.stamp else { throw LocalFilesProblem.reviewRequired }
@@ -139,7 +141,7 @@ final class LocalFileCopy {
                 guard let written = try parent.read(temporary, for: .checkout, budget: &budget),
                       written.reading.stamp == saved, written.reading.digest == choice.reading.digest
                 else { throw LocalFilesProblem.reviewRequired }
-                if published.isEmpty || SuspendingClock.now >= nextCheck { try verifyBatch() }
+                if published.isEmpty { try verifyBatch() }
                 guard let current = try LocalDirectory.root(source.folder).parent(of: path), current.chain == input.chain,
                       try current.stamp(name) == choice.reading.stamp,
                       try LocalDirectory.root(folder).parent(of: path)?.chain == parent.chain,
@@ -185,6 +187,7 @@ struct LocalWrites: Sendable {
             var offset = 0
             while offset < buffer.count {
                 try budget.check()
+                try budget.onProgress?()
                 let count = write(fd, buffer.baseAddress! + offset, min(64 << 10, buffer.count - offset))
                 if count < 0, errno == EINTR { continue }
                 guard count > 0 else { throw LocalDirectory.failure }
