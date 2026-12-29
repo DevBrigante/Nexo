@@ -721,7 +721,7 @@ struct WorkspaceScreensTests {
         try #require(service.shells.count == 1)
         if isVisited {
             await scene.controller.enter(site.id)
-            try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil)) })
+            try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil, waitsForGit: true)) })
             try await waitForAnswers(about: site.folder, .git(knownCommit: nil), in: scene)
             await scene.controller.enter(app.id)
         }
@@ -740,7 +740,7 @@ struct WorkspaceScreensTests {
         #expect(await waitUntil { model.subtitle(of: site) == "1 terminal" })
         disk.release(site.folder)
         #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  1 terminal" })
-        #expect(Array(disk.checks(of: site.folder).dropFirst(asked)) == [.git(knownCommit: nil)])
+        #expect(Array(disk.checks(of: site.folder).dropFirst(asked)) == [.git(knownCommit: nil, waitsForGit: true)])
         #expect(scene.canvas.dialog == nil && scene.controller.document.id == app.id)
     }
 

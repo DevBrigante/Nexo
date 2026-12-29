@@ -46,6 +46,7 @@ import Testing
             .reopen(id, folder: "/tmp/naïve folder"),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
+            .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),
         ]
         for request in requests {
             let call = try Message.readCall(Message.encode(request, n: 7).body)

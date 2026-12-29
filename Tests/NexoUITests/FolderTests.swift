@@ -561,6 +561,58 @@ struct FolderProblemTests {
         #expect(scene.controller.list.workspace(moved.id)?.firstCommit == commit)
     }
 
+    @Test func `locating waits for a Git that takes long, whatever else is asked of the same folder`() async throws {
+        defer { disk.cleanUp() }
+        let commit = String(repeating: "1a", count: 20), folder = try disk.folder("novo"), script = disk.base + "/git"
+        let current = project(try disk.folder("a")), moved = project(disk.base + "/antigo", commit: commit)
+        let started = disk.base + "/started", release = disk.base + "/release"
+        // Each reading begins by asking for the branch, and stays there until the test lets that one go.
+        try """
+            #!/bin/sh
+            case "$7" in
+            symbolic-ref)
+                echo >> '\(started)'
+                n=$(/usr/bin/wc -l < '\(started)')
+                while [ ! -e '\(release)'-$((n)) ]; do /bin/sleep 0.05; done
+                echo refs/heads/main ;;
+            *) echo \(commit) ;;
+            esac
+            """.write(toFile: script, atomically: true, encoding: .utf8)
+        try #require(chmod(script, 0o700) == 0)
+        try FileManager.default.createDirectory(atPath: folder + "/.git", withIntermediateDirectories: true)
+        func readings() -> Int { FileManager.default.contents(atPath: started)?.count ?? 0 }
+        func finish(_ reading: Int) throws { try Data().write(to: URL(filePath: "\(release)-\(reading)")) }
+
+        let inspector = FolderInspector(
+            git: GitCommand(executable: script, home: disk.base), presenceTimeout: .seconds(60), gitTimeout: .seconds(60),
+            gitPatience: .milliseconds(100)
+        )
+        let service = TestService(inspectFolder: { await inspector.inspect($0, $1) })
+        let scene = Scene(service: service, openingDelay: .milliseconds(20), projects: [current, moved])
+        await scene.controller.start()
+        let client = try #require(scene.controller.connection.client)
+        func glance() async throws -> FolderReport {
+            try await client.request(.inspectFolder(folder, .git(knownCommit: commit)), as: FolderReport.self)
+        }
+        let opened = FolderReport.ready(path: folder, git: .notChecked)
+        #expect(try await glance() == opened)
+        try #require(await waitUntil { readings() == 1 })
+
+        let locating = Task { await scene.locate(moved, folder) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        #expect(try await glance() == opened)
+        try finish(1)
+        // This one started after the person chose the folder, and is as slow.
+        try #require(await waitUntil { readings() == 2 })
+        #expect(try await glance() == opened)
+        #expect(scene.canvas.openingView != nil && scene.said == nil && scene.folders == [current.folder, moved.folder])
+        try finish(2)
+        await locating.value
+        #expect(scene.said == nil && scene.controller.document.id == moved.id)
+        #expect(scene.folders == [folder, current.folder])
+        #expect(scene.controller.list.workspace(moved.id)?.branch == "main")
+    }
+
     @Test func `the right folder keeps the project, its camera and its terminals`() async throws {
         defer { disk.cleanUp() }
         let (folder, commit) = try await disk.repository("app-pedidos"), (siteFolder, siteCommit) = try await disk.repository("site-pessoal")

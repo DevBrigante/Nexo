@@ -28,8 +28,6 @@ actor FolderInspector {
     }
 
     private let gitReadings: FreshReadings<Repository, GitState>
-    /// Those whose last request went away without Git. The next one has all the time there is.
-    private var slow: Set<Repository> = []
 
     /// Who waits for each job. A job stays here until it ends, even if everyone gave up on it: a stuck disk then holds one
     /// thread, and not one per click.
@@ -58,7 +56,7 @@ actor FolderInspector {
         let presence = await perform(Job(folder: folder, step: .presence), within: presenceTimeout, late: .notResponding) {
             Self.presence(of: folder)
         }
-        guard case .ready = presence, case .git(let knownCommit) = check else { return presence }
+        guard case .ready = presence, case .git(let knownCommit, let waitsForGit) = check else { return presence }
 
         // Here macOS may ask the person, who needs more time than a disk.
         let contents = await perform(Job(folder: folder, step: .contents), within: gitTimeout, late: .notResponding) {
@@ -66,20 +64,20 @@ actor FolderInspector {
         }
         guard case .ready(let path, _) = contents else { return contents }
         guard let git else { return .ready(path: path, git: .unreadable) }
-        return .ready(path: path, git: await read(Repository(path: path, knownCommit: knownCommit), git))
+        return .ready(path: path, git: await read(Repository(path: path, knownCommit: knownCommit), git, waitsForGit))
     }
 
     /// The folder already opened, and that is what a project needs to come to the screen. So a slow Git is answered with
-    /// `notChecked`, and whoever asks again waits for it until the end.
-    private func read(_ repository: Repository, _ git: GitCommand) async -> GitState {
-        let timeout = gitTimeout, isPatient = slow.remove(repository) != nil || gitPatience >= timeout
-        let state = await gitReadings.read(repository, within: isPatient ? timeout : gitPatience) {
+    /// `notChecked`, except to whoever says that it waits.
+    private func read(_ repository: Repository, _ git: GitCommand, _ waitsForGit: Bool) async -> GitState {
+        let timeout = gitTimeout, isPatient = waitsForGit || gitPatience >= timeout
+        // The reading before is stopped at `timeout`, and it may take a moment more to let go.
+        let state = await gitReadings.read(
+            repository, within: isPatient ? timeout : gitPatience, afterEarlier: isPatient ? timeout + .seconds(5) : nil
+        ) {
             git.state(of: repository.path, knownCommit: repository.knownCommit, timeout: timeout)
         }
-        if let state { return state }
-        guard !isPatient else { return .unreadable }
-        slow.insert(repository)
-        return .notChecked
+        return state ?? (isPatient ? .unreadable : .notChecked)
     }
 
     // MARK: Waiting

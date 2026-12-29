@@ -563,16 +563,12 @@ final class WorkspaceController {
             finishWorkspaceChange(of: choice)
         }
         let earlier = lastReading, reading = nextReading()
-        let answer = await read(folder, .git(knownCommit: workspace.firstCommit), choice) {
+        // With a known commit, Git is what decides.
+        let check = FolderCheck.git(knownCommit: workspace.firstCommit, waitsForGit: workspace.firstCommit != nil)
+        let answer = await read(folder, check, choice) {
             $0.ask(.cannotOpen, project: workspace.name, folder: folder) { await $0.locate(id) }
         }
-        guard var report = answer else { return }
-        // Here Git is what decides, and whoever asks again waits for it until the end.
-        if workspace.firstCommit != nil, case .ready(_, git: .notChecked) = report {
-            let answer = await wait { await self.inspect(folder, .git(knownCommit: workspace.firstCommit)) }
-            guard let complete = answer, choice == self.choice else { return stopOpeningIndicator(of: choice) }
-            report = complete
-        }
+        guard let report = answer else { return }
         func refuse(_ problem: FolderProblem) {
             stopOpeningIndicator(of: choice)
             ask(problem, project: workspace.name, folder: folder) { await $0.locate(id) }
@@ -757,11 +753,11 @@ final class WorkspaceController {
         return nil
     }
 
-    /// Reads the folder of a project all the way, with its repository.
+    /// Reads the folder of a project all the way, with its repository. Nothing waits for this, and Git may take long.
     @discardableResult
     private func readGit(of id: UUID) async -> FolderReport? {
         guard let workspace = list.workspace(id),
-              let report = await inspect(workspace, .git(knownCommit: workspace.firstCommit)),
+              let report = await inspect(workspace, .git(knownCommit: workspace.firstCommit, waitsForGit: true)),
               // The person may have shown another folder meanwhile.
               list.workspace(id)?.folder == workspace.folder
         else { return nil }
