@@ -71,7 +71,7 @@ struct LocalSite {
         #expect(!isPresent(tree.path + "/empty"))
         #expect(access(tree.path + "/run.sh", X_OK) != 0)
         #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
-        #expect(try await disk.run(tree.path, "status", "--porcelain") == " M a.txt\n M run.sh")
+        #expect(try await disk.run(tree.path, "status", "--porcelain", "--ignore-submodules=all") == " M a.txt\n M run.sh")
         #expect(try disk.files(source) == before)
         #expect(try Data(contentsOf: URL(filePath: record + "/index")) == index)
         #expect(try Data(contentsOf: URL(filePath: site.project + "/.git/config")) == config)
@@ -81,12 +81,42 @@ struct LocalSite {
         #expect(try String(contentsOfFile: site.project + "/a.txt", encoding: .utf8) == "main")
     }
 
+    @Test func combiningMarkAfterSlashKeepsTheDirectoryBoundary() async throws {
+        var site = try await LocalSite()
+        let folder = "\u{0301}sub", path = "src/" + folder + "/edit.txt"
+        _ = try site.disk.folder("app/src/" + folder)
+        try site.put(path)
+        site.plan.folder = site.project + "/" + folder
+        #expect(try await site.inspect() == .git(.folderInvalid))
+        site.plan.folder = site.disk.base + "/" + folder + "/new"
+        #expect(try LocalFileSurvey.existingAncestor(of: site.plan.folder) == site.disk.base)
+        let survey = try await site.survey()
+        let file = try #require(survey.preview.files.first)
+        #expect(file.path.utf8.elementsEqual(path.utf8))
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        #expect(tree.path.utf8.elementsEqual(site.plan.folder.utf8))
+        #expect(try String(contentsOfFile: tree.path + "/" + path, encoding: .utf8) == "change")
+    }
+
+    @Test func aChunkOverlapIsNotAWordBoundary() async throws {
+        let site = try await LocalSite()
+        for offset in [0, 1, 126, 128, 129] {
+            let prefix = String(repeating: " ", count: (64 << 10) - 130 + offset)
+            try site.put("file-\(offset)", prefix + "task-list-item-checkbox-container" + String(repeating: " ", count: 160))
+        }
+        let survey = try await site.survey()
+        #expect(survey.preview.files.count == 5)
+        #expect(!survey.preview.hasProtected)
+    }
+
     @Test func omittedNamesAndSecretsNeverReachTheWire() async throws {
         let site = try await LocalSite(), disk = site.disk, project = site.project
         try site.put(".env", "committed")
         try await disk.run(project, "add", ".env")
         try await disk.run(project, "commit", "-m", "fixture")
+        #expect(try await site.survey().preview.hasProtected == false)
         try site.put(".env")
+        #expect(try await site.survey().preview.hasProtected)
         try site.put("a.txt")
         try site.put(".gitignore", "ignored/\na.txt\n")
         try site.put(".git/info/exclude", "local.txt\n")
@@ -124,7 +154,7 @@ struct LocalSite {
         try #require(link(root + "/one", root + "/two") == 0)
         for name in ["bad\n", "bad\t", "bad\u{202e}", "cafe", "café", ":(glob)*", "-á ;\""] { try site.put(name) }
         let survey = try await site.survey()
-        #expect(Set(survey.preview.files.map(\.path)) == ["moved", ":(glob)*", "-á ;\""])
+        #expect(Set(survey.preview.files.map(\.path)) == ["moved", "src/b c.txt", ":(glob)*", "-á ;\""])
         guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
         #expect(isPresent(tree.path + "/a.txt") && isPresent(tree.path + "/moved") && isPresent(tree.path + "/run.sh"))
         #expect(try await disk.run(tree.path, "diff", "--cached", "--name-only").isEmpty)
@@ -142,19 +172,24 @@ struct LocalSite {
         #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "outside")
     }
 
-    @Test func filesWithAnACLOrQuarantineStayInTheSource() async throws {
-        let site = try await LocalSite()
-        for name in ["private", "download", "other"] { try site.put(name) }
-        let result = try await runToEnd(
-            "/bin/chmod", ["+a", "everyone deny execute", site.project + "/private"], environment: ["HOME": site.disk.base]
-        )
-        try #require(result.code == 0)
-        let flag = Data("0081;00000000;Test;".utf8)
+    @Test func quarantinedFilesAreOfferedAndOnlyTheirContentsAreCopied() async throws {
+        let site = try await LocalSite(), source = site.project + "/download"
+        let attribute = "com.apple.quarantine", flag = Data("0081;00000000;Test;".utf8)
+        let contents = Data("downloaded bytes".utf8)
+        try contents.write(to: URL(filePath: source))
         let status = flag.withUnsafeBytes { bytes in
-            setxattr(site.project + "/download", "com.apple.quarantine", bytes.baseAddress, bytes.count, 0, 0)
+            setxattr(source, attribute, bytes.baseAddress, bytes.count, 0, 0)
         }
         try #require(status == 0)
-        #expect(try await site.survey().preview.files.map(\.path) == ["other"])
+        let survey = try await site.survey()
+        try #require(survey.preview.files.map(\.path) == ["download"])
+        guard case .created(let tree) = await site.copy(survey).outcome else { throw NexoError.invalidResponse }
+        let destination = tree.path + "/download"
+        #expect(try Data(contentsOf: URL(filePath: destination)) == contents)
+        #expect(getxattr(source, attribute, nil, 0, 0, 0) > 0)
+        let result = getxattr(destination, attribute, nil, 0, 0, 0)
+        let reason = errno
+        #expect(result == -1 && reason == ENOATTR)
     }
 
     @Test func branchAvailabilityAndUnsafeGitStates() async throws {

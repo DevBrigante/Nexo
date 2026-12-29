@@ -1,3 +1,4 @@
+import CNexoPosix
 import Foundation
 import NexoProtocol
 
@@ -44,7 +45,14 @@ final class LocalFileCopy {
         }
     }
 
-    func willWrite() { phase = .creating }
+    func willWrite() throws(WorktreeProblem) {
+        try attempt {
+            let above = try LocalFileSurvey.existingAncestor(of: survey.destination)
+            guard try LocalDirectory.root(above).identity == survey.ancestor else { throw LocalFilesProblem.reviewRequired }
+            guard writes.supportsRenames(above) else { throw WorktreeProblem.folderInvalid }
+        }
+        phase = .creating
+    }
 
     func remember(_ folder: String, _ record: String) throws(WorktreeProblem) {
         try attempt {
@@ -61,15 +69,16 @@ final class LocalFileCopy {
             let source = survey.source, folder = survey.destination
             let deadline = GitCommand.Deadline(awakeFor: creation.limits.files)
             var budget = LocalBudget(stop: creation.stop, deadline: deadline)
-            var savedBudget = LocalBudget(stop: creation.stop, deadline: deadline)
-            let worker = LocalFileSurvey(git: creation.git, stop: creation.stop, deadline: deadline, repository: repository)
+            let worker = LocalFileSurvey(
+                git: creation.git, stop: creation.stop, deadline: deadline, repository: repository, retryIndex: writes.retryIndex
+            )
             func verifyRegistration() throws {
                 guard !WorktreeCreation.hasLink(in: folder, to: ".git"),
                       repository.records.owner(of: folder) == .linked(identity: identity),
                       WorktreeRecords.record(of: folder) == record,
                       try LocalDirectory.root(folder).identity == destination,
                       try LocalDirectory.root(record).identity == metadata,
-                      LocalGit.content(of: record + "/locked") == WorktreeCreation.lockReason,
+                      LocalGit.content(of: record + "/locked") == WorktreeCreation.copyLockReason,
                       LocalGit.content(of: record + "/HEAD")?.utf8.elementsEqual("ref: refs/heads/\(survey.preview.targetBranch)".utf8) == true
                 else { throw LocalFilesProblem.reviewRequired }
             }
@@ -84,49 +93,68 @@ final class LocalFileCopy {
             try verifyTarget()
             guard try worker.source(for: source.branch, outside: nil) == source else { throw LocalFilesProblem.reviewRequired }
             let commands = try worker.commands(for: source)
-            guard try commands.indexDigest() == survey.index else { throw LocalFilesProblem.reviewRequired }
             let paths = selected.map { $0.file.path }
-            try commands.checkFilters(paths)
+            var nextCheck = SuspendingClock.now + .seconds(2)
+            func verifyBatch() throws {
+                try worker.verify(source)
+                try verifyTarget()
+                guard try commands.indexDigest() == survey.index, try commands.ignored(paths).isEmpty
+                else { throw LocalFilesProblem.reviewRequired }
+                try commands.checkFilters(paths)
+                nextCheck = .now + .seconds(2)
+            }
+            // A single large checkout file can take longer than the interval between Git checks.
+            budget.onProgress = {
+                if SuspendingClock.now >= nextCheck { try verifyBatch() }
+            }
             let root = try LocalDirectory.root(folder)
             guard root.identity == destination else { throw LocalFilesProblem.reviewRequired }
+            let target = try worker.commands(in: folder, record: record)
+            try target.checkFilters(paths)
+            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
+            var originals: [UUID: LocalReading] = [:]
+            for choice in selected where choice.replacesFile {
+                let path = choice.file.path
+                guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
+                      let original = try parent.read(name, for: .checkout, budget: &budget)
+                else { throw LocalFilesProblem.reviewRequired }
+                originals[choice.file.id] = original.reading
+            }
+            // Bracket the readings so edits during a long scan cannot become the accepted checkout.
+            try verifyBatch()
+            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
             var published: [(String, LocalStamp, [LocalIdentity])] = []
             for choice in selected {
                 let path = choice.file.path
                 try budget.check()
                 guard let name = GitCommand.parts(path).last, LocalFilePolicy.allows(path, tracked: choice.tracked),
-                      try commands.ignored([path]).isEmpty,
                       let input = try LocalDirectory.root(source.folder).parent(of: path), input.chain == choice.parents,
-                      let file = try input.read(name, sha256: source.commit.count == 64, budget: &budget, collecting: true),
+                      let file = try input.read(name, for: .copy, budget: &budget),
                       file.reading == choice.reading, !file.reading.sensitive else { throw LocalFilesProblem.reviewRequired }
-                try verifyTarget()
-                guard try commands.ignored([path]).isEmpty,
-                      let checked = try LocalDirectory.root(source.folder).parent(of: path), checked.chain == input.chain,
+                try verifyRegistration()
+                guard let checked = try LocalDirectory.root(source.folder).parent(of: path), checked.chain == input.chain,
                       try checked.stamp(name) == choice.reading.stamp else { throw LocalFilesProblem.reviewRequired }
                 try budget.check()
                 guard let parent = try root.parent(of: path, create: true) else { throw WorktreeProblem.folderInvalid }
                 let temporary = ".nexo-copy-" + UUID().uuidString
                 let saved = try writes.save(file.bytes, in: parent, as: temporary, executable: file.reading.stamp.executable, budget)
-                guard let written = try parent.read(temporary, sha256: source.commit.count == 64, budget: &savedBudget),
+                guard let written = try parent.read(temporary, for: .checkout, budget: &budget),
                       written.reading.stamp == saved, written.reading.digest == choice.reading.digest
                 else { throw LocalFilesProblem.reviewRequired }
-                try worker.verify(source)
-                try verifyTarget()
-                guard try commands.ignored([path]).isEmpty,
-                      let current = try LocalDirectory.root(source.folder).parent(of: path), current.chain == input.chain,
+                if published.isEmpty { try verifyBatch() }
+                guard let current = try LocalDirectory.root(source.folder).parent(of: path), current.chain == input.chain,
                       try current.stamp(name) == choice.reading.stamp,
                       try LocalDirectory.root(folder).parent(of: path)?.chain == parent.chain,
                       try parent.stamp(temporary) == saved else { throw LocalFilesProblem.reviewRequired }
                 try verifyRegistration()
                 try budget.check()
-                try parent.publish(temporary, saved, as: name, over: choice.base, budget: &budget)
+                try parent.publish(
+                    temporary, saved, as: name, over: originals[choice.file.id], budget: &budget, afterSwap: writes.afterSwap
+                )
                 guard let stamp = try parent.stamp(name), stamp.identity == saved.identity else { throw WorktreeProblem.other }
                 published.append((path, stamp, parent.chain))
             }
-            try worker.verify(source)
-            try verifyTarget()
-            guard try commands.indexDigest() == survey.index, try commands.ignored(paths).isEmpty
-            else { throw LocalFilesProblem.reviewRequired }
-            try commands.checkFilters(paths)
+            try verifyBatch()
             for (path, stamp, chain) in published {
                 try budget.check()
                 guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path), parent.chain == chain,
@@ -139,8 +167,11 @@ final class LocalFileCopy {
 
 /// All writes are to a new file, never to a file found by name.
 struct LocalWrites: Sendable {
+    var supportsRenames: @Sendable (String) -> Bool = { nexo_supports_copy_renames($0) == 1 }
     var write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
     var finish: @Sendable (Int32) -> Int32 = { close($0) }
+    var retryIndex: @Sendable () -> Void = { usleep(20_000) }
+    var afterSwap: @Sendable (String) -> Void = { _ in }
 
     func save(
         _ bytes: Data, in parent: LocalDirectory, as name: String, executable: Bool, _ budget: LocalBudget
@@ -156,6 +187,7 @@ struct LocalWrites: Sendable {
             var offset = 0
             while offset < buffer.count {
                 try budget.check()
+                try budget.onProgress?()
                 let count = write(fd, buffer.baseAddress! + offset, min(64 << 10, buffer.count - offset))
                 if count < 0, errno == EINTR { continue }
                 guard count > 0 else { throw LocalDirectory.failure }
@@ -173,26 +205,31 @@ struct LocalWrites: Sendable {
 }
 
 extension LocalDirectory {
-    /// The outgoing entry stays beside the incoming one until it has been proved to be the checkout of this blob.
+    /// Keep the outgoing entry until its identity and bytes match the clean checkout.
     func publish(
-        _ temporary: String, _ saved: LocalStamp, as name: String, over base: LocalBlob?, budget: inout LocalBudget
+        _ temporary: String, _ saved: LocalStamp, as name: String, over base: LocalReading?, budget: inout LocalBudget,
+        afterSwap: (String) -> Void
     ) throws {
         guard let base else {
             guard renameatx_np(fd, temporary, fd, name, UInt32(RENAME_EXCL)) == 0 else { throw Self.failure }
             return
         }
-        guard let original = try stamp(name) else { throw LocalFilesProblem.reviewRequired }
+        guard try stamp(name) == base.stamp else { throw LocalFilesProblem.reviewRequired }
         guard renameatx_np(fd, temporary, fd, name, UInt32(RENAME_SWAP)) == 0 else { throw Self.failure }
         do {
-            guard let outgoing = try read(temporary, sha256: base.oid.count == 64, budget: &budget),
-                  outgoing.reading.stamp.identity == original.identity, outgoing.reading.blob == base,
-                  try stamp(name)?.identity == saved.identity, try stamp(temporary) == outgoing.reading.stamp
+            guard let installed = try stamp(name), installed.matchesAfterRename(saved)
+            else { throw LocalFilesProblem.reviewRequired }
+            afterSwap(temporary)
+            guard let outgoing = try read(temporary, for: .checkout, budget: &budget),
+                  outgoing.reading.stamp.matchesAfterRename(base.stamp), outgoing.reading.digest == base.digest,
+                  try stamp(name) == installed, try stamp(temporary) == outgoing.reading.stamp
             else { throw LocalFilesProblem.reviewRequired }
             try budget.check()
             guard unlinkat(fd, temporary, 0) == 0 else { throw Self.failure }
         } catch {
             // Restore a late edit, but never displace a third file installed after the swap.
-            if (try? stamp(name))?.identity == saved.identity {
+            if (try? stamp(name))?.matchesAfterRename(saved) == true,
+               (try? stamp(temporary))?.identity == base.stamp.identity {
                 _ = renameatx_np(fd, temporary, fd, name, UInt32(RENAME_SWAP))
             }
             throw error

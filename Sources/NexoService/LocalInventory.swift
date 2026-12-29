@@ -2,14 +2,13 @@ import CryptoKit
 import Foundation
 import NexoProtocol
 
-/// Read the index in the same format as removal. Enumerate other files separately so status never needs to
-/// open a tracked file for a clean filter or refresh the source index.
+/// The index and tree establish safety and collisions. Only Git status decides what changed on disk.
 struct LocalInventory {
     let digest: Data
     let hasIgnored: Bool
-    private(set) var tree: [Data: LocalBlob] = [:]
+    private(set) var tree = Set<Data>()
     private(set) var index = Set<Data>()
-    private var others = Set<Data>()
+    private var changed = Set<Data>()
     private var excluded = Set<Data>()
     private var names: [String: Data] = [:]
     private var collisions = Set<String>()
@@ -35,19 +34,26 @@ struct LocalInventory {
             let (fields, path) = try Self.parse(entry)
             guard fields.count == 3, GitCommand.isCommit(fields[2]) else { throw LocalFilesProblem.unsafeIndex }
             if ["100644", "100755"].contains(fields[0]), fields[1] == "blob" {
-                tree[path] = LocalBlob(oid: fields[2], executable: fields[0] == "100755")
+                tree.insert(path)
             } else {
                 excluded.insert(path)
             }
             try register(path)
         }
-        let untracked = try queries.list(["ls-files", "--others", "--exclude-standard", "-z", "--"])
-        for entry in untracked.split(separator: 0) {
+        for entry in try queries.status().split(separator: 0) {
             try budget.check()
-            if entry.last == 47 { continue } // Nested repository.
-            let path = Data(entry)
-            others.insert(path)
-            try register(path)
+            let path = Data(entry.dropFirst(3))
+            switch String(decoding: entry.prefix(3), as: UTF8.self) {
+            case "?? ":
+                // Skip nested repositories and removed index entries recreated on disk.
+                if path.last == 47 || tree.contains(path) { continue }
+                try register(path)
+            case " D ", "D  ", "MD ", "AD ", "TD ": continue
+            case " M ", "M  ", "MM ", "A  ", "AM ", " A ", " T ", "T  ", "TM ", "MT ", "AT ", "TT ":
+                guard index.contains(path) else { throw LocalFilesProblem.reviewRequired }
+            default: throw LocalFilesProblem.unsafeIndex
+            }
+            changed.insert(path)
         }
     }
 
@@ -82,8 +88,7 @@ struct LocalInventory {
     }
 
     func candidates() throws -> [String] {
-        // A removed index entry recreated on disk has no unambiguous local state.
-        let paths = index.union(others.subtracting(tree.keys)).subtracting(excluded)
+        let paths = changed.subtracting(excluded)
         guard paths.count <= 50_000 else { throw LocalFilesProblem.tooManyFiles }
         return paths.sorted { $0.lexicographicallyPrecedes($1) }.compactMap { raw in
             let path = String(decoding: raw, as: UTF8.self)

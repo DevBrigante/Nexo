@@ -9,6 +9,8 @@ final class WorktreeMaker: Sendable {
     private struct State {
         /// Where Git keeps each repository that is making or removing one.
         var repositories: Set<String> = []
+        /// Only copies reserve memory for a selected file. Plain creation and removal have no such limit.
+        var copies: [String: String] = [:]
         /// Of the ones with something being written.
         var folders: Set<String> = []
         /// Of the ones on their way out. Nothing opens there.
@@ -117,10 +119,17 @@ final class WorktreeMaker: Sendable {
             return .failed(.other, leavesWorktree: false)
         }
         let key = repository.records.common
-        guard state.withLock({ $0.repositories.count < 2 && $0.repositories.insert(key).inserted }) else {
-            return .failed(.gitBusy, leavesWorktree: false)
+        guard state.withLock({ state in
+            guard copy == nil || state.copies.count < 2, state.repositories.insert(key).inserted else { return false }
+            state.copies[key] = copy?.survey.destination
+            return true
+        }) else { return .failed(.gitBusy, leavesWorktree: false) }
+        defer {
+            state.withLock {
+                $0.copies[key] = nil
+                $0.repositories.remove(key)
+            }
         }
-        defer { state.withLock { _ = $0.repositories.remove(key) } }
         var reserved: String?
         defer { if let reserved { state.withLock { _ = $0.folders.remove(reserved) } } }
         return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end, copy: copy).create(in: repository) { folder in
@@ -191,12 +200,13 @@ final class WorktreeMaker: Sendable {
 
     /// Also after restarting, and for a terminal opened without a worktree claim.
     func isUnfinished(_ folder: String) async -> Bool {
-        for path in folders where await isInside(folder, path) != false { return true }
+        let copies = state.withLock { Array($0.copies.values) }
+        for path in copies where await isInside(folder, path) != false { return true }
         return await unfinished.read(folder, within: WorktreeReader.limit) {
             guard let resolved = GitCommand.resolved(folder), case .folder(let root) = GitCommand.repository(around: resolved),
                   let record = WorktreeRecords.record(of: root), let reason = LocalGit.content(of: record + "/locked")
             else { return false }
-            return WorktreeCreation.unfinishedLocks.contains(reason)
+            return reason == WorktreeCreation.copyLockReason
         } ?? true
     }
 

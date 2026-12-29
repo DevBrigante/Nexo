@@ -59,6 +59,34 @@ import Testing
         #expect(!isPresent(plan.folder))
     }
 
+    @Test func aCancelledInspectionFreesItsSlotBeforeTheWorkerReturns() async throws {
+        let site = try await LocalSite(), queue = DispatchQueue(label: "test.inspections")
+        let inspections = LocalInspections(queue: queue)
+        let first = GitCommand.Stop(), second = GitCommand.Stop()
+        @Sendable func inspect(_ number: Int, _ stop: GitCommand.Stop) async -> LocalInspections.Answer {
+            await inspections.read(site.plan, number, stop, git: site.disk.git, limits: patient)
+        }
+        queue.suspend()
+        var suspended = true
+        defer { if suspended { queue.resume() } }
+        let a = Task { await inspect(1, first) }, b = Task { await inspect(2, second) }
+        try #require(await waitUntil { inspections.count == 2 })
+        let denied = await inspect(3, GitCommand.Stop())
+        let frame = try #require(denied.frame)
+        #expect(try Message.readResponse(frame.body, as: LocalFilesReport.self) == .git(.gitBusy))
+        second.ask()
+        #expect(inspections.count == 1)
+        let replacement = Task { await inspect(4, GitCommand.Stop()) }
+        try #require(await waitUntil { inspections.count == 2 })
+        let cancelled = await b.value
+        let reply = try #require(cancelled.frame)
+        #expect(try Message.readResponse(reply.body, as: LocalFilesReport.self) == .git(.interrupted))
+        suspended = false
+        queue.resume()
+        #expect(await a.value.survey != nil)
+        #expect(await replacement.value.survey != nil)
+    }
+
     @Test func cancellingInspectionStopsGitWhileOtherRequestsAndShellTrafficContinue() async throws {
         let site = try await LocalSite(), flag = site.disk.base + "/started"
         let git = try site.disk.git(at: "ls-files -v", """
@@ -89,6 +117,35 @@ import Testing
         #expect(await waitUntil { kill(pid, 0) != 0 && errno == ESRCH })
         _ = try await preview(site.plan, client)
         #expect(!isPresent(site.plan.folder))
+    }
+
+    @Test func shutdownDuringCopyLeavesTheIncompleteWorktreeLocked() async throws {
+        let site = try await LocalSite(), reached = Flag(), resume = DispatchSemaphore(value: 0)
+        try site.put("a.txt", "first")
+        try site.put("later", "second")
+        let writes = LocalWrites(write: { fd, bytes, count in
+            if bytes.load(as: UInt8.self) == UInt8(ascii: "s") {
+                reached.set()
+                _ = resume.wait(timeout: .now() + 60)
+            }
+            return Darwin.write(fd, bytes, count)
+        })
+        let core = ServiceCore(power: FakePower(), maker: site.maker(writes: writes))
+        let (client, _) = try window(core)
+        defer { resume.signal(); client.close() }
+        let files = try await preview(site.plan, client)
+        let copying = Task {
+            try await client.createWorktreeWithFiles(site.plan, ticket: files.ticket, fileIDs: files.files.map(\.id))
+        }
+        try #require(await waitUntil { reached.isSet })
+        _ = try await client.request(.shutdownService, as: Done.self)
+        resume.signal()
+        let result = try await copying.value
+        #expect(result.phase == .copying && result.outcome == .failed(.interrupted, leavesWorktree: true))
+        #expect(try String(contentsOfFile: site.plan.folder + "/a.txt", encoding: .utf8) == "first")
+        #expect(!isPresent(site.plan.folder + "/later"))
+        #expect(await site.maker().isUnfinished(site.plan.folder))
+        #expect(await site.disk.worktrees(site.project).last?.creation == .unfinished)
     }
 
     private static let canListen: Bool = {

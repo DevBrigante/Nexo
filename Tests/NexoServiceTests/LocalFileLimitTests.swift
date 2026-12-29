@@ -4,6 +4,25 @@ import Foundation
 import Testing
 
 @Suite(.serialized, .timeLimit(.minutes(3))) struct LocalFileLimitTests {
+    @Test func onlyCopiesCompeteForTheTwoSlots() async throws {
+        let first = try await LocalSite(), second = try await LocalSite(), third = try await LocalSite()
+        for site in [first, second, third] { try site.put("edit") }
+        let release = DispatchSemaphore(value: 0)
+        let maker = first.maker(writes: LocalWrites(finish: { fd in
+            _ = release.wait(timeout: .now() + 60)
+            return close(fd)
+        }))
+        defer { release.signal(); release.signal() }
+        let one = try await first.survey(), two = try await second.survey(), three = try await third.survey()
+        let a = Task { await first.copy(one, with: maker) }, b = Task { await second.copy(two, with: maker) }
+        try #require(await waitUntil { maker.folders.count == 2 })
+        #expect(await third.copy(three, with: maker).outcome == .failed(.gitBusy, leavesWorktree: false))
+        guard case .created = await maker.create(third.plan) else { throw NexoError.invalidResponse }
+        release.signal()
+        release.signal()
+        guard case .created = await a.value.outcome, case .created = await b.value.outcome else { throw NexoError.invalidResponse }
+    }
+
     @Test func fullListsAndSelectionsAreNeverSilentlyTruncated() async throws {
         let site = try await LocalSite()
         for i in 0..<1_000 { try site.put("item-\(i)", "") }
@@ -32,7 +51,7 @@ import Testing
         var copies: [LocalChoice] = []
         for i in 0...10 {
             let item = LocalFile(id: UUID(), path: "item-\(i)", size: i == 10 ? 1 : choice.file.size)
-            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, base: nil, tracked: false))
+            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, replacesFile: false, tracked: false))
         }
         let full = LocalSurvey(
             plan: survey.plan, source: survey.source, destination: survey.destination, ancestor: survey.ancestor,
@@ -42,7 +61,16 @@ import Testing
         #expect(try full.select(site.plan, ids: Array(ids.prefix(10))).count == 10)
         #expect(throws: LocalFilesProblem.selectionTooLarge) { _ = try full.select(site.plan, ids: ids) }
         try file.truncate(atOffset: (50 << 20) + 1)
-        #expect(try await site.inspect() == .blocked(.fileTooLarge))
+        try site.put("small")
+        let mixed = try await site.survey()
+        #expect(mixed.preview.files.map(\.path) == ["large", "small"])
+        let large = try #require(mixed.preview.files.first)
+        #expect(!large.isAvailable)
+        #expect(throws: LocalFilesProblem.fileTooLarge) { _ = try mixed.select(site.plan, ids: [large.id]) }
+        #expect(mixed.choices.map(\.file.path) == ["small"])
+        let result = await site.maker().createWithFiles(site.plan, mixed, mixed.choices.map(\.file.id))
+        guard case .created(let tree) = result.outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(tree.path + "/small") && !isPresent(tree.path + "/large"))
     }
 
     @Test func unavailableSourceAndOverlappingDestination() async throws {
@@ -64,7 +92,17 @@ import Testing
         try await site.disk.run(site.project, "update-index", "--add", "--cacheinfo", "160000,\(commit),module")
         try await site.disk.run(site.project, "commit", "-m", "gitlink")
         try site.put("selected")
-        #expect(try await site.survey().preview.files.map(\.path) == ["selected"])
+        let git = try site.disk.git(at: "status --porcelain", """
+        case " $* " in
+            *" --ignore-submodules=all "*) ;;
+            *) exit 1 ;;
+        esac
+        """)
+        let maker = site.maker(git)
+        let survey = try await site.survey(maker)
+        #expect(survey.preview.files.map(\.path) == ["selected"])
+        guard case .created(let tree) = await site.copy(survey, with: maker).outcome else { throw NexoError.invalidResponse }
+        #expect(isPresent(tree.path + "/selected"))
     }
 
     @Test func inspectionNeverRunsRepositoryPrograms() async throws {

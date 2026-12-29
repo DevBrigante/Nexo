@@ -33,17 +33,17 @@ struct LocalStamp: Equatable, Sendable {
     }
 
     var executable: Bool { mode & S_IXUSR != 0 }
-}
 
-struct LocalBlob: Equatable, Sendable {
-    let oid: String
-    let executable: Bool
+    /// Rename can advance ctime on both entries.
+    func matchesAfterRename(_ other: LocalStamp) -> Bool {
+        identity == other.identity && size == other.size && mode == other.mode
+            && modified == other.modified && modifiedFraction == other.modifiedFraction
+    }
 }
 
 struct LocalReading: Equatable, Sendable {
     let stamp: LocalStamp
     let digest: Data
-    let blob: LocalBlob
     let sensitive: Bool
 }
 
@@ -51,6 +51,7 @@ struct LocalBudget {
     let stop: GitCommand.Stop
     let deadline: GitCommand.Deadline
     private(set) var remaining = 1 << 30
+    var onProgress: (() throws -> Void)? = nil
 
     func check() throws {
         if stop.isAsked { throw WorktreeProblem.interrupted }
@@ -122,57 +123,47 @@ final class LocalDirectory {
         return info.st_dev == identity.device ? LocalStamp(info) : nil
     }
 
-    /// Compute the Git object ID from the raw bytes, independently of the index, timestamps and core.fileMode.
+    enum Purpose { case inspect, copy, checkout }
+
+    /// Checkout bytes are only hashed. They can be larger than the local version being brought over.
     func read(
-        _ name: String, sha256: Bool, budget: inout LocalBudget, collecting: Bool = false
+        _ name: String, for purpose: Purpose, budget: inout LocalBudget
     ) throws -> (reading: LocalReading, bytes: Data)? {
         try budget.check()
         guard let before = try stamp(name) else { return nil }
-        guard before.size <= LocalFilesPreview.fileLimit else { throw LocalFilesProblem.fileTooLarge }
+        guard purpose == .checkout || before.size <= LocalFilesPreview.fileLimit else { throw LocalFilesProblem.fileTooLarge }
         let file = openat(fd, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC)
         guard file >= 0 else { throw WorktreeProblem.denied }
         defer { close(file) }
         var info = stat()
         guard fstat(file, &info) == 0, LocalStamp(info) == before else { throw LocalFilesProblem.reviewRequired }
-        for attribute in ["com.apple.ResourceFork", "com.apple.quarantine"] {
-            guard fgetxattr(file, attribute, nil, 0, 0, 0) < 0, errno == ENOATTR else { return nil }
-        }
-        if let acl = acl_get_fd_np(file, ACL_TYPE_EXTENDED) {
-            defer { acl_free(UnsafeMutableRawPointer(acl)) }
-            var entry: acl_entry_t?
-            if acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0 { return nil }
-        } else if errno != ENOENT { return nil }
 
-        var digest = SHA256(), short = Insecure.SHA1(), long = SHA256()
-        let header = Data("blob \(before.size)\0".utf8)
-        if sha256 { long.update(data: header) } else { short.update(data: header) }
+        var digest = SHA256()
         var bytes = Data(), tail = Data(), sensitive = false, total = 0
-        if collecting { bytes.reserveCapacity(before.size) }
+        if purpose == .copy { bytes.reserveCapacity(before.size) }
         var buffer = [UInt8](repeating: 0, count: 64 << 10)
         while true {
             try budget.check()
+            try budget.onProgress?()
             let count = Darwin.read(file, &buffer, buffer.count)
             if count < 0, errno == EINTR { continue }
             guard count >= 0 else { throw WorktreeProblem.denied }
             if count == 0 { break }
             total += count
-            try budget.count(count)
+            if purpose != .checkout { try budget.count(count) }
             guard total <= before.size else { throw LocalFilesProblem.reviewRequired }
             let chunk = Data(buffer.prefix(count))
             digest.update(data: chunk)
-            if sha256 { long.update(data: chunk) } else { short.update(data: chunk) }
-            if collecting { bytes.append(chunk) }
-            if !sensitive {
+            if purpose == .copy { bytes.append(chunk) }
+            if purpose != .checkout && !sensitive {
                 tail.append(chunk)
-                sensitive = LocalFilePolicy.containsSecret(tail)
+                sensitive = LocalFilePolicy.containsSecret(tail, atStart: tail.count == total)
                 tail = Data(tail.suffix(128))
             }
         }
         guard total == before.size, fstat(file, &info) == 0, LocalStamp(info) == before, try stamp(name) == before
         else { throw LocalFilesProblem.reviewRequired }
-        let hash = sha256 ? Data(long.finalize()) : Data(short.finalize())
-        let blob = LocalBlob(oid: hash.map { String(format: "%02x", $0) }.joined(), executable: before.executable)
-        return (LocalReading(stamp: before, digest: Data(digest.finalize()), blob: blob, sensitive: sensitive), bytes)
+        return (LocalReading(stamp: before, digest: Data(digest.finalize()), sensitive: sensitive), bytes)
     }
 
     static var failure: WorktreeProblem {

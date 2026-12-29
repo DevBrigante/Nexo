@@ -7,12 +7,12 @@ struct LocalChoice: Equatable, Sendable {
     let file: LocalFile
     let parents: [LocalIdentity]
     let reading: LocalReading
-    let base: LocalBlob?
+    let replacesFile: Bool
     let tracked: Bool
 
     func matches(_ other: Self) -> Bool {
         file.path.utf8.elementsEqual(other.file.path.utf8) && parents == other.parents && reading == other.reading
-            && base == other.base && tracked == other.tracked
+            && replacesFile == other.replacesFile && tracked == other.tracked
     }
 }
 
@@ -38,6 +38,8 @@ struct LocalSurvey: Sendable {
               !ids.isEmpty else { throw LocalFilesProblem.reviewRequired }
         guard ids.count <= LocalFilesPreview.selectionLimit else { throw LocalFilesProblem.selectionTooLarge }
         let wanted = Set(ids)
+        guard !preview.files.contains(where: { !$0.isAvailable && wanted.contains($0.id) })
+        else { throw LocalFilesProblem.fileTooLarge }
         let selected = choices.filter { wanted.contains($0.file.id) }
         guard selected.count == ids.count else { throw LocalFilesProblem.reviewRequired }
         guard selected.reduce(0, { $0 + $1.file.size }) <= LocalFilesPreview.totalLimit else {
@@ -52,6 +54,8 @@ struct LocalFileSurvey: GitWorker {
     let stop: GitCommand.Stop
     let deadline: GitCommand.Deadline
     let repository: WorktreeCreation.Repository
+    /// Only after worktree add, when a brief lock would otherwise strand a new worktree.
+    var retryIndex: (@Sendable () -> Void)? = nil
 
     private static let operations = [
         "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer",
@@ -66,7 +70,10 @@ struct LocalFileSurvey: GitWorker {
               let record = WorktreeRecords.record(of: tree.path), !Departure.isThere(record + "/locked")
         else { throw LocalFilesProblem.unavailable }
         if let destination {
-            guard !list.worktrees.contains(where: { FolderPlace.rest(of: destination, in: $0.path) != nil })
+            // An initial combining mark can form a single Character with the preceding slash.
+            guard !list.worktrees.contains(where: {
+                destination.utf8.starts(with: ($0.path + "/").utf8) || FolderPlace.rest(of: destination, in: $0.path) != nil
+            })
             else { throw WorktreeProblem.folderInvalid }
         }
         let owner = repository.records.owner(of: tree.path)
@@ -87,7 +94,13 @@ struct LocalFileSurvey: GitWorker {
         let record = source.record
         guard !Self.operations.contains(where: { Departure.isThere(record + "/" + $0) })
         else { throw LocalFilesProblem.operationUnderway }
-        guard !["index.lock", "HEAD.lock", "locked"].contains(where: { Departure.isThere(record + "/" + $0) })
+        let until = SuspendingClock.now + .seconds(2)
+        while Departure.isThere(record + "/index.lock") {
+            try LocalBudget(stop: stop, deadline: deadline).check()
+            guard let retryIndex, SuspendingClock.now < until else { throw WorktreeProblem.gitBusy }
+            retryIndex()
+        }
+        guard !["HEAD.lock", "locked"].contains(where: { Departure.isThere(record + "/" + $0) })
         else { throw WorktreeProblem.gitBusy }
         guard !WorktreeCreation.hasLink(in: record, to: "index"), !WorktreeCreation.hasLink(in: record, to: "HEAD"),
               !WorktreeCreation.hasLink(in: source.folder, to: ".git"),
@@ -104,12 +117,20 @@ struct LocalFileSurvey: GitWorker {
         else { throw LocalFilesProblem.reviewRequired }
     }
 
+    static func existingAncestor(of destination: String) throws -> String {
+        var above = destination
+        while !Departure.isThere(above) {
+            let bytes = above.utf8
+            guard above != "/", let slash = bytes.lastIndex(of: UInt8(ascii: "/")) else { throw WorktreeProblem.folderInvalid }
+            above = slash == bytes.startIndex ? "/" : String(decoding: bytes[..<slash], as: UTF8.self)
+        }
+        return above
+    }
+
     func inspect(_ plan: WorktreePlan, destination: String) throws -> LocalSurvey {
         guard case .new(let target, .branch(let branch)) = plan.start else { throw LocalFilesProblem.unavailable }
         let source = try source(for: branch, outside: destination)
-        var above = destination
-        while !Departure.isThere(above) { above = (above as NSString).deletingLastPathComponent }
-        let ancestor = try LocalDirectory.root(above).identity
+        let ancestor = try LocalDirectory.root(Self.existingAncestor(of: destination)).identity
         let commands = try commands(for: source)
         var budget = LocalBudget(stop: stop, deadline: deadline)
         let inventory = try LocalInventory(commands, source.commit, budget)
@@ -122,8 +143,10 @@ struct LocalFileSurvey: GitWorker {
             return try parent.stamp(name) != nil
         }
         let ignored = try commands.ignored(candidates)
-        try commands.checkFilters(candidates)
-        var choices: [LocalChoice] = [], hasProtected = false, names = 0
+        // A clean tracked file using a filter still rules out a copy.
+        let checked = inventory.index.union(candidates.map { Data($0.utf8) })
+        try commands.checkFilters(checked.map { String(decoding: $0, as: UTF8.self) })
+        var choices: [LocalChoice] = [], files: [LocalFile] = [], hasProtected = false, names = 0
         for path in candidates {
             try budget.check()
             let raw = Data(path.utf8)
@@ -131,20 +154,25 @@ struct LocalFileSurvey: GitWorker {
             let tracked = inventory.index.contains(raw)
             guard LocalFilePolicy.allows(path, tracked: tracked) else { hasProtected = true; continue }
             guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
-                  let result = try parent.read(name, sha256: source.commit.count == 64, budget: &budget) else { continue }
-            let base = inventory.tree[raw]
-            if result.reading.blob == base { continue }
-            if result.reading.sensitive { hasProtected = true; continue }
+                  let stamp = try parent.stamp(name) else { continue }
+            let file = LocalFile(id: UUID(), path: path, size: stamp.size)
+            if file.isAvailable {
+                guard let result = try parent.read(name, for: .inspect, budget: &budget),
+                      result.reading.stamp == stamp else { throw LocalFilesProblem.reviewRequired }
+                if result.reading.sensitive { hasProtected = true; continue }
+                choices.append(LocalChoice(
+                    file: file, parents: parent.chain, reading: result.reading, replacesFile: inventory.tree.contains(raw), tracked: tracked
+                ))
+            }
             names += raw.count
-            guard choices.count < LocalFilesPreview.listLimit, names <= 256 << 10 else { throw LocalFilesProblem.tooManyFiles }
-            let file = LocalFile(id: UUID(), path: path, size: result.reading.stamp.size)
-            choices.append(LocalChoice(file: file, parents: parent.chain, reading: result.reading, base: base, tracked: tracked))
+            guard files.count < LocalFilesPreview.listLimit, names <= 256 << 10 else { throw LocalFilesProblem.tooManyFiles }
+            files.append(file)
         }
         try verify(source)
         guard try commands.indexDigest() == inventory.digest,
-              try commands.ignored(choices.map { $0.file.path }).isEmpty else { throw LocalFilesProblem.reviewRequired }
+              try commands.ignored(files.map(\.path)).isEmpty else { throw LocalFilesProblem.reviewRequired }
         let preview = LocalFilesPreview(
-            ticket: UUID(), sourceBranch: branch, targetBranch: target, files: choices.map(\.file),
+            ticket: UUID(), sourceBranch: branch, targetBranch: target, files: files,
             hasProtected: hasProtected, hasIgnored: !ignored.isEmpty || inventory.hasIgnored
         )
         return LocalSurvey(
@@ -154,11 +182,15 @@ struct LocalFileSurvey: GitWorker {
     }
 
     func commands(for source: LocalSource) throws -> LocalQueries {
-        let place = ["--git-dir", source.record, "--work-tree", source.folder]
+        try commands(in: source.folder, record: source.record)
+    }
+
+    func commands(in folder: String, record: String) throws -> LocalQueries {
+        let place = ["--git-dir", record, "--work-tree", folder]
         let project = try programs(in: repository.top, until: deadline)
-        let local = try programs(in: source.folder, of: place, until: deadline)
+        let local = try programs(in: folder, of: place, until: deadline)
         guard !project.isPartial, !local.isPartial else { throw WorktreeProblem.filesMissing }
-        let queries = LocalQueries(worker: self, folder: source.folder, place: place, settings: project.off + local.off)
+        let queries = LocalQueries(worker: self, folder: folder, place: place, settings: project.off + local.off)
         try queries.checkSettings()
         return queries
     }
@@ -212,6 +244,10 @@ struct LocalQueries {
                 throw LocalFilesProblem.unsafeIndex
             }
         }
+    }
+
+    func status() throws -> Data {
+        try list(["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--ignore-submodules=all"])
     }
 
     func index() throws -> Data { try list(["ls-files", "-v", "--stage", "--sparse", "-z", "--"]) }
