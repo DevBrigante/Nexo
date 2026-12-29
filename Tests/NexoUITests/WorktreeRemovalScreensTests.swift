@@ -189,7 +189,9 @@ private extension Scene {
     var project: CanvasController { window.controller! }
     var remover: WorktreeRemover { project.remover }
     var panel: WorktreePanelModel? { canvas.worktreePanel?.model }
-    var listed: RemovalListView? { canvas.modal as? RemovalListView }
+    var question: RemovalQuestionView? { canvas.modal as? RemovalQuestionView }
+    /// The same, when it has the files that Git ignores.
+    var listed: RemovalQuestionView? { question.flatMap { $0.list.superview == nil ? nil : $0 } }
     var folders: [String] { controller.document.areas.map(\.folder) }
     var activeFolder: String? {
         controller.document.areas.first { $0.id == controller.document.activeArea }?.folder
@@ -227,8 +229,7 @@ private extension Scene {
 
     /// Says yes to what the service found.
     func confirm() throws {
-        if let listed { return click(listed.confirmButton) }
-        click(try #require(canvas.dialog).confirmButton)
+        click(try #require(question).confirmButton)
     }
 
     /// The service stops, and no other comes.
@@ -281,20 +282,27 @@ struct WorktreeRemovalScreensTests {
             folder: "/wt/exportar", claim: WorktreeClaim(project: home, identity: "exportar@1"), projects: [home, "/wt/outro"]
         )
         removals.change { $0.holdsLooking = false }
-        try #require(await waitUntil { scene.canvas.dialog != nil })
+        try #require(await waitUntil { scene.question != nil })
         #expect(removals.looks == [looked] && scene.canvas.worktreePanel == nil && removals.tickets.isEmpty)
 
-        let dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.title.text == "Remover feat/exportar?" && dialog.titles == ["Voltar", "Remover área"])
-        #expect(dialog.lines.map(\.text) == [
-            "A pasta está sem alterações pendentes.",
-            "Não há terminais ativos nesta área.\nSó a pasta será removida. A branch fica no Git.",
+        let question = try #require(scene.question)
+        #expect(question.title.text == "Remover esta worktree?" && scene.listed == nil)
+        #expect([question.branch, question.folder, question.secondary].map(\.text) == [
+            "feat/exportar", "/wt/exportar",
+            "A pasta está sem alterações pendentes e sem terminais ativos.\nSó a pasta será removida. A branch fica no Git.",
         ])
+        #expect(question.accessibilityLabel() == "Remover esta worktree? feat/exportar")
+        #expect([question.backButton, question.confirmButton].map(\.label.text) == ["Voltar", "Remover worktree"])
         scene.window.layoutIfNeeded()
-        #expect(dialog.card.frame.size == CGSize(width: 438, height: 260) && dialog.lines.map(\.frame.minY) == [77, 101])
-        #expect(dialog.lines[1].linePitch == 24 && dialog.buttons.map(\.frame.width) == [94, 171])
-        #expect(dialog.buttons.map(\.isEnabled) == [true, true] && dialog.confirmButton.style == .destructive)
-        scene.click(dialog.confirmButton)
+        #expect(question.card.frame == CGRect(x: 315, y: 247, width: 490, height: 286))
+        #expect([question.branch, question.folder, question.secondary].map(\.frame.minY) == [76, 99, 135])
+        #expect(question.secondary.linePitch == 24 && question.confirmButton.style == .destructive)
+        #expect(question.backButton.frame == CGRect(x: 179, y: 230, width: 104, height: 32))
+        #expect(question.confirmButton.frame == CGRect(x: 294, y: 230, width: 171, height: 32))
+        #expect(scene.window.firstResponder === question.backButton)
+        scene.pressReturn()
+        #expect(scene.question === question && removals.tickets.isEmpty)
+        scene.click(question.confirmButton)
         try #require(await waitUntil { !removals.tickets.isEmpty })
         #expect(scene.canvas.modal == nil && scene.canvas.notice?.notice == .removing("feat/exportar"))
         #expect(scene.canvas.notice?.text.text == "Removendo feat/exportar…" && scene.canvas.notice?.button == nil)
@@ -524,7 +532,7 @@ struct WorktreeRemovalScreensTests {
         removals.change { $0.holdsLooking = false }
         try #require(await waitUntil { removals.answeredLooks == 1 })
         try await scene.settle()
-        #expect(scene.canvas.dialog == nil && scene.listed == nil && removals.tickets.isEmpty)
+        #expect(scene.canvas.dialog == nil && scene.question == nil && removals.tickets.isEmpty)
         if leaving == .anotherRow { #expect(scene.panel === panel && panel.selectedPath == "/wt/timeout") }
     }
 
@@ -539,16 +547,57 @@ struct WorktreeRemovalScreensTests {
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         try await scene.ask()
         let view = try #require(scene.listed)
-        #expect(view.title.text == "Remover feat/exportar?" && view.text.text == "A pasta está sem alterações pendentes.")
+        #expect(view.title.text == "Remover esta worktree?")
+        #expect(view.branch.text == "feat/exportar" && view.folder.text == "/wt/exportar")
         #expect(view.headingLabel.text == "Arquivos ignorados que vão junto para a Lixeira:")
         #expect(view.names.string == files.joined(separator: "\n") && view.tokens.text == Tokens.of(theme).text)
-        #expect(view.backButton.label.text == "Voltar" && view.confirmButton.label.text == "Remover área")
+        #expect(view.backButton.label.text == "Voltar" && view.confirmButton.label.text == "Remover worktree")
         #expect(scene.canvas.bounds.contains(view.card.frame))
-        let rows: [NSView] = [view.title, view.text, view.secondary, view.headingLabel, view.list, view.confirmButton]
+        let rows: [NSView] = [
+            view.title, view.branch, view.folder, view.secondary, view.headingLabel, view.list, view.confirmButton,
+        ]
         for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }
         #expect((rows + [view.backButton]).allSatisfy { view.card.bounds.contains($0.frame) })
         #expect(view.backButton.frame.maxX < view.confirmButton.frame.minX)
         #expect(view.names.frame.width == view.list.contentSize.width)
+    }
+
+    /// The branch and the folder take the lines they need, and the card grows.
+    @Test(arguments: [Metrics.window, Metrics.minWindow], [[], [".env", "node_modules/"]])
+    func `a long branch and a long folder are whole in the question`(size: CGSize, files: [String]) {
+        let branch = "feat/" + String(repeating: "um-nome-comprido-", count: 5)
+        let folder = "~/Projetos/" + String(repeating: "uma-pasta-comprida/", count: 8) + "fim"
+        for theme in Theme.allCases {
+            let view = RemovalQuestionView(branch: branch, folder: folder, files: files, theme: theme) { _ in }
+            view.frame = CGRect(origin: .zero, size: size)
+            view.layoutSubtreeIfNeeded()
+            #expect(view.branch.text == branch && view.folder.text == folder)
+            for label in [view.branch, view.folder] {
+                #expect(label.frame.height > label.lineHeight && label.frame.height >= label.height(forWidth: label.frame.width))
+            }
+            #expect(view.bounds.contains(view.card.frame) && view.card.frame.height > Metrics.Dialog.Shape.removal.size.height)
+            let rows: [NSView] = [view.title, view.branch, view.folder, view.secondary]
+                + (files.isEmpty ? [] : [view.headingLabel, view.list]) + [view.confirmButton]
+            for (above, below) in zip(rows, rows.dropFirst()) { #expect(above.frame.maxY <= below.frame.minY) }
+            #expect((rows + [view.backButton]).allSatisfy { view.card.bounds.contains($0.frame) })
+            #expect(view.branch.color == Tokens.of(theme).text.ns && view.folder.color == Tokens.of(theme).secondary.ns)
+        }
+    }
+
+    /// No window that small has room for it. The buttons stay, and VoiceOver has all of it.
+    @Test func `a folder longer than the window loses its middle, and comes back in a larger one`() {
+        let folder = "/" + String(repeating: "pasta/", count: 160) + "fim"
+        let view = RemovalQuestionView(branch: "feat/a", folder: folder, files: [".env"], theme: .light) { _ in }
+        view.frame = CGRect(origin: .zero, size: Metrics.minWindow)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.folder.text.contains("…") && view.folder.text.hasSuffix("/fim") && view.folder.text.hasPrefix("/pasta/"))
+        #expect(view.folder.accessibilityValue() as? String == folder)
+        #expect(view.bounds.contains(view.card.frame) && view.card.bounds.contains(view.confirmButton.frame))
+        let list = Metrics.RemovalList.minListHeight..<Metrics.RemovalList.listHeight
+        #expect(list.contains(view.list.frame.height))
+        view.frame = CGRect(x: 0, y: 0, width: 1120, height: 1400)
+        view.layoutSubtreeIfNeeded()
+        #expect(view.folder.text == folder && view.list.frame.height == Metrics.RemovalList.listHeight)
     }
 
     @Test func `the keyboard goes through the list and the buttons, and only Space confirms`() async throws {
@@ -606,7 +655,7 @@ struct WorktreeRemovalScreensTests {
                 switch gesture {
                 case 0: scene.esc()
                 case 1: scene.key(" ", code: 49)
-                default: scene.click(try #require(scene.listed?.closeButton ?? scene.canvas.dialog?.cancelButton))
+                default: scene.click(try #require(scene.question?.closeButton))
                 }
                 #expect(scene.canvas.modal == nil && scene.remover.state == .none)
             }
@@ -748,9 +797,9 @@ struct WorktreeRemovalScreensTests {
         panel.removeSelected()
         scene.esc()
         removals.change { $0.holdsLooking = false }
-        try #require(await waitUntil { removals.answeredLooks == 2 && scene.canvas.dialog != nil })
+        try #require(await waitUntil { removals.answeredLooks == 2 && scene.question != nil })
         #expect(removals.looks.map(\.folder) == ["/wt/exportar", "/wt/exportar"])
-        #expect(scene.canvas.dialog?.title.text == "Remover feat/exportar?")
+        #expect(scene.question?.branch.text == "feat/exportar")
         removals.change { $0.outcome = .removed(branch: "feat/exportar") }
         try scene.confirm()
         #expect(await waitUntil { scene.canvas.notice?.notice == .areaRemoved(branch: "feat/exportar") })

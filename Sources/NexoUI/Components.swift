@@ -66,6 +66,22 @@ final class TextLabel: NSView {
         return min(measured.height.rounded(.up), (linePitch ?? lineHeight) * CGFloat(lines))
     }
 
+    /// Shows all of `whole`, or, where it would take more than `height`, the start and the end. VoiceOver gets all of it.
+    func fit(_ whole: String, width: CGFloat, height: CGFloat) {
+        func fits(_ shown: String) -> Bool {
+            if text != shown { text = shown }
+            return self.height(forWidth: width) <= height
+        }
+        if accessibleText != whole { accessibleText = whole }
+        if fits(whole) { return }
+        var low = 1, high = whole.count
+        while low < high {
+            let middle = (low + high + 1) / 2
+            if fits(truncateMiddle(whole, to: middle)) { low = middle } else { high = middle - 1 }
+        }
+        text = truncateMiddle(whole, to: low)
+    }
+
     override var isFlipped: Bool { true }
     // Clicks go through to whoever is behind.
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

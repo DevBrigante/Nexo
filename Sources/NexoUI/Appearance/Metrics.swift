@@ -192,11 +192,11 @@ enum Metrics {
                 shape.secondaryWidth = 321
                 return shape
             }()
-            static let removal = {
-                var shape = locate
-                shape.secondaryPitch = 24
-                return shape
-            }()
+            /// The first line is the branch. See `Removal`.
+            static let removal = Shape(
+                size: CGSize(width: 490, height: 286), textY: 76, secondaryY: 135, titleX: 22, buttonsRight: 25,
+                buttonsBottom: 24, buttonSpacing: 11, secondaryPitch: 24
+            )
         }
 
         static let radius: CGFloat = 17
@@ -647,14 +647,27 @@ enum Metrics {
         static let barWidth: CGFloat = 340
     }
 
-    /// The question before a worktree leaves with files that Git ignores. In the same places as the one without them, which has
-    /// `Dialog.Shape.removal`, and with the list before the buttons.
+    /// The question before a worktree leaves, in `Dialog.Shape.removal`. A long branch or folder takes more lines, and the rest
+    /// goes down.
+    enum Removal {
+        static let folderY: CGFloat = 99
+        /// At the least, from the branch to the folder, and from it to the text.
+        static let folderTop: CGFloat = 5
+        static let textTop: CGFloat = 16
+        /// Of the branch and of the folder, more than any window has room for.
+        static let nameLines = 100
+        static let backWidth: CGFloat = 104
+        static let confirmWidth: CGFloat = 171
+    }
+
+    /// The files that Git ignores, in the same question, before the buttons.
     enum RemovalList {
         /// From the last line of the text to the title of the list, and from it to the list.
         static let headingTop: CGFloat = 12
         static let listTop: CGFloat = 8
-        /// The smallest window has room for all of it.
         static let listHeight: CGFloat = 126
+        /// Where a long branch or folder takes the room in a small window.
+        static let minListHeight: CGFloat = 56
         static let listBottom: CGFloat = 22
         static let listRadius: CGFloat = 8
         static let textInset = CGSize(width: 12, height: 8)

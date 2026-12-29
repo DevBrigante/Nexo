@@ -589,6 +589,12 @@ final class Scene {
 
     func click(_ view: NSView) { click(at: center(view)) }
 
+    func removalQuestion(of branch: String) async throws -> RemovalQuestionView {
+        try #require(await waitUntil { (self.canvas.modal as? RemovalQuestionView)?.branch.text == branch })
+        window.layoutIfNeeded()
+        return try #require(canvas.modal as? RemovalQuestionView)
+    }
+
     func click(at point: CGPoint, clicks: Int = 1) {
         mouse(.leftMouseDown, point.x, point.y, clicks: clicks)
         mouse(.leftMouseUp, point.x, point.y, clicks: clicks)

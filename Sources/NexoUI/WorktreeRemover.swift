@@ -216,7 +216,7 @@ final class WorktreeRemover {
         switch outcome.news {
         case .clean where outcome.isOld: lookAgain(at: worktree, turn: outcome.turn)
         case .clean(let preview):
-            ask(about: preview) { [weak self] answer in
+            ask(about: worktree, preview) { [weak self] answer in
                 guard let self else { return }
                 if answer == 1 { remove(worktree, preview) } else { keep(outcome, ifLeaving: answer) }
             }
@@ -244,10 +244,12 @@ final class WorktreeRemover {
         wait(outcome)
     }
 
-    private func ask(about preview: RemovalPreview, onAnswer: @escaping (Int?) -> Void) {
-        let content = DialogContent.removal(ofBranch: preview.branch)
-        if preview.ignored.isEmpty { return questions.show(content, onAnswer: onAnswer) }
-        let view = RemovalListView(content, files: preview.ignored, theme: canvasView.theme) { [weak self] in
+    private func ask(about worktree: Worktree, _ preview: RemovalPreview, onAnswer: @escaping (Int?) -> Void) {
+        let folder = TerminalFrameView.abbreviate(worktree.path, home: environment().home)
+        let view = RemovalQuestionView(
+            branch: CleanName.withoutControls(preview.branch), folder: CleanName.withoutControls(folder), files: preview.ignored,
+            theme: canvasView.theme
+        ) { [weak self] in
             self?.questions.answer($0)
         }
         questions.ask(view, onAnswer: onAnswer)
