@@ -2367,6 +2367,16 @@ struct WorkspaceScreensTests {
         return found.isNull ? nil : found
     }
 
+    /// For the message of a test that did not find the color of a text.
+    private func darkest(in area: CGRect, _ image: NSBitmapImageRep) -> ColorValue? {
+        var darkest: ColorValue?
+        _ = find(in: area, image) { color in
+            if color.g < darkest?.g ?? .max { darkest = color }
+            return false
+        }
+        return darkest
+    }
+
     /// The rounded corners and the edges between two pixels are off by less than this.
     private func isAt(_ found: CGRect, _ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> Bool {
         zip([found.minX, found.minY, found.width, found.height], [x, y, width, height]).allSatisfy { abs($0 - $1) <= 1 }
@@ -2485,7 +2495,8 @@ struct WorkspaceScreensTests {
     @Test func `the panel is where the design has it`() throws {
         defer { disk.cleanUp() }
         let tokens = Tokens.of(.light), scene = Scene()
-        let panel = showPanel([makeProject("/tmp/a"), makeProject("/tmp/b")], in: scene)
+        // The names of the design. A single small letter of this weight may have no pixel with all of the color.
+        let panel = showPanel([makeProject("/tmp/app-pedidos"), makeProject("/tmp/biblioteca")], in: scene)
         #expect(panel.frame == CGRect(x: 15, y: 62, width: 310, height: 652))
         var image = try scene.screenshot(pixelsPerPoint: 2)
         #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 26, 211, 288, 57))
@@ -2500,7 +2511,7 @@ struct WorkspaceScreensTests {
         // Only the icon is blue: the name would be hard to read on this background.
         let name = CGRect(x: 72, y: 215, width: 180, height: 24)
         #expect(find(in: name, image) { $0.isClose(tokens.blue) } == nil)
-        #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil)
+        #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil, "\(String(describing: darkest(in: name, image)))")
 
         // The dot of a running program is beside the arrow, and the project on the screen has none.
         panel.model.runningProjects = Set(panel.model.list.workspaces.map(\.id))
@@ -2516,9 +2527,11 @@ struct WorkspaceScreensTests {
         panel.model.query = "zzz"
         scene.window.layoutIfNeeded()
         image = try scene.screenshot(pixelsPerPoint: 2)
-        // The design has the text at 251, and its capital letters start 4 points below that.
-        let text = try place(of: tokens.text, in: CGRect(x: 25, y: 200, width: 280, height: 90), image)
-        #expect(abs(text.minX - 40) <= 1 && abs(text.minY - 255) <= 1)
+        // The design has the text at 39 and 251. In its image the letters start at 40 and 254, counting their soft edges.
+        let message = CGRect(x: 25, y: 200, width: 280, height: 90)
+        let text = try place(in: message, image) { !$0.isClose(tokens.dialogBackground) }
+        #expect(abs(text.minX - 40) <= 1 && abs(text.minY - 254) <= 1, "\(text)")
+        #expect(find(in: message, image) { $0.isClose(tokens.text) } != nil, "\(String(describing: darkest(in: message, image)))")
         let clear = try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 280, width: 280, height: 80), image)
         #expect(isAt(clear, 39, 300, 140, 32))
     }
@@ -2669,9 +2682,12 @@ struct WorkspaceScreensTests {
         func expectMessage(_ filter: String) throws {
             scene.window.layoutIfNeeded()
             let image = try scene.screenshot(pixelsPerPoint: 2)
-            // As far from the top of the list as in the design, where the panel is taller.
-            let text = find(in: CGRect(x: 25, y: 216, width: 400, height: 84), image) { $0.isClose(tokens.text) }
-            #expect(text.map { abs($0.minX - 43) <= 1 && abs($0.minY - 265) <= 1 } == true, "\(filter): \(String(describing: text))")
+            // As far from the button below as in the design, where the letters start at 40 and 254, and the button at 39 and 300.
+            let message = CGRect(x: 25, y: 216, width: 400, height: 84)
+            let text = find(in: message, image) { !$0.isClose(tokens.dialogBackground) }
+            #expect(text.map { abs($0.minX - 43) <= 1 && abs($0.minY - 264) <= 1 } == true, "\(filter): \(String(describing: text))")
+            let hasColor = find(in: message, image) { $0.isClose(tokens.text) } != nil
+            #expect(hasColor, "\(filter): \(String(describing: darkest(in: message, image)))")
             let clear = find(in: CGRect(x: 25, y: 300, width: 400, height: 60), image) { $0.isClose(tokens.buttonBorder) }
             #expect(clear.map { isAt($0, 42, 310, 140, 32) } == true, "\(filter): \(String(describing: clear))")
         }
