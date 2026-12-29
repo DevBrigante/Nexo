@@ -260,6 +260,9 @@ final class CanvasController {
         if case .repository(let items, _)? = worktrees.report { items } else { [] }
     }
 
+    /// Where the repository is, also when it cannot be read anymore.
+    var mainFolder: String? { reported.first(where: \.isMain)?.path }
+
     /// The innermost one that has this folder.
     private func worktree(around folder: String) -> Worktree? {
         reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }

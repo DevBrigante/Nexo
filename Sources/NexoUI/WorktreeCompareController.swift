@@ -147,6 +147,7 @@ final class WorktreeCompareController {
 
     private func fetch(_ request: WorktreeCompareRequest, for modal: WorktreeCompareView) {
         stop()
+        let folders = [request.project] + [canvas?.mainFolder].compactMap(\.self).filter { $0 != request.project }
         reading = Task { [weak self, weak modal] in
             guard let self else { return }
             guard let client = await connection.connect() else {
@@ -161,7 +162,7 @@ final class WorktreeCompareController {
                     .compareWorktree(request), as: WorktreeCompareReport.self, isCancellable: true
                 )
                 if report == .problem(.notRepository) {
-                    report = .problem(try await self.whyNoRepository(in: request.project, client))
+                    report = .problem(try await self.whyNoRepository(in: folders, client))
                 }
             } catch is CancellationError {
                 return
@@ -173,13 +174,17 @@ final class WorktreeCompareController {
         }
     }
 
-    /// Without its folder there is no repository to find either, as when its disk is not connected.
-    private func whyNoRepository(in folder: String, _ client: NexoClient) async throws -> WorktreeCompareProblem {
-        switch try await client.request(.inspectFolder(folder, .presence), as: FolderReport.self, isCancellable: true) {
-        case .ready: .notRepository
-        case .missing, .volumeMissing, .notResponding: .sourceMissing
-        case .denied: .noAccess
+    /// Without its folder there is no repository to find either, as when its disk is not connected. The one of a project in a
+    /// linked worktree is with the main one, which may be in another disk.
+    private func whyNoRepository(in folders: [String], _ client: NexoClient) async throws -> WorktreeCompareProblem {
+        for folder in folders {
+            switch try await client.request(.inspectFolder(folder, .presence), as: FolderReport.self, isCancellable: true) {
+            case .ready: continue
+            case .missing, .volumeMissing, .notResponding: return .sourceMissing
+            case .denied: return .noAccess
+            }
         }
+        return .notRepository
     }
 
     private func present(_ report: WorktreeCompareReport, in modal: WorktreeCompareView) {
