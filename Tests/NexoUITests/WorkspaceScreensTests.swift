@@ -2071,12 +2071,15 @@ struct WorkspaceScreensTests {
         let header = try place(of: tokens.frameBorder, in: CGRect(x: 100, y: 590, width: 100, height: 20), image)
         #expect(header.minY == 601 && header.height == 1)
         // From the image of the design. With a larger or heavier letter each line would end farther to the right.
-        for (line, left, top, right) in [
-            (CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
-            (CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
-        ] as [(CGRect, CGFloat, CGFloat, CGFloat)] {
+        for (name, line, left, top, right) in [
+            ("title", CGRect(x: 25, y: 610, width: 325, height: 33), 40, 624.5, 189.5),
+            ("text", CGRect(x: 25, y: 645, width: 325, height: 30), 39.5, 653.5, 296.5),
+        ] as [(String, CGRect, CGFloat, CGFloat, CGFloat)] {
             let text = try place(in: line, image) { !$0.isClose(tokens.dialogBackground) }
-            #expect(abs(text.minX - left) <= 1.5 && abs(text.minY - top) <= 1.5 && abs(text.maxX - right) <= 2.5)
+            let found = "\(name): left \(text.minX) of \(left), top \(text.minY) of \(top), right \(text.maxX) of \(right)"
+            #expect(abs(text.minX - left) <= 1.5, "\(found)")
+            #expect(abs(text.minY - top) <= 1.5, "\(found)")
+            #expect(abs(text.maxX - right) <= 2.5, "\(found)")
         }
 
         scene.window.setContentSize(Metrics.minWindow)
