@@ -188,10 +188,18 @@ final class NoticeBoard {
 
     /// The most recent notice shows. The others come back when it leaves.
     func notify(_ notice: CanvasNotice) {
+        let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice }
         notices.append(notice)
         show()
+        if !wasShown {
+            if notice.tone == .error {
+                environment().announceError(notice.text)
+            } else {
+                environment().announce(notice.text)
+            }
+        }
     }
 
     /// It leaves by itself after a while, or when another of these comes.
@@ -269,6 +277,7 @@ final class NoticeView: NSView {
         self.notice = notice
         tokens = .of(theme)
         text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
+        text.accessibleText = notice.text
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)

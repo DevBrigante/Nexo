@@ -795,7 +795,7 @@ struct LayoutMessageTests {
         let moved = CGRect(x: 300, y: 300, width: 540, height: 342)
         #expect(a.frame == moved && scene.canvas.notice?.notice == .layoutNotSaved)
         #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
-        #expect(scene.announcements == ["Terminal reposicionado pelo topo."])
+        #expect(scene.announcements == [CanvasNotice.layoutNotSaved.text, "Terminal reposicionado pelo topo."])
         chmod(scene.folder.path, 0o700)
         try scene.click(#require(scene.canvas.notice?.button))
         #expect(scene.notice == nil && scene.savedFrames == [other, moved])

@@ -70,6 +70,9 @@ final class WorkspaceController {
     private var openingTask: Task<Void, Never>?
     /// Ends the wait for what was asked of the service because of the last choice.
     private var stopWaiting: (() -> Void)?
+    /// Coalesces multiple `onMapChange` notifications fired inside `syncWorkspaceUI` into a single panel update.
+    private var isSyncingWorkspace = false
+    private var needsPanelSync = false
 
     init(canvasView: CanvasView, environment: WindowEnvironment) {
         self.canvasView = canvasView
@@ -80,6 +83,10 @@ final class WorkspaceController {
         canvasView.onDismissPanel = { [weak self] in self?.closePanel() }
         canvasView.onToggleWorktreePanel = { [weak self] in self?.toggleWorktreePanel() }
         canvasView.onDismissWorktreePanel = { [weak self] in self?.closeWorktreePanel() }
+        canvasView.onToggleSearch = { [weak self] in self?.toggleSearchPanel() }
+        canvasView.onDismissSearch = { [weak self] in self?.closeSearchPanel() }
+        canvasView.onToggleMap = { [weak self] in self?.toggleMapPanel() }
+        canvasView.onDismissMap = { [weak self] in self?.closeMapPanel() }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
@@ -100,6 +107,7 @@ final class WorkspaceController {
             guard let self, isShowingProject else { return }
             if isWaiting { active.beginLoading() } else { active.finishLoading() }
         }
+        connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         active.takeCanvas()
     }
@@ -195,7 +203,7 @@ final class WorkspaceController {
         }
         active.activate()
         active.beginLoading()
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
         return true
     }
 
@@ -212,6 +220,7 @@ final class WorkspaceController {
     /// put together, and the layout stays as it is.
     private func settle() async {
         let canvas = active, workspace = canvas.workspace, earlier = lastReading
+        var showedTerminals = false
         if !canvas.isSettled {
             let isAlive = hasLiveTerminals(workspace.id)
             func isWaiting() -> Bool { isShowingProject && canvas === active && !canvas.isSettled }
@@ -222,8 +231,9 @@ final class WorkspaceController {
                 return tell(problem, about: workspace)
             }
             canvas.showTerminals()
+            showedTerminals = true
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: !showedTerminals)
         refreshGit(of: workspace.id, readAfter: earlier)
     }
 
@@ -232,6 +242,8 @@ final class WorkspaceController {
         startChoice()
         closePanel()
         closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
         active.restoreGrid()
         // Without the service nobody knows yet whether the files may change, and `quit` already saved what it could.
         if connection.client != nil { canvases.values.forEach { _ = $0.saveBeforeLeaving() } }
@@ -275,6 +287,8 @@ final class WorkspaceController {
         guard let workspace = list.workspace(id) else { return }
         closePanel()
         closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
         notices.dismissTemporary()
         canvasView.show(welcome: nil)
         isShowingProject = true
@@ -286,7 +300,7 @@ final class WorkspaceController {
         active.worktrees.refresh()
         change { $0.touch(id) }
         refreshGit(of: id, readAfter: reading)
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
         saveList()
     }
 
@@ -317,6 +331,8 @@ final class WorkspaceController {
         isShowingProject = false
         closePanel()
         closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
         active.deactivate()
         showWelcome(.recentOnly(list.workspaces))
     }
@@ -333,6 +349,7 @@ final class WorkspaceController {
                 Task.immediate { await self?.enter(id) }
             }
         )
+        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         canvasView.show(welcome: WelcomeHostView(model: model))
     }
 
@@ -345,6 +362,8 @@ final class WorkspaceController {
     func openPanel() -> Bool {
         guard canvasView.canSwitchProject else { return false }
         closeWorktreePanel()
+        closeSearchPanel()
+        closeMapPanel()
         let model = WorkspacePanelModel(
             theme: canvasView.theme,
             list: list,
@@ -439,7 +458,7 @@ final class WorkspaceController {
             reading.model.unconfirmed.insert(id)
             if reading.hasAsked { reading.run { [weak self] in await self?.confirm(id, for: reading) } }
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: false)
     }
 
     /// Projects with a shell that did not open in their folder. macOS may not let Nexo in there, which a quick look does not
@@ -473,6 +492,8 @@ final class WorkspaceController {
     func openWorktreePanel() -> Bool {
         guard isShowingProject, canvasView.canOpenWorktreePanel else { return false }
         closePanel()
+        closeSearchPanel()
+        closeMapPanel()
         let model = WorktreePanelModel(
             theme: canvasView.theme,
             report: active.worktrees.report,
@@ -505,7 +526,166 @@ final class WorkspaceController {
         canvasView.show(worktreePanel: nil)
     }
 
-    private func syncWorkspaceUI() {
+    func toggleSearchPanel() {
+        if canvasView.searchPanel != nil { closeSearchPanel() } else { openSearchPanel() }
+    }
+
+    /// Returns whether the search modal opened. Blocked over modal cards, welcome, loading, opening or enlarged terminal.
+    @discardableResult
+    func openSearchPanel() -> Bool {
+        guard isShowingProject, canvasView.canOpenSearchPanel else { return false }
+        closePanel()
+        closeWorktreePanel()
+        closeMapPanel()
+        let (items, recent) = buildSearchItems()
+        let model = SearchPanelModel(
+            theme: canvasView.theme,
+            projectName: active.workspace.name,
+            items: items,
+            recentItems: recent,
+            onOpen: { [weak self] action in
+                self?.closeSearchPanel()
+                self?.openSearchResult(action)
+            },
+            onClose: { [weak self] in
+                self?.closeSearchPanel()
+            }
+        )
+        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        let panel = SearchPanelHostView(model: model)
+        panel.clipboard = environment.clipboard
+        canvasView.show(searchPanel: panel)
+        active.worktrees.refresh()
+        return true
+    }
+
+    func closeSearchPanel() {
+        canvasView.show(searchPanel: nil)
+    }
+
+    private func openSearchResult(_ action: SearchItem.Action) {
+        switch action {
+        case .worktree(let worktree):
+            active.choose(worktree)
+        case .area(let id):
+            active.chooseArea(id)
+        case .terminal(let id):
+            active.openTerminalFromSearch(id)
+        case .project(let id):
+            Task.immediate { await self.enter(id) }
+        }
+    }
+
+    private func buildSearchItems() -> (all: [SearchItem], recent: [SearchItem]) {
+        let worktrees = active.searchWorktreeItems()
+        let terminals = active.searchTerminalItems()
+        let projects = searchProjectItems()
+        return (all: worktrees + terminals + projects, recent: terminals + projects)
+    }
+
+    private func searchProjectItems() -> [SearchItem] {
+        let activeID = activeWorkspaceID
+        let duplicateNames = Set(
+            Dictionary(grouping: list.workspaces, by: \.name).filter { $0.value.count > 1 }.keys
+        )
+        return list.workspaces.compactMap { workspace in
+            guard workspace.id != activeID else { return nil }
+            let name = CleanName.clean(workspace.name)
+            let branch = WorkspacePanelModel.branchLabel(of: workspace)
+            let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: environment.home))
+            let trailing = duplicateNames.contains(workspace.name) ? folder : (branch ?? folder)
+            let context = [branch, folder].compactMap { $0 }.joined(separator: " ")
+            return SearchItem(
+                target: .project(workspace.id),
+                kind: .project,
+                icon: .folder,
+                title: name,
+                subtitleLeading: "Projeto",
+                subtitleTrailing: trailing,
+                searchableContext: context.isEmpty ? nil : context,
+                path: folder,
+                action: .project(workspace.id)
+            )
+        }
+    }
+
+    func toggleMapPanel() {
+        if canvasView.mapPanel != nil { closeMapPanel() } else { openMapPanel() }
+    }
+
+    /// Returns whether the project map panel opened.
+    @discardableResult
+    func openMapPanel() -> Bool {
+        guard isShowingProject, canvasView.canOpenMapPanel else { return false }
+        closePanel()
+        closeWorktreePanel()
+        closeSearchPanel()
+        let snapshot = active.mapSnapshot()
+        let model = MapPanelModel(
+            theme: canvasView.theme,
+            areas: snapshot.areas,
+            terminals: snapshot.terminals,
+            branchContent: snapshot.branchContent,
+            readFailed: snapshot.readFailed,
+            onSelectArea: { [weak self] areaID in
+                guard let self else { return }
+                self.closeMapPanel()
+                self.active.chooseArea(areaID)
+                self.environment.announce(self.active.areaName(for: areaID))
+            },
+            onSelectBranch: { [weak self] action in
+                guard let self else { return }
+                self.closeMapPanel()
+                switch action {
+                case .worktree(let worktree):
+                    self.active.choose(worktree)
+                    self.environment.announce(WorktreePresentation.title(of: worktree))
+                case .area(let id):
+                    self.active.chooseArea(id)
+                    self.environment.announce(self.active.areaName(for: id))
+                }
+            },
+            onRetry: { [weak self] in
+                self?.active.worktrees.refresh()
+            },
+            onClose: { [weak self] in
+                self?.closeMapPanel()
+            }
+        )
+        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        canvasView.show(mapPanel: MapPanelHostView(model: model))
+        active.worktrees.refresh()
+        return true
+    }
+
+    func closeMapPanel() {
+        canvasView.show(mapPanel: nil)
+    }
+
+    private func syncSearchPanel() {
+        guard isShowingProject, let panel = canvasView.searchPanel else { return }
+        let (items, recent) = buildSearchItems()
+        if panel.model.projectName != active.workspace.name { panel.model.projectName = active.workspace.name }
+        if panel.model.items != items { panel.model.items = items }
+        if panel.model.recentItems != recent { panel.model.recentItems = recent }
+    }
+
+    private func syncMapPanel() {
+        guard isShowingProject, let panel = canvasView.mapPanel else { return }
+        let snapshot = active.mapSnapshot()
+        let heightChanged = panel.model.branchContent != snapshot.branchContent
+            || panel.model.readFailed != snapshot.readFailed
+        if panel.model.areas != snapshot.areas { panel.model.areas = snapshot.areas }
+        if panel.model.terminals != snapshot.terminals { panel.model.terminals = snapshot.terminals }
+        if panel.model.branchContent != snapshot.branchContent { panel.model.branchContent = snapshot.branchContent }
+        if panel.model.readFailed != snapshot.readFailed { panel.model.readFailed = snapshot.readFailed }
+        if heightChanged { canvasView.placePanelAndNotice() }
+    }
+
+    private func syncWorkspaceUI(syncPanels: Bool = true) {
+        isSyncingWorkspace = true
+        needsPanelSync = false
+        defer { isSyncingWorkspace = false }
         canvasView.hasProjects = !list.workspaces.isEmpty
         let activeID = activeWorkspaceID
         if let activeID, let workspace = list.workspace(activeID) {
@@ -531,6 +711,11 @@ final class WorkspaceController {
             welcome.model.mode = .recentOnly(list.workspaces)
         }
         syncWorktreeUI()
+        if syncPanels || needsPanelSync {
+            needsPanelSync = false
+            syncSearchPanel()
+            syncMapPanel()
+        }
     }
 
     private func syncWorktreeUI() {
@@ -617,6 +802,7 @@ final class WorkspaceController {
         stopWaiting = nil
         canvasView.isChangingWorkspace = changingWorkspace
         stopOpeningIndicator()
+        if !changingWorkspace { active.resumeMissingReopen() }
         return choice
     }
 
@@ -629,7 +815,9 @@ final class WorkspaceController {
     }
 
     private func finishWorkspaceChange(of choice: Int) {
-        if choice == self.choice { canvasView.isChangingWorkspace = false }
+        guard choice == self.choice else { return }
+        canvasView.isChangingWorkspace = false
+        active.resumeMissingReopen()
     }
 
     /// The person shows where the folder of this project is now. Until the new one proves to be the same project, nothing
@@ -637,16 +825,20 @@ final class WorkspaceController {
     func locate(_ id: UUID) async {
         // What identifies the project may be only in the list that could not be read, and without it no folder is accepted.
         guard readListAgain() else { return notices.notify(.listNotSaved) }
-        guard let workspace = list.workspace(id),
-              let folder = await pick(
-                  message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
-              )
-        else { return }
+        guard let workspace = list.workspace(id) else { return }
+        let folder = await pick(
+            message: "Localize a pasta de \(CleanName.clean(workspace.name)).", prompt: "Localizar", isLocation: true
+        )
+        guard let folder else {
+            active.resumeMissingReopen()
+            return
+        }
         let choice = startChoice(changingWorkspace: true)
         locatingChoice = choice
         defer {
             if locatingChoice == choice { locatingChoice = nil }
             finishWorkspaceChange(of: choice)
+            active.resumeMissingReopen()
         }
         let earlier = lastReading, reading = nextReading()
         // With a known commit, Git is what decides.
@@ -707,6 +899,7 @@ final class WorkspaceController {
         guard !isPicking, canvasView.modal == nil, canvasView.openingView == nil else { return nil }
         isPicking = true
         isPickingLocation = isLocation
+        if isLocation { connection.cancelAutomaticReopen() }
         defer {
             isPicking = false
             isPickingLocation = false
@@ -957,6 +1150,16 @@ final class WorkspaceController {
             guard let self, active === canvas else { return }
             syncWorktreeUI()
         }
+        canvas.onMapChange = { [weak self, weak canvas] in
+            guard let self, active === canvas else { return }
+            if isSyncingWorkspace {
+                needsPanelSync = true
+                return
+            }
+            syncMapPanel()
+            syncSearchPanel()
+        }
+        canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
         canvases[workspace.id] = canvas
         return canvas
     }
@@ -1039,13 +1242,15 @@ final class WorkspaceController {
         }
         saveList()
         // Otherwise the folder comes first. See `settle`.
+        var showedTerminals = false
         if isShowingProject, active.isSettled || hasLiveTerminals(active.workspace.id) {
             let isBack = active.isSettled
             active.showTerminals()
+            showedTerminals = true
             // On the way in `showTerminals` asks.
             if isBack { active.worktrees.refresh() }
         }
-        syncWorkspaceUI()
+        syncWorkspaceUI(syncPanels: !showedTerminals)
     }
 
     // MARK: List and notices

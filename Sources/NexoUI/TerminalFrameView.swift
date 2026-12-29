@@ -38,6 +38,9 @@ final class TerminalFrameView: NSView {
         outline.isHidden = true
         for view in [outline, face, surface, name, footer, enlargeButton, closeButton] { addSubview(view) }
         applyShadow(tokens, Metrics.TerminalFrame.shadow)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        updateAccessibility()
         surface.onFocusChange = { [weak self] focus in self?.isFocused = focus }
     }
 
@@ -64,7 +67,14 @@ final class TerminalFrameView: NSView {
     /// Whether the keyboard is here.
     private(set) var isFocused = false { didSet { updateOutline() } }
     /// Whether the next action of the canvas is about it.
-    var isSelected = false { didSet { if isSelected != oldValue { updateOutline() } } }
+    var isSelected = false {
+        didSet {
+            if isSelected != oldValue {
+                updateOutline()
+                setAccessibilitySelected(isSelected)
+            }
+        }
+    }
     /// Keeps the outline while the dialog has the keyboard.
     var keepsOutline = false { didSet { updateOutline() } }
     /// While it takes the whole canvas. There is nothing to tell it apart from, so it has no outline.
@@ -84,6 +94,7 @@ final class TerminalFrameView: NSView {
         surface.resize(to: updated.grid)
         name.text = Self.title(for: updated)
         footer.update(folder: updated.folder, branch: updated.branch)
+        updateAccessibility()
         if iconChanged { face.needsDisplay = true }
     }
 
@@ -107,6 +118,13 @@ final class TerminalFrameView: NSView {
 
     /// For VoiceOver. What comes from the service may have anything in it.
     var spokenName: String { CleanName.clean(name.text) + ", " + footer.fullFolder }
+
+    private func updateAccessibility() {
+        let spoken = spokenName
+        setAccessibilityLabel(spoken)
+        setAccessibilitySelected(isSelected)
+        surface.screen.setAccessibilityLabel(spoken)
+    }
 
     private static func title(for state: TerminalState) -> String {
         state.agent?.displayName ?? state.shell

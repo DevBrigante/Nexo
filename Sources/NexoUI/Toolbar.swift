@@ -223,6 +223,8 @@ final class TipView: NSView {
         tokens = .of(theme)
         text = TextLabel("Fechar terminal", font: Fonts.tip, color: tokens.tipText.ns, centered: true)
         super.init(frame: CGRect(origin: .zero, size: Metrics.TerminalFrame.tip))
+        setAccessibilityElement(false)
+        text.setAccessibilityElement(false)
         applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
         addSubview(text)
     }

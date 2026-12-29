@@ -19,12 +19,20 @@ final class WorktreeBar: Clickable {
         }
     }
 
+    var isOpen = false {
+        didSet {
+            guard isOpen != oldValue else { return }
+            setAccessibilityExpanded(isOpen)
+        }
+    }
+
     init(theme: Theme) {
         tokens = .of(theme)
         name = TextLabel(font: Fonts.worktreeBar, color: tokens.text.ns, truncation: .byTruncatingMiddle)
         super.init(label: "Worktrees")
         name.setAccessibilityElement(false)
         setAccessibilityHelp("Trocar de worktree")
+        setAccessibilityExpanded(false)
         applyShadow(tokens, Metrics.Toolbar.shadow)
         addSubview(name)
     }

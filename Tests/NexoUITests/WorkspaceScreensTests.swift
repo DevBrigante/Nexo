@@ -1160,7 +1160,7 @@ struct WorkspaceScreensTests {
         // `ServiceCoreTests`.
         #expect(await waitUntil { scene.canvas.workspaceBar.hasOtherRunning })
         #expect(!scene.canvas.workspaceBar.runningDot.isHidden)
-        #expect(scene.canvas.workspaceBar.runningDot.accessibilityLabel() == "programas rodando em outro projeto")
+        #expect(!scene.canvas.workspaceBar.runningDot.isAccessibilityElement())
         #expect(scene.canvas.workspaceBar.accessibilityLabel()?.contains("programas rodando em outro projeto") == true)
 
         // Open panel with ⇧⌘O (menu action).

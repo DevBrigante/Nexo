@@ -32,6 +32,14 @@ final class CanvasView: NSView {
     var onToggleWorktreePanel: (() -> Void)?
     /// The person dismissed the worktree panel (Esc or click outside).
     var onDismissWorktreePanel: (() -> Void)?
+    /// The person clicked the top-right search button.
+    var onToggleSearch: (() -> Void)?
+    /// The person dismissed the search modal (Esc, X or click outside).
+    var onDismissSearch: (() -> Void)?
+    /// The person clicked the map button in the zoom bar.
+    var onToggleMap: (() -> Void)?
+    /// The person dismissed the map panel (Esc or X).
+    var onDismissMap: (() -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
     /// The person pressed Esc while a slow folder was being read.
@@ -48,8 +56,13 @@ final class CanvasView: NSView {
     let toolbar: ToolbarView
     let workspaceBar: WorkspaceBar
     let worktreeBar: WorktreeBar
+    let searchButton: SearchButton
     let emptyCanvasView: EmptyCanvasView
-    private(set) lazy var zoomControls = ZoomControls(theme: theme) { [weak self] in self?.request($0) }
+    private(set) lazy var zoomControls = ZoomControls(
+        theme: theme,
+        onChange: { [weak self] in self?.request($0) },
+        onToggleMap: { [weak self] in self?.onToggleMap?() }
+    )
     /// Shows while there are terminals or empty areas and none is in view.
     private(set) var showItems: ActionButton?
     /// Shows while a terminal is enlarged.
@@ -65,6 +78,8 @@ final class CanvasView: NSView {
     private(set) var theme: Theme
     private(set) var workspacePanel: WorkspacePanelHostView?
     private(set) var worktreePanel: WorktreePanelHostView?
+    private(set) var searchPanel: SearchPanelHostView?
+    private(set) var mapPanel: MapPanelHostView?
     private(set) var areaViews: [AreaView] = []
     private(set) var welcomeView: WelcomeHostView?
     private(set) var openingView: OpeningHostView?
@@ -97,6 +112,7 @@ final class CanvasView: NSView {
         toolbar = ToolbarView(theme: theme)
         workspaceBar = WorkspaceBar(theme: theme)
         worktreeBar = WorktreeBar(theme: theme)
+        searchButton = SearchButton(theme: theme)
         emptyCanvasView = EmptyCanvasView(theme: theme)
         super.init(frame: CGRect(origin: .zero, size: Metrics.window))
         wantsLayer = true
@@ -115,6 +131,7 @@ final class CanvasView: NSView {
         overlayLayer.addSubview(toolbar)
         overlayLayer.addSubview(workspaceBar)
         overlayLayer.addSubview(worktreeBar)
+        overlayLayer.addSubview(searchButton)
         overlayLayer.addSubview(zoomControls)
         overlayLayer.addSubview(exitButton)
         for view in [arrange.bar, arrange.countTag, arrange.sizeTag] { overlayLayer.addSubview(view) }
@@ -125,6 +142,7 @@ final class CanvasView: NSView {
         toolbar.terminalButton.onClick = { [weak self] in self?.toggleTool() }
         workspaceBar.onClick = { [weak self] in self?.onTogglePanel?() }
         worktreeBar.onClick = { [weak self] in self?.onToggleWorktreePanel?() }
+        searchButton.onClick = { [weak self] in self?.onToggleSearch?() }
         // The movement comes from the window. According to SwiftTerm, macOS 26 may add clicks nobody made when a tracking
         // area asks for it.
         addTrackingArea(NSTrackingArea(
@@ -133,6 +151,9 @@ final class CanvasView: NSView {
         // The gesture depends on the app being in front: without it, the release may never arrive.
         notifications.addObserver(
             self, selector: #selector(appLeftFront), name: NSApplication.didResignActiveNotification, object: nil
+        )
+        notifications.addObserver(
+            self, selector: #selector(appCameToFront), name: NSApplication.didBecomeActiveNotification, object: nil
         )
     }
 
@@ -229,7 +250,10 @@ final class CanvasView: NSView {
         window?.makeFirstResponder(self)
         show(panel: nil)
         show(worktreePanel: nil)
+        show(searchPanel: nil)
+        show(mapPanel: nil)
         show(enlarged: nil)
+        isTerminalDrag = false
         cancelGestures()
         cancelArranging()
         deactivateTool()
@@ -255,6 +279,8 @@ final class CanvasView: NSView {
         deactivateTool()
         show(panel: nil)
         show(worktreePanel: nil)
+        show(searchPanel: nil)
+        show(mapPanel: nil)
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -285,6 +311,7 @@ final class CanvasView: NSView {
         toolbar.isHidden = !showCanvasChrome
         workspaceBar.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
+        searchButton.isHidden = !showCanvasChrome
         areasLayer.isHidden = !showCanvasChrome
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
@@ -318,7 +345,7 @@ final class CanvasView: NSView {
             areaFrame: CGRect(
                 x: start, y: E.labelY + CanvasMetrics.areaLabel, width: max(0, bounds.width - E.side - start), height: 0
             ),
-            isEmpty: false, isHighlighted: true
+            isEmpty: false, isHighlighted: true, isActive: true
         )
         if let enlargedLabel { return enlargedLabel.update(display) }
         let label = AreaView(display, theme: theme, showsEmptyContent: false)
@@ -356,15 +383,15 @@ final class CanvasView: NSView {
     private var takesGestures: Bool {
         if case .drawing = press { return false }
         // The panel leaves most of the canvas in view.
-        return !isArranging && modal == nil && loading == nil && openingView == nil && welcomeView == nil
-            && window?.attachedSheet == nil
+        return !isArranging && modal == nil && loading == nil && searchPanel == nil && openingView == nil
+            && welcomeView == nil && window?.attachedSheet == nil
     }
 
     /// Zoom and fit, also from the menu.
     var canMoveCamera: Bool { takesGestures && enlarged == nil }
     /// Whether the commands about the terminals work: the tool, undo and redo, and going from one to another. The panels
     /// take keys of their own.
-    var takesCommands: Bool { canMoveCamera && workspacePanel == nil && worktreePanel == nil }
+    var takesCommands: Bool { canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil }
     /// Whether there is a project to go to.
     var hasProjects = false
     var canSwitchProject: Bool {
@@ -374,10 +401,23 @@ final class CanvasView: NSView {
         modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
             && window?.attachedSheet == nil
     }
+    var canOpenSearchPanel: Bool {
+        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+            && window?.attachedSheet == nil
+    }
+    var canOpenMapPanel: Bool {
+        modal == nil && openingView == nil && loading == nil && welcomeView == nil && enlarged == nil
+            && window?.attachedSheet == nil
+    }
+    var visibleNoticeButton: ActionButton? {
+        guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
+              window?.attachedSheet == nil else { return nil }
+        return notice?.button
+    }
 
     /// What has a list of its own, the one on top first. A question has nothing to scroll.
     private var cards: [NSView] {
-        let cards: [NSView?] = [dialog == nil ? modal : nil, openingView, workspacePanel, worktreePanel, welcomeView]
+        let cards: [NSView?] = [dialog == nil ? modal : nil, openingView, searchPanel, workspacePanel, worktreePanel, mapPanel, welcomeView]
         return cards.compactMap { $0 }
     }
 
@@ -536,8 +576,8 @@ final class CanvasView: NSView {
     /// Something on the canvas has to leave before the terminals get the keyboard. A sheet is another window, with a keyboard
     /// of its own.
     var hasCard: Bool {
-        modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || openingView != nil
-            || welcomeView != nil
+        modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
+            || openingView != nil || welcomeView != nil
     }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for a terminal; once there is
@@ -549,8 +589,15 @@ final class CanvasView: NSView {
         cancelGesturesOfGoneCards()
         if hasCard, frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
         takeLostKeyboard()
+        restoreWelcomeFocus()
         contentChanged()
         if hadCard, !hasCard { onUncover?() }
+    }
+
+    private func restoreWelcomeFocus() {
+        guard modal == nil, openingView == nil, loading == nil, searchPanel == nil, workspacePanel == nil,
+              worktreePanel == nil, mapPanel == nil, let welcomeView else { return }
+        if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
     }
 
     func show(panel replacement: WorkspacePanelHostView?) {
@@ -558,12 +605,15 @@ final class CanvasView: NSView {
         changeCards {
             workspacePanel?.removeFromSuperview()
             workspacePanel = replacement
+            workspaceBar.isOpen = replacement != nil
             guard let replacement else {
                 onPanelGone?()
                 return placePanelAndNotice()
             }
             cancelArranging()
             deactivateTool()
+            show(searchPanel: nil)
+            show(mapPanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             // The field may take a moment to come, and what is typed until then is not for the terminal either.
@@ -577,13 +627,58 @@ final class CanvasView: NSView {
         changeCards {
             worktreePanel?.removeFromSuperview()
             worktreePanel = replacement
+            worktreeBar.isOpen = replacement != nil
             guard let replacement else { return placePanelAndNotice() }
             cancelArranging()
             deactivateTool()
+            show(searchPanel: nil)
+            show(mapPanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             window?.makeFirstResponder(self)
         }
+    }
+
+    func show(searchPanel replacement: SearchPanelHostView?) {
+        guard replacement != nil || searchPanel != nil else { return }
+        changeCards {
+            searchPanel?.removeFromSuperview()
+            searchPanel = replacement
+            guard let replacement else { return placePanelAndNotice() }
+            cancelArranging()
+            deactivateTool()
+            show(panel: nil)
+            show(worktreePanel: nil)
+            show(mapPanel: nil)
+            panelLayer.addSubview(replacement)
+            replacement.place(in: bounds)
+            window?.makeFirstResponder(self)
+            replacement.focusSearch()
+        }
+    }
+
+    func show(mapPanel replacement: MapPanelHostView?) {
+        guard replacement != nil || mapPanel != nil else { return }
+        let wasOpen = mapPanel != nil
+        if wasOpen { ignoresSecondClick = true }
+        mapPanel?.removeFromSuperview()
+        mapPanel = replacement
+        zoomControls.mapButton.setAccessibilityExpanded(replacement != nil)
+        if let replacement {
+            cancelArranging()
+            show(panel: nil)
+            show(worktreePanel: nil)
+            show(searchPanel: nil)
+            panelLayer.addSubview(replacement)
+            placePanelAndNotice()
+            if frameViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
+        } else {
+            cancelGesturesOfGoneCards()
+            placePanelAndNotice()
+            if wasOpen, !hasCard, !(window?.firstResponder is TerminalScreenView) { onUncover?() }
+        }
+        takeLostKeyboard()
+        contentChanged()
     }
 
     func show(welcome replacement: WelcomeHostView?) {
@@ -595,6 +690,8 @@ final class CanvasView: NSView {
                 deactivateTool()
                 show(panel: nil)
                 show(worktreePanel: nil)
+                show(searchPanel: nil)
+                show(mapPanel: nil)
                 welcomeLayer.addSubview(replacement)
                 replacement.place(in: bounds)
             }
@@ -614,6 +711,8 @@ final class CanvasView: NSView {
             deactivateTool()
             show(panel: nil)
             show(worktreePanel: nil)
+            show(searchPanel: nil)
+            show(mapPanel: nil)
             openingLayer.addSubview(replacement)
             replacement.place(in: bounds)
         }
@@ -629,6 +728,8 @@ final class CanvasView: NSView {
             deactivateTool()
             show(panel: nil)
             show(worktreePanel: nil)
+            show(searchPanel: nil)
+            show(mapPanel: nil)
             replacement.frame = bounds
             replacement.autoresizingMask = [.width, .height]
             loadingLayer.addSubview(replacement)
@@ -655,17 +756,26 @@ final class CanvasView: NSView {
     /// the worktrees and the zoom controls are not there with the first. With a panel it goes between them or, without room
     /// for all of it, right above them. A panel that still gets to it, as in a small window, ends sooner.
     func placePanelAndNotice() {
-        var panelArea = bounds, worktreesEnd = bounds.maxY
+        var panelArea = bounds, worktreesEnd = bounds.maxY, mapEnd = bounds.maxY, welcomeArea = bounds
         defer {
+            welcomeView?.place(in: welcomeArea)
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
+            mapPanel?.place(in: bounds, endingBefore: mapEnd)
+            searchPanel?.place(in: bounds)
+            emptyCanvasView.noticeTop = notice?.frame.minY
         }
         guard let notice else { return }
         notice.place(in: bounds)
-        if let welcomeView, notice.frame.intersects(welcomeView.frame) {
+        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
             notice.place(in: bounds, bottomInset: Metrics.Welcome.margin)
+            if notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
+                welcomeArea.size.height = notice.frame.minY
+            }
         }
-        guard let panel = workspacePanel?.frame(fitting: bounds) ?? worktreePanel?.frame(fitting: bounds),
+        guard let panel = workspacePanel?.frame(fitting: bounds)
+            ?? worktreePanel?.frame(fitting: bounds)
+            ?? mapPanel?.frame(fitting: bounds),
               notice.frame.intersects(panel) else { return }
         var free = bounds
         if !zoomControls.isHidden {
@@ -680,6 +790,10 @@ final class CanvasView: NSView {
         if notice.frame.intersects(panel) {
             panelArea.size.height = notice.frame.minY
             worktreesEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
+            mapEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
+        }
+        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: welcomeArea)) {
+            welcomeArea.size.height = notice.frame.minY
         }
     }
 
@@ -689,11 +803,17 @@ final class CanvasView: NSView {
         modal?.removeFromSuperview()
         modal = replacement
         cancelGesturesOfGoneCards()
-        guard let replacement else { return takeLostKeyboard() }
+        guard let replacement else {
+            takeLostKeyboard()
+            restoreWelcomeFocus()
+            return
+        }
         cancelArranging()
         deactivateTool()
         show(panel: nil)
         show(worktreePanel: nil)
+        show(searchPanel: nil)
+        show(mapPanel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
@@ -746,15 +866,31 @@ final class CanvasView: NSView {
 
     /// The release may never arrive, and what waits for it would be stuck.
     @objc private func appLeftFront() {
+        isAppActive = false
+        isTerminalDrag = false
+        pointer = nil
+        appliedCursor = nil
         deactivateTool()
         cancelArranging()
         if isArranging { press = .cancelled }
+        arrange.pointerMoved(to: nil)
+    }
+
+    @objc private func appCameToFront() {
+        isAppActive = true
     }
 
     func deactivateTool() {
-        if case .drawing = press { press = .cancelled }
+        let wasDrawing: Bool
+        if case .drawing = press {
+            press = .cancelled
+            wasDrawing = true
+        } else {
+            wasDrawing = false
+        }
         hidePreview()
         if isToolActive { isToolActive = false }
+        if wasDrawing { updateCursor(endingCanvasGesture: true) }
     }
 
     /// The window hands events here before anyone else: what is at the top is under the title bar, a drawing may start
@@ -765,6 +901,7 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             cancelArranging()
             press = .none
+            isTerminalDrag = false
             if event.clickCount < 2 { ignoresSecondClick = false }
             if ignoresSecondClick {
                 press = .cancelled
@@ -774,10 +911,26 @@ final class CanvasView: NSView {
             if let openingView {
                 return !openingView.frame.contains(point) && !isTitleBar(point)
             }
+            if let searchPanel {
+                if searchPanel.cardFrame.contains(point) {
+                    searchPanel.model.hideFocusRing()
+                    return false
+                }
+                press = .cancelled
+                onDismissSearch?()
+                return true
+            }
             if let workspacePanel {
-                if workspacePanel.frame.contains(point) { return false }
+                if workspacePanel.frame.contains(point) {
+                    workspacePanel.model.hideFocusRing()
+                    return false
+                }
                 if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
                     forward(event, to: worktreeBar)
+                    return true
+                }
+                if !searchButton.isHidden, searchButton.frame.contains(point) {
+                    forward(event, to: searchButton)
                     return true
                 }
                 press = .cancelled
@@ -785,14 +938,25 @@ final class CanvasView: NSView {
                 return true
             }
             if let worktreePanel {
-                if worktreePanel.frame.contains(point) { return false }
+                if worktreePanel.frame.contains(point) {
+                    worktreePanel.model.hideFocusRing()
+                    return false
+                }
                 if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
                     forward(event, to: workspaceBar)
+                    return true
+                }
+                if !searchButton.isHidden, searchButton.frame.contains(point) {
+                    forward(event, to: searchButton)
                     return true
                 }
                 press = .cancelled
                 onDismissWorktreePanel?()
                 return true
+            }
+            if let mapPanel, mapPanel.frame.contains(point) {
+                mapPanel.model.hideFocusRing()
+                return false
             }
             if welcomeView != nil { return false }
             if isControl(point) {
@@ -827,12 +991,15 @@ final class CanvasView: NSView {
                 // As any click on the empty canvas.
                 if !isAdding { mouseDown(with: event) }
             } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
+                isTerminalDrag = target is TerminalScreenView
                 forward(event, to: target)
             } else {
+                isTerminalDrag = view(at: point) is TerminalScreenView
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
             pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
             drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
             if toolbar.frame.contains(point) {
@@ -842,6 +1009,7 @@ final class CanvasView: NSView {
             }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             // A click draws nothing, and the tool waits for the next press.
             if toolbar.frame.contains(point) {
                 deactivateTool()
@@ -852,37 +1020,73 @@ final class CanvasView: NSView {
             } else {
                 onCancelDrawing?()
             }
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .arranging):
             pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
             arrange.drag(to: point, snapping: !event.modifierFlags.contains(.command))
         case (.leftMouseUp, .arranging):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             arrange.release()
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
         case (.leftMouseUp, .forwarded(let target)):
+            let wasTerminalDrag = isTerminalDrag
+            isTerminalDrag = false
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             target?.mouseUp(with: event)
+            updateCursor(endingCanvasGesture: !wasTerminalDrag)
         case (.leftMouseUp, .cancelled), (.leftMouseUp, .arrangingCancelled):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
+        case (.leftMouseUp, .none):
+            if isTerminalDrag {
+                isTerminalDrag = false
+                pointer = bounds.contains(point) ? point : nil
+                appliedCursor = nil
+            }
+            return false
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
-            if let panel = workspacePanel, modal == nil, takesPanelKey(event, in: panel) {
-                tookKey = true
-                return true
-            }
-            if let panel = worktreePanel, modal == nil, takesWorktreePanelKey(event, in: panel) {
-                tookKey = true
-                return true
-            }
-            // Held down, it may be the one that brought this card, or that took away the one before.
-            let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
-            if event.isARepeat, modal != nil, answers { return true }
             let isForTerminal = window?.firstResponder is TerminalScreenView
-            // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
-            // terminal got the keyboard meanwhile.
-            if event.isARepeat, tookKey { return isForTerminal }
+            let isAnswer = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
+            let isComposing = (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true
+            // One rule for held keys: a key that acted outside a terminal never reaches a terminal, and a held
+            // Return, Enter, or Esc outside a terminal never acts twice or crosses into the layer behind.
+            if event.isARepeat {
+                if tookKey, isForTerminal { return true }
+                if isAnswer, !isForTerminal, modal != nil || !isComposing {
+                    tookKey = true
+                    return true
+                }
+            }
+            if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
+            if let panel = workspacePanel, modal == nil, openingView == nil, loading == nil, takesPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
+            if let panel = worktreePanel, modal == nil, openingView == nil, loading == nil, takesWorktreePanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
+            if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
+               searchPanel == nil, workspacePanel == nil, worktreePanel == nil, mapPanel == nil, window?.attachedSheet == nil,
+               takesWelcomeKey(event, in: welcome) {
+                tookKey = true
+                return true
+            }
+            if let panel = mapPanel, modal == nil, !isArranging, !isDrawing,
+               !isForTerminal, takesMapPanelKey(event, in: panel) {
+                tookKey = true
+                return true
+            }
             let ends = takes(event)
             tookKey = ends || !isForTerminal
             return ends
@@ -903,7 +1107,10 @@ final class CanvasView: NSView {
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
-        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            panel.model.hideFocusRing()
+            return false
+        }
         switch event.charactersIgnoringModifiers {
         case String(UnicodeScalar(NSDownArrowFunctionKey)!):
             panel.model.moveSelection(delta: 1)
@@ -911,11 +1118,21 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
+        case "\t":
+            panel.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.moveFocus(step: -1)
+            return true
         case "\r", "\u{03}":
             // Held down after it brought the selected row into view, it would open the project before the person looks.
-            if !event.isARepeat { panel.model.confirmSelection() }
+            if !event.isARepeat { panel.activateFocused() }
+            return true
+        case " " where panel.model.focus != .filter && !panel.model.isFilterFocused:
+            if !event.isARepeat, panel.model.focus != .list { panel.activateFocused() }
             return true
         default:
+            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
             return false
         }
     }
@@ -929,7 +1146,87 @@ final class CanvasView: NSView {
         case String(UnicodeScalar(NSUpArrowFunctionKey)!):
             panel.model.moveSelection(delta: -1)
             return true
+        case "\t":
+            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.model.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}", " ":
+            if !event.isARepeat { panel.model.confirmSelection() }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func takesWelcomeKey(_ event: NSEvent, in welcome: WelcomeHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            welcome.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            welcome.model.moveSelection(delta: -1)
+            return true
+        case "\t", "\u{19}":
+            welcome.model.toggleFocusSection()
+            return true
         case "\r", "\u{03}":
+            if !event.isARepeat { welcome.model.confirmSelection() }
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func takesSearchPanelKey(_ event: NSEvent, in panel: SearchPanelHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true {
+            panel.model.hideFocusRing()
+            return false
+        }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            panel.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            panel.model.moveSelection(delta: -1)
+            return true
+        case "\t":
+            panel.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}":
+            if !event.isARepeat { panel.activateFocused() }
+            return true
+        case " " where panel.model.focus != .field && !panel.model.isFieldFocused:
+            if !event.isARepeat { panel.activateFocused() }
+            return true
+        default:
+            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
+            return panel.takeEarlyText(event)
+        }
+    }
+
+    private func takesMapPanelKey(_ event: NSEvent, in panel: MapPanelHostView) -> Bool {
+        guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
+        switch event.charactersIgnoringModifiers {
+        case String(UnicodeScalar(NSDownArrowFunctionKey)!):
+            panel.model.moveSelection(delta: 1)
+            return true
+        case String(UnicodeScalar(NSUpArrowFunctionKey)!):
+            panel.model.moveSelection(delta: -1)
+            return true
+        case "\t":
+            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            return true
+        case "\u{19}":
+            panel.model.moveFocus(step: -1)
+            return true
+        case "\r", "\u{03}", " ":
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
@@ -946,9 +1243,18 @@ final class CanvasView: NSView {
             if isEsc, case .resize? = cancelArranging() { onCancelResize?() }
             return true
         }
+        if isDrawing, modal == nil {
+            if isEsc { deactivateTool() }
+            return true
+        }
         guard isEsc, modal == nil else { return false }
         if openingView != nil {
             onCancelReading?()
+            return true
+        }
+        if searchPanel != nil {
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
+            onDismissSearch?()
             return true
         }
         if workspacePanel != nil {
@@ -961,6 +1267,10 @@ final class CanvasView: NSView {
         }
         if isToolActive {
             deactivateTool()
+            return true
+        }
+        if mapPanel != nil, !(window?.firstResponder is TerminalScreenView) {
+            onDismissMap?()
             return true
         }
         guard let enlarged, event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else {
@@ -981,12 +1291,18 @@ final class CanvasView: NSView {
         }
     }
 
+    private var isDrawing: Bool {
+        if case .drawing = press { true } else { false }
+    }
+
     /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.
     @discardableResult
     func cancelArranging() -> ArrangeGesture.Kind? {
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
-        return arrange.cancel()
+        let kind = arrange.cancel()
+        updateCursor(endingCanvasGesture: true)
+        return kind
     }
 
     /// Whether a press here may be for the frame of a terminal.
@@ -1012,7 +1328,7 @@ final class CanvasView: NSView {
     /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
         [
-            toolbar, workspaceBar, worktreeBar, zoomControls, exitButton, showItems, arrange.bar,
+            toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, arrange.bar, mapPanel,
             isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
@@ -1048,30 +1364,80 @@ final class CanvasView: NSView {
 
     // MARK: Pointer
 
+    /// How the canvas applies a cursor. Tests observe it without relying only on `NSCursor.current`.
+    var applyCursor: (NSCursor) -> Void = { $0.set() }
     /// The last place of the pointer in the canvas. `nil` when it left.
     private var pointer: CGPoint?
+    /// The cursor this view last set while the pointer stayed inside it. `nil` after leaving the canvas or hitting an edge,
+    /// where macOS may change the visible cursor without changing `NSCursor.current`.
+    private var appliedCursor: NSCursor?
+    /// `false` while another app is in front.
+    private var isAppActive = true
+    /// `true` from a press inside terminal text until its release, so the terminal keeps its cursor across exits.
+    private var isTerminalDrag = false
 
-    override func mouseEntered(with event: NSEvent) { pointerMoved(event) }
+    /// Whether the canvas may change the visible cursor right now.
+    private var ownsPointer: Bool {
+        isAppActive && !isTerminalDrag && window?.attachedSheet == nil
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
+
     override func mouseExited(with event: NSEvent) {
         pointer = nil
-        updateCursor()
+        appliedCursor = nil
+        updateCursor(leavingCanvas: true)
     }
-    override func cursorUpdate(with event: NSEvent) { pointerMoved(event) }
+
+    override func cursorUpdate(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
 
     func pointerMoved(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseUp {
+            isTerminalDrag = false
+            if !bounds.contains(point) {
+                appliedCursor = nil
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+        guard isAppActive, window?.attachedSheet == nil else {
+            pointer = nil
+            appliedCursor = nil
+            return
+        }
         pointer = bounds.contains(point) ? point : nil
         updateCursor()
     }
 
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
-    private func updateCursor() {
+    private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false) {
+        guard ownsPointer else {
+            arrange.pointerMoved(to: nil)
+            appliedCursor = nil
+            return
+        }
         arrange.pointerMoved(to: pointer)
         var shown = cursorInUse ?? pointer.flatMap(cursor)
-        // Out of the canvas nobody else may take away the one of the drawing.
-        if shown == nil, pointer == nil, NSCursor.current == Cursors.drawing { shown = .arrow }
-        guard let shown, NSCursor.current != shown else { return }
-        shown.set()
+        // Out of the canvas, reset to the arrow only when a canvas gesture ends or the drawing cursor leaves.
+        if shown == nil, pointer == nil {
+            if endingCanvasGesture, NSCursor.current != .arrow {
+                shown = .arrow
+            } else if leavingCanvas, NSCursor.current == Cursors.drawing {
+                shown = .arrow
+            }
+        }
+        guard let shown else {
+            appliedCursor = nil
+            return
+        }
+        if appliedCursor != shown || NSCursor.current != shown { applyCursor(shown) }
+        appliedCursor = pointer == nil ? nil : shown
     }
 
     /// Of the gesture, wherever the pointer goes. `nil` while there is none.
@@ -1108,10 +1474,13 @@ final class CanvasView: NSView {
 
     /// The field where the person types in the panel. `found` is what a click at `point` reaches.
     private func isFilterField(_ found: NSView?, at point: CGPoint) -> Bool {
-        guard let workspacePanel, let field = workspacePanel.filterField, found?.isDescendant(of: workspacePanel) == true else {
-            return false
+        if let workspacePanel, let field = workspacePanel.filterField, found?.isDescendant(of: workspacePanel) == true {
+            return convert(field.bounds, from: field).contains(point)
         }
-        return convert(field.bounds, from: field).contains(point)
+        if let searchPanel, let field = searchPanel.searchField, found?.isDescendant(of: searchPanel) == true {
+            return convert(field.bounds, from: field).contains(point)
+        }
+        return false
     }
 
     private func isModalField(_ found: NSView?) -> Bool {
@@ -1126,6 +1495,7 @@ final class CanvasView: NSView {
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
+        guard ownsPointer else { return nil }
         if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.
@@ -1158,6 +1528,7 @@ final class CanvasView: NSView {
         toolbar.apply(newTheme)
         workspaceBar.apply(newTheme)
         worktreeBar.apply(newTheme)
+        searchButton.apply(newTheme)
         emptyCanvasView.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
@@ -1170,6 +1541,8 @@ final class CanvasView: NSView {
         tip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
         worktreePanel?.apply(newTheme)
+        searchPanel?.apply(newTheme)
+        mapPanel?.apply(newTheme)
         welcomeView?.apply(newTheme)
         openingView?.apply(newTheme)
         notice?.apply(newTheme)
@@ -1180,7 +1553,21 @@ final class CanvasView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         if let modal { return [modal] }
+        if let openingView { return [openingView] }
         if let loading { return [loading] }
+        if let searchPanel { return [searchPanel] }
+        if let panel: NSView = workspacePanel ?? worktreePanel ?? mapPanel {
+            var children: [Any] = [panel]
+            if !workspaceBar.isHidden { children.append(workspaceBar) }
+            if !worktreeBar.isHidden { children.append(worktreeBar) }
+            if !searchButton.isHidden { children.append(searchButton) }
+            if mapPanel != nil {
+                if !toolbar.isHidden { children.append(toolbar) }
+                if !zoomControls.isHidden { children.append(zoomControls) }
+            }
+            if let notice { children.append(notice) }
+            return children
+        }
         return super.accessibilityChildren()
     }
 
@@ -1215,6 +1602,7 @@ final class CanvasView: NSView {
         typealias B = Metrics.Toolbar
         toolbar.frame = CGRect(x: (bounds.width - B.size.width) / 2, y: B.y, width: B.size.width, height: B.size.height)
         workspaceBar.place(in: bounds, toolbarMinX: toolbar.frame.minX)
+        searchButton.place(in: bounds)
         emptyCanvasView.frame = bounds
         zoomControls.place(in: bounds)
         worktreeBar.place(in: bounds, zoomMinX: zoomControls.frame.minX)
@@ -1285,7 +1673,8 @@ enum CanvasKey: Equatable {
         switch (Int(scalar.value), modifiers) {
         case (NSTabCharacter, []): self = .chooseNext(forward: true)
         case (NSTabCharacter, .shift), (NSBackTabCharacter, .shift): self = .chooseNext(forward: false)
-        case (NSCarriageReturnCharacter, []), (NSEnterCharacter, []): self = .enlarge
+        case (NSCarriageReturnCharacter, []) where !event.isARepeat, (NSEnterCharacter, []) where !event.isARepeat:
+            self = .enlarge
         // Held down, it may be the one that closed the question, which gave the selection back.
         case (0x1B, []) where !event.isARepeat: self = .clearSelection
         case (_, []):

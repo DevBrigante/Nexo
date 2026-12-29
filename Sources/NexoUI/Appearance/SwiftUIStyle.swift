@@ -136,7 +136,16 @@ struct SwiftUIButton: View {
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens
+    /// Override for tests; `nil` follows the system Reduce Motion setting.
+    var reduceMotion: Bool? = nil
+    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
     @State private var phase: CGFloat = 0
+
+    private var isMotionReduced: Bool { reduceMotion ?? systemReduceMotion }
+
+    static func segmentOffset(width: CGFloat, segment: CGFloat, phase: CGFloat, reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 0 : phase * (width - segment)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -148,16 +157,29 @@ struct IndeterminateBar: View {
                 Capsule()
                     .fill(tokens.blue.swiftUI)
                     .frame(width: segment)
-                    .offset(x: phase * (width - segment))
+                    .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: isMotionReduced))
             }
         }
         .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
         .onAppear {
+            updateAnimation()
+        }
+        .onChange(of: isMotionReduced) { _, _ in
+            updateAnimation()
+        }
+        .accessibilityLabel("Carregando")
+    }
+
+    private func updateAnimation() {
+        if isMotionReduced {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { phase = 0 }
+        } else {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 phase = 1
             }
         }
-        .accessibilityLabel("Carregando")
     }
 }
 
@@ -212,5 +234,16 @@ struct CardChrome: ViewModifier {
 extension View {
     func cardChrome(radius: CGFloat, background: ColorValue, border: ColorValue, shadow: CGFloat, tokens: Tokens) -> some View {
         modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
+    }
+
+    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control.
+    func focusOutline(_ active: Bool, radius: CGFloat, tokens: Tokens) -> some View {
+        overlay {
+            if active {
+                RoundedRectangle(cornerRadius: radius + Metrics.focus / 2)
+                    .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
+                    .padding(-Metrics.focus / 2)
+            }
+        }
     }
 }
