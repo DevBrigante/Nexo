@@ -46,14 +46,14 @@ public final class ChildProcess {
 
     private static func code(_ raw: Int32) -> Int32 { raw & 0x7F == 0 ? (raw >> 8) & 0xFF : -(raw & 0x7F) }
 
-    /// Returns once it has stopped. Until `SIGCONT`, it keeps every other signal without reading it.
+    /// Returns once it has stopped, until `SIGCONT`. It does not hold back the other signals: one that ends it still does.
     public func stop() {
         guard exitCode() == nil else { return }
         kill(pid, SIGSTOP)
-        var raw: Int32 = 0
-        while waitpid(pid, &raw, WUNTRACED) < 0, errno == EINTR {}
+        var raw: Int32 = 0, found: pid_t
+        repeat { found = waitpid(pid, &raw, WUNTRACED) } while found < 0 && errno == EINTR
         // It may have ended before.
-        if raw & 0xFF != 0x7F { status = Self.code(raw) }
+        if found == pid, raw & 0xFF != 0x7F { status = Self.code(raw) }
     }
 
     public func signal(_ number: Int32) {

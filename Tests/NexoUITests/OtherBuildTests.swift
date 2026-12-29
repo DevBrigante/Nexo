@@ -120,6 +120,34 @@ struct OtherBuildTests {
         }
     }
 
+    /// Lives through the signal that asks a service to end, as the real one does, and tells of each one it got.
+    private final class SignalListener {
+        let process: ChildProcess
+        private let output: Int32
+        private var received = ""
+
+        init() throws {
+            var ends: [Int32] = [0, 0]
+            try #require(pipe(&ends) == 0)
+            defer { close(ends[1]) }
+            for end in ends { _ = fcntl(end, F_SETFD, FD_CLOEXEC) }
+            _ = fcntl(ends[0], F_SETFL, O_NONBLOCK)
+            output = ends[0]
+            // It writes the first letter once the signal does not end it anymore.
+            let script = "trap 'printf s >&3' USR1; printf r >&3; while :; do /bin/sleep 0.05; done"
+            process = try ChildProcess(URL(filePath: "/bin/sh"), ["-c", script], descriptors: [ends[1]])
+        }
+
+        deinit { close(output) }
+
+        /// `r` when it is ready, and then `s` for each signal.
+        func heard() -> String {
+            var byte: UInt8 = 0
+            while read(output, &byte, 1) == 1 { received.append(Character(UnicodeScalar(byte))) }
+            return received
+        }
+    }
+
     /// With `Scene.project` in the list, as a window that was here before leaves it.
     private func home() throws -> URL {
         let home = TestFolder.new()
@@ -501,18 +529,16 @@ struct OtherBuildTests {
         client.close()
     }
 
-    /// A service that is not there, and a process in its place that keeps the signals it gets, unless `isStopped` is false.
+    /// `program` stands for the service, and the test answers for it at `far`.
     private func fakeService(
-        isStopped: Bool = true, _ runningShells: @escaping @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary]
-    ) throws -> (service: ProtectedService, program: ChildProcess, window: Channel, far: Channel) {
-        let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"])
-        if isStopped { program.stop() }
+        _ program: ChildProcess, _ runningShells: @escaping @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary]
+    ) throws -> (service: ProtectedService, window: Channel, far: Channel) {
         let process = ProcessToken(pid: program.pid, version: 0)
         let (window, far) = try TestService.pair(otherProcess: process)
         let service = ProtectedService(
             process, version: protocolVersion, connect: { window }, runningShells: runningShells, onExit: {}
         )
-        return (service, program, window, far)
+        return (service, window, far)
     }
 
     private func answerHello(_ far: Channel) async throws {
@@ -529,7 +555,9 @@ struct OtherBuildTests {
         let shells = Shells(), isAsking = Mutex(false)
         shells.isHeld.withLock { $0 = moment == .reading }
         defer { shells.isHeld.withLock { $0 = false } }
-        let (service, program, _, far) = try fakeService(shells.read)
+        let program = try SignalListener()
+        try #require(await waitUntil { program.heard() == "r" })
+        let (service, _, far) = try fakeService(program.process, shells.read)
         defer { service.close() }
         let ending = Task {
             await service.end([], before: .now + .seconds(600)) {
@@ -544,7 +572,7 @@ struct OtherBuildTests {
             try #require(await waitUntil { shells.isReading.withLock { $0 } })
         case .waiting:
             try await answerHello(far)
-            try #require(await waitUntil { isAsking.withLock { $0 } })
+            try #require(await waitUntil { program.heard() == "rs" })
         }
         #expect(far.peerIsConnected)
         ending.cancel()
@@ -553,7 +581,8 @@ struct OtherBuildTests {
         #expect(await ending.value == .kept)
         let hasAsked = isAsking.withLock { $0 }
         #expect(hasAsked == (moment == .waiting))
-        #expect(program.exitCode() == nil)
+        #expect(program.heard() == (moment == .waiting ? "rs" : "r"))
+        #expect(program.process.exitCode() == nil)
     }
 
     /// What came before was the answer to another window, and the service of the next build may say more than this one knows.
@@ -563,23 +592,19 @@ struct OtherBuildTests {
     func `only what this window knows and comes after the request is an answer`(
         early: Event, event: Event, result: OtherServiceEnd
     ) async throws {
-        let isAsking = Mutex(false)
-        let (service, program, _, far) = try fakeService { _ in [] }
+        let program = try SignalListener()
+        try #require(await waitUntil { program.heard() == "r" })
+        let (service, _, far) = try fakeService(program.process) { _ in [] }
         defer { service.close() }
-        let ending = Task {
-            await service.end([], before: .now + .seconds(600)) {
-                isAsking.withLock { $0 = true }
-                return true
-            }
-        }
+        let ending = Task { await service.end([], before: .now + .seconds(600)) { true } }
         // Everything is read in order, so by the answer to the hello the window has this.
         far.send(try Message.encode(early))
         try await answerHello(far)
-        try #require(await waitUntil { isAsking.withLock { $0 } })
+        try #require(await waitUntil { program.heard() == "rs" })
         far.send(Frame(kind: .control, body: Data(#"{"body":{"event":{"somethingNewer":{}}},"n":0}"#.utf8)))
         far.send(try Message.encode(event))
         #expect(await ending.value == result)
-        #expect(program.exitCode() == nil)
+        #expect(program.process.exitCode() == nil)
     }
 
     /// By then the number may be of another process.
@@ -587,7 +612,9 @@ struct OtherBuildTests {
         let shells = Shells(), isAsking = Mutex(false)
         shells.isHeld.withLock { $0 = true }
         defer { shells.isHeld.withLock { $0 = false } }
-        let (service, program, window, far) = try fakeService(isStopped: false, shells.read)
+        // The signal would end it.
+        let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"])
+        let (service, window, far) = try fakeService(program, shells.read)
         defer { service.close() }
         let ending = Task {
             await service.end([], before: .now + .seconds(600)) {
@@ -601,7 +628,6 @@ struct OtherBuildTests {
         try #require(await waitUntil { !window.peerIsConnected })
         shells.isHeld.withLock { $0 = false }
         try #require(await waitUntil { isAsking.withLock { $0 } })
-        // The signal would end it.
         #expect(await !waitUntil(.milliseconds(500)) { program.exitCode() != nil })
         program.signal(SIGKILL)
         #expect(await ending.value == .gone)
