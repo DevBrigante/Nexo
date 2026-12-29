@@ -116,10 +116,48 @@ import Testing
         })
         let result = await site.copy(try await site.survey(), with: site.maker(writes: writes))
         #expect(result.phase == .copying)
-        guard case .failed = result.outcome else { throw NexoError.invalidResponse }
+        #expect(result.problem == .reviewRequired)
+        // Git's record remains locked even if the replacement lock no longer belongs to Nexo.
+        #expect(result.outcome == .failed(.other, leavesWorktree: change != "lock"))
+        let lock = LocalGit.content(of: project + "/.git/worktrees/new/locked")
+        #expect(lock == (change == "lock" ? "other" : WorktreeCreation.lockReason))
         #expect(try String(contentsOfFile: outside + "/b c.txt", encoding: .utf8) == "sentinel")
         let folder = change == "parent" ? "/away" : "/src"
         #expect(try String(contentsOfFile: target + folder + "/b c.txt", encoding: .utf8) == "b\r\n")
+    }
+
+    @Test(arguments: ["transient", "persistent", "index", "head"])
+    func aSourceIndexLockDuringCopy(change: String) async throws {
+        let site = try await LocalSite(), record = site.project + "/.git", waited = Flag()
+        let lock = record + "/index.lock"
+        try site.put("a.txt")
+        try await site.disk.run(site.project, "add", "a.txt")
+        let staged = try Data(contentsOf: URL(filePath: record + "/index"))
+        try await site.disk.run(site.project, "reset", "--", "a.txt")
+        let previous = try await site.disk.run(site.project, "rev-parse", "HEAD^")
+        let writes = LocalWrites(finish: { fd in
+            try? staged.write(to: URL(filePath: lock))
+            return close(fd)
+        }, retryIndex: {
+            waited.set()
+            switch change {
+            case "index": rename(lock, record + "/index")
+            case "head":
+                try? Data((previous + "\n").utf8).write(to: URL(filePath: record + "/refs/heads/main"))
+                unlink(lock)
+            case "persistent": usleep(20_000)
+            default: unlink(lock)
+            }
+        })
+        let result = await site.copy(try await site.survey(), with: site.maker(writes: writes))
+        #expect(waited.isSet)
+        if change == "transient" {
+            guard case .created = result.outcome else { throw NexoError.invalidResponse }
+        } else {
+            #expect(result.outcome == .failed(change == "persistent" ? .gitBusy : .other, leavesWorktree: true))
+            if change != "persistent" { #expect(result.problem == .reviewRequired) }
+            #expect(try String(contentsOfFile: site.plan.folder + "/a.txt", encoding: .utf8) == "a\n")
+        }
     }
 
     @Test func failedUnlockIsDistinctFromFailedCopy() async throws {

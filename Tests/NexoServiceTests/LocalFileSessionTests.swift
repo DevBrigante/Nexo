@@ -91,6 +91,35 @@ import Testing
         #expect(!isPresent(site.plan.folder))
     }
 
+    @Test func shutdownDuringCopyLeavesTheIncompleteWorktreeLocked() async throws {
+        let site = try await LocalSite(), reached = Flag(), resume = DispatchSemaphore(value: 0)
+        try site.put("a.txt", "first")
+        try site.put("later", "second")
+        let writes = LocalWrites(write: { fd, bytes, count in
+            if bytes.load(as: UInt8.self) == UInt8(ascii: "s") {
+                reached.set()
+                _ = resume.wait(timeout: .now() + 60)
+            }
+            return Darwin.write(fd, bytes, count)
+        })
+        let core = ServiceCore(power: FakePower(), maker: site.maker(writes: writes))
+        let (client, _) = try window(core)
+        defer { resume.signal(); client.close() }
+        let files = try await preview(site.plan, client)
+        let copying = Task {
+            try await client.createWorktreeWithFiles(site.plan, ticket: files.ticket, fileIDs: files.files.map(\.id))
+        }
+        try #require(await waitUntil { reached.isSet })
+        _ = try await client.request(.shutdownService, as: Done.self)
+        resume.signal()
+        let result = try await copying.value
+        #expect(result.phase == .copying && result.outcome == .failed(.interrupted, leavesWorktree: true))
+        #expect(try String(contentsOfFile: site.plan.folder + "/a.txt", encoding: .utf8) == "first")
+        #expect(!isPresent(site.plan.folder + "/later"))
+        #expect(await site.maker().isUnfinished(site.plan.folder))
+        #expect(await site.disk.worktrees(site.project).last?.creation == .unfinished)
+    }
+
     private static let canListen: Bool = {
         let address = ServiceAddress(base: TestFolder.newForSocket())
         defer { try? FileManager.default.removeItem(at: address.base) }

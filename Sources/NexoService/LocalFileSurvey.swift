@@ -54,6 +54,8 @@ struct LocalFileSurvey: GitWorker {
     let stop: GitCommand.Stop
     let deadline: GitCommand.Deadline
     let repository: WorktreeCreation.Repository
+    /// Only after worktree add, when a brief lock would otherwise strand a new worktree.
+    var retryIndex: (@Sendable () -> Void)? = nil
 
     private static let operations = [
         "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "BISECT_LOG", "rebase-merge", "rebase-apply", "sequencer",
@@ -89,7 +91,13 @@ struct LocalFileSurvey: GitWorker {
         let record = source.record
         guard !Self.operations.contains(where: { Departure.isThere(record + "/" + $0) })
         else { throw LocalFilesProblem.operationUnderway }
-        guard !["index.lock", "HEAD.lock", "locked"].contains(where: { Departure.isThere(record + "/" + $0) })
+        let until = SuspendingClock.now + .seconds(2)
+        while Departure.isThere(record + "/index.lock") {
+            try LocalBudget(stop: stop, deadline: deadline).check()
+            guard let retryIndex, SuspendingClock.now < until else { throw WorktreeProblem.gitBusy }
+            retryIndex()
+        }
+        guard !["HEAD.lock", "locked"].contains(where: { Departure.isThere(record + "/" + $0) })
         else { throw WorktreeProblem.gitBusy }
         guard !WorktreeCreation.hasLink(in: record, to: "index"), !WorktreeCreation.hasLink(in: record, to: "HEAD"),
               !WorktreeCreation.hasLink(in: source.folder, to: ".git"),
