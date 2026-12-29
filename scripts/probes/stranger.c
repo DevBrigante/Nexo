@@ -56,7 +56,7 @@ static int ask(const char *path, unsigned char kind, const char *body) {
 int main(int count, char *arguments[]) {
     if (count != 2) return 64;
     static const char *requests[] = {
-        "{\"n\":1,\"body\":{\"hello\":{\"version\":13}}}", "{\"n\":1,\"body\":{\"list\":{}}}",
+        "{\"n\":1,\"body\":{\"hello\":{\"version\":16}}}", "{\"n\":1,\"body\":{\"list\":{}}}",
         "{\"n\":1,\"body\":{\"shutdownService\":{}}}",
     };
     for (size_t i = 0; i < sizeof requests / sizeof *requests; i++) {

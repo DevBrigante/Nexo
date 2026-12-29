@@ -19,7 +19,9 @@ import Foundation
 /// 12: the text of the last session, and its mark, stay above a new shell that clears the screen while it opens.
 /// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
 /// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
-public let protocolVersion = 13
+/// 16: a terminal opened in a worktree gets no new shell while another one is in its folder, unless `reopen` says that the
+/// person chose it.
+public let protocolVersion = 16
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

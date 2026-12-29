@@ -102,7 +102,9 @@ private final class FakeGit: @unchecked Sendable {
                 }
             },
             checkWorktree: { [self] folder, claim in
-                claim.project == home && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
+                // To open one again, the service asks the worktree itself.
+                [home, folder].contains(claim.project)
+                    && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
             }
         )
     }
@@ -665,6 +667,44 @@ struct WorktreeAreaTests {
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
         #expect(service.shells.map(\.folder) == [folder] && scene.controller.document.nodes.map(\.area) == [area.id])
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+    }
+
+    @Test(arguments: [false, true])
+    func `a terminal whose folder has another worktree waits for its own, or for the person to choose`(isChosen: Bool) async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        let other = Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")
+        git.report = .repository([main, other], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+        #expect(scene.controller.document.nodes.map(\.area) == [area.id] && scene.canvas.dialog == nil)
+        let notice = try await scene.notice("A pasta exportar não foi encontrada.")
+        #expect(notice.button?.label.text == "Localizar")
+
+        if isChosen {
+            scene.picker.answers = [folder]
+            scene.click(try #require(notice.button))
+        } else {
+            git.replace(folder, by: "exportar@1")
+            scene.controller.openPanel()
+        }
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
     }
 
     @Test func `the label of a worktree without a branch warns of it, also in the active area`() async throws {

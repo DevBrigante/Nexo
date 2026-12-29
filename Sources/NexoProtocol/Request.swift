@@ -33,8 +33,9 @@ public enum Request: Equatable, Sendable {
     /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
     /// has just exited may have been closed by the Mac, and comes back too.
     case systemExit
-    /// A new shell for a terminal that only shows its text.
-    case reopen(TerminalID, folder: String)
+    /// A new shell for a terminal that only shows its text. `isChosen` when the person showed this very folder: then what
+    /// is in it does not have to be the worktree the terminal was opened in.
+    case reopen(TerminalID, folder: String, isChosen: Bool = false)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -151,7 +152,10 @@ extension Request: Codable {
             self = .systemExit
         case "reopen":
             let payload = try payload()
-            self = .reopen(try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")))
+            self = .reopen(
+                try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")),
+                isChosen: try payload.decode(Bool.self, forKey: Key("isChosen"))
+            )
         default:
             throw NexoError.unknownRequest
         }
@@ -215,10 +219,11 @@ extension Request: Codable {
             _ = payload("clock")
         case .systemExit:
             _ = payload("systemExit")
-        case .reopen(let id, let folder):
+        case .reopen(let id, let folder, let isChosen):
             var payload = payload("reopen")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(isChosen, forKey: Key("isChosen"))
         }
     }
 }

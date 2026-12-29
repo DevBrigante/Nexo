@@ -1,0 +1,266 @@
+import Foundation
+@testable import NexoProtocol
+@testable import NexoService
+import NexoTestSupport
+import Testing
+
+/// The terminals opened in a worktree, when another one, or nothing, is in its folder in the next service. With the Git of
+/// this Mac and fake shells.
+///
+/// One at a time: the time limit of a test also counts its wait for the others.
+@Suite(.serialized, .timeLimit(.minutes(2))) final class WorktreeSessionTests {
+    private let store = StoreFolder()
+    private let disk: Disk
+
+    init() throws { disk = try Disk() }
+
+    deinit { store.cleanUp() }
+
+    /// One life of the service.
+    private struct Life {
+        let client: NexoClient
+        let inbox: Inbox
+        let shells: Factory
+
+        func open(_ folder: String, _ claim: WorktreeClaim? = nil) async throws -> TerminalID {
+            let id = TerminalID()
+            _ = try await client.request(.open(
+                id: id, project: UUID(), folder: folder, expectedBranch: nil, worktree: claim, grid: defaultGrid
+            ), as: TerminalState.self)
+            return id
+        }
+
+        func attach(_ id: TerminalID) async throws { _ = try await client.request(.attach(id), as: TerminalState.self) }
+
+        /// Every folder that is back gets its shells first.
+        func list() async throws -> [TerminalState] { try await client.request(.list, as: Session.self).terminals }
+
+        func quit() async throws {
+            try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        }
+    }
+
+    /// Nothing here depends on how fast this Mac is. `check` stands for the disk.
+    private func start(check: WorktreeChecking? = nil) throws -> Life {
+        let shells = Factory(), reader = WorktreeReader(git: nil, timeout: .seconds(30))
+        let inspector = FolderInspector(git: disk.git, presenceTimeout: .seconds(60), gitPatience: .seconds(60))
+        let core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: TerminalStore(folder: store.url),
+            timing: .init(listLimit: .seconds(60)), git: LocalGit(timeout: .seconds(30)), power: FakePower(),
+            opener: { _, folder, _, queue throws(NexoError) in shells.create(queue, folder: folder) },
+            inspectFolder: { await inspector.inspect($0, $1) },
+            checkWorktree: check ?? { await reader.isStill($0, $1) }
+        )
+        let (client, inbox) = try window(core)
+        return Life(client: client, inbox: inbox, shells: shells)
+    }
+
+    /// What the window has of this worktree.
+    private func claim(_ folder: String, from project: String) async throws -> WorktreeClaim {
+        let report = await WorktreeReader(git: disk.git, timeout: .seconds(30)).read(project)
+        guard case .repository(let worktrees, _) = report else { throw NexoError.invalidResponse }
+        let identity = try #require(worktrees.first { $0.path == folder }?.identity)
+        return WorktreeClaim(project: project, identity: identity)
+    }
+
+    /// A project, and a worktree of it out of its folder.
+    private func project(_ name: String = "exportar") async throws -> (folder: String, place: String, claim: WorktreeClaim) {
+        let (folder, _) = try await disk.repository("app"), place = disk.base + "/" + name
+        try await disk.run(folder, "worktree", "add", "-b", "feat/" + name, place)
+        return (folder, place, try await claim(place, from: folder))
+    }
+
+    private func move(_ old: String, to new: String) throws { try FileManager.default.moveItem(atPath: old, toPath: new) }
+
+    enum Change: CaseIterable { case another, nothing, plainFolder, otherRepository }
+
+    @Test(arguments: Change.allCases)
+    func `a terminal gets a shell only in its own worktree, and waits until it is back`(what: Change) async throws {
+        let (folder, place, claim) = try await project(), inside = try disk.folder("exportar/api")
+        let outside = try disk.folder("avulsa"), away = disk.base + "/longe"
+        let first = try start(), top = try await first.open(place, claim)
+        for path in [inside, outside] {
+            _ = try await first.open(place, claim)
+            let shell = try #require(first.shells.created.last)
+            shell.folder = path
+        }
+        try await first.attach(top)
+        first.shells.created[0].emit("from before\r\n")
+        try #require(await waitUntil { await first.inbox.text[top]?.contains("from before") == true })
+        try await first.quit()
+
+        try await disk.run(folder, "worktree", "move", place, away)
+        switch what {
+        case .another: try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+        case .nothing: break
+        case .plainFolder: _ = try disk.folder("exportar")
+        case .otherRepository: _ = try await disk.repository("exportar")
+        }
+        if what != .nothing { _ = try disk.folder("exportar/api") }
+
+        let second = try start()
+        for _ in 0..<2 {
+            let states = try await second.list()
+            #expect(states.map(\.situation) == [.folderMissing, .folderMissing, .live])
+            #expect(states.map(\.folder) == [place, inside, outside])
+        }
+        // The one that had left the worktree has nothing to do with it.
+        #expect(second.shells.created.map(\.folder) == [outside])
+        try await second.attach(top)
+        #expect(await waitUntil { await second.inbox.text[top]?.contains("from before") == true })
+        #expect(await second.inbox.text[top]?.contains("Sessão restaurada") == false)
+
+        switch what {
+        case .another: try await disk.run(folder, "worktree", "remove", place)
+        case .nothing: break
+        case .plainFolder, .otherRepository: try FileManager.default.removeItem(atPath: place)
+        }
+        try await disk.run(folder, "worktree", "move", away, place)
+        #expect(try await second.list().map(\.situation) == [.live, .live, .live])
+        #expect(Set(second.shells.created.map(\.folder)) == [place, inside, outside])
+        #expect(await waitUntil { await second.inbox.text[top]?.contains("Sessão restaurada") == true })
+    }
+
+    @Test func `the main worktree is told from another repository, also after the project moves`() async throws {
+        let (main, place, _) = try await project(), old = disk.base + "/app-antigo"
+        let first = try start()
+        _ = try await first.open(main, try await claim(main, from: place))
+        try await first.quit()
+
+        try move(main, to: old)
+        _ = try await disk.repository("app")
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.folderMissing])
+        #expect(second.shells.created.isEmpty)
+        try FileManager.default.removeItem(atPath: main)
+        try move(old, to: main)
+        #expect(try await second.list().map(\.situation) == [.live])
+        try await second.quit()
+
+        try await disk.run(main, "worktree", "move", place, disk.base + "/novo")
+        #expect(try await start().list().map(\.situation) == [.live])
+    }
+
+    @Test func `when nobody can tell, the terminal waits as for a folder that does not answer`() async throws {
+        let (_, place, claim) = try await project(), first = try start()
+        _ = try await first.open(place, claim)
+        try await first.quit()
+
+        let answers = Flag(), second = try start { _, _ in answers.isSet }
+        #expect(try await second.list().map(\.situation) == [.folderMissing])
+        #expect(second.shells.created.isEmpty)
+        answers.set()
+        #expect(try await second.list().map(\.situation) == [.live])
+    }
+
+    @Test func `a check that takes long holds only the terminals of that worktree`() async throws {
+        let (folder, place, claim) = try await project(), first = try start()
+        _ = try await first.open(place, claim)
+        _ = try await first.open(folder)
+        try await first.quit()
+
+        let answers = Flag(), second = try start { _, _ in
+            while !answers.isSet { try? await Task.sleep(for: .milliseconds(5)) }
+            return true
+        }
+        let listing = Task { try await second.list() }
+        #expect(await waitUntil { second.shells.created.map(\.folder) == [folder] })
+        answers.set()
+        #expect(try await listing.value.map(\.situation) == [.live, .live])
+        #expect(second.shells.created.map(\.folder) == [folder, place])
+    }
+
+    @Test func `where macOS does not let Nexo in, the shell is what failed, and trying again opens it`() async throws {
+        // `Disk` gives this one its permissions back.
+        let (_, place, claim) = try await project("closed"), first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        try #require(chmod(place, 0) == 0)
+
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.shellFailed])
+        await #expect(throws: NexoError.shellFailedToOpen) {
+            try await second.client.request(.reopen(id, folder: place), as: TerminalState.self)
+        }
+        #expect(second.shells.created.isEmpty)
+        try #require(chmod(place, 0o700) == 0)
+        #expect(try await second.client.request(.reopen(id, folder: place), as: TerminalState.self).situation == .live)
+    }
+
+    @Test func `with Nexo open, the shell that was there stays, and the next one waits for the worktree`() async throws {
+        let (folder, place, claim) = try await project(), away = disk.base + "/longe"
+        let first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.live])
+
+        try await disk.run(folder, "worktree", "move", place, away)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+        #expect(try await second.list().map(\.situation) == [.live])
+        #expect(second.shells.created.count == 1 && !second.shells.created[0].terminated)
+
+        // Nobody typed in it, so the terminal stays without a shell.
+        second.shells.created[0].exit()
+        #expect(await waitUntil { await second.inbox.states(id).last?.situation == .shellFailed })
+        await #expect(throws: NexoError.invalidFolder) {
+            try await second.client.request(.reopen(id, folder: place), as: TerminalState.self)
+        }
+        #expect(await waitUntil { await second.inbox.states(id).last?.situation == .folderMissing })
+        #expect(second.shells.created.count == 1)
+
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "move", away, place)
+        #expect(try await second.list().map(\.situation) == [.live])
+        #expect(second.shells.created.map(\.folder) == [place, place])
+    }
+
+    @Test func `the person may choose the folder even with another worktree in it, and it stays chosen`() async throws {
+        let (folder, place, claim) = try await project(), first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.folderMissing])
+        let state = try await second.client.request(.reopen(id, folder: place, isChosen: true), as: TerminalState.self)
+        #expect(state.situation == .live && state.folder == place)
+        try await second.quit()
+        #expect(try await start().list().map(\.situation) == [.live])
+    }
+
+    @Test func `a terminal goes with its worktree to the folder the person shows`() async throws {
+        let (folder, place, claim) = try await project(), moved = disk.base + "/novo"
+        let first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "move", place, moved)
+
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.folderMissing])
+        _ = try await second.client.request(.reopen(id, folder: moved, isChosen: true), as: TerminalState.self)
+        #expect(second.shells.created.map(\.folder) == [moved])
+        try await second.quit()
+
+        // It is still of that worktree, and not of whatever comes to the new folder.
+        try await disk.run(folder, "worktree", "remove", moved)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", moved)
+        #expect(try await start().list().map(\.situation) == [.folderMissing])
+    }
+
+    @Test func `without the identity of a worktree only the folder counts, as in the records of before`() async throws {
+        let (folder, place, claim) = try await project(), plain = try disk.folder("avulsa"), first = try start()
+        _ = try await first.open(place, claim)
+        _ = try await first.open(place, WorktreeClaim(project: folder, identity: nil))
+        _ = try await first.open(place)
+        _ = try await first.open(plain)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: store.list)) as? [String: Any])
+        var records = try #require(json["terminals"] as? [[String: Any]])
+        #expect(records.map { $0["origin"] != nil } == [true, false, false, false])
+        records[0]["origin"] = nil
+        json["terminals"] = records
+        try JSONSerialization.data(withJSONObject: json).write(to: store.list)
+        #expect(try await start().list().map(\.situation) == [.live, .live, .live, .live])
+    }
+}
