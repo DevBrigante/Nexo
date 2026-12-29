@@ -58,15 +58,22 @@ final class SearchPanelModel {
         didSet {
             syncSelection()
             announceResultCount()
+            notifyHeightChange()
         }
     }
-    var recentItems: [SearchItem] { didSet { syncSelection() } }
+    var recentItems: [SearchItem] {
+        didSet {
+            syncSelection()
+            notifyHeightChange()
+        }
+    }
     var query = "" {
         didSet {
             if query != oldValue { showsFocusRing = false }
             syncSelection(reset: true)
             scroll(to: isSearching ? selectedTarget : nil)
             announceResultCount()
+            notifyHeightChange()
         }
     }
     private(set) var selectedTarget: SearchCandidate.Target?
@@ -87,6 +94,9 @@ final class SearchPanelModel {
     /// Moves the keyboard back to the search field when the focused stop disappears.
     @ObservationIgnored var onFocusField: () -> Void = {}
     @ObservationIgnored private var lastResultAnnouncement: String?
+    /// Updates the host card frame whenever the desired height changes.
+    @ObservationIgnored var onHeightChange: () -> Void = {}
+    @ObservationIgnored private var lastDesiredHeight: CGFloat = Metrics.SearchPanel.minHeight
 
     let onOpen: (SearchItem.Action) -> Void
     let onClose: () -> Void
@@ -106,6 +116,29 @@ final class SearchPanelModel {
         self.onOpen = onOpen
         self.onClose = onClose
         selectedTarget = recentItems.first?.target
+        lastDesiredHeight = desiredHeight
+    }
+
+    var desiredHeight: CGFloat {
+        typealias P = Metrics.SearchPanel
+        let shown = displayedItems
+        guard !shown.isEmpty else { return P.minHeight }
+        let rowsHeight = CGFloat(shown.count) * P.rowHeight
+            + CGFloat(max(0, shown.count - 1)) * P.rowSpacing
+        let chrome = P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight
+        let bodyHeight: CGFloat = if isSearching {
+            P.listTop + rowsHeight + P.listBottom
+        } else {
+            P.recentHeaderHeight + P.recentListTop + rowsHeight + P.listBottom
+        }
+        return min(P.maxHeight, max(P.minHeight, chrome + bodyHeight))
+    }
+
+    private func notifyHeightChange() {
+        let height = desiredHeight
+        guard height != lastDesiredHeight else { return }
+        lastDesiredHeight = height
+        onHeightChange()
     }
 
     var trimmedQuery: String { ProjectSearch.trimmed(query) }
@@ -255,6 +288,9 @@ final class SearchPanelHostView: NSView {
         )
         addSubview(hosting)
         model.onFocusField = { [weak self] in self?.focusSearch() }
+        model.onHeightChange = { [weak self] in
+            self?.updateCardFrame()
+        }
     }
 
     @available(*, unavailable)
@@ -361,10 +397,15 @@ final class SearchPanelHostView: NSView {
     func cardFrame(fitting area: CGRect) -> CGRect {
         typealias P = Metrics.SearchPanel
         let width = min(P.width, max(0, area.width - P.margin * 2))
-        let height = min(P.minHeight, max(0, area.height - P.margin * 2))
+        let height = min(model.desiredHeight, max(0, area.height - P.margin * 2))
         let x = ((area.width - width) / 2).rounded()
         let y = max(P.margin, min(P.top, (area.height - P.margin - height).rounded()))
         return CGRect(x: x, y: y, width: width, height: height)
+    }
+
+    func updateCardFrame() {
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        hosting.frame = cardFrame(fitting: bounds)
     }
 
     func place(in area: CGRect) {

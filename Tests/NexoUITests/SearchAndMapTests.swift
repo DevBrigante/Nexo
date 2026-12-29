@@ -281,7 +281,7 @@ struct SearchAndMapTests {
         let service = TestService()
         let scene = Scene(service: service) { try await relay.connect(to: service) }
         await scene.controller.start()
-        let terminal = try await scene.open(at: 100, 120)
+        let terminal = try await scene.open(at: 400, 120)
 
         // Enlarged terminal hides search button and zoom controls (with map button) and blocks opening both panels.
         scene.click(terminal.enlargeButton)
@@ -296,7 +296,9 @@ struct SearchAndMapTests {
         // Clicking outside search (even over a close button) only dismisses search.
         service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.click(scene.canvas.searchButton)
-        try #require(scene.canvas.searchPanel != nil)
+        let search = try #require(scene.canvas.searchPanel)
+        scene.window.layoutIfNeeded()
+        try #require(!search.cardFrame.contains(scene.center(terminal.closeButton)))
         scene.click(terminal.closeButton)
         _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
         #expect(scene.canvas.searchPanel == nil && scene.canvas.dialog == nil)
@@ -972,5 +974,77 @@ struct SearchAndMapTests {
         #expect(scene.canvas.worktreePanel == nil && scene.canvas.modal is WorktreeFormView)
         scene.esc()
         try #require(scene.canvas.modal == nil)
+    }
+
+    @Test("search card grows with results up to 520 or window margin and click-outside uses current height", arguments: [Metrics.window, Metrics.minWindow])
+    func searchCardHeightGrowsWithResults(windowSize: CGSize) async throws {
+        let git = MapSearchGit()
+        var worktrees = [Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)]
+        for i in 1...10 {
+            let branch = i <= 3 ? "feat/alpha-beta-\(i)" : i == 4 ? "feat/alpha-\(i)" : "feat/gamma-\(i)"
+            worktrees.append(Worktree(path: "/wt/r\(i)", branch: branch, commit: sampleCommit, identity: "r\(i)@1"))
+        }
+        git.set(.repository(worktrees, .complete), for: projectFolder)
+
+        let scene = Scene(service: git.service())
+        scene.window.setContentSize(windowSize)
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        scene.window.layoutIfNeeded()
+
+        scene.click(scene.canvas.searchButton)
+        let search = try #require(scene.canvas.searchPanel)
+        scene.window.layoutIfNeeded()
+
+        typealias P = Metrics.SearchPanel
+        let maxAvailable = windowSize.height - P.margin * 2
+        let allowed = scene.canvas.bounds.insetBy(dx: P.margin, dy: P.margin)
+
+        // 0 results ("Nenhum resultado"): stays at minHeight (359).
+        search.model.query = "nao-existe"
+        #expect(search.model.results.isEmpty)
+        #expect(search.cardFrame.height == P.minHeight)
+        if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
+        #expect(allowed.contains(search.cardFrame))
+
+        // 3 results: matches the search board height (359).
+        search.model.query = "beta"
+        #expect(search.model.results.count == 3)
+        #expect(search.cardFrame.height == P.minHeight)
+        if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
+
+        // 4 results: grows beyond 359 (to 419), respecting top=126 at 1120x780 and margin at 640x480.
+        search.model.query = "alpha"
+        #expect(search.model.results.count == 4)
+        let fourHeight = search.cardFrame.height
+        #expect(fourHeight > P.minHeight && fourHeight <= min(P.maxHeight, maxAvailable))
+        #expect(fourHeight == P.minHeight + P.rowHeight + P.rowSpacing)
+        if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
+        #expect(allowed.contains(search.cardFrame))
+
+        // Many results (10): clamps at 520 (or window height minus margins) with the last visible row cut.
+        search.model.query = "feat"
+        #expect(search.model.results.count == 10)
+        let cappedHeight = min(P.maxHeight, maxAvailable)
+        #expect(search.cardFrame.height == cappedHeight)
+        if windowSize == Metrics.window { #expect(search.cardFrame.minY == P.top) }
+        #expect(allowed.contains(search.cardFrame))
+        let listViewport = search.cardFrame.height - (P.header + Metrics.border + P.fieldTop + P.fieldHeight + P.footerHeight)
+        let step = P.rowHeight + P.rowSpacing
+        let partialOffset = (listViewport - P.listTop).truncatingRemainder(dividingBy: step)
+        #expect(partialOffset > 0 && partialOffset < P.rowHeight)
+
+        // Click outside uses the current grown card height: inside the grown footer keeps search open, below closes it.
+        if windowSize == Metrics.window {
+            let insideGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY - 12)
+            try #require(insideGrown.y > P.top + P.minHeight && search.cardFrame.contains(insideGrown))
+            scene.click(at: insideGrown)
+            #expect(scene.canvas.searchPanel === search)
+
+            let belowGrown = CGPoint(x: search.cardFrame.midX, y: search.cardFrame.maxY + 12)
+            try #require(!search.cardFrame.contains(belowGrown))
+            scene.click(at: belowGrown)
+            #expect(scene.canvas.searchPanel == nil)
+        }
     }
 }
