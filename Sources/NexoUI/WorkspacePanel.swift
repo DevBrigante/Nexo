@@ -369,7 +369,7 @@ private struct WorkspacePanelView: View {
     private var header: some View {
         HStack(spacing: 0) {
             Text("Workspaces")
-                .font(Fonts.dialogTitle.swiftUI)
+                .font(Fonts.workspacePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
             Spacer()

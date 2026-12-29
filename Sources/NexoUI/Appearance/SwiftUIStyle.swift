@@ -113,7 +113,7 @@ struct SwiftUIButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Fonts.button.swiftUI)
+                .font((style == .primary ? Fonts.button : Fonts.panelButton).swiftUI)
                 .foregroundStyle((style == .primary ? tokens.primaryButtonText : tokens.buttonText).swiftUI)
                 .lineLimit(1)
                 .frame(maxWidth: width == nil ? .infinity : width, minHeight: Metrics.Dialog.buttonHeight, maxHeight: Metrics.Dialog.buttonHeight)

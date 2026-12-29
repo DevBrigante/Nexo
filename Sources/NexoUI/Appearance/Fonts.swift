@@ -34,6 +34,8 @@ enum Fonts {
     static var secondaryText: NSFont { inter(14, weight: 400) }
     static var loadingTitle: NSFont { inter(19, weight: 600) }
     static var button: NSFont { inter(13, weight: 550) }
+    /// Of the buttons that are not the main one, in the panels and in the opening of a project.
+    static var panelButton: NSFont { inter(13, weight: 400) }
     static var notice: NSFont { inter(13, weight: 500) }
     static var noticeAction: NSFont { inter(13, weight: 600) }
     static var selectionCount: NSFont { inter(13, weight: 600) }
@@ -44,13 +46,14 @@ enum Fonts {
     static var workspaceBar: NSFont { inter(13, weight: 600) }
     static var worktreeBar: NSFont { inter(13, weight: 400) }
     static var areaLabel: NSFont { inter(14, weight: 600) }
+    static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreeTitle: NSFont { inter(14, weight: 400) }
     /// Of "Neste workspace", in the panel of the projects.
     static var worktreesHeader: NSFont { inter(13, weight: 400) }
-    static var fieldLabel: NSFont { inter(13, weight: 550) }
+    static var fieldLabel: NSFont { inter(13, weight: 400) }
     static var fieldText: NSFont { inter(14, weight: 450) }
-    static var rowTitle: NSFont { inter(14, weight: 560) }
+    static var rowTitle: NSFont { inter(14, weight: 400) }
     static var rowSubtitle: NSFont { inter(12, weight: 400) }
     static var sectionHeader: NSFont { inter(13, weight: 600) }
     static var recentHeader: NSFont { inter(14, weight: 550) }
