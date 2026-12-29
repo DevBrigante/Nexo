@@ -1044,11 +1044,12 @@ struct WorktreeFormTests {
         #expect(form.confirmButton.isEnabled && form.filesDetail.accessibilityValue() as? String == form.filesDetail.text)
     }
 
-    @Test(arguments: ["close", "create", "disconnect"])
+    @Test(arguments: ["close", "create", "disconnect", "project"])
     func aPendingCountDoesNotHoldTheFormOpen(_ action: String) async throws {
         repository.change { $0.heldCounts = ["main"] }
         defer { repository.change { $0.heldCounts = [] } }
-        let scene = try await start()
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
         scene.project.creator.open()
         let form = try #require(scene.form)
         try #require(await waitUntil { repository.counted == ["main"] })
@@ -1065,8 +1066,53 @@ struct WorktreeFormTests {
         if action == "create" {
             scene.click(form.confirmButton)
             try #require(await waitUntil { !scene.folders.isEmpty })
+        } else if action == "project" {
+            await scene.controller.enter(other.id)
         } else { scene.esc() }
-        #expect(await waitUntil { repository.cancelledCounts == ["main"] && scene.form == nil })
+        try #require(await waitUntil { repository.cancelledCounts == ["main"] && scene.form == nil })
+        repository.change { $0.heldCounts = [] }
+        try #require(await waitUntil { repository.state.withLock { $0.finishedCounts == ["main"] } })
+        try await scene.settle()
+        #expect(scene.form == nil && form.filesDetail.text == "Contando…")
+    }
+
+    @Test(arguments: [false, true])
+    func aSelectionCanBeGivenUpWhenTheNewSourceHasNoChanges(afterRetry retry: Bool) async throws {
+        repository.change { $0.worktrees.append(worktree("aberta")) }
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        repository.change { $0.local = [] }
+        if retry { repository.change { $0.countAnswer = .blocked(.reviewRequired) } }
+        form.openMenu = { menu, _ in menu.performActionForItem(at: 1) }
+        scene.click(form.base)
+        try await scene.settle()
+        if retry {
+            #expect(form.filesDetail.text == "Não foi possível contar os arquivos.")
+            try #require(form.filesAction.label.text == "Tentar de novo" && form.filesAction.accessibilityLabel() == "Tentar de novo")
+            #expect(form.filesBox.isOn && !form.confirmButton.isEnabled)
+            repository.change { $0.countAnswer = nil }
+            scene.click(form.filesAction)
+            try await scene.settle()
+        }
+        #expect(form.filesDetail.text == "Não há alterações disponíveis para copiar.")
+        #expect(form.filesBox.isOn && form.filesBox.isEnabled && form.filesAction.isHidden)
+        #expect(!form.confirmButton.isEnabled)
+        scene.click(form.filesBox)
+        #expect(!form.filesBox.isOn && !form.filesBox.isEnabled && form.confirmButton.isEnabled)
+        scene.click(form.confirmButton)
+        #expect(await waitUntil { !scene.folders.isEmpty })
+        #expect(repository.copied.isEmpty && repository.made.first?.origin == "feat/aberta")
+    }
+
+    @Test(arguments: [LocalFilesProblem.reviewRequired, .fileTooLarge, .selectionTooLarge])
+    func aFailedCountNeverAsksForASelection(_ problem: LocalFilesProblem) async throws {
+        repository.change { $0.countAnswer = .blocked(problem) }
+        let scene = try await start(), form = try await scene.openForm()
+        #expect(form.filesDetail.text == "Não foi possível contar os arquivos.")
+        #expect(form.filesAction.label.text == "Tentar de novo" && form.confirmButton.isEnabled)
+        repository.change { $0.countAnswer = nil }
+        scene.click(form.filesAction)
+        try await scene.settle()
+        #expect(form.filesDetail.text == "3 arquivos de main, em ~" && form.filesAction.isHidden)
     }
 
     @Test func aFailedCountCanBeRetriedOrSkipped() async throws {
@@ -1102,6 +1148,7 @@ struct WorktreeFormTests {
         form.takeKeyboard(in: .files)
         let cardHeight = form.card.frame.height, top = form.filesNote[0].frame.minY
         #expect(form.filesDetail.accessibilityValue() as? String == "2 de 3 arquivos de " + source)
+        #expect(form.filesDetail.toolTip == nil)
         #expect(form.filesDetail.naturalWidth > form.filesDetail.frame.width && !form.filesDetail.isHidden)
         #expect(form.filesDetail.frame.maxX < form.filesAction.frame.minX && form.isInSight(form.filesAction))
         #expect(form.filesAction.label.color == tokens.blue.ns && form.filesDetail.color == tokens.secondary.ns)
@@ -1110,12 +1157,48 @@ struct WorktreeFormTests {
         state.files = LocalFilesOption(count: .failed(LocalFilesProblem.operationUnderway.text))
         form.show(state)
         form.takeKeyboard(in: .files)
+        #expect(form.filesDetail.isHidden)
         #expect(form.card.frame.height == cardHeight && form.filesNote[0].frame.minY > top)
         #expect(form.filesNote.allSatisfy(form.isInSight) && form.filesAction.label.color == tokens.blue.ns)
         state.files.count = .ready(0, source: source)
         form.show(state)
+        form.layoutSubtreeIfNeeded()
+        #expect(!form.filesDetail.isHidden)
         #expect(!form.filesBox.isEnabled && form.filesButton.label.color == tokens.secondary.ns)
         #expect(form.hasKeyboard(form.base))
+    }
+
+    @Test(arguments: [false, true])
+    func cancellingTheListKeepsItsNewTotal(evenWhileCounting pending: Bool) async throws {
+        if pending { repository.change { $0.heldCounts = ["main"] } }
+        defer { repository.change { $0.heldCounts = [] } }
+        let scene = try await start()
+        scene.project.creator.open()
+        let form = try #require(scene.form)
+        try #require(await waitUntil { repository.counted == ["main"] })
+        try scene.write("feat/nova", in: form.branch)
+        if pending {
+            await scene.project.creator.lookup?.value
+            #expect(form.filesDetail.text == "Contando…")
+        } else {
+            try await scene.settle()
+            #expect(form.filesDetail.text == "3 arquivos de main, em ~")
+        }
+        repository.change { $0.local = [("small", 1)] }
+        scene.click(form.filesBox)
+        let files = try #require(scene.files)
+        try await scene.settle()
+        #expect(files.state.files.count == 1)
+        scene.click(files.backButton)
+        let again = try #require(scene.form)
+        #expect(again.filesDetail.text == "1 arquivo de main, em ~" && !again.filesBox.isOn)
+        if pending {
+            try #require(await waitUntil { repository.cancelledCounts == ["main"] })
+            repository.change { $0.heldCounts = [] }
+            try #require(await waitUntil { repository.state.withLock { $0.finishedCounts == ["main"] } })
+        }
+        try await scene.settle()
+        #expect(again.filesDetail.text == "1 arquivo de main, em ~" && repository.counted == ["main"])
     }
 
     @Test func theListReplacesTheCountEvenAfterGivingUpTheSelection() async throws {

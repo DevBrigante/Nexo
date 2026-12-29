@@ -39,8 +39,12 @@ struct LocalFilesOption: Equatable {
             case .ready(let count):
                 let folder = CleanName.withoutControls(draft.shown(count.folder))
                 self = .ready(count.available, source: "\(draft.base.title), em \(folder)")
-            case .blocked(.unavailable): self = .unavailable
-            case .blocked(let problem): self = .failed(problem.text)
+            case .blocked(let problem):
+                switch problem {
+                case .unavailable: self = .unavailable
+                case .operationUnderway, .unsafeIndex, .tooManyFiles: self = .failed(problem.text)
+                case .reviewRequired, .fileTooLarge, .selectionTooLarge: self = .failed(countFailure)
+                }
             case .git(let problem):
                 switch problem {
                 case .needsPrograms, .conditionalSettings, .filesMissing, .gitBusy:
@@ -72,21 +76,21 @@ struct LocalFilesOption: Equatable {
     var needsReview: Bool { choice == .review || (isOn && !isAvailable) }
 
     var detail: String {
-        if needsReview && count != .unavailable { return LocalFilesProblem.reviewRequired.text }
         switch count {
-        case .counting: return "Contando…"
+        case .failed(let text): return text
+        case .unavailable: return LocalFilesProblem.unavailable.text
         case .ready(0, _): return LocalFilesState.noChanges
+        case _ where needsReview: return LocalFilesProblem.reviewRequired.text
+        case .counting: return "Contando…"
         case .ready(let total, let source):
             let files = total == 1 ? "1 arquivo" : "\(total) arquivos"
             let prefix = if case .on(let chosen) = choice { "\(chosen) de " } else { "" }
             return "\(prefix)\(files) de \(source)"
-        case .failed(let text): return text
-        case .unavailable: return LocalFilesProblem.unavailable.text
         }
     }
 
     var canRetry: Bool {
-        if case .failed = count { !isOn } else { false }
+        if case .failed = count { true } else { false }
     }
 
     var action: String? {
@@ -95,6 +99,7 @@ struct LocalFilesOption: Equatable {
     }
 
     var spokenAction: String? {
+        if canRetry { return action }
         if case .on(let count) = choice { return count == 1 ? "Rever o arquivo escolhido" : "Rever os \(count) arquivos escolhidos" }
         return isOn ? "Rever os arquivos" : action
     }
@@ -238,7 +243,6 @@ final class WorktreeFormView: CardModalView {
         filesBox.setAccessibilityHelp(files.detail)
         filesButton.isEnabled = filesBox.isEnabled
         filesDetail.text = files.detail
-        filesDetail.toolTip = files.detail
         filesReason.text = files.detail
         filesAction.label.text = files.action ?? ""
         filesAction.isEnabled = files.action != nil
