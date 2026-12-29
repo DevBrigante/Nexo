@@ -55,11 +55,11 @@ public struct DataStore: Sendable {
     }
 
     /// The window keeps this shared lock until its last write. The service keeps its usual exclusive lock instead.
-    public func openWindow() throws -> FileHandle {
+    public func openWindow(willCapture: @Sendable () -> Void = {}) throws -> FileHandle {
         try serialized {
             let existing = try readVersion()
             let service = existing.record.version < target.version ? try serviceLock(create: false) : nil
-            try withExtendedLifetime(service) { try advance(from: existing) }
+            try withExtendedLifetime(service) { try advance(from: existing, willCapture: willCapture) }
             return try lock(base.appending(path: Self.marker), operation: LOCK_SH | LOCK_NB, create: false)
         }
     }
@@ -138,7 +138,7 @@ public struct DataStore: Sendable {
         return try lock(base.appending(path: Self.marker), operation: LOCK_EX | LOCK_NB, create: false)
     }
 
-    private func advance(from existing: Marker) throws {
+    private func advance(from existing: Marker, willCapture: @Sendable () -> Void = {}) throws {
         let previous = existing.record
         if case .saved = existing, previous.version == target.version { return }
         guard let minimum = Self.components(target.minimumReader), let writer = Self.components(target.writtenBy),
@@ -146,7 +146,11 @@ public struct DataStore: Sendable {
         let windows = try exclusiveMarker(existing)
         defer { withExtendedLifetime(windows) {} }
         let points = RestorePoints(base: base, disk: disk)
-        let point = previous.version < target.version ? try points.capture(previous) : nil
+        var point: String?
+        if previous.version < target.version {
+            willCapture()
+            point = try points.capture(previous)
+        }
         try Task.checkCancellation()
         var folder = PrivateFolder(base)
         folder.disk = disk

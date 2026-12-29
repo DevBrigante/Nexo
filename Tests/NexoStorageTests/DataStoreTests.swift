@@ -183,6 +183,21 @@ private struct DataFixture {
         #expect(throws: DataStore.Problem.newer) { try f.first.openWindow() }
     }
 
+    @Test func captureStartsUnderBothLocks() throws {
+        let f = DataFixture(), count = Mutex(0)
+        try f.seed()
+        let capture: @Sendable () -> Void = { count.withLock { $0 += 1 } }
+        let service = try f.first.openService()
+        let window = try f.first.openWindow(willCapture: capture)
+        #expect(throws: DataStore.Problem.serviceRunning) { try f.store(2).openWindow(willCapture: capture) }
+        try service.close()
+        #expect(throws: DataStore.Problem.unreadable) { try f.store(2).openWindow(willCapture: capture) }
+        #expect(count.withLock { $0 } == 0)
+        try window.close()
+        try f.store(2).openWindow(willCapture: capture).close()
+        #expect(count.withLock { $0 } == 1)
+    }
+
     @Test func concurrentLaunch() async throws {
         let f = DataFixture()
         try f.seed()
