@@ -340,7 +340,7 @@ final class WorktreePanelHostView: NSView {
     let model: WorktreePanelModel
     private let hosting: NSHostingView<WorktreePanelView>
     /// The last one that opened. Its items do not keep it.
-    private var menu: WorktreeMenu?
+    private var openedMenu: WorktreeMenu?
     /// A menu keeps the main thread until it closes, and no test can wait for that.
     var showMenu: (NSMenu, CGPoint, NSView) -> Void = { menu, point, view in
         menu.popUp(positioning: nil, at: point, in: view)
@@ -405,19 +405,19 @@ final class WorktreePanelHostView: NSView {
     /// would hold every other one.
     private func openMenu(of worktree: Worktree, at point: CGPoint, in view: NSView) {
         let opened = WorktreeMenu(of: worktree, in: model) { [weak self] in self?.window != nil }
-        menu = opened
+        openedMenu = opened
         model.menuWorktree = worktree
         showMenu(opened.menu, point, view)
         model.menuWorktree = nil
     }
 
     /// What can be done may have changed while the menu is open.
-    func updateMenu() { menu?.update() }
+    func updateMenu() { openedMenu?.update() }
 
     /// The menu has nothing to act on without the panel.
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        if window == nil { menu?.menu.cancelTracking() }
+        if window == nil { openedMenu?.menu.cancelTracking() }
     }
 
     private func first<Found: NSView>(_ type: Found.Type, in view: NSView, where matches: (Found) -> Bool) -> Found? {
