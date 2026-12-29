@@ -1,4 +1,5 @@
 import Foundation
+import NexoProtocol
 
 /// The programs that the settings of a repository have Git run when it writes the files of a branch, and how to turn them
 /// off. The hooks that are files are off in every command of `GitCommand`.
@@ -18,6 +19,8 @@ struct GitPrograms {
     /// The repository itself has settings that only count in some folders or branches. They may bring a program that is only
     /// there after the worktree is made. What the person has in their own settings is theirs.
     private(set) var isConditional = false
+    /// The repository only has part of its files here, and Git fetches the others when it needs them.
+    private(set) var isPartial = false
 
     /// Of the answer to `question`: for each one its scope and the setting, and the last one of a name is the one that
     /// counts. `nil` when there is no way to tell, and then nothing can be turned off.
@@ -37,11 +40,14 @@ struct GitPrograms {
                 if !["system", "global"].contains(String(decoding: scope, as: UTF8.self)) { isConditional = true }
                 continue
             }
+            let variable = String(decoding: key[(last + 1)...], as: UTF8.self).lowercased()
+            if section == "extensions" && variable == "partialclone" || section == "remote" && variable == "promisor" {
+                isPartial = true
+            }
             guard ["filter", "hook"].contains(section), first < last else { continue }
             let bytes = Array(key[(first + 1)..<last])
             guard let name = String(validating: bytes, as: UTF8.self) else { return nil }
             let text = String(decoding: value, as: UTF8.self)
-            let variable = String(decoding: key[(last + 1)...], as: UTF8.self).lowercased()
             if section == "hook" {
                 var hook = hooks[bytes] ?? (name, false)
                 if variable == "enabled" { hook.isOff = text == "false" }
@@ -77,8 +83,13 @@ struct GitPrograms {
 
     /// Which files would be different without the filters, for `ls-files`. Empty when none would. A `smudge` of `cat` leaves
     /// a file as it is, and is how the ones that only matter in a commit are usually written.
-    var changedFiles: [String] {
-        let names = filters.values.filter { !$0.process.isEmpty || !["", "cat"].contains($0.smudge) }.map(\.name)
+    var changedFiles: [String] { files { !$0.process.isEmpty || !["", "cat"].contains($0.smudge) } }
+
+    /// The ones that any filter has to do with, also only in a commit.
+    var filteredFiles: [String] { files { !($0.process + $0.smudge + $0.clean).isEmpty } }
+
+    private func files(of isWanted: (Filter) -> Bool) -> [String] {
+        let names = filters.values.filter(isWanted).map(\.name)
         guard !names.isEmpty else { return [] }
         let isPlain = names.allSatisfy { name in
             !name.isEmpty && name.utf8.allSatisfy {
@@ -91,5 +102,82 @@ struct GitPrograms {
         }
         // Git cannot be asked about other names. Then a file with any filter counts.
         return isPlain ? names.map { ":(attr:filter=\($0))" } : [".", ":(exclude,attr:!filter)", ":(exclude,attr:-filter)"]
+    }
+}
+
+/// Asks Git on behalf of who makes or removes a worktree.
+protocol GitWorker {
+    var git: GitCommand { get }
+    var stop: GitCommand.Stop { get }
+}
+
+extension GitWorker {
+    /// The programs of a folder, already sure that they can be turned off. `place` is for a worktree that is told to Git, and
+    /// not found by it.
+    func programs(
+        in folder: String, of place: [String] = [], until deadline: GitCommand.Deadline
+    ) throws(WorktreeProblem) -> GitPrograms {
+        let settings = try demand(place + GitPrograms.question, in: folder, until: deadline, limit: GitPrograms.limit)
+        guard let programs = GitPrograms(settings.data) else { throw .other }
+        guard !programs.isConditional else { throw .conditionalSettings }
+        try confirmOff(programs, in: folder, of: place, until: deadline)
+        return programs
+    }
+
+    /// Nothing that may start a program runs before this. Git reads its settings again with all of them turned off, so that
+    /// one that stays on, for any reason, is found here and not when it runs.
+    func confirmOff(
+        _ programs: GitPrograms, in folder: String, of place: [String] = [], until deadline: GitCommand.Deadline
+    ) throws(WorktreeProblem) {
+        let settings = try demand(
+            place + GitPrograms.question, in: folder, until: deadline, limit: GitPrograms.limit, settings: programs.off
+        )
+        guard let left = GitPrograms(settings.data) else { throw .other }
+        guard left.isOff else { throw .needsPrograms }
+        guard !left.isConditional else { throw .conditionalSettings }
+    }
+
+    func ask(
+        _ arguments: [String], in folder: String, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
+        settings: [(name: String, value: String)] = [], index: String? = nil, isWriting: Bool = false
+    ) throws(WorktreeProblem) -> GitCommand.Answer {
+        do throws(GitCommand.Failure) {
+            return try git.run(
+                arguments, in: folder, until: deadline, limit: limit,
+                GitCommand.Options(settings: settings, index: index, stop: stop, isWriting: isWriting)
+            )
+        } catch {
+            throw WorktreeProblem(error)
+        }
+    }
+
+    /// Of a command that has to go well.
+    @discardableResult
+    func demand(
+        _ arguments: [String], in folder: String, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
+        settings: [(name: String, value: String)] = [], index: String? = nil, isWriting: Bool = false
+    ) throws(WorktreeProblem) -> GitCommand.Answer {
+        let answer = try ask(
+            arguments, in: folder, until: deadline, limit: limit, settings: settings, index: index, isWriting: isWriting
+        )
+        guard answer.code == 0 else {
+            switch answer.complaint {
+            case .noSpace: throw .noSpace
+            case .busy: throw .gitBusy
+            case .denied: throw .denied
+            case nil: throw .other
+            }
+        }
+        return answer
+    }
+}
+
+extension WorktreeProblem {
+    init(_ failure: GitCommand.Failure) {
+        self = switch failure {
+        case .late: .tooSlow
+        case .stopped: .interrupted
+        case .notStarted, .tooMuch, .killed: .other
+        }
     }
 }
