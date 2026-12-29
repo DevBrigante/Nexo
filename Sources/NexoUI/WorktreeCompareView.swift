@@ -1,0 +1,654 @@
+import AppKit
+import NexoCanvas
+import NexoProtocol
+import Observation
+import SwiftUI
+
+/// What the comparison modal shows.
+struct WorktreeCompareState: Equatable {
+    enum Content: Equatable {
+        case loading
+        case identical(WorktreeDiffHeader)
+        case diff(WorktreeDiff, selectedIndex: Int)
+        case problem(WorktreeCompareProblem)
+    }
+
+    var sourceBranch: String
+    var targetBranch: String
+    var content: Content
+
+    var diff: WorktreeDiff? {
+        if case .diff(let diff, _) = content { diff } else { nil }
+    }
+
+    var selectedIndex: Int {
+        if case .diff(_, let index) = content { index } else { 0 }
+    }
+
+    var selectedFile: DiffFile? {
+        guard case .diff(let diff, let index) = content, diff.files.indices.contains(index) else { return nil }
+        return diff.files[index]
+    }
+
+    /// Single-file binary diff uses the centered layout without the left file list.
+    var isSingleBinary: Bool {
+        guard let diff, diff.files.count == 1, diff.files[0].kind == .binary else { return false }
+        return true
+    }
+
+    /// Whether the left `Arquivos` column is displayed.
+    var showsFileList: Bool {
+        guard let diff, !diff.files.isEmpty else { return false }
+        return !isSingleBinary
+    }
+
+    /// Whether the problem can be retried directly from the modal.
+    var canRetry: Bool {
+        guard case .problem(let problem) = content else { return false }
+        return problem == .timedOut || problem == .failed
+    }
+
+    /// Whether the selected file can be revealed in Finder (never opened).
+    var canRevealSelectedFile: Bool {
+        guard let file = selectedFile else { return false }
+        return (file.kind == .binary || file.kind == .tooLarge) && file.change != .deleted
+    }
+}
+
+/// Modal card for read-only worktree comparison: loading, diff, identical, binary, and error states.
+final class WorktreeCompareView: CardModalView {
+    enum Action: Equatable {
+        case close
+        case retry
+        case selectFile(Int)
+        case revealFile(Int)
+    }
+
+    @Observable
+    @MainActor
+    final class Model {
+        fileprivate(set) var state: WorktreeCompareState
+        fileprivate(set) var theme: Theme
+        fileprivate(set) var showsFocusRing = false
+        fileprivate(set) var isFilesFocused = false
+        fileprivate(set) var scrollCount = 0
+        var onAction: (Action) -> Void
+
+        init(state: WorktreeCompareState, theme: Theme, onAction: @escaping (Action) -> Void) {
+            self.state = state
+            self.theme = theme
+            self.onAction = onAction
+        }
+
+        func hideFocusRing() {
+            showsFocusRing = false
+        }
+    }
+
+    let model: Model
+    let revealButton: ActionButton
+    private let bottomLine = LineView()
+    private let hosting: NSHostingView<WorktreeCompareBodyView>
+    private let onAction: (Action) -> Void
+    /// To VoiceOver.
+    var onAnnounce: (String) -> Void = { _ in }
+
+    var state: WorktreeCompareState { model.state }
+
+    init(state: WorktreeCompareState, theme: Theme, onAction: @escaping (Action) -> Void) {
+        self.onAction = onAction
+        let box = Model(state: state, theme: theme) { _ in }
+        model = box
+        hosting = NSHostingView(rootView: WorktreeCompareBodyView(model: box))
+        revealButton = ActionButton("Ver arquivo", style: .normal, theme: theme)
+        revealButton.label.font = Fonts.panelButton
+        super.init(title: "Comparar alterações", back: "Fechar", confirm: "Tentar de novo", theme: theme) {
+            onAction(.close)
+        }
+        box.onAction = { [weak self] action in
+            self?.clearButtonFocus()
+            onAction(action)
+        }
+        for view in [hosting, bottomLine, revealButton] { card.addSubview(view) }
+        confirmButton.onClick = { onAction(.retry) }
+        revealButton.onClick = { [weak self] in
+            guard let self else { return }
+            onAction(.revealFile(self.state.selectedIndex))
+        }
+        showColors()
+        show(state)
+    }
+
+    func show(_ state: WorktreeCompareState) {
+        let hadFiles = model.state.showsFileList
+        model.state = state
+        confirmButton.isHidden = !state.canRetry
+        setConfirm(isEnabled: state.canRetry)
+        let showsFooterReveal = state.isSingleBinary
+        revealButton.isHidden = !showsFooterReveal
+        revealButton.isEnabled = showsFooterReveal && state.canRevealSelectedFile
+        revealButton.label.font = revealButton.isEnabled ? Fonts.panelButton : Fonts.unavailableButton
+        if hadFiles && !state.showsFileList {
+            model.isFilesFocused = false
+        }
+        if hasKeyboard(revealButton), !revealButton.acceptsFirstResponder {
+            takeKeyboard()
+        }
+        needsLayout = true
+    }
+
+    override func apply(_ theme: Theme) {
+        super.apply(theme)
+        model.theme = theme
+        revealButton.apply(theme)
+        showColors()
+    }
+
+    private func showColors() {
+        bottomLine.color = tokens.frameBorder.ns
+    }
+
+    // MARK: Layout
+
+    override func layout() {
+        super.layout()
+        typealias D = Metrics.Diff
+        typealias M = Metrics.Dialog
+        let width = min(D.size.width, max(0, bounds.width - D.margin * 2))
+        let height = min(D.size.height, max(0, bounds.height - D.margin * 2))
+        placeCard(CGSize(width: width, height: height), aboveMiddle: D.aboveMiddle, titleX: D.titleX)
+
+        let bodyTop = M.header + Metrics.border
+        let lineY = max(bodyTop, height - D.bottomDividerFromBottom)
+        hosting.frame = CGRect(x: 0, y: bodyTop, width: width, height: max(0, lineY - bodyTop))
+        bottomLine.frame = CGRect(
+            x: D.sectionLineX, y: lineY, width: max(0, width - D.sectionLineX - D.sectionLineRight), height: Metrics.border
+        )
+
+        let buttonY = height - D.buttonsBottom - M.buttonHeight
+        let rightButton: ActionButton? = !revealButton.isHidden ? revealButton : (!confirmButton.isHidden ? confirmButton : nil)
+        if let rightButton {
+            rightButton.frame = CGRect(
+                x: width - D.buttonsRight - D.actionWidth, y: buttonY, width: D.actionWidth, height: M.buttonHeight
+            )
+            backButton.frame = CGRect(
+                x: rightButton.frame.minX - D.buttonSpacing - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
+            )
+        } else {
+            backButton.frame = CGRect(
+                x: width - D.buttonsRight - D.closeWidth, y: buttonY, width: D.closeWidth, height: M.buttonHeight
+            )
+        }
+    }
+
+    // MARK: Keyboard
+
+    override var acceptsFirstResponder: Bool { true }
+
+    override var stops: [NSView] {
+        var result: [NSView] = []
+        if state.showsFileList { result.append(self) }
+        result.append(backButton)
+        if !revealButton.isHidden, revealButton.isEnabled { result.append(revealButton) }
+        if !confirmButton.isHidden, confirmButton.isEnabled { result.append(confirmButton) }
+        return result
+    }
+
+    override func takeKeyboard() {
+        model.showsFocusRing = false
+        model.isFilesFocused = false
+        window?.makeFirstResponder(self)
+    }
+
+    override func leaveConfirm() { takeKeyboard() }
+
+    override func moveFocus(by step: Int) {
+        let stops = stops.filter(\.acceptsFirstResponder)
+        guard !stops.isEmpty else { return }
+        let current = stops.firstIndex(where: hasKeyboard)
+        let nextIndex: Int
+        if let current {
+            nextIndex = (current + step + stops.count) % stops.count
+        } else {
+            nextIndex = step > 0 ? 0 : stops.count - 1
+        }
+        let target = stops[nextIndex]
+        model.showsFocusRing = true
+        model.isFilesFocused = target === self
+        window?.makeFirstResponder(target)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        clearButtonFocus()
+        super.mouseDown(with: event)
+    }
+
+    private func clearButtonFocus() {
+        model.hideFocusRing()
+        model.isFilesFocused = false
+        if hasKeyboard(backButton) || hasKeyboard(revealButton) || hasKeyboard(confirmButton) {
+            window?.makeFirstResponder(self)
+        }
+    }
+
+    override func keyDown(with event: NSEvent) {
+        guard let chars = event.charactersIgnoringModifiers else { return }
+        if event.isARepeat, ["\u{1B}", "\r", "\u{03}", " "].contains(chars) { return }
+        switch chars {
+        case Direction.down.key:
+            moveSelection(by: 1)
+        case Direction.up.key:
+            moveSelection(by: -1)
+        case "\r", "\u{03}":
+            if let button = stops.first(where: hasKeyboard) as? ActionButton, button.isEnabled {
+                button.onClick?()
+            }
+        case " ":
+            if let button = stops.first(where: hasKeyboard) as? ActionButton, button.isEnabled {
+                button.onClick?()
+            }
+        case "\t":
+            moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+        case "\u{19}":
+            moveFocus(by: -1)
+        case "\u{1B}":
+            onAction(.close)
+        default:
+            break
+        }
+    }
+
+    private func moveSelection(by delta: Int) {
+        guard case .diff(let diff, let index) = state.content, state.showsFileList, !diff.files.isEmpty else { return }
+        let next = min(max(index + delta, 0), diff.files.count - 1)
+        guard next != index else { return }
+        model.scrollCount += 1
+        onAction(.selectFile(next))
+        onAnnounce(WorktreePresentation.spokenFile(diff.files[next]))
+    }
+
+    /// User-facing copy for comparison problems, matching `WorktreeProblems` phrasing.
+    static func problemCopy(for problem: WorktreeCompareProblem) -> (title: String, subtitle: String) {
+        switch problem {
+        case .notRepository:
+            ("Repositório indisponível", "Esta pasta não faz parte de um repositório Git.")
+        case .sourceMissing:
+            ("Worktree não encontrada", "A pasta da worktree não está acessível neste Mac.")
+        case .branchMissing:
+            ("Branch não encontrada", "A branch de origem ou de destino não existe mais neste repositório.")
+        case .sameBranch:
+            ("Mesma branch", "Escolha uma worktree diferente da branch de destino para comparar.")
+        case .detachedHead:
+            ("Sem branch ativa", "Esta worktree está em HEAD destacado e não pode ser comparada.")
+        case .unrelatedHistories:
+            ("Históricos sem ancestral comum", "As duas branches não compartilham um commit de origem.")
+        case .needsPrograms:
+            ("Programas do repositório desativados", "Este repositório exige filtros ou drivers externos. Compare pelo terminal.")
+        case .conditionalSettings:
+            ("Configuração condicional", "A configuração do repositório varia conforme a pasta. Compare pelo terminal.")
+        case .partialClone:
+            ("Clone parcial", "Faltam objetos do repositório neste Mac. Compare pelo terminal.")
+        case .noAccess:
+            ("Sem acesso à pasta", "O macOS recusou a leitura dos arquivos deste repositório.")
+        case .timedOut:
+            ("A comparação demorou demais", "Tente novamente ou confira o repositório no terminal.")
+        case .failed:
+            ("Não foi possível comparar", "Não foi possível ler as alterações da worktree agora.")
+        }
+    }
+}
+
+private struct WorktreeCompareBodyView: View {
+    private typealias D = Metrics.Diff
+    let model: WorktreeCompareView.Model
+
+    private var tokens: Tokens { Tokens.of(model.theme) }
+    private var state: WorktreeCompareState { model.state }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            branchHeader
+            PanelDivider(color: tokens.frameBorder)
+                .padding(.leading, D.sectionLineX)
+                .padding(.trailing, D.sectionLineRight)
+            contentArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(tokens.dialogBackground.swiftUI)
+    }
+
+    private var branchHeader: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: D.branchArrowGap) {
+                Text(state.sourceBranch)
+                    .font(Fonts.diffBranches.swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                SwiftUIIcon(icon: .arrow, size: D.branchArrow, color: tokens.secondary)
+                Text(state.targetBranch)
+                    .font(Fonts.diffBranches.swiftUI)
+                    .foregroundStyle(tokens.text.swiftUI)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(state.sourceBranch) para \(state.targetBranch)")
+
+            Spacer(minLength: D.summaryGap)
+
+            if state.showsFileList, let diff = state.diff {
+                Text(WorktreePresentation.modalSummary(
+                    added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
+                ))
+                .font(Fonts.diffSummary.swiftUI)
+                .foregroundStyle(tokens.success.swiftUI)
+                .lineLimit(1)
+                .fixedSize()
+                .accessibilityLabel(WorktreePresentation.spokenModalSummary(
+                    added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
+                ))
+            }
+        }
+        .padding(.leading, D.branchX)
+        .padding(.trailing, D.summaryRight)
+        .frame(height: D.branchBarHeight)
+    }
+
+    @ViewBuilder
+    private var contentArea: some View {
+        switch state.content {
+        case .loading:
+            centeredState(
+                icon: .clock,
+                title: "Comparando com \(state.targetBranch)…",
+                subtitle: "Lendo as alterações da worktree."
+            ) {
+                IndeterminateBar(tokens: tokens, maxWidth: D.progressWidth)
+                    .padding(.top, D.stateSubtitleToBar)
+            }
+        case .identical(let header):
+            centeredState(
+                icon: .check,
+                title: "A mesma versão nas duas branches",
+                subtitle: "Não há alterações para integrar."
+            ) {
+                if header.sourceHasChanges {
+                    uncommittedNote
+                }
+            }
+        case .diff(let diff, let selectedIndex):
+            if state.isSingleBinary, let file = diff.files.first {
+                centeredState(
+                    icon: .folder,
+                    title: WorktreePresentation.binaryTitle(
+                        path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
+                    ),
+                    subtitle: "A comparação em texto não está disponível."
+                ) {
+                    if diff.header.sourceHasChanges {
+                        uncommittedNote
+                    }
+                }
+            } else {
+                splitDiff(diff, selectedIndex: selectedIndex)
+            }
+        case .problem(let problem):
+            let copy = WorktreeCompareView.problemCopy(for: problem)
+            centeredState(icon: .folder, title: copy.title, subtitle: copy.subtitle) {
+                EmptyView()
+            }
+        }
+    }
+
+    private var uncommittedNote: some View {
+        Text("Alterações sem commit na worktree não aparecem na comparação.")
+            .font(Fonts.secondaryText.swiftUI)
+            .foregroundStyle(tokens.secondary.swiftUI)
+            .multilineTextAlignment(.center)
+            .padding(.top, D.stateSubtitleToNote)
+    }
+
+    private func centeredState<Extra: View>(
+        icon: Icon, title: String, subtitle: String, @ViewBuilder extra: () -> Extra
+    ) -> some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+            SwiftUIIcon(icon: icon, size: D.stateIcon, color: tokens.secondary)
+            Text(title)
+                .font(Fonts.diffStateTitle.swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .multilineTextAlignment(.center)
+                .padding(.top, D.stateIconToTitle)
+            Text(subtitle)
+                .font(Fonts.secondaryText.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .multilineTextAlignment(.center)
+                .padding(.top, D.stateTitleToSubtitle)
+            extra()
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, D.stateHorizontalPadding)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func splitDiff(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
+        GeometryReader { proxy in
+            let sidebarWidth = min(D.sidebarWidth, max(D.minSidebarWidth, proxy.size.width * D.sidebarMaxRatio))
+            HStack(spacing: 0) {
+                fileSidebar(diff, selectedIndex: selectedIndex)
+                    .frame(width: sidebarWidth)
+                PanelDivider(color: tokens.frameBorder, vertical: true)
+                fileDetail(diff, selectedIndex: selectedIndex)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func fileSidebar(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Arquivos")
+                .font(Fonts.sectionHeader.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .padding(.leading, D.filesTitleLeading)
+                .padding(.top, D.filesTitleTop)
+                .padding(.bottom, D.filesTitleBottom)
+                .accessibilityAddTraits(.isHeader)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: D.fileRowSpacing) {
+                        ForEach(Array(diff.files.enumerated()), id: \.offset) { index, file in
+                            let isSelected = index == selectedIndex
+                            Button {
+                                model.hideFocusRing()
+                                model.onAction(.selectFile(index))
+                            } label: {
+                                Text(file.path)
+                                    .font(Fonts.diffFile.swiftUI)
+                                    .foregroundStyle((isSelected ? tokens.blue : tokens.text).swiftUI)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                    .padding(.horizontal, D.fileRowTextInset)
+                                    .frame(maxWidth: .infinity, minHeight: D.fileRowHeight, maxHeight: D.fileRowHeight, alignment: .leading)
+                                    .background(
+                                        RoundedRectangle(cornerRadius: D.fileRowRadius)
+                                            .fill((isSelected ? tokens.diffActiveRow : tokens.dialogBackground).swiftUI)
+                                    )
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.clickable)
+                            .focusOutline(
+                                isSelected && model.showsFocusRing && model.isFilesFocused,
+                                radius: D.fileRowRadius, tokens: tokens
+                            )
+                            .accessibilityLabel(WorktreePresentation.spokenFile(file))
+                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                            .id(index)
+                        }
+                        if diff.files.count < diff.totalFiles {
+                            Text("Mostrando \(diff.files.count) de \(diff.totalFiles) arquivos.")
+                                .font(Fonts.rowSubtitle.swiftUI)
+                                .foregroundStyle(tokens.secondary.swiftUI)
+                                .padding(.horizontal, D.fileRowTextInset)
+                                .padding(.top, D.truncationTop)
+                        }
+                    }
+                    .padding(.leading, D.fileRowLeading)
+                    .padding(.trailing, D.fileRowTrailing)
+                    .padding(.bottom, D.filesBottomPadding)
+                }
+                .scrollIndicators(.automatic)
+                .onChange(of: model.scrollCount) { _, _ in
+                    proxy.scrollTo(selectedIndex)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func fileDetail(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
+        let file = diff.files.indices.contains(selectedIndex) ? diff.files[selectedIndex] : nil
+        return VStack(alignment: .leading, spacing: 0) {
+            if let file {
+                if file.kind == .binary || file.kind == .tooLarge {
+                    let subtitle = file.kind == .binary
+                        ? "A comparação em texto não está disponível."
+                        : "Arquivo grande demais para exibir na tela."
+                    centeredState(
+                        icon: .folder,
+                        title: WorktreePresentation.binaryTitle(
+                            path: file.path, oldBytes: file.oldBytes, newBytes: file.newBytes
+                        ),
+                        subtitle: subtitle
+                    ) {
+                        if file.change != .deleted {
+                            SwiftUIButton(title: "Ver arquivo", style: .normal, tokens: tokens, width: D.actionWidth) {
+                                model.hideFocusRing()
+                                model.onAction(.revealFile(selectedIndex))
+                            }
+                            .padding(.top, D.stateSubtitleToAction)
+                        }
+                    }
+                } else {
+                    Text(file.path)
+                        .font(Fonts.diffCode.swiftUI)
+                        .foregroundStyle(tokens.text.swiftUI)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.leading, D.contentLeading + D.contentHeaderLeading)
+                        .padding(.trailing, D.contentTrailing)
+                        .padding(.top, D.contentHeaderTop)
+                        .padding(.bottom, D.contentHeaderBottom)
+                        .accessibilityLabel(file.path)
+
+                    diffLinesView(for: file)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            noteLine(for: diff)
+        }
+    }
+
+    private func diffLinesView(for file: DiffFile) -> some View {
+        let rows = Self.rows(for: file)
+        return ScrollView([.vertical, .horizontal]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if rows.isEmpty {
+                    let emptyText: String = if file.isTruncated {
+                        "Conteúdo truncado por limite de tamanho."
+                    } else if file.change == .added {
+                        "Arquivo vazio adicionado."
+                    } else if file.change == .deleted {
+                        "Arquivo vazio removido."
+                    } else {
+                        "Alteração apenas de permissão ou metadados."
+                    }
+                    Text(emptyText)
+                        .font(Fonts.secondaryText.swiftUI)
+                        .foregroundStyle(tokens.secondary.swiftUI)
+                        .padding(.horizontal, D.codeTextInset)
+                        .padding(.top, D.truncationTop)
+                } else {
+                    ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                        Text(row.text)
+                            .font(Fonts.diffCode.swiftUI)
+                            .foregroundStyle(row.foreground(tokens).swiftUI)
+                            .lineLimit(1)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .padding(.horizontal, D.codeTextInset)
+                            .frame(maxWidth: .infinity, minHeight: D.codeLineHeight, maxHeight: D.codeLineHeight, alignment: .leading)
+                            .background(row.background(tokens).swiftUI)
+                    }
+                    if file.isTruncated {
+                        Text("Alterações truncadas por limite de tamanho.")
+                            .font(Fonts.rowSubtitle.swiftUI)
+                            .foregroundStyle(tokens.secondary.swiftUI)
+                            .padding(.horizontal, D.codeTextInset)
+                            .padding(.vertical, D.truncationTop)
+                    }
+                }
+            }
+            .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.leading, D.contentLeading)
+        .padding(.trailing, D.contentTrailing)
+    }
+
+    private func noteLine(for diff: WorktreeDiff) -> some View {
+        let text = diff.header.sourceHasChanges
+            ? "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
+            : "O destino é \(state.targetBranch). A worktree será mantida."
+        return Text(text)
+            .font(Fonts.secondaryText.swiftUI)
+            .foregroundStyle(tokens.secondary.swiftUI)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .padding(.leading, D.contentLeading + D.contentHeaderLeading)
+            .padding(.trailing, D.contentTrailing)
+            .frame(maxWidth: .infinity, minHeight: D.noteHeight, maxHeight: D.noteHeight, alignment: .leading)
+            .accessibilityLabel(text)
+    }
+
+    private struct LineRow {
+        enum Style { case hunk, context, added, removed, note }
+        let style: Style
+        let text: String
+
+        func foreground(_ tokens: Tokens) -> ColorValue {
+            switch style {
+            case .hunk, .context: tokens.text
+            case .added: tokens.success
+            case .removed: tokens.error
+            case .note: tokens.secondary
+            }
+        }
+
+        func background(_ tokens: Tokens) -> ColorValue {
+            switch style {
+            case .hunk, .context, .note: tokens.diffContextBackground
+            case .added: tokens.diffAddedBackground
+            case .removed: tokens.diffRemovedBackground
+            }
+        }
+    }
+
+    private static func rows(for file: DiffFile) -> [LineRow] {
+        var result: [LineRow] = []
+        for hunk in file.hunks {
+            result.append(LineRow(style: .hunk, text: hunk.header))
+            for line in hunk.lines {
+                let style: LineRow.Style = switch line.kind {
+                case .context: .context
+                case .added: .added
+                case .removed: .removed
+                case .note: .note
+                }
+                result.append(LineRow(style: style, text: line.text))
+            }
+        }
+        return result
+    }
+}

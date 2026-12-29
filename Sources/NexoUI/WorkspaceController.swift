@@ -492,10 +492,19 @@ final class WorkspaceController {
             }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.summaries = active.worktreeSummaries
         model.canCreate = active.canCreateWorktree
+        model.canCompareWorktree = { [weak self] worktree in
+            self?.active.canCompare(worktree) ?? false
+        }
         model.onCreate = { [weak self] in
             self?.closeWorktreePanel()
             self?.active.creator.open()
+        }
+        model.onCompare = { [weak self] worktree in
+            guard let self, let target = self.active.compareTarget(for: worktree) else { return }
+            self.closeWorktreePanel()
+            self.active.comparer.open(for: worktree, targetBranch: target)
         }
         canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
         active.worktrees.refresh()
@@ -542,6 +551,7 @@ final class WorkspaceController {
                 panel.model.isReading = active.isReadingWorktrees
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
+                panel.model.summaries = active.worktreeSummaries
                 panel.model.canCreate = active.canCreateWorktree
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()

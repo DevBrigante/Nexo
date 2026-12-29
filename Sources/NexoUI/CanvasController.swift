@@ -52,6 +52,13 @@ final class CanvasController {
         creator.canvas = self
         return creator
     }()
+    private(set) lazy var comparer: WorktreeCompareController = {
+        let comparer = WorktreeCompareController(
+            canvasView: canvasView, connection: connection, questions: questions, environment: environment
+        )
+        comparer.canvas = self
+        return comparer
+    }()
 
     /// Whether this project is the one on the screen.
     private var isActive = false
@@ -152,8 +159,12 @@ final class CanvasController {
 
     private var making: Making?
     private var isMakingInUse: Bool { making?.choice == areaChoice }
-    /// Where the branches of the areas made here started. Only in memory.
+    /// Where the branches of the areas made here started, when not a branch (e.g. a commit hash). Only in memory.
     private var origins: [UUID: String] = [:]
+    /// Lightweight diff summaries keyed by worktree path, fetched sequentially after a worktree list read.
+    private(set) var worktreeSummaries: [String: WorktreeDiffSummary] = [:]
+    private var summaryTask: Task<Void, Never>?
+    private static let maxSummaryWorktrees = 20
     /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
     private weak var inUseBeforeDialog: TerminalFrameView?
     /// What was selected then.
@@ -376,6 +387,7 @@ final class CanvasController {
         if saveFailed { showSaveFailure() }
         if folder != old {
             lastKnownProjectBranch = nil
+            stopSummaries(clearing: true)
             worktrees.forget()
         }
         // Before the list of projects goes to the disk: with only one of the two there, showing the folder again works.
@@ -407,6 +419,7 @@ final class CanvasController {
         updateSecureInput()
         isActive = false
         pendingChoice = nil
+        stopSummaries(clearing: false)
         worktrees.leave()
         // The ones about the terminals and the layout of this project come back with it.
         notices.dismiss {
@@ -513,6 +526,7 @@ final class CanvasController {
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
         stopCheckingFolders()
+        stopSummaries(clearing: false)
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
         canvasView.show(enlarged: nil)
         if let focused = canvasView.frameViews.first(where: \.isFocused) {
@@ -664,6 +678,71 @@ final class CanvasController {
         checkFolders(Set(badFolders.keys.filter { folder in
             worktree(around: folder).map { !$0.isCurrent && $0.folder == .ready } ?? false
         }))
+        refreshSummaries(for: worktrees)
+    }
+
+    /// Default comparison target for `worktree`: saved `CanvasArea.origin`, falling back to the main worktree's branch.
+    func compareTarget(for worktree: Worktree) -> String? {
+        let area = model.area(of: worktree.path, identity: worktree.identity)
+        let target = area?.origin ?? reported.first(where: \.isMain)?.branch
+        return WorktreePresentation.canCompare(worktree, targetBranch: target) ? target : nil
+    }
+
+    func canCompare(_ worktree: Worktree) -> Bool {
+        compareTarget(for: worktree) != nil
+    }
+
+    /// Fetches lightweight diff summaries one worktree at a time after a worktree list read, with no repeating timer.
+    private func refreshSummaries(for worktrees: [Worktree]) {
+        stopSummaries(clearing: false)
+        let validPaths = Set(worktrees.map(\.path))
+        let pruned = worktreeSummaries.filter { validPaths.contains($0.key) }
+        if pruned != worktreeSummaries {
+            worktreeSummaries = pruned
+            showAreas()
+            onWorktreesChange?()
+        }
+        guard isOnScreen, let client = connection.client else { return }
+        let onCanvas = onCanvasAreaFolders
+        let eligible = worktrees
+            .filter { $0.folder == .ready && compareTarget(for: $0) != nil }
+            .sorted { lhs, rhs in
+                let leftOn = onCanvas.contains(lhs.path), rightOn = onCanvas.contains(rhs.path)
+                return leftOn && !rightOn
+            }
+            .prefix(Self.maxSummaryWorktrees)
+        let requests: [(path: String, request: WorktreeCompareRequest)] = eligible.compactMap { worktree in
+            guard let sourceBranch = worktree.branch, let target = compareTarget(for: worktree) else { return nil }
+            return (
+                worktree.path,
+                WorktreeCompareRequest(
+                    project: workspace.folder, sourcePath: worktree.path,
+                    sourceBranch: sourceBranch, targetBranch: target
+                )
+            )
+        }
+        guard !requests.isEmpty else { return }
+        summaryTask = Task { [weak self] in
+            for item in requests {
+                guard !Task.isCancelled, let self, self.isOnScreen, self.connection.client === client else { return }
+                let report = try? await client.request(
+                    .worktreeDiffSummary(item.request), as: WorktreeDiffSummaryReport.self, isCancellable: true
+                )
+                guard !Task.isCancelled, self.isOnScreen, self.connection.client === client else { return }
+                let updated: WorktreeDiffSummary? = if case .summary(let summary)? = report { summary } else { nil }
+                if self.worktreeSummaries[item.path] != updated {
+                    self.worktreeSummaries[item.path] = updated
+                    self.showAreas()
+                    self.onWorktreesChange?()
+                }
+            }
+        }
+    }
+
+    private func stopSummaries(clearing: Bool) {
+        summaryTask?.cancel()
+        summaryTask = nil
+        if clearing { worktreeSummaries = [:] }
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
@@ -729,8 +808,11 @@ final class CanvasController {
         self.making = nil
         model.reserved = nil
         if let worktree,
-           let area = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place) {
-            origins[area] = making.plan.origin
+           let area = model.addArea(
+               for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place,
+               origin: making.plan.originBranch
+           ) {
+            if making.plan.originBranch == nil, let origin = making.plan.origin { origins[area] = origin }
             if isInUse { model.activate(area) }
             save()
         }
@@ -781,19 +863,26 @@ final class CanvasController {
         }
         var displays: [AreaDisplay] = []
         if let frame = liveBounds(of: nil), let label = projectAreaLabel {
+            let current = reported.first(where: \.isCurrent)
+            let projectSummary = current.flatMap { !$0.isMain && $0.branch != nil ? worktreeSummaries[$0.path] : nil }
             displays.append(AreaDisplay(
                 id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
-                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil)
+                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil),
+                diffSummary: projectSummary
             ))
         }
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
+            let areaWorktree = reported.first { model.area(of: $0.path, identity: $0.identity)?.id == area.id }
+            let areaSummary = areaWorktree.flatMap { !$0.isMain && $0.branch != nil ? worktreeSummaries[$0.path] : nil }
             displays.append(AreaDisplay(
                 id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
-                isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id), origin: origins[area.id]
+                isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id),
+                origin: area.origin.map(WorktreePresentation.cleanBranch) ?? origins[area.id],
+                diffSummary: areaSummary
             ))
         }
         if let making {

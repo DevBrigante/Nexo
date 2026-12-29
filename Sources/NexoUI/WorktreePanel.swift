@@ -18,6 +18,7 @@ final class WorktreePanelModel {
         case list
         case retry
         case create
+        case compare
         case close
     }
 
@@ -34,8 +35,12 @@ final class WorktreePanelModel {
         }
     }
     var onCanvasFolders: Set<String> { didSet { syncSelection() } }
+    /// Lightweight diff summaries keyed by worktree path.
+    var summaries: [String: WorktreeDiffSummary] = [:]
     /// Whether the last row makes another worktree.
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
+    /// Resolves whether a given worktree can be compared right now.
+    @ObservationIgnored var canCompareWorktree: (Worktree) -> Bool = { _ in false }
     /// Of the selected row, or `createRow`.
     private(set) var selectedPath: String?
     var focus: Focus = .list
@@ -62,6 +67,7 @@ final class WorktreePanelModel {
 
     let onSelect: (Worktree) -> Void
     @ObservationIgnored var onCreate: () -> Void = {}
+    @ObservationIgnored var onCompare: (Worktree) -> Void = { _ in }
     let onRetry: () -> Void
     let onClose: () -> Void
 
@@ -107,6 +113,16 @@ final class WorktreePanelModel {
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
 
+    /// The worktree targeted by the footer `Comparar` button. Keeps the last worktree row while Tab visits `Nova worktree`.
+    var comparedWorktree: Worktree? {
+        let candidate = (selectedPath == Self.createRow ? lastWorktreePath : selectedPath) ?? activePath
+        return candidate.flatMap { path in worktrees.first { $0.path == path } }
+    }
+
+    var canCompareSelected: Bool {
+        comparedWorktree.map(canCompareWorktree) ?? false
+    }
+
     var focusOrder: [Focus] {
         var stops: [Focus] = []
         if content == .unreadable {
@@ -115,6 +131,7 @@ final class WorktreePanelModel {
             stops.append(.list)
         }
         if showsCreate { stops.append(.create) }
+        if case .list = content, canCompareSelected { stops.append(.compare) }
         stops.append(.close)
         return stops
     }
@@ -141,7 +158,7 @@ final class WorktreePanelModel {
                 ?? enabled.first
             selectedPath = restored
             if let restored { scroll(to: restored) }
-        case .retry, .close:
+        case .retry, .compare, .close:
             break
         }
     }
@@ -149,6 +166,11 @@ final class WorktreePanelModel {
     func select(_ worktree: Worktree) {
         guard isEnabled(worktree) else { return }
         onSelect(worktree)
+    }
+
+    func compareSelected() {
+        guard let worktree = comparedWorktree, canCompareWorktree(worktree) else { return }
+        onCompare(worktree)
     }
 
     func rowMoved(_ path: String, isInView: Bool) {
@@ -172,7 +194,9 @@ final class WorktreePanelModel {
         scroll(to: chosen)
         guard isAnother else { return }
         if let worktree = worktrees.first(where: { $0.path == chosen }) {
-            onAnnounce(WorktreePresentation.spokenName(of: worktree, isOnly: worktrees.count == 1))
+            onAnnounce(WorktreePresentation.spokenName(
+                of: worktree, isOnly: worktrees.count == 1, summary: summaries[worktree.path]
+            ))
         } else {
             onAnnounce(WorktreePresentation.createTitle)
         }
@@ -185,6 +209,8 @@ final class WorktreePanelModel {
             if content == .unreadable { onRetry() }
         case .close:
             if isFocusChosen { onClose() }
+        case .compare:
+            if isFocusChosen { compareSelected() }
         case .create:
             guard showsCreate else { return }
             if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
@@ -213,6 +239,7 @@ final class WorktreePanelModel {
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
                 + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
+                + P.footerHeight
         }
         return P.header + Metrics.border + body
     }
@@ -309,7 +336,7 @@ private struct WorktreePanelView: View {
         }
         .onChange(of: model.focus) { _, focus in
             switch focus {
-            case .close, .retry, .create: focusedControl = focus
+            case .close, .retry, .create, .compare: focusedControl = focus
             case .list: focusedControl = nil
             }
         }
@@ -373,47 +400,76 @@ private struct WorktreePanelView: View {
                 .padding(.top, P.retryTop - P.messageGap)
             }
         case .list(let items, let truncated):
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: P.rowSpacing) {
-                        ForEach(items, id: \.path) { worktree in
-                            WorktreeRowView(
-                                worktree: worktree,
-                                isSelected: model.selectedPath == worktree.path,
-                                isEnabled: model.isEnabled(worktree),
-                                isOnly: items.count == 1,
-                                selectedTitle: tokens.blue,
-                                tokens: tokens
-                            ) {
-                                model.select(worktree)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: P.rowSpacing) {
+                            ForEach(items, id: \.path) { worktree in
+                                WorktreeRowView(
+                                    worktree: worktree,
+                                    isSelected: model.selectedPath == worktree.path,
+                                    isEnabled: model.isEnabled(worktree),
+                                    isOnly: items.count == 1,
+                                    summary: model.summaries[worktree.path],
+                                    selectedTitle: tokens.blue,
+                                    tokens: tokens
+                                ) {
+                                    model.select(worktree)
+                                }
+                                .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
+                                .id(worktree.path)
                             }
-                            .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
-                            .id(worktree.path)
+                            if truncated {
+                                Text(WorktreePresentation.truncatedNotice(count: items.count))
+                                    .font(Fonts.rowSubtitle.swiftUI)
+                                    .foregroundStyle(tokens.secondary.swiftUI)
+                                    .lineLimit(1)
+                                    .padding(.leading, P.rowLeading)
+                                    .padding(.top, P.truncatedTop - P.rowSpacing)
+                            }
+                            if model.showsCreate { createRow(isDivided: items.count > 1) }
                         }
-                        if truncated {
-                            Text(WorktreePresentation.truncatedNotice(count: items.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
-                                .foregroundStyle(tokens.secondary.swiftUI)
-                                .lineLimit(1)
-                                .padding(.leading, P.rowLeading)
-                                .padding(.top, P.truncatedTop - P.rowSpacing)
-                        }
-                        if model.showsCreate { createRow(isDivided: items.count > 1) }
+                        .padding(.leading, P.listLeading)
+                        .padding(.trailing, P.listTrailing)
+                        .padding(.top, P.listTop)
+                        .padding(.bottom, P.listBottom)
                     }
-                    .padding(.leading, P.listLeading)
-                    .padding(.trailing, P.listTrailing)
-                    .padding(.top, P.listTop)
-                    .padding(.bottom, P.listBottom)
+                    .scrollIndicators(.never)
+                    // The one in use may be far down, and the main one is always the last.
+                    .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
+                    .onChange(of: model.scroll) { _, scroll in
+                        if let path = scroll.path { proxy.scrollTo(path) }
+                    }
                 }
-                .scrollIndicators(.never)
-                // The one in use may be far down, and the main one is always the last.
-                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
-                .onChange(of: model.scroll) { _, scroll in
-                    if let path = scroll.path { proxy.scrollTo(path) }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                footer
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// Prepared for two side-by-side footer buttons; currently only `Comparar` sits in the right slot.
+    private var footer: some View {
+        let isEnabled = model.canCompareSelected
+        return HStack(spacing: P.footerSpacing) {
+            Spacer(minLength: 0)
+            SwiftUIButton(
+                title: "Comparar",
+                style: isEnabled ? .primary : .unavailable,
+                tokens: tokens,
+                width: P.compareWidth
+            ) {
+                model.compareSelected()
+            }
+            .focused($focusedControl, equals: .compare)
+            .focusOutline(
+                isEnabled && model.showsFocusRing && model.focus == .compare,
+                radius: Metrics.Dialog.buttonRadius, tokens: tokens
+            )
+        }
+        .padding(.leading, P.footerLeading)
+        .padding(.trailing, P.footerTrailing)
+        .padding(.top, P.footerTop)
+        .padding(.bottom, P.footerBottom)
     }
 
     @ViewBuilder
@@ -461,14 +517,20 @@ struct WorktreeRowView: View {
     let isEnabled: Bool
     /// The project has no other worktree.
     let isOnly: Bool
+    /// Lightweight diff summary when available.
+    var summary: WorktreeDiffSummary? = nil
     /// The two panels differ in it.
     let selectedTitle: ColorValue
     let tokens: Tokens
     let action: () -> Void
 
     private var title: String { WorktreePresentation.title(of: worktree) }
-    private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
-    private var spokenName: String { WorktreePresentation.spokenName(of: worktree, isOnly: isOnly) }
+    private var parts: (state: String?, folder: String) {
+        WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly, summary: summary)
+    }
+    private var spokenName: String {
+        WorktreePresentation.spokenName(of: worktree, isOnly: isOnly, summary: summary)
+    }
 
     var body: some View {
         if isEnabled {

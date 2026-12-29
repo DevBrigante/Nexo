@@ -108,6 +108,11 @@ extension WorktreePlan {
         if case .new(_, let base) = start { base.title } else { nil }
     }
 
+    /// The branch this worktree started from, persisted on the area as default comparison target.
+    var originBranch: String? {
+        if case .new(_, .branch(let name)) = start { name } else { nil }
+    }
+
     var isNew: Bool {
         if case .new = start { true } else { false }
     }

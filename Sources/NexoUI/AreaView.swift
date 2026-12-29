@@ -21,6 +21,8 @@ struct AreaDisplay: Equatable {
     var isActive = false
     /// Where the branch started, while the area is empty. `nil` when nobody knows.
     var origin: String?
+    /// Lightweight diff summary (`+24  −8`) shown next to the branch label when available.
+    var diffSummary: WorktreeDiffSummary? = nil
     /// The worktree is still being made, and no terminal opens in it.
     var isPreparing = false
 }
@@ -32,6 +34,7 @@ final class AreaView: NSView {
     let areaID: UUID?
     let titleLabel: TextLabel
     let originLabel: TextLabel
+    let diffLabel: TextLabel
     let pathLabel: TextLabel
     let statusLabel: TextLabel
     /// Only while the worktree is being made: it moves all the time.
@@ -52,6 +55,7 @@ final class AreaView: NSView {
     private var fullTitle: String
     private var isDetached: Bool
     private var fullFolder: String
+    private var diffSummary: WorktreeDiffSummary?
     private var tokens: Tokens
 
     init(_ display: AreaDisplay, theme: Theme, showsEmptyContent: Bool) {
@@ -65,18 +69,22 @@ final class AreaView: NSView {
         fullTitle = display.title
         isDetached = display.isDetached
         fullFolder = display.folder
+        diffSummary = display.diffSummary
         tokens = .of(theme)
         titleLabel = TextLabel(font: Fonts.areaLabel, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
         pathLabel = TextLabel(
             font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true, truncation: .byTruncatingMiddle
         )
         originLabel = TextLabel(font: Fonts.areaOrigin, color: tokens.secondary.ns, truncation: .byTruncatingMiddle)
+        diffLabel = TextLabel(font: Fonts.areaDiff, color: tokens.secondary.ns)
         statusLabel = TextLabel(font: Fonts.areaStatus, color: tokens.blue.ns, centered: true, truncation: .byTruncatingMiddle)
         super.init(frame: Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty))
-        for label in [titleLabel, originLabel, pathLabel, statusLabel] { addSubview(label) }
+        for label in [titleLabel, originLabel, diffLabel, pathLabel, statusLabel] { addSubview(label) }
         titleLabel.color = titleColor
         showOrigin(display.origin)
+        showDiff(display.diffSummary)
         titleLabel.setAccessibilityElement(false)
+        diffLabel.setAccessibilityElement(false)
         setAccessibilityElement(true)
         setAccessibilityRole(.group)
         updateAccessibility()
@@ -101,9 +109,11 @@ final class AreaView: NSView {
         fullTitle = display.title
         isDetached = display.isDetached
         fullFolder = display.folder
+        diffSummary = display.diffSummary
         isPreparing = display.isPreparing
         titleLabel.color = titleColor
         showOrigin(display.origin)
+        showDiff(display.diffSummary)
         let targetFrame = Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty)
         if frame != targetFrame { frame = targetFrame }
         updateAccessibility()
@@ -116,6 +126,7 @@ final class AreaView: NSView {
         tokens = .of(theme)
         titleLabel.color = titleColor
         originLabel.color = tokens.secondary.ns
+        diffLabel.color = tokens.secondary.ns
         pathLabel.color = tokens.secondary.ns
         statusLabel.color = tokens.blue.ns
         bar?.rootView = IndeterminateBar(tokens: tokens)
@@ -125,6 +136,12 @@ final class AreaView: NSView {
     private func showOrigin(_ origin: String?) {
         originLabel.text = isEmpty ? origin.map { "a partir de " + $0 } ?? "" : ""
         originLabel.isHidden = originLabel.text.isEmpty
+    }
+
+    private func showDiff(_ summary: WorktreeDiffSummary?) {
+        let text = (!isEmpty && !isPreparing && !isDetached) ? summary.flatMap(WorktreePresentation.areaSummary) : nil
+        diffLabel.text = text ?? ""
+        diffLabel.isHidden = diffLabel.text.isEmpty
     }
 
     override var isFlipped: Bool { true }
@@ -163,6 +180,9 @@ final class AreaView: NSView {
 
     private func updateAccessibility() {
         var parts = [isPreparing ? "Preparando \(fullTitle)…" : (isDetached ? "\(fullTitle), HEAD destacado" : fullTitle)]
+        if !diffLabel.isHidden, let diffSummary {
+            parts.append(WorktreePresentation.spokenLineCounts(added: diffSummary.addedLines, removed: diffSummary.removedLines))
+        }
         if isActive { parts.append("área ativa") }
         if isEmpty && !isPreparing { parts.append("vazia") }
         setAccessibilityLabel(parts.joined(separator: ", "))
@@ -198,6 +218,10 @@ final class AreaView: NSView {
         if !originLabel.isHidden {
             let originX = titleX + titleLabel.naturalWidth + A.originGap
             originLabel.place(x: originX, midY: A.originMiddle, width: max(0, bounds.width - originX))
+        }
+        if !diffLabel.isHidden {
+            let diffX = titleX + titleLabel.naturalWidth + A.diffGap
+            diffLabel.place(x: diffX, midY: A.diffMiddle, width: max(0, bounds.width - diffX))
         }
 
         if !pathLabel.isHidden {
