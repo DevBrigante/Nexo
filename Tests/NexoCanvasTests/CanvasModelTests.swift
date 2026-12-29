@@ -118,7 +118,7 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
             note, CanvasNode(terminal: terminal, frame: terminalRect(0, 62)),
         ]))
         let isChanged = m.reconcile(alive: [], visibleArea: screen, keepingPlaces: keepingPlaces)
-        #expect(isChanged == !keepingPlaces && Set(m.savedDocument.nodes.map(\.id)) == (keepingPlaces ? [note.id, terminal] : [note.id]))
+        #expect(isChanged == !keepingPlaces && m.savedDocument.nodes.map(\.id) == (keepingPlaces ? [note.id, terminal] : [note.id]))
         #expect(m.document.nodes == [note] && m.contentBounds() == note.frame)
         // Neither does the end of a terminal, nor the keys that go from one to another.
         let isRemoved = m.remove(note.id)
@@ -135,6 +135,34 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         let removed = m.remove(ids[0]), removedAgain = m.remove(ids[0])
         #expect(removed && !removedAgain)
         #expect(m.savedDocument.nodes == [CanvasNode(terminal: ids[1], frame: terminalRect(600, 62))])
+    }
+
+    @Test func whatWaitsKeepsItsPlaceInTheOrder() {
+        let m = model((0..<5).map { terminalRect(CGFloat($0) * 20, 62) }), saved = m.document, ids = saved.nodes.map(\.id)
+        func reconcile(_ alive: [Int], keepingPlaces: Bool = true) -> Bool {
+            m.reconcile(alive: alive.map { (ids[$0], defaultSize) }, visibleArea: screen, keepingPlaces: keepingPlaces)
+        }
+        var isChanged = reconcile([0, 3])
+        #expect(!isChanged && m.savedDocument == saved && m.document.nodes.map(\.id) == [ids[0], ids[3]])
+        isChanged = reconcile([0, 1, 3])
+        #expect(!isChanged && m.savedDocument == saved && m.document.nodes.map(\.id) == [ids[0], ids[1], ids[3]])
+
+        // One goes away, and those in front of it stay where they were among the others.
+        m.remove(ids[1])
+        #expect(m.savedDocument.nodes.map(\.id) == [ids[0], ids[2], ids[3], ids[4]])
+        m.remove(ids[0])
+        m.remove(ids[3])
+        #expect(m.savedDocument.nodes.map(\.id) == [ids[2], ids[4]] && m.document.nodes.isEmpty)
+        isChanged = reconcile([2, 4], keepingPlaces: false)
+        #expect(!isChanged && m.document.nodes.map(\.id) == [ids[2], ids[4]])
+    }
+
+    /// As a file from elsewhere may have it. The terminal has to be on the canvas.
+    @Test func aLiveTerminalTakesThePlaceOfWhatHasItsId() {
+        let id = UUID(), frame = terminalRect(600, 62)
+        let m = CanvasModel(document: CanvasDocument(id: UUID(), nodes: [CanvasNode(id: id, kind: .other("note"), frame: frame)]))
+        let isChanged = m.reconcile(alive: [(id, defaultSize)], visibleArea: screen)
+        #expect(isChanged && m.document.nodes == [CanvasNode(terminal: id, frame: frame)])
     }
 
     @Test func reconcileUsesEachTerminalsOwnSizeWhenUnsaved() {

@@ -65,13 +65,23 @@ public final class CanvasModel {
     /// The terminals the next action is about. Like the history, it is only in memory.
     public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
-    /// The places of terminals the service could not bring back for now. They are not on the canvas.
-    private var waiting: [CanvasNode] = []
+    /// The place of a terminal the service could not bring back for now. It is not on the canvas.
+    private struct Waiting {
+        var node: CanvasNode
+        /// What it is right in front of, which may be another that waits. `nil` behind everything.
+        var above: UUID?
+    }
 
-    /// What goes to the file.
+    /// From back to front.
+    private var waiting: [Waiting] = []
+
+    /// What goes to the file. The order is the one of the drawing, also for what waits.
     public var savedDocument: CanvasDocument {
         var saved = document
-        saved.nodes = waiting + document.nodes
+        for place in waiting {
+            let below = saved.nodes.firstIndex { $0.id == place.above }
+            saved.nodes.insert(place.node, at: below.map { $0 + 1 } ?? 0)
+        }
         return saved
     }
 
@@ -151,12 +161,14 @@ public final class CanvasModel {
     /// Also a place that waits: the terminal is not coming back.
     @discardableResult
     public func remove(_ terminal: UUID) -> Bool {
-        if let i = waiting.firstIndex(where: { $0.id == terminal }) {
-            leave(waiting.remove(at: i))
-            return true
-        }
-        guard let i = document.nodes.firstIndex(where: { $0.id == terminal && $0.isTerminal }) else { return false }
-        leave(document.nodes.remove(at: i))
+        let saved = savedDocument.nodes
+        guard let place = saved.firstIndex(where: { $0.id == terminal && $0.isTerminal }) else { return false }
+        // What waits in front of it is now in front of what was behind it.
+        let below = place > 0 ? saved[place - 1].id : nil
+        for i in waiting.indices where waiting[i].above == terminal { waiting[i].above = below }
+        waiting.removeAll { $0.node.id == terminal }
+        document.nodes.removeAll { $0.id == terminal }
+        leave(saved[place])
         selection.remove(terminal)
         history.forget(terminal)
         return true
@@ -182,7 +194,7 @@ public final class CanvasModel {
     public func bounds(of area: UUID?) -> CGRect? {
         if let taken = Self.union(document.nodes.filter { $0.area == area }.map(\.frame)) { return taken }
         guard let known = self.area(area) else { return nil }
-        return Self.union(waiting.filter { $0.area == area }.map(\.frame)) ?? known.frame
+        return Self.union(waiting.map(\.node).filter { $0.area == area }.map(\.frame)) ?? known.frame
     }
 
     /// The same, with the strip of its name.
@@ -275,7 +287,7 @@ public final class CanvasModel {
     private func mergeIntoProject(at i: Int) {
         let id = document.areas.remove(at: i).id
         for i in document.nodes.indices where document.nodes[i].area == id { document.nodes[i].area = nil }
-        for i in waiting.indices where waiting[i].area == id { waiting[i].area = nil }
+        for i in waiting.indices where waiting[i].node.area == id { waiting[i].node.area = nil }
         if document.activeArea == id { document.activeArea = nil }
     }
 
@@ -392,9 +404,14 @@ public final class CanvasModel {
             x: left, y: top, width: visibleArea.maxX.rounded(.down) - left, height: visibleArea.maxY.rounded(.down) - top
         )
         func isHere(_ node: CanvasNode) -> Bool { !node.isTerminal || existing.contains(node.id) }
-        let absent = before.nodes.filter { !isHere($0) }
-        document.nodes = before.nodes.filter(isHere)
-        waiting = keepingPlaces ? absent : []
+        var known = before.nodes
+        // The id is of the terminal, which would stay out of the canvas, and so the place is of it too.
+        for i in known.indices where existing.contains(known[i].id) { known[i].kind = .terminal }
+        let absent = known.filter { !isHere($0) }
+        document.nodes = known.filter(isHere)
+        waiting = !keepingPlaces ? [] : known.indices.filter { !isHere(known[$0]) }.map {
+            Waiting(node: known[$0], above: $0 > 0 ? known[$0 - 1].id : nil)
+        }
         // As when each one closes, so that no step to undo is left about a terminal that did not come back.
         for node in absent {
             selection.remove(node.id)

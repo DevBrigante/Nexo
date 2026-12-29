@@ -176,6 +176,21 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         ])
     }
 
+    @Test func aTerminalStaysWhateverHasItsId() throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let terminal = node(2), note = terminal.replacingOccurrences(of: "\"terminal\"", with: "\"kind\":\"note\",\"id\"")
+        try #require(note != terminal)
+        for nodes in [[note, terminal], [terminal, note]] {
+            try c.write(c.json(nodes: nodes))
+            guard case .partial(let read, lost: 1) = c.layoutFile.read() else {
+                Issue.record("only the other one is lost")
+                return
+            }
+            #expect(read.nodes.map(\.isTerminal) == [true])
+        }
+    }
+
     @Test func aNewerPreviousCopyCountsAsNewer() throws {
         let c = Fixture()
         defer { c.cleanUp() }

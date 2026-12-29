@@ -144,8 +144,11 @@ public struct LayoutFile: Sendable {
         if header.version > CanvasDocument.currentVersion { return .newer }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
+        let good = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) }
+        // A terminal has more to lose than something with its id that this build cannot show.
+        let terminals = Set(good.filter(\.isTerminal).map(\.id))
         var ids: Set<UUID> = []
-        var nodes = body.nodes.compactMap(\.value).filter { CanvasMetrics.accepts($0.frame) && ids.insert($0.id).inserted }
+        var nodes = good.filter { ($0.isTerminal || !terminals.contains($0.id)) && ids.insert($0.id).inserted }
         var known: Set<UUID> = [], folders: Set<String> = []
         let areas = (body.areas?.value ?? []).compactMap(\.value).filter { area in
             area.isValid && !known.contains(area.id) && folders.insert(area.folder).inserted && known.insert(area.id).inserted
