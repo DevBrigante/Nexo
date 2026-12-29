@@ -119,15 +119,16 @@ import Testing
     }
 
     @Test func `only so many connections are checked at the same time`() async throws {
-        let reception = reception(core(), checkLimit: .seconds(60))
-        let silent = try (0..<Reception.maxChecks).map { _ in try connect(reception) }
-        // The ninth closes at once, as soon as the service has got to the others.
-        #expect(try await waitUntil {
-            let ninth = try connect(reception)
-            defer { close(ninth) }
-            return await waitUntil(.milliseconds(200)) { isClosed(ninth) }
-        })
-        #expect(silent.count { isClosed($0) } == 0)
+        // Longer than this waits, so that it is not the time that closes a connection.
+        let reception = reception(core(), checkLimit: .seconds(120))
+        // One too many. The service may get to them in any order, so any of them may be the one without a place.
+        let silent = try (0...Reception.maxChecks).map { _ in try connect(reception) }
+        #expect(await waitUntil { silent.contains { isClosed($0) } })
+        // That one was refused because the others hold every place. So the next one closes too, and they stay.
+        let late = try connect(reception)
+        defer { close(late) }
+        #expect(await waitUntil { isClosed(late) })
+        #expect(silent.count { isClosed($0) } == 1)
         silent.forEach { close($0) }
         // And then there is room again.
         #expect(try await waitUntil {
