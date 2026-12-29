@@ -229,7 +229,7 @@ struct UpdateWindowTests {
         scene.click(try await scene.dialog("Encerrar tudo e atualizar?").confirmButton)
         try #require(await waitUntil { scene.quitRequests == 1 })
         #expect(engine.packages.count == 1 && engine.installed == engine.packages)
-        #expect(shells.allSatisfy(\.terminated))
+        #expect(shells.allSatisfy { $0.terminated })
     }
 
     @Test(arguments: [true, false])
