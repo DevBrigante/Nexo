@@ -637,7 +637,8 @@ struct FolderProblemTests {
         // Each reading begins by asking for the branch, and stays there until the test lets that one go.
         try """
             #!/bin/sh
-            case "$7" in
+            \(skipGitSettings)
+            case "$1" in
             symbolic-ref)
                 echo >> '\(started)'
                 n=$(/usr/bin/wc -l < '\(started)')
