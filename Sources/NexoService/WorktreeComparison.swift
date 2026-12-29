@@ -920,6 +920,8 @@ final class WorktreeComparer: Sendable {
         // A timed-out disk call still owns its thread until the disk answers.
         private let reading = Mutex<Set<String>>([])
         private let maxReaders = 4
+        /// How long a cancelled read has to end by itself before the lane goes on without it.
+        private let cancelGrace = 0.5
         private let state = Mutex(State())
 
         init(label: String, maxQueued: Int, timeout: Duration, timedOutValue: Output, cancelledValue: Output) {
@@ -954,7 +956,7 @@ final class WorktreeComparer: Sendable {
                 var replacedRunning = false
                 if let connection {
                     if state.running?.connection == connection {
-                        state.running?.stop.ask()
+                        cancelRunning(in: state)
                         replacedRunning = true
                     }
                     var kept: [Job] = []
@@ -992,7 +994,7 @@ final class WorktreeComparer: Sendable {
 
         func cancel(connection: ObjectIdentifier) {
             let cancelled: [Job] = state.withLock { state in
-                if state.running?.connection == connection { state.running?.stop.ask() }
+                if state.running?.connection == connection { cancelRunning(in: state) }
                 var removed: [Job] = []
                 var kept: [Job] = []
                 for pending in state.queued {
@@ -1012,13 +1014,23 @@ final class WorktreeComparer: Sendable {
         func stop() {
             let cancelled: [Job] = state.withLock { state in
                 state.isStopped = true
-                state.running?.stop.ask()
+                cancelRunning(in: state)
                 let removed = state.queued
                 state.queued = []
                 for pending in removed { pending.stop.ask() }
                 return removed
             }
             for dropped in cancelled { dropped.finish(cancelledValue) }
+        }
+
+        /// Git ends soon after it is asked to. A thread stuck in the disk may never return, and it stays among the readers.
+        private func cancelRunning(in state: State) {
+            guard let stop = state.running?.stop else { return }
+            stop.ask()
+            queue.asyncAfter(deadline: .now() + cancelGrace) { [weak self, weak stop] in
+                guard let self, let stop else { return }
+                finish(stop, cancelledValue)
+            }
         }
 
         /// Only the serial queue advances the lane. Disk access, including realpath and stat, stays on a worker.
@@ -1040,7 +1052,7 @@ final class WorktreeComparer: Sendable {
             }
         }
 
-        /// The worker and its timer may both answer, even after another job started.
+        /// The worker and its timers may all answer, even after another job started.
         private func finish(_ stop: GitCommand.Stop, _ output: Output) {
             guard let job = state.withLock({ $0.running }), job.stop === stop else { return }
             let answer = stop.isAsked ? cancelledValue : (job.deadline.remaining() <= 0 ? timedOutValue : output)

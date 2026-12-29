@@ -464,6 +464,51 @@ struct WorktreeComparisonTests {
         try #require(await waitUntil { returned.isSet })
     }
 
+    @Test func `cancelling a read stuck in the disk frees the lane for the next one`() async throws {
+        // Comparisons and summaries go through the same kind of lane.
+        let lane = WorktreeComparer.Lane<WorktreeDiffSummaryReport>(
+            label: "test.summary", maxQueued: 2, timeout: .seconds(20),
+            timedOutValue: .unavailable, cancelledValue: .unavailable
+        )
+        let gate = DispatchSemaphore(value: 0), started = Flag(), returned = Flag()
+        defer { gate.signal() }
+        let first = NSObject(), second = NSObject()
+        let (answers, sender) = AsyncStream.makeStream(of: WorktreeDiffSummaryReport.self)
+        var iterator = answers.makeAsyncIterator()
+        let finish: @Sendable (WorktreeDiffSummaryReport) -> Void = { sender.yield($0) }
+        let ready = WorktreeDiffSummaryReport.summary(WorktreeDiffSummary(files: 1, addedLines: 1, removedLines: 0))
+
+        lane.submit(connection: ObjectIdentifier(first), folder: "/stuck", work: { _, _ in
+            started.set()
+            gate.wait()
+            returned.set()
+            return .unavailable
+        }, finish: finish)
+        try #require(await waitUntil { started.isSet })
+        // The same window asks for another one.
+        lane.submit(connection: ObjectIdentifier(first), folder: "/ready", work: { stop, deadline in
+            !stop.isAsked && deadline.remaining() > 5 ? ready : .unavailable
+        }, finish: finish)
+        #expect(await iterator.next() == .unavailable)
+        #expect(await iterator.next() == ready)
+        #expect(!returned.isSet)
+
+        // The late answer of the stuck one reaches nobody, and does not end the read of another window.
+        let release = DispatchSemaphore(value: 0), running = Flag()
+        lane.submit(connection: ObjectIdentifier(second), folder: "/other", work: { _, _ in
+            running.set()
+            release.wait()
+            return ready
+        }, finish: finish)
+        try #require(await waitUntil { running.isSet })
+        gate.signal()
+        try #require(await waitUntil { returned.isSet })
+        #expect(lane.isWorking)
+        release.signal()
+        #expect(await iterator.next() == ready)
+        try #require(await waitUntil { !lane.isWorking })
+    }
+
     @Test func `comparer caps concurrency, replaces same-connection requests and kills git on disconnect`() async throws {
         let disk = try Disk()
         let project = try await disk.project()
