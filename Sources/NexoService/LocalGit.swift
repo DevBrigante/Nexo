@@ -73,7 +73,7 @@ final class LocalGit: Sendable {
     }
 
     /// In a worktree, `.git` is a file that says where the folder is.
-    private static func gitFolder(_ base: String, _ mode: mode_t) -> String? {
+    static func gitFolder(_ base: String, _ mode: mode_t) -> String? {
         let path = base + "/.git"
         if mode & S_IFMT == S_IFDIR { return path }
         let prefix = "gitdir:"

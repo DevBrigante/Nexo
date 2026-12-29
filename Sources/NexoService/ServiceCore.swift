@@ -18,6 +18,7 @@ public actor ServiceCore {
     private let shell: @Sendable () -> UserShell
     private let opener: ProcessOpener
     private let inspectFolder: FolderInspecting
+    private let readWorktrees: WorktreeReading
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -86,7 +87,8 @@ public actor ServiceCore {
         git: LocalGit = LocalGit(),
         power: any PowerSystem,
         opener: sending @escaping ProcessOpener = PTYProcess.init,
-        inspectFolder: @escaping FolderInspecting = FolderInspector.local()
+        inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
+        readWorktrees: @escaping WorktreeReading = WorktreeReader.local()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -95,6 +97,7 @@ public actor ServiceCore {
         self.now = now
         self.opener = opener
         self.inspectFolder = inspectFolder
+        self.readWorktrees = readWorktrees
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -229,6 +232,8 @@ public actor ServiceCore {
             send(close(id, evenIfRunning), call.n, window)
         case .inspectFolder(let folder, let check):
             Task { send(.success(await inspectFolder(folder, check)), call.n, window) }
+        case .worktrees(let folder):
+            Task { send(.success(await readWorktrees(folder)), call.n, window) }
         case .reopen(let id, let folder):
             pendingOpens += 1
             Task {

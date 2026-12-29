@@ -19,6 +19,9 @@ public enum Request: Equatable, Sendable {
     case close(TerminalID, evenIfRunning: Bool)
     /// The answer is a `FolderReport`, and may take as long as the disk and Git do. Everything else goes on meanwhile.
     case inspectFolder(String, FolderCheck)
+    /// The worktrees of the repository of this folder, as Git has them now. The answer is a `WorktreeReport`, and may take
+    /// a few seconds. Everything else goes on meanwhile.
+    case worktrees(folder: String)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -130,6 +133,8 @@ extension Request: Codable {
                 try payload.decode(String.self, forKey: Key("folder")),
                 try payload.decode(FolderCheck.self, forKey: Key("check"))
             )
+        case "worktrees":
+            self = .worktrees(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -194,6 +199,9 @@ extension Request: Codable {
             var payload = payload("inspectFolder")
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(check, forKey: Key("check"))
+        case .worktrees(let folder):
+            var payload = payload("worktrees")
+            try payload.encode(folder, forKey: Key("folder"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

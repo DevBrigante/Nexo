@@ -10,8 +10,7 @@ actor FolderInspector {
     private let git: GitCommand?
     private let presenceTimeout: Duration
     private let gitTimeout: Duration
-    /// For what may block.
-    private let queue = DispatchQueue(label: "nexo.folders", attributes: .concurrent)
+    private let work = SlowWork<Job, FolderReport>(label: "nexo.folders")
 
     /// Something to find out about a folder.
     private struct Job: Hashable {
@@ -22,11 +21,6 @@ actor FolderInspector {
         var folder: String
         var step: Step
     }
-
-    /// Who waits for each job. A job stays here until it ends, even if everyone gave up on it: a stuck disk then holds one
-    /// thread, and not one per click.
-    private var waiting: [Job: [Int: CheckedContinuation<FolderReport, Never>]] = [:]
-    private var lastWaiter = 0
 
     init(git: GitCommand?, presenceTimeout: Duration = .seconds(5), gitTimeout: Duration = .seconds(30)) {
         self.git = git
@@ -42,50 +36,23 @@ actor FolderInspector {
 
     func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
         guard folder.hasPrefix("/"), !folder.utf8.contains(0), folder.utf8.count <= 1024 else { return .missing }
-        let presence = await perform(Job(folder: folder, step: .presence), within: presenceTimeout, late: .notResponding) {
+        let presence = await work.perform(Job(folder: folder, step: .presence), within: presenceTimeout, late: .notResponding) {
             Self.presence(of: folder)
         }
         guard case .ready = presence, case .git(let knownCommit) = check else { return presence }
 
         // Here macOS may ask the person, who needs more time than a disk.
-        let contents = await perform(Job(folder: folder, step: .contents), within: gitTimeout, late: .notResponding) {
+        let contents = await work.perform(Job(folder: folder, step: .contents), within: gitTimeout, late: .notResponding) {
             Self.open(folder)
         }
         guard case .ready(let path, _) = contents else { return contents }
         guard let git else { return .ready(path: path, git: .unreadable) }
         let timeout = gitTimeout
-        return await perform(
+        return await work.perform(
             Job(folder: path, step: .git(knownCommit: knownCommit)), within: timeout, late: .ready(path: path, git: .unreadable)
         ) {
             .ready(path: path, git: git.state(of: path, knownCommit: knownCommit, timeout: timeout))
         }
-    }
-
-    // MARK: Waiting
-
-    private func perform(
-        _ job: Job, within timeout: Duration, late: FolderReport, _ work: @escaping @Sendable () -> FolderReport
-    ) async -> FolderReport {
-        lastWaiter += 1
-        let waiter = lastWaiter
-        let timer = Task {
-            try? await Task.sleep(for: timeout)
-            waiting[job]?.removeValue(forKey: waiter)?.resume(returning: late)
-        }
-        defer { timer.cancel() }
-        return await withCheckedContinuation { continuation in
-            let isRunning = waiting[job] != nil
-            waiting[job, default: [:]][waiter] = continuation
-            guard !isRunning else { return }
-            queue.async {
-                let report = work()
-                Task { await self.finish(job, report) }
-            }
-        }
-    }
-
-    private func finish(_ job: Job, _ report: FolderReport) {
-        waiting.removeValue(forKey: job)?.values.forEach { $0.resume(returning: report) }
     }
 
     // MARK: Disk
@@ -117,7 +84,8 @@ actor FolderInspector {
         )
     }
 
-    private static func problem(_ reason: Int32, _ folder: String) -> FolderReport {
+    /// What it means that a path could not be used. Opens nothing.
+    static func problem(_ reason: Int32, _ folder: String) -> FolderReport {
         switch reason {
         case EACCES, EPERM: return .denied
         case ENOENT, ENOTDIR, ENAMETOOLONG, ELOOP: return isVolumeMissing(folder) ? .volumeMissing : .missing

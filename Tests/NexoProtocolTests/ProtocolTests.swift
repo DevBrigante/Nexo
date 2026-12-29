@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 10 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 11 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -43,7 +43,7 @@ import Testing
             .open(id: id, project: UUID(), folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
-            .reopen(id, folder: "/tmp/naïve folder"),
+            .reopen(id, folder: "/tmp/naïve folder"), .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
         ]
@@ -74,6 +74,26 @@ import Testing
         encoder.outputFormatting = .sortedKeys
         #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
         #expect(try JSONDecoder().decode(FolderReport.self, from: Data(json.utf8)) == report)
+    }
+
+    @Test(arguments: [
+        (WorktreeReport.noRepository, #"{"noRepository":{}}"#), (.unreadable, #"{"unreadable":{}}"#),
+        (.repository([], truncated: true), #"{"repository":{"truncated":true,"worktrees":[]}}"#),
+        (
+            .repository([
+                Worktree(path: "/a", branch: "main", commit: "0a", isMain: true, isCurrent: true),
+                Worktree(path: "/b", branch: nil, commit: "0b", folder: .volumeMissing),
+            ], truncated: false),
+            #"{"repository":{"truncated":false,"worktrees":["#
+                + #"{"branch":"main","commit":"0a","folder":"ready","isCurrent":true,"isMain":true,"path":"\/a"},"#
+                + #"{"commit":"0b","folder":"volumeMissing","isCurrent":false,"isMain":false,"path":"\/b"}]}}"#
+        ),
+    ])
+    func `the format of the worktrees does not change`(report: WorktreeReport, json: String) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        #expect(String(decoding: try encoder.encode(report), as: UTF8.self) == json)
+        #expect(try JSONDecoder().decode(WorktreeReport.self, from: Data(json.utf8)) == report)
     }
 
     @Test func `what the service answers and tells comes back equal after encoding`() throws {
@@ -108,7 +128,7 @@ import Testing
         let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
         async let hello = client.hello()
         let call = try Message.readCall(try #require(try await service.next()).body)
-        service.send(try Message.encode(.success(HelloResponse(version: 9, terminals: [
+        service.send(try Message.encode(.success(HelloResponse(version: 99, terminals: [
             .init(program: "cla\u{1B}ude", folder: "/tmp/\u{202E}ap\u{07}i"),
         ])), n: call.n))
         #expect(try await hello.terminals == [.init(program: "claude", folder: "/tmp/api")])
