@@ -91,6 +91,8 @@ final class CanvasController {
     private var folderCheck: Task<Void, Never>?
     private var missingReopen: Task<Void, Never>?
     private var needsMissingReopen = false
+    /// How many times the person went to show where a folder is. An answer about the project from before one no longer counts.
+    private var folderSearches = 0
     private struct LoadingState {
         var expected: Int
         var received = 0
@@ -1404,6 +1406,7 @@ final class CanvasController {
     /// The person is about to show where a folder is. What is being read about the ones of before no longer counts, and they are
     /// read again after that.
     func holdFoldersGivenUp() {
+        folderSearches += 1
         givenUpReopen?.cancel()
         givenUpReopen = nil
     }
@@ -1482,7 +1485,8 @@ final class CanvasController {
 
     private var isMissingReopenBlocked: Bool { isLocating || connection.isReopening }
 
-    /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree.
+    /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree. None
+    /// does while another repository is in the place of the project: the list would be of that one. The next reading tries again.
     private func reopenMissingShells() {
         guard isActive, isSettled, connection.client != nil, hasReadyMissingShells else { return }
         if missingReopen != nil || isMissingReopenBlocked {
@@ -1499,11 +1503,20 @@ final class CanvasController {
                     self.resumeMissingReopen()
                 }
             }
-            guard self.isActive, self.isSettled, self.connection.client === client else { return }
+            @MainActor func isStillHere() -> Bool { self.isActive && self.isSettled && self.connection.client === client }
+            guard isStillHere() else { return }
             if self.isMissingReopenBlocked {
                 self.needsMissingReopen = true
                 return
             }
+            let project = self.workspace.folder, searches = self.folderSearches
+            let isInPlace = await self.isProjectInPlace?() == true
+            guard !Task.isCancelled, isStillHere() else { return }
+            if self.isMissingReopenBlocked || self.folderSearches != searches || self.workspace.folder != project {
+                self.needsMissingReopen = true
+                return
+            }
+            guard isInPlace else { return }
             let shells: [(id: TerminalID, folder: String)] = self.connection.terminals.compactMap { state in
                 guard state.project == self.workspace.id, state.situation == .folderMissing,
                       self.worktree(around: state.folder)?.folder == .ready else { return nil }
@@ -1511,9 +1524,7 @@ final class CanvasController {
             }
             guard !shells.isEmpty else { return }
             let result = await self.connection.reopenAutomatically(shells)
-            if result != .completed, self.isActive, self.isSettled, self.connection.client === client {
-                self.needsMissingReopen = true
-            }
+            if result != .completed, isStillHere() { self.needsMissingReopen = true }
         }
     }
 
