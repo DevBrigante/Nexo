@@ -197,7 +197,10 @@ private struct DataFixture {
         #expect(throws: DataStore.Problem.noSpace) { try store.openWindow() }
         #expect(try Data(contentsOf: f.marker) == before)
         #expect(f.folder.read("workspaces.json", limit: 5) == .data(Data([0, 1, 2])))
+        let published = try #require(f.names.first)
+        try f.folder.write(".\(UUID()).tmp", Data([1]))
         try f.store(2).openWindow().close()
+        #expect(f.names == [published])
         #expect(throws: DataStore.Problem.newer) { try f.first.openService() }
     }
 }

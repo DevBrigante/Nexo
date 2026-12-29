@@ -32,15 +32,22 @@ struct RestorePoints {
         let source = try Directory(base)
         guard try source.hasData() else { return }
         try prepareRoot()
+        let prefix = "\(previous.writtenBy)-v\(previous.version)-"
+        // A crash after publication but before committing the marker leaves a complete point. Reuse it only
+        // after comparing every saved byte again, so a retry cannot evict a different earlier version.
+        if let latest = verifiedPoints(prefix: prefix).first, try source.inventory(original: true) == latest.contents {
+            try Directory(root).sync()
+            return
+        }
         let id = UUID().uuidString
-        let name = "\(previous.writtenBy)-v\(previous.version)-\(id)"
+        let name = prefix + id
         let stage = root.appending(path: "." + id, directoryHint: .isDirectory)
         let target = root.appending(path: name, directoryHint: .isDirectory)
         let staging = try Directory(stage, create: true)
         var published = false
         defer { if !published { try? FileManager.default.removeItem(at: stage) } }
         let copy = try Directory(Self.data, in: staging, create: true)
-        let contents = try source.inventory(copyingTo: copy, disk: disk)
+        let contents = try source.inventory(copyingTo: copy, disk: disk, original: true)
         let receipt = Receipt(name: name, source: base.lastPathComponent, inode: try staging.inode(),
                               created: Date(), contents: contents)
         let encoded = try JSONEncoder().encode(receipt)
@@ -58,8 +65,7 @@ struct RestorePoints {
 
     /// The old data stays in place until the complete replacement has been checked on disk.
     func restore(_ name: String) throws {
-        guard !name.isEmpty, name != ".", !name.hasPrefix("."), !name.contains("/"), !name.utf8.contains(0)
-        else { throw Problem.other }
+        guard Self.isPointName(name) else { throw Problem.other }
         try checkRoot()
         let point = root.appending(path: name, directoryHint: .isDirectory)
         let receipt = try verified(point, named: name)
@@ -75,13 +81,21 @@ struct RestorePoints {
         guard renamex_np(stage.path, base.path, UInt32(RENAME_SWAP)) == 0 else { throw Problem.system() }
     }
 
-    func trim() {
-        guard (try? checkRoot()) != nil else { return }
-        let points = PrivateFolder(root).names().compactMap { name -> Receipt? in
-            guard !name.hasPrefix(".") else { return nil }
+    private static func isPointName(_ name: String) -> Bool {
+        name.wholeMatch(of: /[0-9]+\.[0-9]+\.[0-9]+-v[0-9]+-[0-9A-F-]{36}/) != nil
+            && UUID(uuidString: String(name.suffix(36))) != nil
+    }
+
+    private func verifiedPoints(prefix: String = "") -> [Receipt] {
+        PrivateFolder(root).names().compactMap { name -> Receipt? in
+            guard name.hasPrefix(prefix), Self.isPointName(name) else { return nil }
             return try? verified(root.appending(path: name, directoryHint: .isDirectory), named: name)
         }.sorted { $0.created > $1.created }
-        for point in points.dropFirst(2) {
+    }
+
+    func trim() {
+        guard (try? checkRoot()) != nil else { return }
+        for point in verifiedPoints().dropFirst(2) {
             let url = root.appending(path: point.name, directoryHint: .isDirectory)
             guard (try? Directory(url).inode()) == point.inode else { continue }
             try? FileManager.default.removeItem(at: url)
@@ -180,24 +194,29 @@ private final class Directory {
         return false
     }
 
-    func inventory(copyingTo copy: Directory? = nil, disk: PrivateFolder.Disk = .init(), prefix: String = "") throws -> [String: String] {
+    func inventory(
+        copyingTo copy: Directory? = nil, disk: PrivateFolder.Disk = .init(), original: Bool = false, prefix: String = ""
+    ) throws -> [String: String] {
         var contents: [String: String] = [:]
         guard prefix.utf8.count < 4096 else { throw Problem.other }
-        if copy == nil { _ = try inode() }
+        if !original { _ = try inode() }
         for name in try names() {
             let path = prefix + name
             var info = stat()
             guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw Problem.system() }
-            if path == "service/nexo.sock", info.st_mode & S_IFMT == S_IFSOCK { continue }
+            if original, path == "service/nexo.sock", info.st_mode & S_IFMT == S_IFSOCK { continue }
+            // PrivateFolder's unfinished root writes are discarded at startup, including a pending marker.
+            if original, prefix.isEmpty, info.st_mode & S_IFMT == S_IFREG, name.hasPrefix("."), name.hasSuffix(".tmp"),
+               UUID(uuidString: String(name.dropFirst().dropLast(4))) != nil { continue }
             switch info.st_mode & S_IFMT {
             case S_IFDIR:
                 let from = try Directory(name, in: self)
                 let to = try copy.map { try Directory(name, in: $0, create: true) }
                 contents[path + "/"] = ""
-                let nested = try from.inventory(copyingTo: to, disk: disk, prefix: path + "/")
+                let nested = try from.inventory(copyingTo: to, disk: disk, original: original, prefix: path + "/")
                 contents.merge(nested) { _, _ in "" }
             case S_IFREG:
-                if copy == nil, info.st_mode & 0o7777 != 0o600 { throw Problem.noAccess }
+                if !original, info.st_mode & 0o7777 != 0o600 { throw Problem.noAccess }
                 contents[path] = try digest(name, size: info.st_size, copyingTo: copy, disk: disk)
             default: throw Problem.other
             }
