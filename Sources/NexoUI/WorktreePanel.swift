@@ -207,6 +207,7 @@ private struct WorktreePanelView: View {
                 .font(Fonts.worktreePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: model.onClose) {
                 SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
@@ -336,10 +337,20 @@ struct WorktreeRowView: View {
             .accessibilityLabel(spokenName)
             .accessibilityAddTraits(isSelected ? .isSelected : [])
         } else {
-            rowContent
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel(spokenName)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
+            Button(action: {}) {
+                rowContent
+            }
+            .buttonStyle(DisabledRowButtonStyle())
+            .disabled(true)
+            .accessibilityLabel(spokenName)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        }
+    }
+
+    /// Keeps the exact disabled row appearance without dimming or adding a pointer click area.
+    private struct DisabledRowButtonStyle: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label
         }
     }
 

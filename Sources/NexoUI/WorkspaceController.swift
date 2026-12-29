@@ -366,7 +366,7 @@ final class WorkspaceController {
                 self?.active.choose(worktree)
             }
         )
-        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.onAnnounce = { [weak self] in self?.environment.announce($0, .medium) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
         model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
         let reading = PanelReading(model)
@@ -489,7 +489,7 @@ final class WorkspaceController {
                 self?.closeWorktreePanel()
             }
         )
-        model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.onAnnounce = { [weak self] in self?.environment.announce($0, .medium) }
         canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
         active.worktrees.refresh()
         return true

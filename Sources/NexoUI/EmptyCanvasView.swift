@@ -45,6 +45,7 @@ final class EmptyCanvasView: NSView {
         title.text = CleanName.clean(name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(folder, home: home))
         path.text = truncateMiddle(abbreviated, to: Metrics.EmptyCanvas.pathLetters)
+        path.accessibleText = abbreviated
         self.gitHint = gitHint
         footnote.text = gitHint.text
         footnote.font = gitHint == .noCommits ? Fonts.emptyHint : Fonts.emptyFootnote

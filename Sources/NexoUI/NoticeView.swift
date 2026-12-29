@@ -188,10 +188,14 @@ final class NoticeBoard {
 
     /// The most recent notice shows. The others come back when it leaves.
     func notify(_ notice: CanvasNotice) {
+        let wasShown = notices.last == notice
         dropMessage()
         notices.removeAll { $0 == notice }
         notices.append(notice)
         show()
+        if !wasShown {
+            environment().announce(notice.text, notice.tone == .error ? .high : .medium)
+        }
     }
 
     /// It leaves by itself after a while, or when another of these comes.
@@ -226,7 +230,7 @@ final class NoticeBoard {
     /// With a notice on the canvas, only VoiceOver tells.
     func tell(_ replacement: LayoutMessage, about terminals: Set<UUID> = []) {
         dropMessage()
-        environment().announce(replacement.text)
+        environment().announce(replacement.text, .medium)
         guard notices.isEmpty else { return }
         message = replacement
         messageTerminals = terminals
@@ -269,6 +273,7 @@ final class NoticeView: NSView {
         self.notice = notice
         tokens = .of(theme)
         text = TextLabel(notice.text, font: Fonts.notice, color: Self.textColor(notice.tone, tokens))
+        text.accessibleText = notice.text
         button = notice.action.map { ActionButton($0, style: .link, theme: theme) }
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Notice.shadow)

@@ -377,6 +377,7 @@ private struct WorkspacePanelView: View {
                 .font(Fonts.workspacePanelTitle.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
                 .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             Spacer()
             Button(action: model.onClose) {
                 SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.secondary)
@@ -440,6 +441,7 @@ private struct WorkspacePanelView: View {
                         Text("Em segundo plano")
                             .font(Fonts.sectionHeader.swiftUI)
                             .foregroundStyle(tokens.secondary.swiftUI)
+                            .accessibilityAddTraits(.isHeader)
                             .padding(.leading, shape.sectionLeading)
                             .padding(.trailing, shape.sectionTrailing)
                             .padding(.top, P.sectionTitleTop)
@@ -475,6 +477,7 @@ private struct WorkspacePanelView: View {
             Text("Neste workspace")
                 .font(Fonts.worktreesHeader.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.leading, P.rowLeading)
                 .padding(.top, P.worktreesTitleTop)
                 .padding(.bottom, P.worktreesTitleBottom)

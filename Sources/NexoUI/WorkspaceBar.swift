@@ -28,6 +28,13 @@ final class WorkspaceBar: Clickable {
         }
     }
 
+    var isOpen = false {
+        didSet {
+            guard isOpen != oldValue else { return }
+            setAccessibilityExpanded(isOpen)
+        }
+    }
+
     init(theme: Theme) {
         tokens = .of(theme)
         name = TextLabel(font: Fonts.workspaceBar, color: tokens.text.ns)
@@ -36,6 +43,7 @@ final class WorkspaceBar: Clickable {
         name.setAccessibilityElement(false)
         runningDot.isHidden = true
         setAccessibilityHelp("Trocar de projeto")
+        setAccessibilityExpanded(false)
         applyShadow(tokens, Metrics.Toolbar.shadow)
         addSubview(name)
         addSubview(runningDot)
@@ -93,9 +101,7 @@ final class RunningDotView: NSView {
     init(theme: Theme) {
         tokens = .of(theme)
         super.init(frame: .zero)
-        setAccessibilityElement(true)
-        setAccessibilityRole(.image)
-        setAccessibilityLabel("programas rodando em outro projeto")
+        setAccessibilityElement(false)
     }
 
     @available(*, unavailable)

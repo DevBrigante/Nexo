@@ -59,6 +59,9 @@ final class AreaView: NSView {
         addSubview(titleLabel)
         addSubview(pathLabel)
         titleLabel.color = titleColor
+        setAccessibilityElement(true)
+        setAccessibilityRole(.group)
+        updateAccessibility()
         updateEmptyVisibility()
         placeLabels()
     }
@@ -82,6 +85,7 @@ final class AreaView: NSView {
         titleLabel.color = titleColor
         let targetFrame = Self.viewFrame(for: display.areaFrame, isEmpty: display.isEmpty)
         if frame != targetFrame { frame = targetFrame }
+        updateAccessibility()
         updateEmptyVisibility()
         placeLabels()
         needsDisplay = true
@@ -126,6 +130,13 @@ final class AreaView: NSView {
                 color: tokens.secondary.ns
             )
         }
+    }
+
+    private func updateAccessibility() {
+        var parts = [isDetached ? "\(fullTitle), HEAD destacado" : fullTitle]
+        if isHighlighted { parts.append("área ativa") }
+        if isEmpty { parts.append("vazia") }
+        setAccessibilityLabel(parts.joined(separator: ", "))
     }
 
     private func updateEmptyVisibility() {

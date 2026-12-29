@@ -150,6 +150,7 @@ private struct WelcomeCardView: View {
                 Text("Projetos recentes")
                     .font(Fonts.recentHeader.swiftUI)
                     .foregroundStyle(tokens.secondary.swiftUI)
+                    .accessibilityAddTraits(.isHeader)
                     .padding(.top, W.recentHeaderTop)
                     .padding(.horizontal, P.rowLeading)
                 ScrollView {
@@ -200,7 +201,7 @@ private struct WelcomeCardView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.clickable)
-        .accessibilityLabel("\(name), \(path)")
+        .accessibilityLabel("\(name), \(abbreviated)")
     }
 }
 

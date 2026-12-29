@@ -1106,7 +1106,7 @@ final class CanvasController {
     private func present(_ terminal: UUID) {
         guard let frameView = canvasView.frameView(TerminalID(terminal)) else { return }
         reveal(frameView.frame)
-        environment().announce(frameView.spokenName)
+        environment().announce(frameView.spokenName, .medium)
     }
 
     private func reorder() {

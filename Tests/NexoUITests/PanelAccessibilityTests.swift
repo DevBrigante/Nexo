@@ -72,4 +72,34 @@ struct PanelAccessibilityTests {
         #expect(close.accessibilityPerformPress())
         #expect(await waitUntil(.seconds(10)) { scene.canvas.worktreePanel == nil })
     }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `unavailable worktree row is disabled and recent row speaks full path`() async throws {
+        let scene = Scene(), commit = String(repeating: "0a", count: 20)
+        let ready = Worktree(path: "/wt/ready", branch: "feat/ready", commit: commit, folder: .ready)
+        let missing = Worktree(path: "/wt/missing", branch: "feat/missing", commit: commit, folder: .missing)
+        let panel = WorktreePanelHostView(model: WorktreePanelModel(
+            theme: .light, report: .repository([ready, missing], .complete), isReading: false, activeFolder: nil,
+            onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
+        ))
+        scene.canvas.show(worktreePanel: panel)
+        #expect(await waitUntil(.seconds(10)) {
+            scene.window.layoutIfNeeded()
+            let items = elements(in: panel)
+            let disabled = items.first { $0.accessibilityLabel() == "feat/missing, Pasta movida  ·  missing" }
+            let enabled = items.first { $0.accessibilityLabel() == "feat/ready, ready" }
+            return disabled?.isAccessibilityEnabled() == false && enabled?.isAccessibilityEnabled() == true
+        })
+
+        let longFolder = "/tmp/" + String(repeating: "segmento-bem-longo/", count: 4) + "projeto"
+        let project = Workspace(id: UUID(), folder: longFolder)
+        let welcome = WelcomeHostView(model: WelcomeModel(
+            mode: .recentOnly([project]), theme: .light, home: "/Users/none", onOpenFolder: {}, onSelectProject: { _ in }
+        ))
+        scene.canvas.show(welcome: welcome)
+        #expect(await waitUntil(.seconds(10)) {
+            scene.window.layoutIfNeeded()
+            return elements(in: welcome).contains { $0.accessibilityLabel() == "projeto, \(longFolder)" }
+        })
+    }
 }

@@ -27,9 +27,9 @@ struct WindowEnvironment {
     /// Of what goes away on its own.
     var noticeDuration: Duration = .seconds(5)
     /// To VoiceOver.
-    var announce: @MainActor (String) -> Void = { text in
+    var announce: @MainActor (String, NSAccessibilityPriorityLevel) -> Void = { text, priority in
         NSAccessibility.post(element: NSApplication.shared, notification: .announcementRequested, userInfo: [
-            .announcement: text, .priority: NSAccessibilityPriorityLevel.medium.rawValue,
+            .announcement: text, .priority: priority.rawValue,
         ])
     }
     /// For all that is asked of a service of another version after the person agrees to end it.

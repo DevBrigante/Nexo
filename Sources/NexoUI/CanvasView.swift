@@ -556,6 +556,7 @@ final class CanvasView: NSView {
         changeCards {
             workspacePanel?.removeFromSuperview()
             workspacePanel = replacement
+            workspaceBar.isOpen = replacement != nil
             guard let replacement else {
                 onPanelGone?()
                 return placePanelAndNotice()
@@ -575,6 +576,7 @@ final class CanvasView: NSView {
         changeCards {
             worktreePanel?.removeFromSuperview()
             worktreePanel = replacement
+            worktreeBar.isOpen = replacement != nil
             guard let replacement else { return placePanelAndNotice() }
             cancelArranging()
             deactivateTool()
@@ -1158,6 +1160,7 @@ final class CanvasView: NSView {
 
     override func accessibilityChildren() -> [Any]? {
         if let dialog { return [dialog] }
+        if let openingView { return [openingView] }
         if let loading { return [loading] }
         return super.accessibilityChildren()
     }
