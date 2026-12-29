@@ -52,6 +52,8 @@ enum Fonts {
     static var areaLabel: NSFont { inter(14, weight: 600) }
     /// After the name, while the area is empty.
     static var areaOrigin: NSFont { inter(13, weight: 400) }
+    /// Line count next to the area branch label (`+24  −8`).
+    static var areaDiff: NSFont { mono(12, weight: 400) }
     static var areaStatus: NSFont { inter(14, weight: 500) }
     static var workspacePanelTitle: NSFont { inter(18, weight: 400) }
     static var worktreePanelTitle: NSFont { inter(18, weight: 400) }
@@ -79,6 +81,11 @@ enum Fonts {
     static var noGitTitle: NSFont { inter(14, weight: 400) }
     static var noGitText: NSFont { inter(13, weight: 400) }
     static var sizeTag: NSFont { mono(12, weight: 500) }
+    static var diffBranches: NSFont { inter(15, weight: 600) }
+    static var diffSummary: NSFont { inter(13, weight: 600) }
+    static var diffFile: NSFont { inter(13, weight: 400) }
+    static var diffCode: NSFont { mono(13, weight: 400) }
+    static var diffStateTitle: NSFont { inter(18, weight: 600) }
 
     private struct Key: Hashable {
         let file: String

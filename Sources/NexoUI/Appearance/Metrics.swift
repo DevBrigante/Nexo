@@ -591,6 +591,14 @@ enum Metrics {
         static let noGitVertical: CGFloat = 19
         static let noGitGap: CGFloat = 14
         static let errorHeight: CGFloat = 132
+        /// Footer with action buttons, prepared for two side-by-side buttons.
+        static let footerTop: CGFloat = 11
+        static let footerBottom: CGFloat = 26
+        static let footerLeading: CGFloat = 22
+        static let footerTrailing: CGFloat = 25
+        static let footerSpacing: CGFloat = 13
+        static let compareWidth: CGFloat = 166
+        static let footerHeight: CGFloat = footerTop + Dialog.buttonHeight + footerBottom
         static let shadow: CGFloat = 30
     }
 
@@ -610,6 +618,9 @@ enum Metrics {
         /// Between the name and where it came from.
         static let originGap: CGFloat = 54
         static let originMiddle: CGFloat = 9.5
+        /// Between the name and the `+X  −Y` summary.
+        static let diffGap: CGFloat = 29
+        static let diffMiddle: CGFloat = 9.5
         /// From the top of the dashed box, while the worktree is being made.
         static let statusMiddle: CGFloat = 232.5
         static let statusPadding: CGFloat = 12
@@ -680,5 +691,60 @@ enum Metrics {
         static let buttonSpacing: CGFloat = 10
         static let buttonsRight: CGFloat = 24
         static let buttonsBottom: CGFloat = 36
+    }
+
+    /// Comparison modal for committed worktree changes.
+    enum Diff {
+        static let size = CGSize(width: 884, height: 565)
+        static let aboveMiddle: CGFloat = 10.5
+        static let margin: CGFloat = 16
+        static let titleX: CGFloat = 22
+        static let branchX: CGFloat = 27
+        static let branchMidY: CGFloat = 89
+        static let branchArrow: CGFloat = 18
+        static let branchArrowGap: CGFloat = 16
+        static let summaryRight: CGFloat = 27
+        static let summaryGap: CGFloat = 16
+        static let sectionLineX: CGFloat = 26
+        static let sectionLineRight: CGFloat = 25
+        static let topDividerY: CGFloat = 112
+        static let branchBarHeight: CGFloat = topDividerY - Dialog.header - border
+        static let bottomDividerFromBottom: CGFloat = 76
+        static let sidebarWidth: CGFloat = 237
+        static let minSidebarWidth: CGFloat = 168
+        static let sidebarMaxRatio: CGFloat = 0.34
+        static let filesTitleLeading: CGFloat = 25
+        static let filesTitleTop: CGFloat = 19
+        static let filesTitleBottom: CGFloat = 15
+        static let fileRowLeading: CGFloat = 14
+        static let fileRowTrailing: CGFloat = 12
+        static let fileRowHeight: CGFloat = 35
+        static let fileRowRadius: CGFloat = 8
+        static let fileRowTextInset: CGFloat = 11
+        static let fileRowSpacing: CGFloat = 10
+        static let filesBottomPadding: CGFloat = 14
+        static let truncationTop: CGFloat = 10
+        static let contentLeading: CGFloat = 12
+        static let contentTrailing: CGFloat = 14
+        static let contentHeaderLeading: CGFloat = 13
+        static let contentHeaderTop: CGFloat = 22
+        static let contentHeaderBottom: CGFloat = 18
+        static let codeLineHeight: CGFloat = 30
+        static let codeTextInset: CGFloat = 14
+        static let noteHeight: CGFloat = 48
+        static let stateIcon: CGFloat = 39
+        static let stateIconToTitle: CGFloat = 27
+        static let stateTitleToSubtitle: CGFloat = 20
+        static let stateSubtitleToNote: CGFloat = 14
+        static let stateSubtitleToBar: CGFloat = 50
+        static let stateSubtitleToAction: CGFloat = 24
+        static let stateHorizontalPadding: CGFloat = 26
+        static let progressWidth: CGFloat = 355
+        static let progressHeight: CGFloat = 4
+        static let closeWidth: CGFloat = 140
+        static let actionWidth: CGFloat = 183
+        static let buttonSpacing: CGFloat = 13
+        static let buttonsRight: CGFloat = 27
+        static let buttonsBottom: CGFloat = 23
     }
 }

@@ -3,7 +3,7 @@ import NexoProtocol
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch
+    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch, check, clock
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
@@ -93,6 +93,11 @@ enum Icon: String, CaseIterable {
             drawing.addEllipse(in: CGRect(x: 3, y: 2, width: 4, height: 4), transform: t)
             drawing.addEllipse(in: CGRect(x: 13, y: 2, width: 4, height: 4), transform: t)
             drawing.addEllipse(in: CGRect(x: 3, y: 14, width: 4, height: 4), transform: t)
+        case .check:
+            move(4, 10); line(8, 14); line(16, 5)
+        case .clock:
+            drawing.addEllipse(in: CGRect(x: 2, y: 2, width: 16, height: 16), transform: t)
+            move(10, 5); line(10, 10); line(13, 12)
         }
         return drawing
     }
