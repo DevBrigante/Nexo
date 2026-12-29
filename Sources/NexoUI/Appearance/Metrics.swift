@@ -147,8 +147,9 @@ enum Metrics {
         struct Shape {
             /// At the least.
             let size: CGSize
-            /// The first line, and the ones below it.
-            let textY, secondaryY: CGFloat
+            /// The first line, and the ones below it. Unused when a program list sits between them.
+            var textY: CGFloat = Dialog.programHeadingY
+            var secondaryY: CGFloat = 0
             let titleX, buttonsRight, buttonsBottom: CGFloat
             var buttonSpacing: CGFloat = 12
             /// Before the last button, when it is another one.
@@ -163,6 +164,8 @@ enum Metrics {
             var secondaryPitch: CGFloat?
             /// `nil` for all the room there is.
             var secondaryWidth: CGFloat?
+            /// `nil` for all the room there is.
+            var noteWidth: CGFloat?
 
             static let closing = Shape(
                 size: CGSize(width: 460, height: 222), textY: 78, secondaryY: 109, titleX: 22, buttonsRight: 24, buttonsBottom: 23
@@ -170,10 +173,13 @@ enum Metrics {
             static let alert = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25, buttonsBottom: 33
             )
-            /// With three buttons.
+            /// With three buttons and a program list.
+            /// Secondary: line 1 takes 351, with "30" 373 (midpoint 362).
+            /// Note: line 1 takes 361, line 2 takes 383, line 1 with "terminais" 426 (midpoint 404).
             static let quit = Shape(
-                size: CGSize(width: 490, height: 258), textY: 76, secondaryY: 116, titleX: 22, buttonsRight: 26,
-                buttonsBottom: 25, lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 32, secondaryPitch: 17.5
+                size: CGSize(width: 490, height: 258), titleX: 22, buttonsRight: 26, buttonsBottom: 25,
+                lastButtonSpacing: 13, lineSpacing: 12, textToButtons: 33, secondaryPitch: 17.5,
+                secondaryWidth: 362, noteWidth: 404
             )
             static let save = Shape(
                 size: CGSize(width: 490, height: 258), textY: 86, secondaryY: 116, titleX: 22, buttonsRight: 25,
@@ -212,8 +218,6 @@ enum Metrics {
         static let textLines = 3
         /// For multi-line explanations and long program or folder names.
         static let explanationLines = 5
-        /// For a list of programs, all with long names.
-        static let listLines = 12
         static let programHeadingY: CGFloat = 76
         static let programListY: CGFloat = 102
         static let programRowHeight: CGFloat = 25

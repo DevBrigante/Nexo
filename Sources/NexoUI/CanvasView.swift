@@ -183,8 +183,8 @@ final class CanvasView: NSView {
                 highlighted.isDialogTarget = false
                 highlighted.removeFromSuperview()
                 highlightedFrame = nil
-                backdropLayer.isHidden = true
             }
+            syncDialogHighlight()
             framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
             if !arrange.hasItsTerminals { cancelArranging() }
@@ -449,7 +449,7 @@ final class CanvasView: NSView {
     /// The modal view when it has scrollable content of its own.
     private var modalCard: NSView? {
         guard let modal else { return nil }
-        if let dialog = modal as? DialogView { return dialog.hasProgramList ? dialog : nil }
+        if let dialog = modal as? DialogView { return dialog.programList != nil ? dialog : nil }
         return modal
     }
 
@@ -844,10 +844,9 @@ final class CanvasView: NSView {
         if modal != nil || replacement != nil { ignoresSecondClick = true }
         modal?.removeFromSuperview()
         modal = replacement
-        let target = (replacement as? DialogView)?.terminal.flatMap(frameView)
-        highlight(frame: target)
         cancelGesturesOfGoneCards()
         guard let replacement else {
+            syncDialogHighlight()
             takeLostKeyboard()
             restoreWelcomeFocus()
             return
@@ -858,11 +857,22 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
-        replacement.drawsOverlay = highlightedFrame == nil
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
-        if let dialog = replacement as? DialogView, let target = highlightedFrame {
+        syncDialogHighlight()
+        replacement.takeKeyboard()
+    }
+
+    /// Keeps the highlighted terminal, backdrop, dialog overlay flag and target geometry in sync so a dialog never loses its veil.
+    private func syncDialogHighlight() {
+        let dialog = modal as? DialogView
+        let target = dialog?.terminal.flatMap(frameView)
+        highlight(frame: target)
+        backdropLayer.isHidden = highlightedFrame == nil
+        modal?.drawsOverlay = highlightedFrame == nil
+        guard let dialog else { return }
+        if let target = highlightedFrame {
             dialog.targetRects = { [weak dialog, weak target] in
                 guard let dialog, let target, target.window != nil, dialog.window != nil else { return nil }
                 return DialogView.TargetRects(
@@ -873,8 +883,9 @@ final class CanvasView: NSView {
                     outline: dialog.convert(target.bounds.insetBy(dx: -Metrics.focus, dy: -Metrics.focus), from: target)
                 )
             }
+        } else {
+            dialog.targetRects = nil
         }
-        replacement.takeKeyboard()
     }
 
     private func highlight(frame replacement: TerminalFrameView?) {
@@ -901,7 +912,6 @@ final class CanvasView: NSView {
             target.removeFromSuperview()
             highlightedFrameLayer.addSubview(target)
         }
-        backdropLayer.isHidden = highlightedFrame == nil
     }
 
     // MARK: Tool

@@ -233,7 +233,7 @@ struct OtherBuildTests {
         let leaving = await scene(mac, difference, shells: shells)
         let first = Task { await leaving.controller.start() }
         var dialog = try await leaving.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("sleep", "api")], by: ==))
         #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
@@ -250,7 +250,7 @@ struct OtherBuildTests {
         shells.set(["sleep", "tail"])
         scene.click(dialog.buttons[1])
         #expect(await waitUntil {
-            scene.canvas.dialog?.text.text == "Encerrar vai parar  ·  2 programas"
+            scene.canvas.dialog?.text.text == "Encerrar vai parar:"
                 && scene.canvas.dialog?.programItems.map(\.name) == ["sleep", "tail"]
         })
         #expect(old.isRunning)
@@ -298,7 +298,7 @@ struct OtherBuildTests {
         let start = Task { await scene.controller.start() }
         let dialog = try await scene.dialog(Self.title)
         #expect(
-            dialog.text.text == "Encerrar vai parar  ·  1 programa"
+            dialog.text.text == "Encerrar vai parar:"
                 && dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==)
                 && dialog.secondary.text == ending
         )
@@ -468,7 +468,7 @@ struct OtherBuildTests {
         await late.release()
 
         let question = try await scene.dialog(Self.title)
-        #expect(question.text.text == "Encerrar vai parar  ·  \(hadProgram ? "2 programas" : "1 programa")")
+        #expect(question.text.text == "Encerrar vai parar:")
         #expect(question.programItems.map(\.name) == (hadProgram ? ["sleep", "tail"] : ["tail"]))
         #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning || scene.canvas.dialog !== question })
         scene.click(question.buttons[1])
@@ -515,10 +515,10 @@ struct OtherBuildTests {
         #expect(question.text.text == "Nenhum programa está rodando.")
 
         // As many times as it takes, each one after a click.
-        for (seen, open, heading, expectedNames) in [
-            ([nil], [nil, "tail"], "Encerrar vai parar  ·  1 programa", ["tail"]),
-            ([nil, "tail"], [nil, "tail", "top"], "Encerrar vai parar  ·  2 programas", ["tail", "top"]),
-        ] as [([String?], [String?], String, [String])] {
+        for (seen, open, expectedNames) in [
+            ([nil], [nil, "tail"], ["tail"]),
+            ([nil, "tail"], [nil, "tail", "top"], ["tail", "top"]),
+        ] as [([String?], [String?], [String])] {
             shells.isReading.withLock { $0 = false }
             shells.isHeld.withLock { $0 = true }
             scene.click(question.buttons[1])
@@ -529,7 +529,7 @@ struct OtherBuildTests {
             shells.isHeld.withLock { $0 = false }
 
             question = try await scene.dialog(Self.title)
-            #expect(question.text.text == heading)
+            #expect(question.text.text == "Encerrar vai parar:")
             #expect(question.programItems.map(\.name) == expectedNames)
             #expect(scene.canvas.notice == nil)
             #expect(await !waitUntil(.milliseconds(500)) { !old.isRunning || scene.canvas.dialog !== question })
@@ -793,7 +793,7 @@ struct OtherBuildTests {
         shells.set(["sleep", "tail"])
         scene.click(dialog.buttons[1])
         dialog = try await scene.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  2 programas")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("sleep", "api"), ("tail", "api")], by: ==))
         #expect(old.isRunning)
 
@@ -888,7 +888,7 @@ struct OtherBuildTests {
         try leaving.layoutFile.write(document)
         let first = Task { await leaving.controller.start() }
         var dialog = try await leaving.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("sleep", "api")], by: ==))
         leaving.click(dialog.buttons[0])
         await first.value

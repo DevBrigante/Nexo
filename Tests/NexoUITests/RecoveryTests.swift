@@ -896,7 +896,7 @@ struct OtherVersionTests {
         let scene = Scene { try await other.connect() }
         let start = Task { await scene.controller.start() }
         var dialog = try await scene.dialog(Self.title)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  2 programas")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api")], by: ==))
         #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
@@ -935,7 +935,7 @@ struct OtherVersionTests {
         let scene = Scene { try await other.connect() }
         var expected: [Request] = []
         for (terminals, text, names) in [
-            (busy, "Encerrar vai parar  ·  2 programas", ["claude", "npm"]),
+            (busy, "Encerrar vai parar:", ["claude", "npm"]),
             ([.init(program: nil, folder: "/tmp")], "Nenhum programa está rodando.", []),
         ] as [([HelloResponse.Summary], String, [String])] {
             await other.change(terminals)
@@ -1095,7 +1095,7 @@ struct OtherVersionTests {
         let ends = await other.requests.endings
         scene.click(full.buttons[1])
         let again = try await scene.dialog(Self.title)
-        #expect(again.text.text == "Encerrar vai parar  ·  3 programas")
+        #expect(again.text.text == "Encerrar vai parar:")
         #expect(again.programItems.map { ($0.name, $0.folder) }.elementsEqual(
             [("claude", "filtros"), ("npm", "api"), ("vim", "docs")], by: ==
         ))

@@ -10,7 +10,7 @@ final class ProgramListView: NSView {
     private let topFade: FadeEdgeView
     private let bottomFade: FadeEdgeView
 
-    init(items: [ProgramList.Item], heading: String, theme: Theme) {
+    init(items: [ProgramList.Item], theme: Theme) {
         rows = items.map { ProgramRowView($0, theme: theme) }
         topFade = FadeEdgeView(edge: .top, theme: theme)
         bottomFade = FadeEdgeView(edge: .bottom, theme: theme)
@@ -22,9 +22,11 @@ final class ProgramListView: NSView {
         scrollView.drawsBackground = false
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.documentView = documentView
-        scrollView.setAccessibilityLabel(heading)
         rows.forEach { documentView.addSubview($0) }
-        for view in [scrollView, topFade, bottomFade] { addSubview(view) }
+        addSubview(scrollView)
+        // Above the scrolled rows and below the overlay scrollbar so the fade never dims the scroller.
+        scrollView.addSubview(topFade, positioned: .above, relativeTo: scrollView.contentView)
+        scrollView.addSubview(bottomFade, positioned: .above, relativeTo: scrollView.contentView)
         NotificationCenter.default.addObserver(
             self, selector: #selector(clipBoundsChanged), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
         )
@@ -34,6 +36,7 @@ final class ProgramListView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     var items: [ProgramList.Item] { rows.map(\.item) }
+    var fadeViews: [NSView] { [topFade, bottomFade] }
     var documentHeight: CGFloat { CGFloat(rows.count) * Metrics.Dialog.programRowHeight }
     var visibleHeight: CGFloat { scrollView.contentView.bounds.height }
     var scrollOffset: CGFloat { scrollView.contentView.bounds.minY }
@@ -69,12 +72,23 @@ final class ProgramListView: NSView {
             row.layoutSubtreeIfNeeded()
         }
         let clamped = min(max(0, scrollOffset), maxScrollOffset)
-        if clamped != scrollOffset { scrollView.contentView.scroll(to: CGPoint(x: 0, y: clamped)) }
-        scrollView.reflectScrolledClipView(scrollView.contentView)
-        let fadeHeight = min(D.programListFade, bounds.height / 2)
-        topFade.frame = CGRect(x: 0, y: 0, width: bounds.width, height: fadeHeight)
-        bottomFade.frame = CGRect(x: 0, y: bounds.height - fadeHeight, width: bounds.width, height: fadeHeight)
-        updateFades()
+        if clamped != scrollOffset {
+            scrollView.contentView.scroll(to: CGPoint(x: 0, y: clamped))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        } else {
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+            updateFades()
+        }
+        let content = scrollView.contentView.frame
+        let fadeHeight = min(D.programListFade, content.height / 2)
+        let topY = scrollView.isFlipped ? content.minY : content.maxY - fadeHeight
+        let bottomY = scrollView.isFlipped ? content.maxY - fadeHeight : content.minY
+        topFade.frame = CGRect(x: content.minX, y: topY, width: content.width, height: fadeHeight)
+        bottomFade.frame = CGRect(x: content.minX, y: bottomY, width: content.width, height: fadeHeight)
+        if let scroller = scrollView.verticalScroller, scroller.superview === scrollView {
+            scrollView.addSubview(topFade, positioned: .below, relativeTo: scroller)
+            scrollView.addSubview(bottomFade, positioned: .below, relativeTo: scroller)
+        }
     }
 
     // MARK: Scrolling
@@ -88,9 +102,9 @@ final class ProgramListView: NSView {
 
     func scroll(to target: CGFloat) {
         let clamped = min(max(0, target), maxScrollOffset)
+        guard clamped != scrollOffset else { return }
         scrollView.contentView.scroll(to: CGPoint(x: 0, y: clamped))
         scrollView.reflectScrolledClipView(scrollView.contentView)
-        updateFades()
     }
 
     @objc private func clipBoundsChanged(_ notification: Notification) { updateFades() }
@@ -108,6 +122,7 @@ final class ProgramRowView: NSView {
     let item: ProgramList.Item
     let nameLabel: TextLabel
     let folderLabel: TextLabel
+    /// `TextLabel` returns `nil` in `hitTest`, so these containers carry the hover tooltips for each column.
     let nameArea: NSView = FlippedContainerView(frame: .zero)
     let folderArea: NSView = FlippedContainerView(frame: .zero)
 
@@ -154,6 +169,8 @@ final class ProgramRowView: NSView {
         let folderWidth = max(0, bounds.width - folderX)
         nameArea.frame = CGRect(x: 0, y: 0, width: nameWidth, height: bounds.height)
         folderArea.frame = CGRect(x: folderX, y: 0, width: folderWidth, height: bounds.height)
+        nameLabel.text = fitMiddle(item.name, width: nameWidth, font: nameLabel.font)
+        folderLabel.text = fitMiddle(item.folder, width: folderWidth, font: folderLabel.font)
         let textMidY = (Fonts.secondaryText.pointSize * Metrics.Text.lineHeight) / 2
         nameLabel.place(x: 0, midY: textMidY, width: nameWidth)
         folderLabel.place(x: 0, midY: textMidY, width: folderWidth)

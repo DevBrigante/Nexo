@@ -1601,7 +1601,7 @@ struct NarrowWindowLayoutTests {
             layout: .quit,
             title: "Encerrar o Nexo?",
             text: "Em execução: \(longText).",
-            textLines: Metrics.Dialog.listLines,
+            textLines: 12,
             secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
             note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
             buttons: [
@@ -1634,7 +1634,7 @@ struct NarrowWindowLayoutTests {
         let scene = Scene()
         var content = DialogContent.notCreated(.folderOccupied, folder: "/private/tmp/ocupada", home: "/private/tmp")
         content.text = (1...24).map { "caminho-muito-longo-\($0)/pasta" }.joined(separator: " ")
-        content.textLines = Metrics.Dialog.listLines
+        content.textLines = 12
         let dialog = DialogView(content, theme: .light) { _ in }
         let expectedWidth = try #require(Metrics.Dialog.Shape.occupied.secondaryWidth)
         let expectedPitch = try #require(Metrics.Dialog.Shape.occupied.secondaryPitch)

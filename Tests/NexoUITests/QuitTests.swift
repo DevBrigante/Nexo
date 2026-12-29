@@ -248,10 +248,8 @@ struct QuitFlowTests {
         func items(_ programs: [(String?, String)]) -> [ProgramList.Item] {
             ProgramList.items(programs.map { (name: $0.0, folder: $0.1) }, home: home)
         }
-        #expect(ProgramList.heading("Em execução", count: 1) == "Em execução  ·  1 programa")
-        #expect(ProgramList.heading("Em execução", count: 5) == "Em execução  ·  5 programas")
-        #expect(ProgramList.heading("Encerrar vai parar", count: 1) == "Encerrar vai parar  ·  1 programa")
-        #expect(ProgramList.heading("Encerrar vai parar", count: 2) == "Encerrar vai parar  ·  2 programas")
+        #expect(ProgramList.heading(count: 1) == "Em execução  ·  1 programa")
+        #expect(ProgramList.heading(count: 5) == "Em execução  ·  5 programas")
 
         let long = String(repeating: "x", count: 30)
         let eight = items([

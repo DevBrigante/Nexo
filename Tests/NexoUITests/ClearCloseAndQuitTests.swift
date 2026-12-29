@@ -8,7 +8,7 @@ import Testing
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
-struct CloseBusyClarityTests {
+struct CloseDialogClarityTests {
     @Test(arguments: Theme.allCases)
     func `target terminal sits above the veil with a text-colored outline and hides blue rings`(theme: Theme) async throws {
         let scene = Scene()
@@ -103,6 +103,72 @@ struct CloseBusyClarityTests {
         #expect(currentCursor == .iBeam)
         scene.key("y")
         #expect(await waitUntil { scene.service.shells[0].typed == "y" })
+    }
+
+    @Test func `terminal text selection stays intact after cancelling the close dialog`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let busy = try await scene.open(at: 60, 560)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        scene.service.shells[0].emit("keep this selection")
+        try #require(await waitUntil { busy.text.contains("keep this selection") })
+
+        busy.surface.screen.selectAll(nil)
+        let selectedBefore = try #require(busy.surface.screen.getSelection())
+        try #require(selectedBefore.contains("keep this selection"))
+
+        scene.window.closeTerminal(nil)
+        let dialog = try await scene.dialog("Fechar este terminal?")
+        #expect(scene.canvas.highlightedFrame === busy)
+
+        scene.click(dialog.cancelButton)
+        #expect(scene.canvas.dialog == nil && scene.canvas.highlightedFrame == nil)
+        #expect(busy.isFocused)
+        #expect(busy.surface.screen.getSelection() == selectedBefore)
+    }
+
+    @Test func `replacing the frame list with a close dialog open re-highlights the same id or restores the veil`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let busy = try await scene.open(at: 60, 560)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+
+        scene.window.closeTerminal(nil)
+        let dialog = try await scene.dialog("Fechar este terminal?")
+        #expect(scene.canvas.highlightedFrame === busy)
+        #expect(!dialog.drawsOverlay)
+
+        // Replacing with a fresh view of the same terminal id re-highlights it above the backdrop.
+        let replacement = TerminalFrameView(
+            state: busy.state, theme: scene.canvas.theme, home: scene.home, clipboard: scene.clipboard
+        )
+        replacement.frame = CGRect(x: 470, y: 330, width: 180, height: 120)
+        scene.canvas.frameViews = [replacement]
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.highlightedFrame === replacement)
+        #expect(replacement.isDialogTarget && replacement.isOutlined)
+        #expect(!busy.isDialogTarget)
+        #expect(!dialog.drawsOverlay)
+        let header = scene.canvas.convert(
+            CGRect(x: 0, y: 0, width: replacement.bounds.width, height: Metrics.TerminalFrame.header), from: replacement
+        )
+        #expect(!dialog.card.frame.intersects(header))
+
+        // Replacing with no matching terminal returns the veil to the dialog itself so a dialog never loses its veil.
+        scene.canvas.frameViews = []
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.highlightedFrame == nil)
+        #expect(dialog.drawsOverlay)
+        let shot = try scene.screenshot()
+        let canvas = Tokens.of(.light).canvas, overlay = Tokens.of(.light).dialogOverlay
+        func blend(_ below: UInt8, _ above: UInt8) -> UInt8 {
+            UInt8((CGFloat(below) * (1 - overlay.alpha) + CGFloat(above) * overlay.alpha).rounded())
+        }
+        let dimmedCanvas = ColorValue(
+            r: blend(canvas.r, overlay.color.r), g: blend(canvas.g, overlay.color.g), b: blend(canvas.b, overlay.color.b)
+        )
+        #expect(shot.color(15, 215).isClose(dimmedCanvas))
+        scene.esc()
     }
 
     @Test func `terminal behind another rises above it during close question and returns behind it on cancel`() async throws {
@@ -271,7 +337,7 @@ struct CloseBusyClarityTests {
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
-struct QuitBusyClarityTests {
+struct QuitDialogClarityTests {
     private static func samplePrograms(_ count: Int) -> [RunningProgram] {
         let pairs: [(String, String)] = [
             ("Claude Code", "/casa/pessoa/app-pedidos/filtros"),
@@ -291,7 +357,9 @@ struct QuitBusyClarityTests {
     }
 
     @Test(arguments: Theme.allCases)
-    func `quit dialog grows up to six rows and scrolls with 30 pt fade from seven onward`(theme: Theme) throws {
+    func `quit dialog grows up to six rows, wraps explanations naturally, and scrolls with fade behind scroller`(
+        theme: Theme
+    ) throws {
         Fonts.register()
         let home = "/casa/pessoa"
 
@@ -304,14 +372,14 @@ struct QuitBusyClarityTests {
         #expect(oneList.frame.height == 25)
         #expect(!oneList.canScroll && !oneList.showsTopFade && !oneList.showsBottomFade)
 
-        // 5 programs: matches prancha height (434 pt), 25 pt row pitch, folder column at +150 pt, bold lead-ins.
+        // 5 programs: 434 pt height, 25 pt row pitch, folder column at +150 pt, bold lead-ins and natural line breaks.
         let five = DialogView(.question(.running(Self.samplePrograms(5)), home: home), theme: theme) { _ in }
         five.frame = CGRect(origin: .zero, size: Metrics.window)
         five.layout()
         let fiveList = try #require(five.programList)
         #expect(five.text.text == "Em execução  ·  5 programas")
         #expect(five.card.frame.width == 490)
-        #expect(abs(five.card.frame.height - 434) <= 2, "\(five.card.frame.height)")
+        #expect(abs(five.card.frame.height - 434) <= 0.5, "\(five.card.frame.height)")
         #expect(fiveList.frame.height == 125)
         #expect(fiveList.rows[1].frame.minY - fiveList.rows[0].frame.minY == 25)
         #expect(fiveList.rows[0].folderArea.frame.minX == 150)
@@ -323,7 +391,23 @@ struct QuitBusyClarityTests {
         #expect(five.buttons.map(\.frame.width) == [100, 140, 128])
         #expect(five.buttons.map(\.style) == [.normal, .normal, .destructive])
 
-        // 6 programs: grows card to hold all 6 rows (150 pt), no scroll or fade.
+        // Explanation widths wrap before "30 minutos" and after "Ao reabrir, os" / "prontos para novos".
+        let note = try #require(five.note)
+        #expect(Self.wrappedLines(of: five.secondary) == [
+            "Deixar rodando fecha só a janela. O Nexo se encerra",
+            "30 minutos depois que o último programa terminar.",
+        ])
+        #expect(Self.wrappedLines(of: note) == [
+            "Encerrar tudo interrompe os programas. Ao reabrir, os",
+            "terminais voltam com o texto anterior, prontos para novos",
+            "comandos. Nada roda de novo sozinho.",
+        ])
+
+        // VoiceOver announces the heading once (not duplicated on the scroll area).
+        #expect(fiveList.scrollView.accessibilityLabel()?.isEmpty != false)
+        #expect(Self.spokenTexts(in: five).filter { $0 == "Em execução  ·  5 programas" }.count == 1)
+
+        // 6 programs: grows card by one row (25 pt), no scroll or fade.
         let six = DialogView(.question(.running(Self.samplePrograms(6)), home: home), theme: theme) { _ in }
         six.frame = CGRect(origin: .zero, size: Metrics.window)
         six.layout()
@@ -332,7 +416,7 @@ struct QuitBusyClarityTests {
         #expect(six.card.frame.height - five.card.frame.height == 25)
         #expect(!sixList.canScroll && !sixList.showsTopFade && !sixList.showsBottomFade)
 
-        // 8 programs: capped at 170 pt, scrollable, fade only on edges with more content.
+        // 8 programs: capped at 170 pt, scrollable, fade only on edges with more content and behind the scrollbar.
         let eight = DialogView(.question(.running(Self.samplePrograms(8)), home: home), theme: theme) { _ in }
         eight.frame = CGRect(origin: .zero, size: Metrics.window)
         eight.layout()
@@ -341,6 +425,16 @@ struct QuitBusyClarityTests {
         #expect(eightList.frame.height == 170)
         #expect(eightList.canScroll)
         #expect(!eightList.showsTopFade && eightList.showsBottomFade)
+
+        let siblings = eightList.scrollView.subviews
+        let contentIndex = try #require(siblings.firstIndex { $0 === eightList.scrollView.contentView })
+        let scroller = try #require(eightList.scrollView.verticalScroller)
+        let scrollerIndex = try #require(siblings.firstIndex { $0 === scroller })
+        for fade in eightList.fadeViews {
+            #expect(fade.superview === eightList.scrollView)
+            let fadeIndex = try #require(siblings.firstIndex { $0 === fade })
+            #expect(fadeIndex > contentIndex && fadeIndex < scrollerIndex)
+        }
 
         eightList.scroll(by: 15)
         #expect(eightList.showsTopFade && eightList.showsBottomFade)
@@ -391,23 +485,38 @@ struct QuitBusyClarityTests {
         #expect(answer == 0 && scene.canvas.dialog == nil)
     }
 
-    @Test func `scroll over the quit list reaches AppKit while canvas pan and zoom stay blocked`() async throws {
+    @Test func `scrolling over the quit list moves the list without reaching a terminal underneath or the canvas`() async throws {
         let scene = Scene()
         await scene.controller.start()
-        _ = try await scene.open()
+        let under = try await scene.open(at: 260, 180)
+        scene.canvas.place([under.id: CGRect(x: 260, y: 180, width: 600, height: 420)])
+        try await scene.print(1...80, in: scene.service.shells[0], under)
+        let lineBefore = under.firstLine
         let cameraBefore = scene.canvas.camera
+
         let dialog = DialogView(.question(.running(Self.samplePrograms(8)), home: "/casa/pessoa"), theme: .light) { _ in }
         scene.canvas.show(dialog: dialog)
         scene.window.layoutIfNeeded()
 
         let list = try #require(dialog.programList)
         let listCenter = scene.center(list)
-        let handled = scene.canvas.navigate(PointerGesture(kind: .scroll(CGSize(width: 0, height: -40)), point: listCenter, time: 1))
-        #expect(!handled)
+        try #require(scene.shownFrame(under).contains(listCenter))
+        try #require(list.canScroll && list.scrollOffset == 0)
+
+        for phase in [1, 2, 4] as [Int64] {
+            let event = try Self.scrollEvent(in: scene, deltaY: phase == 4 ? 0 : -40, at: listCenter, phase: phase)
+            #expect(!scene.window.keeps(event))
+            // AppKit dispatches scroll wheel events to the scroll view, except in an offscreen test window.
+            list.scrollView.scrollWheel(with: event)
+        }
+        #expect(list.scrollOffset > 0)
+        #expect(list.showsTopFade)
+        #expect(under.firstLine == lineBefore)
         #expect(scene.canvas.camera == cameraBefore)
 
         scene.scroll(80, 80, at: CGPoint(x: 20, y: 20))
         scene.pinch(to: 1.4, at: listCenter)
+        #expect(under.firstLine == lineBefore)
         #expect(scene.canvas.camera == cameraBefore)
     }
 
@@ -442,7 +551,7 @@ struct QuitBusyClarityTests {
         #expect(list.scrollOffset == 0 && !list.canScroll && !list.showsTopFade && !list.showsBottomFade)
     }
 
-    @Test func `long names truncate in the middle, expose full tooltips, and VoiceOver reads every row`() throws {
+    @Test func `long names truncate in the middle preserving start and end, expose tooltips, and VoiceOver reads every row`() throws {
         Fonts.register()
         let home = "/casa/pessoa"
         let programs = (1...9).map { index in
@@ -465,8 +574,17 @@ struct QuitBusyClarityTests {
             let expectedFull = "~/workspace/\(expectedFolder)"
             #expect(row.nameArea.toolTip == expectedName)
             #expect(row.folderArea.toolTip == expectedFull)
-            #expect(row.nameLabel.naturalWidth > row.nameLabel.frame.width)
-            #expect(row.folderLabel.naturalWidth > row.folderLabel.frame.width)
+            // Middle truncation keeps both the beginning and the ending inside the column width.
+            #expect(row.nameLabel.text.hasPrefix("prog"))
+            #expect(row.nameLabel.text.contains("…"))
+            #expect(row.nameLabel.text.hasSuffix("ijkl"))
+            #expect(row.nameLabel.text.count < expectedName.count)
+            #expect(row.nameLabel.naturalWidth <= row.nameLabel.frame.width)
+            #expect(row.folderLabel.text.hasPrefix("pasta-"))
+            #expect(row.folderLabel.text.contains("…"))
+            #expect(row.folderLabel.text.hasSuffix("-xyz"))
+            #expect(row.folderLabel.text.count < expectedFolder.count)
+            #expect(row.folderLabel.naturalWidth <= row.folderLabel.frame.width)
             #expect(row.isAccessibilityElement())
             #expect(row.accessibilityValue() as? String == "\(expectedName), \(expectedFolder)")
         }
@@ -478,7 +596,7 @@ struct QuitBusyClarityTests {
     }
 
     @Test(arguments: Theme.allCases)
-    func `otherVersion dialog reuses the scrollable list with its own texts and buttons`(theme: Theme) throws {
+    func `version-mismatch dialog reuses the scrollable list with its own texts and buttons`(theme: Theme) throws {
         let scene = Scene()
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let summaries = Self.samplePrograms(8).map { HelloResponse.Summary(program: $0.program, folder: $0.folder) }
@@ -491,12 +609,13 @@ struct QuitBusyClarityTests {
 
         let list = try #require(busy.programList)
         #expect(busy.title.text == "Os terminais abertos são de outra versão do Nexo")
-        #expect(busy.text.text == "Encerrar vai parar  ·  8 programas")
+        #expect(busy.text.text == "Encerrar vai parar:")
         #expect(busy.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(busy.titles == ["Sair", "Encerrar e continuar"])
         #expect(list.frame.height == 170 && list.canScroll && !list.showsTopFade && list.showsBottomFade)
+        #expect(Self.spokenTexts(in: busy).filter { $0 == "Encerrar vai parar:" }.count == 1)
 
-        // Keyboard scrolling and VoiceOver work the same as in quitBusy.
+        // Keyboard scrolling and VoiceOver work the same as in the quit dialog.
         scene.key(Direction.down.key, code: 125)
         #expect(list.scrollOffset == 25 && list.showsTopFade)
         let rows = Self.accessibleRows(in: busy)
@@ -518,11 +637,72 @@ struct QuitBusyClarityTests {
     }
 
     private static func accessibleRows(in root: NSView) -> [ProgramRowView] {
-        func inside(_ element: any NSAccessibilityProtocol, _ depth: Int) -> [ProgramRowView] {
+        accessibilityTree(in: root).compactMap { $0 as? ProgramRowView }
+    }
+
+    private static func spokenTexts(in root: NSView) -> [String] {
+        accessibilityTree(in: root).flatMap { element -> [String] in
+            var result: [String] = []
+            if let label = element.accessibilityLabel(), !label.isEmpty { result.append(label) }
+            if let value = element.accessibilityValue() as? String, !value.isEmpty { result.append(value) }
+            return result
+        }
+    }
+
+    private static func accessibilityTree(in root: NSView) -> [any NSAccessibilityProtocol] {
+        func inside(_ element: any NSAccessibilityProtocol, _ depth: Int) -> [any NSAccessibilityProtocol] {
             guard depth < 20 else { return [] }
             let children = (element.accessibilityChildren() ?? []).compactMap { $0 as? any NSAccessibilityProtocol }
-            return children.compactMap { $0 as? ProgramRowView } + children.flatMap { inside($0, depth + 1) }
+            return children + children.flatMap { inside($0, depth + 1) }
         }
         return inside(root, 0)
+    }
+
+    /// Computes the wrapped lines of a multi-line `TextLabel` at its laid-out width using `NSLayoutManager`.
+    private static func wrappedLines(of label: TextLabel) -> [String] {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        if let pitch = label.linePitch {
+            paragraph.lineSpacing = pitch - (label.font.ascender - label.font.descender + label.font.leading)
+        }
+        let storage = NSTextStorage(
+            string: label.text,
+            attributes: [.font: label.font, .foregroundColor: label.color, .paragraphStyle: paragraph]
+        )
+        if let leadIn = label.leadIn, label.text.hasPrefix(leadIn.prefix) {
+            storage.addAttributes(
+                [.font: leadIn.font, .foregroundColor: leadIn.color],
+                range: NSRange(location: 0, length: (leadIn.prefix as NSString).length)
+            )
+        }
+        let layout = NSLayoutManager()
+        let container = NSTextContainer(size: CGSize(width: label.frame.width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        layout.ensureLayout(for: container)
+        let string = label.text as NSString
+        var lines: [String] = []
+        var glyphIndex = 0
+        while glyphIndex < layout.numberOfGlyphs {
+            var range = NSRange(location: 0, length: 0)
+            layout.lineFragmentRect(forGlyphAt: glyphIndex, effectiveRange: &range)
+            let charRange = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            lines.append(string.substring(with: charRange).trimmingCharacters(in: .whitespaces))
+            glyphIndex = NSMaxRange(range)
+        }
+        return lines
+    }
+
+    private static func scrollEvent(in scene: Scene, deltaY: Int32, at point: CGPoint, phase: Int64) throws -> NSEvent {
+        let source = try #require(CGEvent(
+            scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 2, wheel1: deltaY, wheel2: 0, wheel3: 0
+        ))
+        source.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+        source.location = .zero
+        let zero = try #require(NSEvent(cgEvent: source)).locationInWindow
+        let place = scene.canvas.convert(point, to: nil)
+        source.location = CGPoint(x: place.x - zero.x, y: zero.y - place.y)
+        return try #require(NSEvent(cgEvent: source))
     }
 }

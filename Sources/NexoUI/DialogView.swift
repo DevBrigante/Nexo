@@ -21,7 +21,6 @@ final class DialogView: ModalView {
     let closeButton: IconButton
     /// Live geometry of the target terminal in this view's coordinates, so a close dialog moves only when it covers all of it.
     var targetRects: (() -> TargetRects?)? { didSet { needsLayout = true } }
-    var hasProgramList: Bool { programList != nil }
     private let shape: Metrics.Dialog.Shape
     private let widths: [CGFloat]
     private let secondaryLeadIn: String?
@@ -38,7 +37,7 @@ final class DialogView: ModalView {
         card = DialogCard(theme: theme)
         title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
-        programList = content.programs.isEmpty ? nil : ProgramListView(items: content.programs, heading: content.text, theme: theme)
+        programList = content.programs.isEmpty ? nil : ProgramListView(items: content.programs, theme: theme)
         let bodyLines = content.programs.isEmpty ? Metrics.Dialog.textLines : Metrics.Dialog.explanationLines
         func small(_ text: String) -> TextLabel {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: bodyLines)
@@ -100,7 +99,8 @@ final class DialogView: ModalView {
 
         let secondaryWidth = min(width, shape.secondaryWidth ?? width)
         let secondaryHeight = secondary.height(forWidth: secondaryWidth)
-        let noteHeight = note?.height(forWidth: width) ?? 0
+        let noteWidth = min(width, shape.noteWidth ?? width)
+        let noteHeight = note?.height(forWidth: noteWidth) ?? 0
         let bottomChrome = shape.textToButtons + D.buttonHeight + shape.buttonsBottom
         let maxHeight = max(0, bounds.height - D.margin * 2)
 
@@ -119,7 +119,7 @@ final class DialogView: ModalView {
                 width: secondaryWidth, height: secondaryHeight
             )
             note?.frame = CGRect(
-                x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: noteHeight
+                x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         } else {
             let naturalTextHeight = text.height(forWidth: width)
@@ -134,7 +134,7 @@ final class DialogView: ModalView {
                 width: secondaryWidth, height: secondaryHeight
             )
             note?.frame = CGRect(
-                x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: noteHeight
+                x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         }
         let textEnd = (note ?? secondary).frame.maxY
@@ -206,22 +206,20 @@ final class DialogView: ModalView {
     /// terminal could close it by accident.
     override func keyDown(with event: NSEvent) {
         switch event.charactersIgnoringModifiers {
-        case "\u{1B}": onAnswer(0)
-        case "\t": moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
+        case "\u{1B}": return onAnswer(0)
+        case "\t": return moveFocus(by: event.modifierFlags.contains(.shift) ? -1 : 1)
         // Shift+Tab.
-        case "\u{19}": moveFocus(by: -1)
-        case Direction.down.key where programList?.canScroll == true:
-            programList?.scroll(by: Metrics.Dialog.programRowHeight)
-        case Direction.up.key where programList?.canScroll == true:
-            programList?.scroll(by: -Metrics.Dialog.programRowHeight)
-        case String(UnicodeScalar(NSPageDownFunctionKey)!) where programList?.canScroll == true:
-            programList?.scrollPage(down: true)
-        case String(UnicodeScalar(NSPageUpFunctionKey)!) where programList?.canScroll == true:
-            programList?.scrollPage(down: false)
-        case String(UnicodeScalar(NSHomeFunctionKey)!) where programList?.canScroll == true:
-            programList?.scroll(to: 0)
-        case String(UnicodeScalar(NSEndFunctionKey)!) where programList?.canScroll == true:
-            programList?.scroll(to: .greatestFiniteMagnitude)
+        case "\u{19}": return moveFocus(by: -1)
+        default: break
+        }
+        guard let programList, programList.canScroll else { return }
+        switch event.charactersIgnoringModifiers {
+        case Direction.down.key: programList.scroll(by: Metrics.Dialog.programRowHeight)
+        case Direction.up.key: programList.scroll(by: -Metrics.Dialog.programRowHeight)
+        case String(UnicodeScalar(NSPageDownFunctionKey)!): programList.scrollPage(down: true)
+        case String(UnicodeScalar(NSPageUpFunctionKey)!): programList.scrollPage(down: false)
+        case String(UnicodeScalar(NSHomeFunctionKey)!): programList.scroll(to: 0)
+        case String(UnicodeScalar(NSEndFunctionKey)!): programList.scroll(to: .greatestFiniteMagnitude)
         default: break
         }
     }

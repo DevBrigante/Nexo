@@ -1019,7 +1019,7 @@ struct OtherVersionSwitchTests {
         let starting = Task { await scene.controller.start() }
         if hasTerminal {
             let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
-            #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+            #expect(dialog.text.text == "Encerrar vai parar:")
             #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==))
             #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
             #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
@@ -1061,7 +1061,7 @@ struct OtherVersionSwitchTests {
             return oldNow ? try await old.connect() : try fresh.connect()
         }
         let dialog = try await start(scene)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  2 programas")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api"), ("vim", "web")], by: ==))
         #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.cancelButton.label.text == "Sair")
@@ -1074,7 +1074,7 @@ struct OtherVersionSwitchTests {
         ])
         scene.click(dialog.confirmButton)
         #expect(await waitUntil {
-            scene.canvas.dialog?.text.text == "Encerrar vai parar  ·  1 programa"
+            scene.canvas.dialog?.text.text == "Encerrar vai parar:"
                 && scene.canvas.dialog?.programItems.map(\.name) == ["npm"]
         })
         #expect(await old.requests.endings == 0)
@@ -1113,7 +1113,7 @@ struct OtherVersionSwitchTests {
             return oldNow ? try await old.connect() : try fresh.connect()
         }
         let dialog = try await start(scene)
-        let shown = "Encerrar vai parar  ·  7 programas"
+        let shown = "Encerrar vai parar:"
         #expect(dialog.text.text == shown)
         #expect(dialog.programItems.count == 7)
 
@@ -1316,7 +1316,7 @@ struct OtherVersionSwitchTests {
         let starting = Task { await scene.controller.start() }
         scene.click(try await scene.dialog(Self.title).confirmButton)
         #expect(await waitUntil {
-            scene.canvas.dialog?.text.text == "Encerrar vai parar  ·  2 programas"
+            scene.canvas.dialog?.text.text == "Encerrar vai parar:"
                 && scene.canvas.dialog?.programItems.map(\.name) == ["npm", "vim"]
         })
         // It looked again, and nothing else is asked before the click.
@@ -1485,7 +1485,7 @@ struct OtherVersionSwitchTests {
         await newer.setTerminals([npm], atRequest: 2)
         let other = Scene { try await newer.connect() }
         let dialog = try await start(other)
-        #expect(dialog.text.text == "Encerrar vai parar  ·  1 programa")
+        #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==))
         // During the question the service has nothing to tell this window.
         #expect(await waitUntil { await newer.requests == [hello, .hello(version: 8), hello] })

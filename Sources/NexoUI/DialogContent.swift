@@ -102,7 +102,7 @@ extension DialogContent {
             return DialogContent(
                 layout: .quit,
                 title: "Encerrar o Nexo?",
-                text: ProgramList.heading("Em execução", count: items.count),
+                text: ProgramList.heading(count: items.count),
                 programs: items,
                 secondary: "Deixar rodando fecha só a janela. O Nexo se encerra 30 minutos depois que o último programa terminar.",
                 secondaryLeadIn: "Deixar rodando",
@@ -167,9 +167,7 @@ extension DialogContent {
         }
         return DialogContent(
             title: "Os terminais abertos são de outra versão do Nexo",
-            text: items.isEmpty
-                ? "Nenhum programa está rodando."
-                : ProgramList.heading("Encerrar vai parar", count: items.count),
+            text: items.isEmpty ? "Nenhum programa está rodando." : "Encerrar vai parar:",
             programs: items,
             secondary: ending,
             buttons: [
@@ -219,8 +217,8 @@ enum ProgramList {
         }
     }
 
-    static func heading(_ prefix: String, count: Int) -> String {
-        "\(prefix)  ·  \(count) \(count == 1 ? "programa" : "programas")"
+    static func heading(count: Int) -> String {
+        "Em execução  ·  \(count) \(count == 1 ? "programa" : "programas")"
     }
 
     /// Only the last component, or `~`.
