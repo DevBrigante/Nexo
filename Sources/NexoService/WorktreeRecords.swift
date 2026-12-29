@@ -82,7 +82,9 @@ struct WorktreeRecords {
         let records = common + "/worktrees", names = (try? FileManager.default.contentsOfDirectory(atPath: records)) ?? []
         return names.contains {
             let record = records + "/" + $0
-            guard let lock = LocalGit.content(of: record + "/locked"), reasons.contains(lock),
+            // Without what is around it, as Git tells it in the list.
+            guard let lock = LocalGit.content(of: record + "/locked")?.trimmingCharacters(in: .init(charactersIn: " \t\r\n")),
+                  reasons.contains(lock),
                   let back = LocalGit.content(of: record + "/gitdir") else { return false }
             return URL(filePath: Self.path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
         }

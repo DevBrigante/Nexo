@@ -610,7 +610,7 @@ func isPresent(_ path: String) -> Bool {
 
     @Test func `one that Git itself did not finish is told the same way by the failure and by the list`() async throws {
         let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
-        let git = try disk.git(at: "worktree add", "git \"$@\"; echo initializing > '\(project)/.git/worktrees/new/locked'; exit 1")
+        let git = try disk.git(at: "worktree add", "git \"$@\"; echo ' initializing ' > '\(project)/.git/worktrees/new/locked'; exit 1")
         let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
         #expect(outcome == .failed(.other, leavesWorktree: true))
         #expect(await disk.worktrees(project).last?.creation == .unfinished)
