@@ -176,6 +176,13 @@ struct RemovalSite {
 }
 
 extension Disk {
+    /// Whether the disk takes these for two files.
+    func tells(_ one: String, _ other: String) throws -> Bool {
+        let folder = try folder("names-" + UUID().uuidString)
+        try Data().write(to: URL(filePath: folder + "/" + one))
+        return !isPresent(folder + "/" + other)
+    }
+
     /// Git stops halfway, or does nothing, and says that it failed.
     func stop(_ folder: String, _ arguments: String...) async throws {
         let answer = try await runToEnd(
@@ -412,9 +419,26 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case staged, unstaged, deleted, untracked, hiddenUntracked, both, stashConflict
         case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule, submoduleOut
         case emptyPick, notesMerge, autostash, ownReference, bisectReference, otherProgram, sparseWithAll, moduleOfAnotherBranch
-        case checkStat, fileMode, symlinks, caseOfDisk, twoCases, twoAccents, nameOfCopy, registeredInside
+        case checkStat, fileMode, symlinks, caseOfDisk, nameOfCopy, registeredInside
         case cleanFilter, processFilter, includeIf, partial, locked, unfinished, detached, unborn, indexLock
         case repository, bareRepository, worktree, gone, replaced, link, main, projectInside, unknownIdentity
+    }
+
+    /// The disk of a Mac may take them for two files or for a single one, and what is there is not the same.
+    @Test(arguments: [("x.log", "X.log"), ("\u{E9}.log", "e\u{301}.log")])
+    func `names that are almost the same hold the worktree only where they are two files`(one: String, other: String) async throws {
+        let site = try await RemovalSite(), before = try #require(await site.look().found).ignored
+        for name in [one, other] { try name.write(toFile: site.place + "/" + name, atomically: true, encoding: .utf8) }
+        let look = await site.look()
+        if try site.disk.tells(one, other) {
+            #expect(look.problem == .hiddenFiles)
+        } else {
+            // The person sees the one that there is, by the name that the disk kept.
+            let new = try #require(look.found).ignored.filter { !before.contains($0) }
+            #expect(new.count == 1 && new.first?.lowercased() == one)
+            #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+            #expect(try String(contentsOfFile: site.trashed + "/" + one, encoding: .utf8) == other)
+        }
     }
 
     @Test(arguments: Reason.allCases)
@@ -535,15 +559,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             expected = .changes(files: 1, untracked: 0)
         case .caseOfDisk:
             try await disk.run(place, "config", "core.ignoreCase", "true")
+            let isAnother = try disk.tells("a.txt", "A.txt")
             try write("A.txt")
-            try #require(try await disk.run(place, "status", "--porcelain").isEmpty)
-            expected = .changes(files: 0, untracked: 1)
-        case .twoCases:
-            for name in ["x.log", "X.log"] { try write(name) }
-            expected = .hiddenFiles
-        case .twoAccents:
-            for name in ["\u{E9}.log", "e\u{301}.log"] { try write(name) }
-            expected = .hiddenFiles
+            // Git takes it for the one that it has. Where the disk does too, that one has another text now.
+            try #require(try await disk.run(place, "status", "--porcelain").isEmpty == isAnother)
+            expected = isAnother ? .changes(files: 0, untracked: 1) : .changes(files: 1, untracked: 0)
         case .nameOfCopy:
             _ = try disk.folder("trees/exportar/" + RecordCopy.name)
             expected = .extraRecord
