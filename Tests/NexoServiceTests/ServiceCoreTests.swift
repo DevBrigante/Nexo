@@ -21,6 +21,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _ignoresHangUp = false
     private var _hidesInput = false
     private var _readsKeys = true
+    private var _unread = ""
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
@@ -73,6 +74,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         get { lock.withLock { _readsKeys } }
         set { lock.withLock { _readsKeys = newValue } }
     }
+    /// Printed, and still in the terminal: the service only gets it by draining.
+    var unread: String {
+        get { lock.withLock { _unread } }
+        set { lock.withLock { _unread = newValue } }
+    }
     var folder: String {
         get { lock.withLock { _folder } }
         set { lock.withLock { _folder = newValue } }
@@ -115,6 +121,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func currentFolder() -> String? { folder }
     func hidesInput() -> Bool { hidingInput }
     func readsKeys() -> Bool { readingKeys }
+    func drain() {
+        let text = unread
+        unread = ""
+        if !text.isEmpty { onOutput?(Data(text.utf8)) }
+    }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }
     var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
     func terminate() { lock.withLock { _terminated = true } }

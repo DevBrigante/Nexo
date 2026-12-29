@@ -1086,6 +1086,29 @@ import Testing
         #expect(await lines(shown, id) == ["in use"])
     }
 
+    /// The shell clears the screen and goes to the prompt, and the first key gets to the service before that output.
+    @Test func `a clear still unread when the first key arrives keeps the previous text`() async throws {
+        let first = Service(folder)
+        let (client, inbox) = try first.window()
+        let id = try await open(client)
+        try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
+        #expect(try await quit(client) == .ended)
+
+        let second = Service(folder)
+        let (again, shown) = try second.window()
+        _ = try await list(again)
+        try await attach(again, [id])
+        let shell = second.shells.created[0]
+        shell.unread = "\u{1B}[H\u{1B}[2J\u{1B}[3Jprompt"
+        again.sendInput(id, Data("a".utf8))
+        try #require(await waitUntil { shell.typed == "a" })
+        // One already read by then is not delivered by the key.
+        shell.emit(shell.unread + " in use")
+        try #require(await waitUntil { await shown.text[id]?.contains(" in use") == true })
+        let mark = "── Sessão restaurada  ·  09:18 " + String(repeating: "─", count: 12)
+        #expect(await lines(shown, id) == ["one", "two", "", mark, "", "prompt in use"])
+    }
+
     @Test func `what a shell leaves on when it exits by itself does not reach the next one`() async throws {
         let first = Service(folder)
         let (client, _) = try first.window()

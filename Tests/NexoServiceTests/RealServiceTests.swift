@@ -654,9 +654,31 @@ struct RealServiceTests {
         check(isInOrder, "previous-text-before-mark")
 
         // The person is at the prompt, and what is erased now is gone.
-        _ = try await again.run(id, "printf '\\e[H\\e[2J\\e[3J'")
-        check(await !shown().contains("before-the-end"), "erased-at-the-prompt")
+        let isErased = try await waitUntil {
+            _ = try await again.run(id, "printf '\\e[H\\e[2J\\e[3J'")
+            return await !shown().contains("before-the-end")
+        }
+        check(isErased, "erased-at-the-prompt")
         withExtendedLifetime(second) {}
+    }
+
+    /// The queue is held all along, so nothing else may read the terminal.
+    @Test(.enabled(if: hasPTY, "the system refused to open a PTY"))
+    func `what a shell printed before it reads keys is there after a drain`() throws {
+        var shell = UserShell(path: "/bin/zsh", environment: [:])
+        shell.options = ["-f", "-c", "printf before; /bin/stty -icanon; exec /bin/sleep 60"]
+        let queue = DispatchQueue(label: "drain")
+        let process = try PTYProcess(shell: shell, folder: "/", grid: defaultGrid, queue: queue)
+        var output = Data()
+        queue.sync {
+            process.monitor(onOutput: { output += $0 }, onFinish: {})
+            let limit = ContinuousClock.now + .seconds(60)
+            while !process.readsKeys(), ContinuousClock.now < limit { usleep(1000) }
+            #expect(process.readsKeys() && output.isEmpty)
+            process.drain()
+            #expect(output == Data("before".utf8))
+            process.terminate()
+        }
     }
 
     /// As `sudo` and `ssh` do: the terminal goes on giving whole lines, without showing them.

@@ -17,6 +17,8 @@ protocol TerminalProcess: AnyObject {
     func hidesInput() -> Bool
     /// Whether what is typed now goes key by key to who reads it, as at the prompt of a shell.
     func readsKeys() -> Bool
+    /// Delivers now what was already printed and not read yet.
+    func drain()
     func currentFolder() -> String?
     /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
     /// the system does not tell.
@@ -31,6 +33,7 @@ protocol TerminalProcess: AnyObject {
 extension TerminalProcess {
     func foregroundGroup() -> pid_t? { nil }
     func readsKeys() -> Bool { true }
+    func drain() {}
 }
 
 typealias ProcessOpener = (UserShell, _ folder: String, Grid, DispatchQueue) throws(NexoError) -> any TerminalProcess
@@ -111,15 +114,19 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         return false
     }
 
+    /// The limit avoids getting stuck with a program that keeps writing. It is far more than a terminal holds unread.
+    func drain() {
+        var chunks = 0
+        while readSource != nil, chunks < 256, readChunk() { chunks += 1 }
+    }
+
     private func shellExited() {
         waitpid(pid, nil, 0)
         exited = true
         exitSource?.cancel()
         exitSource = nil
-        // The last thing the shell wrote may not have been read yet. The limit avoids getting stuck with a
-        // program that keeps writing.
-        var chunks = 0
-        while readSource != nil, chunks < 256, readChunk() { chunks += 1 }
+        // The last thing the shell wrote may not have been read yet.
+        drain()
         onFinish?()
         onOutput = nil
         onFinish = nil
