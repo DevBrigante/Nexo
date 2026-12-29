@@ -141,6 +141,9 @@ struct GitCommand: Sendable {
         var stop: Stop?
         /// Git gets a moment to take its locks away before it is killed.
         var isWriting = false
+        /// NUL-delimited literal names. Never put them in the command line.
+        var input: Data?
+        var rejectWarnings = false
     }
 
     /// `nil` when it did not start, was too slow, said more than `limit` bytes or was killed.
@@ -160,7 +163,14 @@ struct GitCommand: Sendable {
         process.executableURL = URL(filePath: executable)
         process.arguments = ["-C", folder] + Self.fixedSettings.flatMap { ["-c", $0] } + arguments
         process.environment = environment(options)
-        process.standardInput = FileHandle.nullDevice
+        let input = options.input.map { _ in Pipe() }
+        if let input {
+            let fd = input.fileHandleForWriting.fileDescriptor
+            guard fcntl(fd, F_SETNOSIGPIPE, 1) == 0, fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw .notStarted }
+            process.standardInput = input
+        } else {
+            process.standardInput = FileHandle.nullDevice
+        }
         process.standardOutput = output
         process.standardError = errors
         process.terminationHandler = { _ in ended.signal() }
@@ -178,7 +188,7 @@ struct GitCommand: Sendable {
         do throws(Failure) {
             said = try Self.read(
                 output.fileHandleForReading.fileDescriptor, errors.fileHandleForReading.fileDescriptor,
-                until: deadline, limit: limit, options.stop
+                until: deadline, limit: limit, options.stop, input?.fileHandleForWriting, options.input ?? Data()
             )
             // One that has nothing else to say may still take long to end.
             while true {
@@ -208,6 +218,7 @@ struct GitCommand: Sendable {
         }
         // No signal from here on: Git ended by itself, and the number may already be of another group.
         let code = process.terminationStatus
+        if options.rejectWarnings && !said.errors.isEmpty { throw .killed }
         return Answer(code: code, data: said.output, complaint: code == 0 ? nil : Self.complaint(said.errors))
     }
 
@@ -244,7 +255,9 @@ struct GitCommand: Sendable {
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_NO_LAZY_FETCH": "1",
             // An older Git does not know the line above. With no protocol allowed, it has nowhere to fetch from.
-            "GIT_ALLOW_PROTOCOL": "none",
+            "GIT_ALLOW_PROTOCOL": "",
+            "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_PAGER": "cat",
         ]
         environment["GIT_INDEX_FILE"] = options.index
         guard !options.settings.isEmpty else { return environment }
@@ -258,10 +271,16 @@ struct GitCommand: Sendable {
 
     /// Everything up to the end of both. Of the errors, only the start is kept.
     private static func read(
-        _ output: Int32, _ errors: Int32, until deadline: Deadline, limit: Int, _ stop: Stop?
+        _ output: Int32, _ errors: Int32, until deadline: Deadline, limit: Int, _ stop: Stop?,
+        _ writer: FileHandle?, _ input: Data
     ) throws(Failure) -> (output: Data, errors: Data) {
         var all = Data(), complaints = Data(), chunk = [UInt8](repeating: 0, count: 4096)
         var sources = [output, errors].map { pollfd(fd: $0, events: Int16(POLLIN), revents: 0) }
+        var offset = 0
+        if let writer {
+            if input.isEmpty { try? writer.close() }
+            else { sources.append(pollfd(fd: writer.fileDescriptor, events: Int16(POLLOUT), revents: 0)) }
+        }
         while sources.contains(where: { $0.fd >= 0 }) {
             if stop?.isAsked == true { throw .stopped }
             guard deadline.remaining() > 0 else { throw .late }
@@ -269,6 +288,19 @@ struct GitCommand: Sendable {
             guard found >= 0 || errno == EINTR else { throw .killed }
             guard found > 0 else { continue }
             for i in sources.indices where sources[i].fd >= 0 && sources[i].revents != 0 {
+                if i == 2 {
+                    let count = input.withUnsafeBytes { bytes in
+                        Darwin.write(sources[i].fd, bytes.baseAddress! + offset, min(input.count - offset, 4096))
+                    }
+                    if count < 0, errno == EINTR || errno == EAGAIN { continue }
+                    guard count > 0 else { throw .killed }
+                    offset += count
+                    if offset == input.count {
+                        try? writer?.close()
+                        sources[i].fd = -1
+                    }
+                    continue
+                }
                 let count = Darwin.read(sources[i].fd, &chunk, chunk.count)
                 if count < 0, errno == EINTR { continue }
                 guard count >= 0 else { throw .killed }
