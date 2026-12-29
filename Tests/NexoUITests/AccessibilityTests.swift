@@ -654,7 +654,7 @@ struct KeyboardAccessibilityTests {
             await settle(scene)
             #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
         }
-        #expect(spoken == ["Abrir outra pasta…", "Fechar"])
+        #expect(spoken == ["Abrir outra pasta…, botão", "Fechar, botão"])
 
         // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
         scene.key("\t", code: 48)
@@ -935,6 +935,23 @@ struct KeyboardAccessibilityTests {
         })
         await settle(scene)
         #expect(isOnClose() && scene.window.firstResponder === host)
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `each button Tab gets to is told once, with what it is, and the keyboard stays with the panel`(kind: Panel) async throws {
+        var spoken: [String] = []
+        let scene = Scene(), panel = try await open(kind, in: scene, spoken: { spoken.append($0) })
+        panel.write("zzz")
+        await settle(scene)
+        spoken = []
+        repeat {
+            scene.key("\t", code: 48)
+            await settle(scene)
+            #expect(panel.isOnField() == panel.hasKeyboard)
+        } while !panel.isOnField() && spoken.count < 5
+        #expect(spoken == (kind == .search
+            ? ["Limpar busca, botão", "Fechar, botão"]
+            : ["Limpar filtro, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
     }
 
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {

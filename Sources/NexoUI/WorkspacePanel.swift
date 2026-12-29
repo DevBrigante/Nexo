@@ -282,9 +282,9 @@ final class WorkspacePanelModel {
         showsFocusRing = true
         // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
         switch focus {
-        case .clearFilter: onAnnounce(Self.clearTitle)
-        case .openFolder: onAnnounce(Self.openFolderTitle)
-        case .close: onAnnounce(Self.closeTitle)
+        case .clearFilter: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
+        case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
+        case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
         case .filter, .list: break
         }
     }

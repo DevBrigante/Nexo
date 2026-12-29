@@ -191,8 +191,8 @@ final class SearchPanelModel {
         showsFocusRing = true
         // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
         switch focus {
-        case .clearSearch: onAnnounce(Self.clearTitle)
-        case .close: onAnnounce(Self.closeTitle)
+        case .clearSearch: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
+        case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
         case .field, .list: break
         }
     }

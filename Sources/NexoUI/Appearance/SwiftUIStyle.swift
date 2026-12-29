@@ -110,6 +110,9 @@ struct SwiftUIButton: View {
     var width: CGFloat? = nil
     let action: () -> Void
 
+    /// What VoiceOver is told when Tab gets to a button of a panel that keeps the keyboard, as it says one by itself.
+    static func spokenName(_ title: String) -> String { "\(title), botão" }
+
     var body: some View {
         Button(action: action) {
             Text(title)
