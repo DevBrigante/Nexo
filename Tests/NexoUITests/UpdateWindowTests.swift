@@ -108,7 +108,16 @@ struct UpdateWindowTests {
         }
         let cancel = try #require(scene.canvas.notice?.button)
         #expect(cancel.label.text == "Cancelar")
-        scene.click(cancel)
+        if step == .download {
+            let point = scene.center(cancel)
+            scene.mouse(.leftMouseDown, point.x, point.y)
+            for mb in 9...12 {
+                engine.progress?(Int64(mb) * 1_000_000, 18_000_000)
+                #expect(scene.canvas.notice?.button === cancel)
+                #expect(scene.canvas.notice?.text.accessibleText == "Baixando o Nexo 1.2…  \(mb) de 18 MB")
+            }
+            scene.mouse(.leftMouseUp, point.x, point.y)
+        } else { scene.click(cancel) }
         engine.resume()
         try #require(await waitUntil { engine.resumed == 1 })
         #expect(engine.flow.state == .idle && frame.isFocused)

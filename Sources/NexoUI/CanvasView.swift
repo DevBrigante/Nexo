@@ -783,14 +783,17 @@ final class CanvasView: NSView {
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
-        notice?.removeFromSuperview()
-        notice = replacement.map {
-            NoticeView($0, theme: theme) { [weak self] in
-                self?.ignoresSecondClick = true
-                onAction()
-            }
+        let action = { [weak self] in
+            self?.ignoresSecondClick = true
+            onAction()
         }
-        if let notice { noticeLayer.addSubview(notice) }
+        if let notice, notice.updateProgress(replacement) {
+            notice.button?.onClick = action
+        } else {
+            notice?.removeFromSuperview()
+            notice = replacement.map { NoticeView($0, theme: theme, onAction: action) }
+            if let notice { noticeLayer.addSubview(notice) }
+        }
         placePanelAndNotice()
         contentChanged()
     }

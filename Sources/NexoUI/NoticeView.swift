@@ -388,7 +388,7 @@ final class NoticeBoard {
 }
 
 final class NoticeView: NSView {
-    let notice: CanvasNotice
+    private(set) var notice: CanvasNotice
     let text: TextLabel
     let button: ActionButton?
     private var tokens: Tokens
@@ -406,6 +406,17 @@ final class NoticeView: NSView {
             button.onClick = onAction
             addSubview(button)
         }
+    }
+
+    /// Preserve the button and its mouse tracking through progress events.
+    func updateProgress(_ next: CanvasNotice?) -> Bool {
+        guard case .update(let previous) = notice, previous.isProgress,
+              case .update(let progress) = next, progress.isProgress else { return false }
+        notice = .update(progress)
+        text.text = progress.text
+        text.accessibleText = progress.text
+        needsLayout = true
+        return true
     }
 
     private static func textColor(_ tone: CanvasNotice.Tone, _ tokens: Tokens) -> NSColor {
