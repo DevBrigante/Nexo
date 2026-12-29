@@ -35,8 +35,11 @@ public actor NexoClient {
     /// `onAnswer` gets the answer when it arrives, before anything the service sent after it is received, and nothing when
     /// the request failed. What comes after `request` returns has no such order: what events also tell belongs here, or it
     /// may take the place of something newer. Like `receive`, it must not wait for a `request`.
+    ///
+    /// With `isCancellable`, cancelling the task ends the wait, and an answer that comes later is ignored. Only for what
+    /// changes nothing: the service does it all the same.
     public func request<R: Decodable & Sendable>(
-        _ request: Request, as type: R.Type, onAnswer: (@Sendable (R) async -> Void)? = nil
+        _ request: Request, as type: R.Type, isCancellable: Bool = false, onAnswer: (@Sendable (R) async -> Void)? = nil
     ) async throws -> R {
         guard !disconnected else { throw NexoError.channelClosed }
         lastNumber += 1
@@ -50,11 +53,22 @@ public actor NexoClient {
         } else {
             readAnswer = nil
         }
-        let body = try await withCheckedThrowingContinuation { continuation in
-            waiters[n] = Waiter(continuation: continuation, onAnswer: readAnswer)
-            channel.send(frame)
+        if isCancellable { try Task.checkCancellation() }
+        let body = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                waiters[n] = Waiter(continuation: continuation, onAnswer: readAnswer)
+                channel.send(frame)
+            }
+        } onCancel: {
+            // It gets its turn only after the waiter is there.
+            if isCancellable { Task { await self.stopWaiting(for: n) } }
         }
         return try Message.readResponse(body, as: type)
+    }
+
+    /// The answer takes the waiter away too, and whoever does it first is the one that goes on with it.
+    private func stopWaiting(for n: Int) {
+        waiters.removeValue(forKey: n)?.continuation.resume(throwing: CancellationError())
     }
 
     /// Who the service is, when it was not confirmed to be of the same build.

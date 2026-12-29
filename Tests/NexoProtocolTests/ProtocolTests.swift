@@ -116,6 +116,47 @@ import Testing
         service.close()
     }
 
+    @Test func `a request that is cancelled leaves nobody waiting, and its late answer is ignored`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let cancelled = Task { try await client.request(.clock, as: Int.self, isCancellable: true) }
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        cancelled.cancel()
+        await #expect(throws: CancellationError.self) { try await cancelled.value }
+
+        async let answer = client.request(.clock, as: Int.self, isCancellable: true)
+        let next = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(1), n: call.n))
+        service.send(try Message.encode(.success(2), n: next.n))
+        #expect(try await answer == 2)
+        client.close()
+        service.close()
+    }
+
+    @Test func `cancelling a request whose answer arrived changes nothing`() async throws {
+        let (raw, service) = try pair()
+        let client = NexoClient(channel: Channel(descriptor: raw, inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        let (arrivals, arrival) = AsyncStream.makeStream(of: Int.self)
+        let (gate, opening) = AsyncStream.makeStream(of: Void.self)
+        let request = Task {
+            try await client.request(.clock, as: Int.self, isCancellable: true) { answer in
+                arrival.yield(answer)
+                for await _ in gate { break }
+            }
+        }
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        service.send(try Message.encode(.success(7), n: call.n))
+        for await answer in arrivals {
+            #expect(answer == 7)
+            break
+        }
+        request.cancel()
+        opening.yield()
+        #expect(try await request.value == 7)
+        client.close()
+        service.close()
+    }
+
     @Test func `an unknown request is read without a request, and broken JSON is refused`() throws {
         let unknown = try Message.readCall(Data(#"{"n":3,"body":{"nonexistent":{}}}"#.utf8))
         #expect(unknown.n == 3)
