@@ -1384,8 +1384,8 @@ final class WorkspaceController {
 }
 
 extension TerminalState {
-    /// In the folder of this project, or below it.
+    /// In the folder of this project, or below it. By bytes: an accent after the slash joins it in one character.
     func isInFolder(of workspace: Workspace) -> Bool {
-        folder == workspace.folder || folder.hasPrefix(workspace.folder + "/")
+        folder == workspace.folder || folder.utf8.starts(with: (workspace.folder + "/").utf8)
     }
 }
