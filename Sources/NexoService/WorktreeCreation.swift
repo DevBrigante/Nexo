@@ -41,6 +41,7 @@ struct WorktreeCreation: GitWorker {
     let plan: WorktreePlan
     var limits = Limits()
     let stop: GitCommand.Stop
+    var copy: LocalFileCopy? = nil
 
     /// Everything that can be told quickly, and without changing anything.
     func check(in repository: Repository) -> WorktreeProblem? {
@@ -65,6 +66,7 @@ struct WorktreeCreation: GitWorker {
             try confirmOff(work.programs, in: repository.top, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
             else { throw .other }
+            try copy?.confirm(self, repository, work.commit, work.folder)
             folder = work.folder
             return .created(try write(work, repository))
         } catch {
@@ -367,6 +369,7 @@ struct WorktreeCreation: GitWorker {
         guard let now = Self.made(in: folder, repository), now == made else { throw .other }
         // A file that somebody already put there is theirs, and more so with an index: Git would take it for one of its own.
         guard Self.isBlank(folder, made) else { throw .other }
+        try copy?.remember(folder, made.record)
         // With both folders written here, no setting takes the files anywhere else. And over a file that comes from here on
         // Git writes nothing: `reset` and `checkout -f` would.
         try demand(
@@ -374,10 +377,12 @@ struct WorktreeCreation: GitWorker {
             in: folder, until: .init(awakeFor: limits.files), settings: settings, isWriting: true
         )
 
+        try copy?.publish(self, repository, made.record, made.identity)
         guard let whole = Self.made(in: folder, repository), whole.identity == made.identity else { throw .other }
         // That may have taken long, and somebody may already work in it.
         try confirmHead(work, made, until: .init(awakeFor: limits.adding))
         // Another lock is of somebody else, and stays.
+        if copy != nil, Self.made(in: folder, repository) != made { throw .other }
         if whole.lock == Self.lockReason {
             try demand(
                 ["worktree", "unlock", "--", folder], in: top, until: .init(awakeFor: limits.adding), settings: settings,
