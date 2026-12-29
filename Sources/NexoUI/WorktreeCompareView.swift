@@ -358,6 +358,51 @@ final class WorktreeCompareView: CardModalView {
     }
 }
 
+/// SwiftUI supplies the available width. TextLabel places the baseline inside the design's line box.
+private struct DiffLabel: NSViewRepresentable {
+    let text: String
+    let font: NSFont
+    let color: ColorValue
+    let height: CGFloat
+    var centered = false
+    var truncation: NSLineBreakMode = .byTruncatingMiddle
+
+    final class Box: NSView {
+        let label: TextLabel
+
+        init(_ label: TextLabel) {
+            self.label = label
+            super.init(frame: .zero)
+            addSubview(label)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError() }
+
+        override var isFlipped: Bool { true }
+
+        override func layout() {
+            super.layout()
+            label.place(x: 0, midY: bounds.midY, width: bounds.width, isExact: true)
+        }
+    }
+
+    func makeNSView(context: Context) -> Box {
+        Box(TextLabel(text, font: font, color: color.ns, centered: centered, truncation: truncation))
+    }
+
+    func updateNSView(_ box: Box, context: Context) {
+        box.label.text = text
+        box.label.color = color.ns
+        box.needsLayout = true
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView box: Box, context: Context) -> CGSize? {
+        let width = box.label.naturalWidth
+        return CGSize(width: min(width, proposal.width ?? width), height: height)
+    }
+}
+
 private struct WorktreeCompareBodyView: View {
     private typealias D = Metrics.Diff
     let model: WorktreeCompareView.Model
@@ -380,18 +425,12 @@ private struct WorktreeCompareBodyView: View {
 
     private var branchHeader: some View {
         HStack(spacing: 0) {
-            HStack(spacing: D.branchArrowGap) {
-                Text(state.sourceBranch)
-                    .font(Fonts.diffBranches.swiftUI)
-                    .foregroundStyle(tokens.text.swiftUI)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+            HStack(spacing: 0) {
+                DiffLabel(text: state.sourceBranch, font: Fonts.diffBranches, color: tokens.text, height: D.branchArrow)
                 SwiftUIIcon(icon: .arrow, size: D.branchArrow, color: tokens.secondary)
-                Text(state.targetBranch)
-                    .font(Fonts.diffBranches.swiftUI)
-                    .foregroundStyle(tokens.text.swiftUI)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                    .padding(.leading, D.branchArrowGap)
+                    .padding(.trailing, D.targetGap)
+                DiffLabel(text: state.targetBranch, font: Fonts.diffBranches, color: tokens.text, height: D.branchArrow)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(state.sourceBranch) para \(state.targetBranch)")
@@ -399,12 +438,13 @@ private struct WorktreeCompareBodyView: View {
             Spacer(minLength: D.summaryGap)
 
             if state.showsFileList, let diff = state.diff {
-                Text(WorktreePresentation.modalSummary(
-                    added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
-                ))
-                .font(Fonts.diffSummary.swiftUI)
-                .foregroundStyle(tokens.success.swiftUI)
-                .lineLimit(1)
+                DiffLabel(
+                    text: WorktreePresentation.modalSummary(
+                        added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
+                    ),
+                    font: Fonts.diffSummary, color: tokens.success, height: D.branchArrow
+                )
+                .frame(minWidth: D.summaryWidth, alignment: .leading)
                 .fixedSize()
                 .accessibilityLabel(WorktreePresentation.spokenModalSummary(
                     added: diff.addedLines, removed: diff.removedLines, files: diff.totalFiles
@@ -413,7 +453,8 @@ private struct WorktreeCompareBodyView: View {
         }
         .padding(.leading, D.branchX)
         .padding(.trailing, D.summaryRight)
-        .frame(height: D.branchBarHeight)
+        .padding(.top, D.branchMidY - Metrics.Dialog.header - Metrics.border - D.branchArrow / 2)
+        .frame(height: D.branchBarHeight, alignment: .top)
     }
 
     @ViewBuilder
@@ -426,6 +467,7 @@ private struct WorktreeCompareBodyView: View {
                 subtitle: "Lendo as alterações da worktree."
             ) {
                 IndeterminateBar(tokens: tokens, maxWidth: D.progressWidth)
+                    .offset(x: D.progressOffset)
                     .padding(.top, D.stateSubtitleToBar)
             }
         case .identical(let header):
@@ -481,24 +523,29 @@ private struct WorktreeCompareBodyView: View {
     private func centeredState<Extra: View>(
         icon: Icon, title: String, subtitle: String, @ViewBuilder extra: () -> Extra
     ) -> some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-            SwiftUIIcon(icon: icon, size: D.stateIcon, color: tokens.secondary)
-            Text(title)
-                .font(Fonts.diffStateTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .multilineTextAlignment(.center)
+        GeometryReader { proxy in
+            let fullHeight = D.size.height - D.bottomDividerFromBottom - D.topDividerY - Metrics.border
+            let top = max(0, D.stateTop - (fullHeight - proxy.size.height) / 2)
+            VStack(spacing: 0) {
+                SwiftUIIcon(icon: icon, size: D.stateIcon, color: tokens.secondary)
+                    .offset(x: D.stateIconOffset)
+                DiffLabel(
+                    text: title, font: Fonts.diffStateTitle, color: tokens.text,
+                    height: D.stateTitleHeight, centered: true
+                )
                 .padding(.top, D.stateIconToTitle)
-            Text(subtitle)
-                .font(Fonts.secondaryText.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .multilineTextAlignment(.center)
+                DiffLabel(
+                    text: subtitle, font: Fonts.secondaryText, color: tokens.secondary,
+                    height: D.stateSubtitleHeight, centered: true
+                )
                 .padding(.top, D.stateTitleToSubtitle)
-            extra()
-            Spacer(minLength: 0)
+                extra()
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.leading, D.sectionLineX)
+            .padding(.trailing, D.sectionLineRight)
+            .padding(.top, top)
         }
-        .padding(.horizontal, D.stateHorizontalPadding)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func splitDiff(_ diff: WorktreeDiff, selectedIndex: Int) -> some View {
@@ -684,15 +731,15 @@ private struct WorktreeCompareBodyView: View {
         case .unknown:
             "Não foi possível conferir alterações sem commit."
         }
-        return Text(text)
-            .font(Fonts.secondaryText.swiftUI)
-            .foregroundStyle(tokens.secondary.swiftUI)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.leading, D.contentLeading + D.contentHeaderLeading)
-            .padding(.trailing, D.contentTrailing)
-            .frame(maxWidth: .infinity, minHeight: D.noteHeight, maxHeight: D.noteHeight, alignment: .leading)
-            .accessibilityLabel(text)
+        return DiffLabel(
+            text: text, font: Fonts.secondaryText, color: tokens.secondary,
+            height: D.noteHeight, truncation: .byTruncatingTail
+        )
+        .padding(.leading, D.contentLeading + D.contentHeaderLeading)
+        .padding(.trailing, D.contentTrailing)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.bottom, D.noteToDivider - D.noteHeight / 2)
+        .accessibilityLabel(text)
     }
 
     private struct LineRow {

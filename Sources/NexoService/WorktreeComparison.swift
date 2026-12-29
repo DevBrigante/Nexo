@@ -27,9 +27,8 @@ struct WorktreeComparison {
     var limits = Limits()
     let stop: GitCommand.Stop
 
-    /// Full comparison for the compare modal. Retries once if HEAD, branches, or worktree identity changed mid-read.
-    func compare(_ request: WorktreeCompareRequest) -> WorktreeCompareReport {
-        let deadline = GitCommand.Deadline(awakeFor: limits.compare)
+    /// Full comparison for the compare modal. Retries once if a branch commit changed mid-read.
+    func compare(_ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline) -> WorktreeCompareReport {
         do throws(WorktreeCompareProblem) {
             for attempt in 0..<2 {
                 let (context, report) = try compareOnce(request, until: deadline)
@@ -121,13 +120,12 @@ struct WorktreeComparison {
 
     /// Lightweight diff summary for the worktree panel row and canvas area label.
     /// When `sourceBranch == targetBranch`, checks only whether the single worktree is clean within the summary deadline.
-    func summary(_ request: WorktreeCompareRequest) -> WorktreeDiffSummaryReport {
-        let deadline = GitCommand.Deadline(awakeFor: limits.summary)
+    func summary(_ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline) -> WorktreeDiffSummaryReport {
         do throws(WorktreeCompareProblem) {
             if request.sourceBranch == request.targetBranch {
                 for attempt in 0..<2 {
                     let (context, isClean) = try singleCleanStatusOnce(request, until: deadline)
-                    if try matchesSingleSnapshot(context, request: request, until: deadline) {
+                    if try matchesSnapshot(context, request: request, until: deadline) {
                         return isClean ? .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)) : .unavailable
                     }
                     if attempt == 1 { return .unavailable }
@@ -292,35 +290,7 @@ struct WorktreeComparison {
         )
     }
 
-    private func matchesSingleSnapshot(
-        _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
-    ) throws(WorktreeCompareProblem) -> Bool {
-        guard let repository = WorktreeCreation.Repository(project: request.project),
-              repository.records.common == context.commonRecord,
-              let resolvedSource = GitCommand.resolved(request.sourcePath),
-              resolvedSource == context.sourcePath,
-              repository.records.owner(of: resolvedSource) == context.owner,
-              WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
-            return false
-        }
-        let head = try ask(
-            context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
-            in: context.sourcePath, until: deadline, settings: context.off
-        )
-        guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
-            return false
-        }
-        do throws(WorktreeCompareProblem) {
-            let current = try resolveBranch(
-                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            return current == context.sourceCommit
-        } catch .branchMissing {
-            return false
-        }
-    }
-
-    /// Re-verifies worktree identity, HEAD, and both branch commits at the end of a read so mixed-moment snapshots are rejected.
+    /// Only a moved commit can be retried. Never switch to a replacement worktree during the same request.
     private func matchesSnapshot(
         _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> Bool {
@@ -330,26 +300,23 @@ struct WorktreeComparison {
               resolvedSource == context.sourcePath,
               repository.records.owner(of: resolvedSource) == context.owner,
               WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
-            return false
+            throw .failed
         }
         let head = try ask(
             context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
             in: context.sourcePath, until: deadline, settings: context.off
         )
         guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
-            return false
+            throw .failed
         }
-        do throws(WorktreeCompareProblem) {
-            let currentSource = try resolveBranch(
-                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            let currentTarget = try resolveBranch(
-                request.targetBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
-            )
-            return currentSource == context.sourceCommit && currentTarget == context.targetCommit
-        } catch .branchMissing {
-            return false
-        }
+        let source = try resolveBranch(
+            request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+        )
+        if request.sourceBranch == request.targetBranch { return source == context.sourceCommit }
+        let target = try resolveBranch(
+            request.targetBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+        )
+        return source == context.sourceCommit && target == context.targetCommit
     }
 
     private func confirmOff(
@@ -419,7 +386,7 @@ struct WorktreeComparison {
             let answer = try git.run(
                 context.prefix + [
                     "--work-tree", context.sourcePath, "status", "--porcelain=v1", "-z",
-                    "--untracked-files=normal", "--ignore-submodules=all",
+                    "--untracked-files=normal", "--ignore-submodules=dirty",
                 ],
                 in: context.sourcePath, until: deadline, limit: limits.statusLimit,
                 GitCommand.Options(settings: context.off, stop: stop)
@@ -536,7 +503,7 @@ struct WorktreeComparison {
                 let matched = Self.splitDiffSections(answer.data).filter {
                     Self.parseDiffHeaderPath($0) == rawEntries[i].path
                 }
-                if matched.isEmpty, !answer.data.isEmpty {
+                guard !matched.isEmpty else {
                     files[i].isTruncated = true
                     isTruncated = true
                     continue
@@ -929,15 +896,17 @@ struct WorktreeComparison {
 /// Enforces at most one active full comparison and one active summary across the service, with short queues
 /// and per-connection replacement and disconnect cancellation.
 final class WorktreeComparer: Sendable {
-    private final class Lane<Output: Sendable>: Sendable {
-        struct Job: Sendable {
+    final class Lane<Output: Sendable>: Sendable {
+        private struct Job: Sendable {
             let connection: ObjectIdentifier?
             let stop: GitCommand.Stop
-            let work: @Sendable (GitCommand.Stop) -> Output
+            let folder: String
+            let deadline: GitCommand.Deadline
+            let work: @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output
             let finish: @Sendable (Output) -> Void
         }
 
-        struct State {
+        private struct State {
             var isStopped = false
             var running: Job?
             var queued: [Job] = []
@@ -945,10 +914,17 @@ final class WorktreeComparer: Sendable {
 
         private let queue: DispatchQueue
         private let maxQueued: Int
+        private let timeout: Duration
+        private let timedOutValue: Output
         private let cancelledValue: Output
+        // A timed-out disk call still owns its thread until the disk answers.
+        private let reading = Mutex<Set<String>>([])
+        private let maxReaders = 4
         private let state = Mutex(State())
 
-        init(label: String, maxQueued: Int, cancelledValue: Output) {
+        init(label: String, maxQueued: Int, timeout: Duration, timedOutValue: Output, cancelledValue: Output) {
+            self.timeout = timeout
+            self.timedOutValue = timedOutValue
             queue = DispatchQueue(label: label)
             self.maxQueued = max(0, maxQueued)
             self.cancelledValue = cancelledValue
@@ -964,11 +940,14 @@ final class WorktreeComparer: Sendable {
         }
 
         func submit(
-            connection: ObjectIdentifier?,
-            work: @escaping @Sendable (GitCommand.Stop) -> Output,
+            connection: ObjectIdentifier?, folder: String,
+            work: @escaping @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output,
             finish: @escaping @Sendable (Output) -> Void
         ) {
-            let job = Job(connection: connection, stop: GitCommand.Stop(), work: work, finish: finish)
+            let job = Job(
+                connection: connection, stop: GitCommand.Stop(), folder: folder,
+                deadline: GitCommand.Deadline(awakeFor: timeout), work: work, finish: finish
+            )
             let action: SubmitAction = state.withLock { state in
                 if state.isStopped { return .reject(cancelled: []) }
                 var cancelled: [Job] = []
@@ -1002,7 +981,7 @@ final class WorktreeComparer: Sendable {
             switch action {
             case .runNow(let first, let cancelled):
                 for dropped in cancelled { dropped.finish(cancelledValue) }
-                queue.async { [self] in self.runLoop(startingWith: first) }
+                queue.async { [self] in start(first) }
             case .queued(let cancelled):
                 for dropped in cancelled { dropped.finish(cancelledValue) }
             case .reject(let cancelled):
@@ -1042,33 +1021,37 @@ final class WorktreeComparer: Sendable {
             for dropped in cancelled { dropped.finish(cancelledValue) }
         }
 
-        private func runLoop(startingWith first: Job) {
-            var current: Job? = first
-            while let job = current {
-                let output = job.stop.isAsked ? cancelledValue : job.work(job.stop)
-                job.finish(output)
-                let (next, drained): (Job?, [Job]) = state.withLock { state in
-                    state.running = nil
-                    if state.isStopped {
-                        let rest = state.queued
-                        state.queued = []
-                        return (nil, rest)
-                    }
-                    var skipped: [Job] = []
-                    while !state.queued.isEmpty {
-                        let candidate = state.queued.removeFirst()
-                        if candidate.stop.isAsked {
-                            skipped.append(candidate)
-                        } else {
-                            state.running = candidate
-                            return (candidate, skipped)
-                        }
-                    }
-                    return (nil, skipped)
-                }
-                for dropped in drained { dropped.finish(cancelledValue) }
-                current = next
+        /// Only the serial queue advances the lane. Disk access, including realpath and stat, stays on a worker.
+        private func start(_ job: Job) {
+            let stop = job.stop, deadline = job.deadline, folder = job.folder
+            guard !stop.isAsked else { return finish(stop, cancelledValue) }
+            guard deadline.remaining() > 0, reading.withLock({ folders in
+                folders.count < maxReaders && folders.insert(folder).inserted
+            }) else { return finish(stop, timedOutValue) }
+
+            queue.asyncAfter(deadline: .now() + deadline.remaining()) { [weak self, weak stop] in
+                guard let self, let stop else { return }
+                finish(stop, timedOutValue)
             }
+            DispatchQueue.global().async { [self, work = job.work] in
+                let output = stop.isAsked ? cancelledValue : work(stop, deadline)
+                reading.withLock { _ = $0.remove(folder) }
+                queue.async { [self] in finish(stop, output) }
+            }
+        }
+
+        /// The worker and its timer may both answer, even after another job started.
+        private func finish(_ stop: GitCommand.Stop, _ output: Output) {
+            guard let job = state.withLock({ $0.running }), job.stop === stop else { return }
+            let answer = stop.isAsked ? cancelledValue : (job.deadline.remaining() <= 0 ? timedOutValue : output)
+            stop.ask()
+            job.finish(answer)
+            let next: Job? = state.withLock { state in
+                // stop() and cancel(connection:) remove pending jobs under the same lock.
+                state.running = state.queued.isEmpty ? nil : state.queued.removeFirst()
+                return state.running
+            }
+            if let next { queue.async { [self] in start(next) } }
         }
     }
 
@@ -1105,8 +1088,14 @@ final class WorktreeComparer: Sendable {
     init(git: GitCommand?, limits: WorktreeComparison.Limits = WorktreeComparison.Limits()) {
         backend = .real(
             git: git, limits: limits,
-            compares: Lane(label: "nexo.compare", maxQueued: limits.maxCompareQueue, cancelledValue: .problem(.failed)),
-            summaries: Lane(label: "nexo.compare.summary", maxQueued: limits.maxSummaryQueue, cancelledValue: .unavailable)
+            compares: Lane(
+                label: "nexo.compare", maxQueued: limits.maxCompareQueue, timeout: limits.compare,
+                timedOutValue: .problem(.timedOut), cancelledValue: .problem(.failed)
+            ),
+            summaries: Lane(
+                label: "nexo.compare.summary", maxQueued: limits.maxSummaryQueue, timeout: limits.summary,
+                timedOutValue: .unavailable, cancelledValue: .unavailable
+            )
         )
     }
 
@@ -1168,9 +1157,9 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, let compares, _):
-            compares.submit(connection: connection, work: { stop in
+            compares.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
                 guard let git else { return .problem(.failed) }
-                return WorktreeComparison(git: git, limits: limits, stop: stop).compare(request)
+                return WorktreeComparison(git: git, limits: limits, stop: stop).compare(request, until: deadline)
             }, finish: finish)
         case .mock(let mock):
             let task = Task.detached {
@@ -1194,9 +1183,9 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, _, let summaries):
-            summaries.submit(connection: connection, work: { stop in
+            summaries.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
                 guard let git else { return .unavailable }
-                return WorktreeComparison(git: git, limits: limits, stop: stop).summary(request)
+                return WorktreeComparison(git: git, limits: limits, stop: stop).summary(request, until: deadline)
             }, finish: finish)
         case .mock(let mock):
             let task = Task.detached {

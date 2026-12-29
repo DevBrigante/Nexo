@@ -147,6 +147,55 @@ struct TextPositionTests {
         expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
     }
 
+    @Test func `the comparison header, state messages and destination note sit on their design lines`() async throws {
+        let header = WorktreeDiffHeader(
+            sourceBranch: "feat/filtros", targetBranch: "main",
+            sourceCommit: "a", targetCommit: "b", mergeBase: "b", sourceStatus: .clean
+        )
+        let binary = DiffFile(path: "logo.png", change: .modified, kind: .binary, oldBytes: 32_768, newBytes: 41_984)
+        let text = DiffFile(path: "src/pedidos/Lista.tsx", change: .modified, kind: .text)
+        let single = WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [binary])
+        let diff = WorktreeDiff(header: header, addedLines: 24, removedLines: 8, totalFiles: 2, files: [text, binary])
+        let scene = Scene()
+        func labels(_ view: NSView) -> [TextLabel] {
+            view.subviews.filter { !$0.isHidden }.flatMap { child in
+                (child as? TextLabel).map { [$0] } ?? labels(child)
+            }
+        }
+        for (content, title, subtitle) in [
+            (.loading, "Comparando com main…", "Lendo as alterações da worktree."),
+            (.identical(header), "A mesma versão nas duas branches", "Não há alterações para integrar."),
+            (.diff(single, selectedIndex: 0), "logo.png   ·   32 KB → 41 KB", "A comparação em texto não está disponível."),
+            (.diff(diff, selectedIndex: 0), "", ""),
+        ] as [(WorktreeCompareState.Content, String, String)] {
+            let state = WorktreeCompareState(sourceBranch: "feat/filtros", targetBranch: "main", content: content)
+            let modal = WorktreeCompareView(state: state, theme: .light) { _ in }
+            scene.canvas.show(dialog: modal)
+            let note = "O destino é main. A worktree será mantida."
+            try #require(await waitUntil {
+                scene.window.layoutIfNeeded()
+                return labels(modal.card).contains { $0.text == (state.showsFileList ? note : subtitle) && !$0.frame.isEmpty }
+            })
+            func position(_ text: String, expected: CGFloat) throws -> CGPoint {
+                let label = try #require(labels(modal.card).first { $0.text == text })
+                let point = modal.convert(CGPoint(x: label.frame.minX, y: label.baseline), from: label.superview)
+                #expect(isClose(point.y, expected), "\(text) at \(point.y), expected \(expected)")
+                return point
+            }
+            let source = try position("feat/filtros", expected: line(177, 15))
+            let destination = try position("main", expected: line(177, 15))
+            #expect(source.x == 145 && abs(destination.x - 296) <= 2)
+            if state.showsFileList {
+                let summary = try position("+24  −8   em 2 arquivos", expected: line(178, 13))
+                let message = try position(note, expected: line(523, 14))
+                #expect(summary.x == 759 && message.x == 380)
+            } else {
+                _ = try position(title, expected: line(middle: 373.5, 18))
+                _ = try position(subtitle, expected: line(middle: 417.5, 14))
+            }
+        }
+    }
+
     @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
         let folder = "/casa/worktrees/app-pedidos/exportar"
         for (problem, card, text, secondary, buttons, weight) in [

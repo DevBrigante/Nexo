@@ -17,8 +17,6 @@ private final class CompareStub: Sendable {
         var compareReport: WorktreeCompareReport = .problem(.failed)
         var summaries: [String: WorktreeDiffSummaryReport] = [:]
         var compareRequests: [WorktreeCompareRequest] = []
-        var summaryRequests: [WorktreeCompareRequest] = []
-        var holdsCompare = false
     }
 
     private let state = Mutex(State())
@@ -35,13 +33,7 @@ private final class CompareStub: Sendable {
         state.withLock { $0.summaries[sourcePath] = report }
     }
 
-    var holdsCompare: Bool {
-        get { state.withLock { $0.holdsCompare } }
-        set { state.withLock { $0.holdsCompare = newValue } }
-    }
-
     var compareRequests: [WorktreeCompareRequest] { state.withLock { $0.compareRequests } }
-    var summaryRequests: [WorktreeCompareRequest] { state.withLock { $0.summaryRequests } }
 
     func service() -> TestService {
         TestService(
@@ -54,15 +46,49 @@ private final class CompareStub: Sendable {
             comparer: WorktreeComparer(
                 compare: { [self] request in
                     state.withLock { $0.compareRequests.append(request) }
-                    while holdsCompare { try? await Task.sleep(for: .milliseconds(10)) }
                     return state.withLock { $0.compareReport }
                 },
                 summary: { [self] request in
-                    state.withLock { $0.summaryRequests.append(request) }
                     return state.withLock { $0.summaries[request.sourcePath] ?? .unavailable }
                 }
             )
         )
+    }
+}
+
+/// Holds one actual service response while the same channel continues carrying newer requests and replies.
+private actor DelayedReply<Report: Decodable & Sendable> {
+    private var delayNext = false
+    private var held: (Channel, Frame)?
+    var isHolding: Bool { held != nil }
+
+    func holdNext() { delayNext = true }
+
+    func release() {
+        guard let (channel, frame) = held else { return }
+        held = nil
+        channel.send(frame)
+    }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() { far.send(frame) }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() {
+                if delayNext, frame.kind == .control, (try? Message.readResponse(frame.body, as: Report.self)) != nil {
+                    held = (near, frame)
+                    delayNext = false
+                } else {
+                    near.send(frame)
+                }
+            }
+            near.close()
+        }
+        return windowSide
     }
 }
 
@@ -120,6 +146,11 @@ struct WorktreeCompareViewTests {
         #expect(!scene.project.canCompare(detached))
         #expect(!scene.project.canCompare(preparing))
         #expect(!scene.project.canCompare(unfinished))
+        for folder in [Worktree.Folder.missing, .denied, .volumeMissing, .notResponding] {
+            var unavailable = linked
+            unavailable.folder = folder
+            #expect(!scene.project.canCompare(unavailable))
+        }
 
         // Tab through Nova worktree keeps Comparar enabled; focusing Comparar highlights and acts on the same worktree.
         scene.key("\t", code: 48)
@@ -159,9 +190,9 @@ struct WorktreeCompareViewTests {
             header: header, addedLines: 2, removedLines: 1, totalFiles: 2, files: [file1, file2], isTruncated: false
         )
         stub.setCompare(.diff(diff))
-        stub.holdsCompare = true
-
-        let scene = Scene(service: stub.service())
+        let service = stub.service(), reply = DelayedReply<WorktreeCompareReport>()
+        await reply.holdNext()
+        let scene = Scene(service: service, connect: { try await reply.connect(to: service) })
         await scene.controller.start()
         try await scene.settleReadings()
         scene.project.choose(linked)
@@ -181,7 +212,8 @@ struct WorktreeCompareViewTests {
         #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
 
         // Release response -> transitions to `.diff` and keeps both commit SHAs.
-        stub.holdsCompare = false
+        try #require(await waitUntil { await reply.isHolding })
+        await reply.release()
         try #require(await waitUntil { modal.state.diff != nil })
         scene.window.layoutIfNeeded()
         #expect(scene.project.comparer.lastReport == .diff(diff))
@@ -266,18 +298,21 @@ struct WorktreeCompareViewTests {
 
         // 1. Existing file reveals exact path.
         modal.revealButton.onClick?()
+        try #require(await waitUntil { revealed.count == 1 })
         #expect(revealed == [URL(filePath: logoPath).resolvingSymlinksInPath().standardized.path(percentEncoded: false)])
 
         // 2. If file and its parent subfolder disappear later, falls back to closest existing folder inside worktree.
         try FileManager.default.removeItem(at: assetsDir)
         modal.revealButton.onClick?()
         let assetsResolved = tempDir.appending(path: "assets").resolvingSymlinksInPath().standardized.path(percentEncoded: false)
+        try #require(await waitUntil { revealed.count == 2 })
         #expect(revealed.last == assetsResolved && modal.revealButton.isEnabled)
 
         // 3. If the entire worktree folder disappears, announces to VoiceOver and disables the button.
         try FileManager.default.removeItem(at: tempDir)
         modal.revealButton.onClick?()
-        #expect(!modal.revealButton.isEnabled && !modal.state.canRevealSelectedFile)
+        try #require(await waitUntil { !modal.revealButton.isEnabled })
+        #expect(!modal.state.canRevealSelectedFile)
         #expect(scene.announcements.last == "O arquivo não está mais disponível nesta worktree.")
 
         // Non-UTF-8 rawPath disables reveal uniformly under the single availability rule.
@@ -361,38 +396,70 @@ struct WorktreeCompareViewTests {
         #expect(dialogAnswer == 0 && scene.canvas.modal == nil)
     }
 
+    @Test func `a late comparison cannot replace the report of another worktree`() async throws {
+        let stub = CompareStub()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
+        let first = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA)
+        let second = Worktree(path: "/wt/b", branch: "feat/b", commit: commitB)
+        stub.setWorktrees(.repository([main, first, second], .complete), for: homePath)
+        stub.setCompare(.problem(.timedOut))
+        let service = stub.service(), reply = DelayedReply<WorktreeCompareReport>()
+        let scene = Scene(service: service, connect: { try await reply.connect(to: service) })
+        await scene.controller.start()
+        try await scene.settleReadings()
+        await reply.holdNext()
+        scene.project.comparer.open(for: first, targetBranch: "main")
+        let old = try #require(scene.compareModal)
+        try #require(await waitUntil { await reply.isHolding })
+        scene.key("\u{1B}", code: 53)
+
+        let header = WorktreeDiffHeader(
+            sourceBranch: "feat/b", targetBranch: "main", sourceCommit: commitB, targetCommit: commitB,
+            mergeBase: commitB, sourceStatus: .clean
+        )
+        stub.setCompare(.identical(header))
+        scene.project.comparer.open(for: second, targetBranch: "main")
+        let modal = try #require(scene.compareModal)
+        try #require(await waitUntil { modal.state.content == .identical(header) })
+        await reply.release()
+        // The channel processes this answer after the delayed one.
+        let client = try #require(scene.controller.connection.client)
+        _ = try await client.request(.clock, as: Int.self)
+        #expect(scene.compareModal === modal && modal.state.content == .identical(header))
+        #expect(scene.project.comparer.lastReport == .identical(header))
+        #expect(old.state.content == .loading)
+    }
+
     @Test func `stale summaries are evicted immediately when identity, branch, or target changes`() async throws {
         let stub = CompareStub()
         let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true, identity: Worktree.mainIdentity)
-        let wt1 = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA, identity: "wt@1")
-        stub.setWorktrees(.repository([main, wt1], .complete), for: homePath)
-        stub.setSummary(.summary(WorktreeDiffSummary(files: 1, addedLines: 5, removedLines: 2)), for: wt1.path)
+        let first = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA, identity: "wt@1")
+        let summary = WorktreeDiffSummary(files: 1, addedLines: 5, removedLines: 2)
+        stub.setWorktrees(.repository([main, first], .complete), for: homePath)
+        stub.setSummary(.summary(summary), for: first.path)
 
-        let scene = Scene(service: stub.service())
+        let service = stub.service(), reply = DelayedReply<WorktreeDiffSummaryReport>()
+        let scene = Scene(service: service, connect: { try await reply.connect(to: service) })
         await scene.controller.start()
         try await scene.settleReadings()
-        try #require(await waitUntil { scene.project.worktreeSummaries[wt1.path] == WorktreeDiffSummary(files: 1, addedLines: 5, removedLines: 2) })
+        try #require(await waitUntil { scene.project.worktreeSummaries[first.path] == summary })
 
-        // Same path, different worktree identity: old summary leaves immediately even before next summary arrives.
-        stub.setSummary(.unavailable, for: wt1.path)
-        let wt2 = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA, identity: "wt@2")
-        stub.setWorktrees(.repository([main, wt2], .complete), for: homePath)
-        scene.project.worktrees.refresh()
-        try await scene.settleReadings()
-        #expect(scene.project.worktreeSummaries[wt2.path] == nil)
-
-        // Restore summary, then change branch on same identity -> evicted immediately.
-        stub.setSummary(.summary(WorktreeDiffSummary(files: 2, addedLines: 9, removedLines: 1)), for: wt2.path)
-        scene.project.worktrees.refresh()
-        try await scene.settleReadings()
-        try #require(await waitUntil { scene.project.worktreeSummaries[wt2.path] != nil })
-
-        stub.setSummary(.unavailable, for: wt2.path)
-        let wtRenamed = Worktree(path: "/wt/a", branch: "feat/b", commit: commitA, identity: "wt@2")
-        stub.setWorktrees(.repository([main, wtRenamed], .complete), for: homePath)
-        scene.project.worktrees.refresh()
-        try await scene.settleReadings()
-        #expect(scene.project.worktreeSummaries[wtRenamed.path] == nil)
+        var replacement = first
+        replacement.identity = "wt@2"
+        var renamed = replacement
+        renamed.branch = "feat/b"
+        var target = main
+        target.branch = "release"
+        for (destination, source) in [(main, replacement), (main, renamed), (target, renamed)] {
+            await reply.holdNext()
+            stub.setWorktrees(.repository([destination, source], .complete), for: homePath)
+            scene.project.worktrees.refresh()
+            try await scene.settleReadings()
+            try #require(await waitUntil { await reply.isHolding })
+            #expect(scene.project.worktreeSummaries[source.path] == nil)
+            await reply.release()
+            try #require(await waitUntil { scene.project.worktreeSummaries[source.path] == summary })
+        }
     }
 
     @Test func `treesSingle height is 288 with clean subtitle and treesDetached drops folder only when unique`() async throws {
