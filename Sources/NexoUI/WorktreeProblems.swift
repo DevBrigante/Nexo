@@ -66,7 +66,7 @@ extension DialogContent {
         typealias D = Metrics.Dialog
         let remedy = WorktreeRemedy(problem)
         func content(
-            _ title: String, _ text: String, _ secondary: String = "", layout: Layout = .alert,
+            _ title: String, _ text: String, _ secondary: String = "", layout: Layout = .worktree,
             back: CGFloat = D.alertBackWidth, other: CGFloat = D.alertPrimaryWidth
         ) -> DialogContent {
             DialogContent(
@@ -83,7 +83,7 @@ extension DialogContent {
             return content(
                 "Pasta de destino ocupada", truncateMiddle(path, to: D.pathLetters),
                 "A pasta já contém arquivos. Escolha outro caminho para continuar sem sobrescrevê-los.",
-                layout: .locate, back: D.locateBackWidth, other: D.locateWidth
+                layout: .occupied, back: D.locateBackWidth, other: D.locateWidth
             )
         case .gitBusy:
             return content(

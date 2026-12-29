@@ -598,6 +598,7 @@ enum Metrics {
         static let originMiddle: CGFloat = 9.5
         /// From the top of the dashed box, while the worktree is being made.
         static let statusMiddle: CGFloat = 232.5
+        static let statusPadding: CGFloat = 12
         static let barTop: CGFloat = 271
         static let barWidth: CGFloat = 340
     }
@@ -614,8 +615,10 @@ enum Metrics {
         static let fieldInset: CGFloat = 11
         /// What the text field of AppKit puts before its text.
         static let fieldPadding: CGFloat = 2
-        static let icon: CGFloat = 16
+        static let icon: CGFloat = 18
+        /// In its field.
         static let iconX: CGFloat = 424
+        static let iconY: CGFloat = 9
         /// The middle of the name of the first field, its top, and from one field to the next.
         static let labelMiddle: CGFloat = 85.5
         static let fieldTop: CGFloat = 100

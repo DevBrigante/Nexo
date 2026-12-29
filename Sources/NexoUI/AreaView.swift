@@ -192,9 +192,9 @@ final class AreaView: NSView {
         }
 
         if !statusLabel.isHidden {
-            let width = max(0, areaFrame.width - A.pathPadding * 2)
+            let width = max(0, areaFrame.width - A.statusPadding * 2)
             statusLabel.text = "Preparando \(fullTitle)…"
-            statusLabel.place(x: A.pathPadding, midY: CanvasMetrics.areaLabel + A.statusMiddle, width: width)
+            statusLabel.place(x: A.statusPadding, midY: CanvasMetrics.areaLabel + A.statusMiddle, width: width)
             let barWidth = min(A.barWidth, width)
             bar?.frame = CGRect(
                 x: ((areaFrame.width - barWidth) / 2).rounded(), y: CanvasMetrics.areaLabel + A.barTop, width: barWidth,

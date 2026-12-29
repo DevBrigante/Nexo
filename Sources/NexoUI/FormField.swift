@@ -92,9 +92,9 @@ final class FormField: NSView, NSTextFieldDelegate {
         let x = F.fieldInset - F.fieldPadding, height = field.intrinsicContentSize.height
         let end = button == nil ? bounds.width - x : F.iconX - F.fieldInset
         field.frame = CGRect(x: x, y: ((bounds.height - height) / 2).rounded(.down), width: max(0, end - x), height: height)
-        button?.frame = CGRect(
-            x: F.iconX + F.icon / 2 - bounds.height / 2, y: 0, width: bounds.height, height: bounds.height
-        )
+        // As large as fits, around the icon.
+        let icon = CGPoint(x: F.iconX + F.icon / 2, y: F.iconY + F.icon / 2), reach = bounds.height - icon.y
+        button?.frame = CGRect(x: icon.x - reach, y: icon.y - reach, width: reach * 2, height: reach * 2)
     }
 
     /// A click anywhere in the box is for the text.
@@ -175,9 +175,7 @@ final class ChoiceField: Clickable {
     private func drawFace() {
         typealias F = Metrics.WorktreeForm
         drawField(bounds, isWrong: isWrong, tokens)
-        Icon.down.draw(
-            in: CGRect(x: F.iconX, y: (bounds.height - F.icon) / 2, width: F.icon, height: F.icon), color: tokens.frameIcons.ns
-        )
+        Icon.down.draw(in: CGRect(x: F.iconX, y: F.iconY, width: F.icon, height: F.icon), color: tokens.frameIcons.ns)
     }
 
     // MARK: Keyboard

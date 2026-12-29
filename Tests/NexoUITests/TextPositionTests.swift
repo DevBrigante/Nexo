@@ -147,6 +147,38 @@ struct TextPositionTests {
         expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
     }
 
+    @Test func `the questions about a worktree sit where the design has them, and are lighter than the others`() {
+        let folder = "/casa/worktrees/app-pedidos/exportar"
+        for (problem, card, text, secondary, buttons, weight) in [
+            (.gitBusy, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
+            (.noSpace, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
+            (.folderOccupied, CGRect(x: 341, y: 253, width: 438, height: 260), 330, 354, [483, 585], 400),
+        ] as [(WorktreeProblem, CGRect, CGFloat, CGFloat, [CGFloat], CGFloat)] {
+            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa"), theme: .light) { _ in }
+            dialog.frame = CGRect(origin: .zero, size: Metrics.window)
+            dialog.layout()
+            #expect(dialog.card.frame == card, "\(dialog.card.frame)")
+            #expect(card.minY + dialog.text.frame.minY == text && card.minY + dialog.secondary.frame.minY == secondary)
+            #expect(dialog.buttons.map { $0.frame.minX + card.minX } == buttons)
+            #expect(dialog.title.font == Fonts.inter(18, weight: 400) && dialog.text.font == Fonts.inter(14, weight: weight))
+            #expect(dialog.secondary.font == Fonts.inter(14, weight: 400))
+            #expect(dialog.buttons.allSatisfy { $0.label.font == Fonts.inter(13, weight: 400) })
+        }
+        let other = DialogView(.damagedLayout, theme: .light) { _ in }
+        #expect(other.title.font == Fonts.dialogTitle && other.buttons.allSatisfy { $0.label.font == Fonts.button })
+    }
+
+    @Test func `the arrow of a field is where the design has it`() throws {
+        let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
+        form.frame = CGRect(origin: .zero, size: Metrics.window)
+        form.layout()
+        form.folder.layout()
+        let button = try #require(form.folder.button)
+        // 18 × 18, from 757 on the screen and 9 below the top of the field.
+        #expect(form.card.frame.minX + form.folder.frame.minX + button.frame.midX == 766 && button.frame.midY == 18)
+        #expect(Metrics.WorktreeForm.icon == 18 && form.folder.bounds.contains(button.frame))
+    }
+
     @Test func `the texts of an area whose worktree is being made sit where the design has them`() {
         let area = AreaView(
             AreaDisplay(
@@ -158,6 +190,7 @@ struct TextPositionTests {
         #expect(isClose(area.titleLabel.baseline, line(0, 14)) && isClose(area.originLabel.baseline, line(1, 13)))
         #expect(isClose(area.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
         #expect(isClose(area.statusLabel.baseline, line(middle: CanvasMetrics.areaLabel + 232.5, 14)))
+        #expect(area.statusLabel.frame.minX == 12 && area.statusLabel.frame.width == 536)
     }
 
     @Test(arguments: [1, 2])
