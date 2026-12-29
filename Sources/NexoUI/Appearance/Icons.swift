@@ -1,26 +1,14 @@
 import AppKit
-import NexoProtocol
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable {
-    case terminal, claude, codex, antigravity, folder, close, minus, plus, expand, side, down, arrow, branch, find, map, check, clock
+    case terminal, folder, close, minus, plus, expand, side, down, arrow, branch, find, map, check, clock
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
     private static let box: CGFloat = 20
 
-    var strokeWidth: CGFloat {
-        self == .claude ? 2.2 : 1.5
-    }
-
-    static func of(_ agent: Agent?) -> Icon {
-        switch agent {
-        case .claudeCode: .claude
-        case .codex: .codex
-        case .antigravity: .antigravity
-        case nil: .terminal
-        }
-    }
+    var strokeWidth: CGFloat { 1.5 }
 
     /// For a context with y pointing down (`isFlipped` views).
     func path(in rect: CGRect) -> CGPath {
@@ -41,21 +29,6 @@ enum Icon: String, CaseIterable {
             line(4, 17); curve(2, 17, 2, 15); line(2, 5); curve(2, 3, 4, 3)
             move(5, 7); line(8, 10); line(5, 13)
             move(10, 13); line(14, 13)
-        case .claude:
-            let radius: CGFloat = 8
-            let center: CGFloat = 10
-            for step in 0..<6 {
-                let angle = CGFloat(step) * .pi / 6
-                let dx = radius * cos(angle), dy = radius * sin(angle)
-                move(center + dx, center + dy); line(center - dx, center - dy)
-            }
-        case .codex:
-            move(2, 10); curve(2, 2, 10, 2); curve(18, 2, 18, 10); curve(18, 18, 10, 18); line(2, 18)
-            drawing.closeSubpath()
-            move(6, 7); line(9, 10); line(6, 13)
-            move(11, 13); line(14, 13)
-        case .antigravity:
-            move(2, 15); curve(5, 14, 8, 6); curve(11, -2, 12, 6); curve(15, 14, 18, 15)
         case .folder:
             move(2, 4); line(8, 4); line(10, 6); line(18, 6); line(18, 17); line(2, 17)
             drawing.closeSubpath()

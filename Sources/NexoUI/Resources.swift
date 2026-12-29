@@ -1,23 +1,33 @@
 import CoreText
 import Foundation
+import NexoProtocol
 
 enum Resources {
     private static var isInsideApp: Bool {
         Bundle.main.bundleURL.pathExtension == "app"
     }
 
-    static func url(_ file: String) -> URL? {
-        if let url = Bundle.main.resourceURL?.appending(path: "Fonts/\(file)"), exists(url) {
+    static func url(_ file: String, in folder: String = "Fonts") -> URL? {
+        if let url = Bundle.main.resourceURL?.appending(path: "\(folder)/\(file)"), exists(url) {
             return url
         }
         // Inside the .app, `Bundle.module` must not be touched: it aborts the process when it does not find the bundle.
-        guard !isInsideApp, let url = Bundle.module.resourceURL?.appending(path: "Fonts/\(file)"), exists(url)
+        guard !isInsideApp, let url = Bundle.module.resourceURL?.appending(path: "\(folder)/\(file)"), exists(url)
         else { return nil }
         return url
     }
 
+    static func iconURL(_ file: String) -> URL? {
+        url(file, in: "Icons")
+    }
+
     /// Names of the resources that are missing or do not load.
-    static func check() -> [String] {
+    static func check(
+        iconLoader: (String) -> Data? = { file in
+            guard let url = iconURL(file) else { return nil }
+            return try? Data(contentsOf: url)
+        }
+    ) -> [String] {
         let fonts = ["InterVariable.ttf", "JetBrainsMono-Variable.ttf"]
         var licenses = ["Inter-LICENSE.txt", "JetBrainsMono-LICENSE.txt"]
         if isInsideApp { licenses.append("SwiftTerm-LICENSE.txt") }
@@ -34,6 +44,46 @@ enum Resources {
         }
         let rect = CGRect(origin: .zero, size: Metrics.Toolbar.size)
         failures += Icon.allCases.filter { $0.path(in: rect).isEmpty }.map { "icon-\($0.rawValue)" }
+
+        let checkPixels = Int(Metrics.TerminalFrame.icon)
+        let svgFiles = AgentArtwork.requiredFiles + BrandArtwork.requiredFiles
+        failures += svgFiles.filter { file in
+            guard let data = iconLoader(file),
+                  let drawing = VectorDrawing.parse(data),
+                  drawing.render(pixelWidth: checkPixels, pixelHeight: checkPixels) != nil
+            else { return true }
+            return false
+        }.map { "icon-\($0)" }
+
+        if isInsideApp {
+            failures += checkAppIcon()
+        }
+        return failures
+    }
+
+    private static func checkAppIcon() -> [String] {
+        var failures: [String] = []
+        let expected = BrandArtwork.iconName(for: AppChannel.current)
+        let info = Bundle.main.infoDictionary
+        if info?["CFBundleIconName"] as? String != expected {
+            failures.append("app-icon-name")
+        }
+        let iconFile = info?["CFBundleIconFile"] as? String
+        if iconFile != expected && iconFile != "\(expected).icns" {
+            failures.append("app-icon-file")
+        }
+        if let resources = Bundle.main.resourceURL {
+            for file in ["Assets.car", "\(expected).icns"] {
+                let url = resources.appending(path: file)
+                guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                    failures.append(file)
+                    continue
+                }
+            }
+        } else {
+            failures.append("Assets.car")
+            failures.append("\(expected).icns")
+        }
         return failures
     }
 

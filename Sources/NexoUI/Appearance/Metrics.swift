@@ -504,9 +504,7 @@ enum Metrics {
         static let recentRadius: CGFloat = 22
         static let recentShadow: CGFloat = 28
         static let brandSize: CGFloat = 65
-        static let brandRadius: CGFloat = 16
-        static let brandStroke: CGFloat = 4
-        static let brandDot: CGFloat = 9
+        static let brandRadius: CGFloat = 15
         /// From the middle of each card to the middle of the canvas.
         static let firstLaunchAboveMiddle: CGFloat = 9
         static let recentAboveMiddle: CGFloat = 4

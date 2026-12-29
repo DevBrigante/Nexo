@@ -10,7 +10,10 @@ final class TerminalFrameView: ElementFrameView {
     let footer: FrameFooter
     let enlargeButton: IconButton
     let closeButton: IconButton
+    private var theme: Theme
     private var tokens: Tokens
+    var iconStore: VectorArtStore = .shared
+    var agentSlugMap: [Agent: String] = AgentArtwork.slugs
     private lazy var face = FaceView { [unowned self] in drawFace() }
 
     private(set) var state: TerminalState
@@ -23,6 +26,7 @@ final class TerminalFrameView: ElementFrameView {
     init(state: TerminalState, theme: Theme, home: String, clipboard: any Clipboard) {
         id = state.id
         self.state = state
+        self.theme = theme
         tokens = .of(theme)
         surface = TerminalSurface(grid: state.grid, theme: theme, clipboard: clipboard)
         name = TextLabel(Self.title(for: state), font: Fonts.frameTitle, color: tokens.frameTitle.ns)
@@ -92,6 +96,7 @@ final class TerminalFrameView: ElementFrameView {
 
     override func apply(_ theme: Theme) {
         super.apply(theme)
+        self.theme = theme
         tokens = .of(theme)
         surface.apply(theme)
         name.color = tokens.frameTitle.ns
@@ -173,9 +178,14 @@ final class TerminalFrameView: ElementFrameView {
             roundedRect: bounds.insetBy(dx: inset, dy: inset), xRadius: M.radius - inset, yRadius: M.radius - inset
         ).stroke()
 
-        let iconColor = state.agent == .claudeCode ? tokens.claude.ns : tokens.blue.ns
-        Icon.of(state.agent).draw(
-            in: CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon), color: iconColor
-        )
+        let iconRect = CGRect(x: M.iconX, y: (M.header - M.icon) / 2, width: M.icon, height: M.icon)
+        if let agent = state.agent {
+            AgentArtwork.draw(
+                agent, theme: theme, in: iconRect, fallbackColor: tokens.frameIcons.ns,
+                store: iconStore, map: agentSlugMap
+            )
+        } else {
+            Icon.terminal.draw(in: iconRect, color: tokens.blue.ns)
+        }
     }
 }
