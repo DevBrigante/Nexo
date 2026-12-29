@@ -107,6 +107,38 @@ private func permissions(_ url: URL) throws -> Int {
         #expect(store.text(id) == Data("text".utf8))
     }
 
+    @Test func `the worktree of a terminal comes back with it, and one that cannot be read takes nothing else away`() throws {
+        let folder = StoreFolder()
+        defer { folder.cleanUp() }
+        var kept = entry("/private/tmp/a/api")
+        kept.origin = TerminalStore.Origin(
+            folder: "/private/tmp/a", claim: WorktreeClaim(project: "/private/tmp", identity: "a@1.2")
+        )
+        try TerminalStore(folder: folder.url).saveAll([kept], texts: [:])
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [kept]))
+
+        var json = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: folder.list)) as? [String: Any])
+        var records = try #require(json["terminals"] as? [[String: Any]])
+        records[0]["origin"] = ["folder": 7]
+        json["terminals"] = records
+        try JSONSerialization.data(withJSONObject: json).write(to: folder.list)
+        kept.origin = nil
+        #expect(TerminalStore(folder: folder.url).load() == TerminalStore.Loaded(entries: [kept]))
+    }
+
+    @Test(arguments: [
+        // The worktree itself, also as the panel of macOS may write it.
+        ("/a/w", "/b/w", "/b/w"), ("/a/w", "/b/w/", "/b/w"), ("/a/w/api", "/b/w/api", "/b/w"), ("/a/w/api", "/b/w/api/", "/b/w"),
+        // Not the same part of it, and then the folder is all there is.
+        ("/a/w/api", "/b/w", "/b/w"),
+        // Still in it, or already out.
+        ("/a/w", "/a/w/", "/a/w"), ("/a/w/api", "/a/w/web", "/a/w"), ("/a/w2", "/b/w2", "/a/w"),
+    ])
+    func `the worktree goes with the folder the person shows`(old: String, new: String, expected: String) {
+        let origin = TerminalStore.Origin(folder: "/a/w", claim: WorktreeClaim(project: "/a", identity: "w@1.2"))
+        #expect(origin.moved(from: old, to: new) == TerminalStore.Origin(folder: expected, claim: origin.claim))
+    }
+
     @Test func `an empty folder is an empty session`() {
         let folder = StoreFolder()
         defer { folder.cleanUp() }

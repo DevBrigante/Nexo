@@ -14,17 +14,40 @@ final class TerminalStore: Sendable {
     /// How many times, in all, it asks again for what the system refused to read.
     static let maxRetries = 10
 
+    /// The worktree a terminal was opened in. The path alone does not tell: another one may come to the same folder.
+    struct Origin: Codable, Hashable, Sendable {
+        /// Of the worktree. The shell may have gone to one inside it.
+        var folder: String
+        var claim: WorktreeClaim
+
+        /// False for a shell that went somewhere else, which has nothing to do with the worktree anymore.
+        func contains(_ path: String) -> Bool { path == folder || path.hasPrefix(folder + "/") }
+
+        /// After what was in one folder of the worktree went to another, out of it.
+        func moved(from old: String, to new: String) -> Origin {
+            guard contains(old), !contains(new) else { return self }
+            // The panel of macOS may leave a slash at the end, and Git never does.
+            let new = new.hasSuffix("/") ? String(new.dropLast()) : new, rest = String(old.dropFirst(folder.count))
+            var moved = self
+            moved.folder = new.hasSuffix(rest) ? String(new.dropLast(rest.count)) : new
+            return moved
+        }
+    }
+
     struct Entry: Codable, Equatable, Sendable {
         var id: TerminalID
         var project: UUID
         var folder: String
         var grid: Grid
+        /// `nil` for one opened out of an area, or before the version 16 of the protocol, and then its folder is enough.
+        var origin: Origin?
 
-        init(id: TerminalID, project: UUID, folder: String, grid: Grid) {
+        init(id: TerminalID, project: UUID, folder: String, grid: Grid, origin: Origin? = nil) {
             self.id = id
             self.project = project
             self.folder = folder
             self.grid = grid
+            self.origin = origin
         }
 
         /// Until the version 7 of the protocol there was only one project, and its records do not name it. One without a
@@ -35,6 +58,7 @@ final class TerminalStore: Sendable {
             project = (try? container.decode(UUID.self, forKey: .project)) ?? firstProject
             folder = try container.decode(String.self, forKey: .folder)
             grid = try container.decode(Grid.self, forKey: .grid)
+            origin = try? container.decode(Origin.self, forKey: .origin)
         }
 
         var isValid: Bool {
