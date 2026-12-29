@@ -1035,7 +1035,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
-            return panel.takeEarlyText(event)
+            return false
         }
     }
 
@@ -1070,7 +1070,7 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
-            return panel.takeEarlyText(event)
+            return false
         }
     }
 

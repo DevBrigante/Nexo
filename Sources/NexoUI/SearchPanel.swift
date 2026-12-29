@@ -207,19 +207,21 @@ final class SearchPanelHostView: NSView {
     }
 
     private func activateField(_ field: NSTextField) {
+        if field.stringValue != model.query { field.stringValue = model.query }
         window?.makeFirstResponder(field)
         if let editor = field.currentEditor() as? NSTextView, !model.query.isEmpty {
             editor.selectedRange = NSRange(location: (editor.string as NSString).length, length: 0)
         }
     }
 
-    /// Captures a first typed character before SwiftUI finishes mounting the AppKit field editor.
+    /// Captures a first typed character before SwiftUI finishes mounting or focusing the AppKit field editor.
     func takeEarlyText(_ event: NSEvent) -> Bool {
-        guard searchField?.currentEditor() == nil else { return false }
+        if let editor = searchField?.currentEditor(), window?.firstResponder === editor { return false }
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         guard let chars = event.characters, !chars.isEmpty else { return false }
         if chars == "\u{7F}" {
             if !model.query.isEmpty { model.query.removeLast() }
+            if let field = searchField { activateField(field) }
             return true
         }
         let printable = chars.unicodeScalars.allSatisfy { scalar in
@@ -230,6 +232,7 @@ final class SearchPanelHostView: NSView {
         }
         guard printable else { return false }
         model.query += chars
+        if let field = searchField { activateField(field) }
         return true
     }
 
@@ -509,6 +512,7 @@ private struct SearchField: NSViewRepresentable {
         field.cell?.wraps = false
         field.font = Fonts.searchField
         field.delegate = context.coordinator
+        field.stringValue = text
         field.setAccessibilityLabel("Buscar no projeto")
         applyTheme(to: field)
         onReady(field)
