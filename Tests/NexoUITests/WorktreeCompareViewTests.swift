@@ -73,23 +73,6 @@ private extension Scene {
     func settleReadings() async throws { try #require(await waitUntil { !self.project.worktrees.isReading }) }
     func downArrow() { key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125) }
     func upArrow() { key(String(UnicodeScalar(NSUpArrowFunctionKey)!), [.function, .numericPad], code: 126) }
-    func tab(_ shift: Bool = false) { key(shift ? "\u{19}" : "\t", shift ? [.shift] : [], code: 48) }
-    func pressReturn(repeat isRepeat: Bool = false) {
-        guard let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "\r",
-            charactersIgnoringModifiers: "\r", isARepeat: isRepeat, keyCode: 36
-        ) else { return }
-        window.sendEvent(event)
-    }
-    func pressEsc(repeat isRepeat: Bool = false) {
-        guard let event = NSEvent.keyEvent(
-            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-            windowNumber: window.windowNumber, context: nil, characters: "\u{1B}",
-            charactersIgnoringModifiers: "\u{1B}", isARepeat: isRepeat, keyCode: 53
-        ) else { return }
-        window.sendEvent(event)
-    }
 }
 
 @MainActor
@@ -138,15 +121,16 @@ struct WorktreeCompareViewTests {
         #expect(!scene.project.canCompare(preparing))
         #expect(!scene.project.canCompare(unfinished))
 
-        // Tab through Nova worktree keeps Comparar enabled for the last worktree row.
-        scene.tab()
+        // Tab through Nova worktree keeps Comparar enabled; focusing Comparar highlights and acts on the same worktree.
+        scene.key("\t", code: 48)
         #expect(panel.model.focus == .create && panel.model.canCompareSelected && panel.model.showsFocusRing)
-        scene.tab()
+        scene.key("\t", code: 48)
         #expect(panel.model.focus == .compare && panel.model.showsFocusRing)
+        #expect(panel.model.selectedPath == linked.path && panel.model.comparedWorktree?.path == linked.path)
 
-        // Arrow to detached HEAD disables Comparar.
+        // Arrow after focusing Comparar returns to the list starting from that worktree (linked -> detached).
         scene.downArrow()
-        #expect(panel.model.selectedPath == detached.path)
+        #expect(panel.model.focus == .list && panel.model.selectedPath == detached.path)
         #expect(!panel.model.canCompareSelected)
         #expect(!panel.model.focusOrder.contains(.compare))
     }
@@ -188,25 +172,36 @@ struct WorktreeCompareViewTests {
         panel.model.compareSelected()
         #expect(scene.canvas.worktreePanel == nil)
 
-        // Loading state.
+        // Loading state: "Fechar" sits at x = 639 on the 1120x780 canvas, leaving the future right slot empty.
         let modal = try #require(scene.compareModal)
+        scene.window.layoutIfNeeded()
         #expect(modal.state.content == .loading)
         #expect(!modal.model.showsFocusRing)
         #expect(modal.revealButton.isHidden && modal.confirmButton.isHidden)
+        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
 
         // Release response -> transitions to `.diff` and keeps both commit SHAs.
         stub.holdsCompare = false
         try #require(await waitUntil { modal.state.diff != nil })
+        scene.window.layoutIfNeeded()
         #expect(scene.project.comparer.lastReport == .diff(diff))
         #expect(modal.state.selectedIndex == 0)
         #expect(modal.state.showsFileList)
         #expect(!modal.state.isSingleBinary)
+        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
 
-        // Arrow navigation selects second file (binary inside multi-file keeps file list).
+        // Arrow navigation selects second file (binary inside multi-file keeps file list and enters Tab order).
         scene.downArrow()
         #expect(modal.state.selectedIndex == 1)
         #expect(modal.state.showsFileList && modal.state.selectedFile?.kind == .binary)
+        #expect(modal.focusOrder == [.files, .inlineReveal, .back])
         #expect(scene.announcements.last == "assets/logo.png, arquivo binário, 32 KB para 41 KB")
+        scene.key("\t", code: 48)
+        #expect(modal.model.showsFocusRing && modal.model.isInlineRevealFocused)
+        scene.key("\t", code: 48)
+        #expect(modal.hasKeyboard(modal.backButton) && !modal.model.isInlineRevealFocused)
+        scene.key("\t", code: 48)
+        #expect(modal.model.isFilesFocused && !modal.model.isInlineRevealFocused)
         scene.upArrow()
         #expect(modal.state.selectedIndex == 0)
 
@@ -222,22 +217,24 @@ struct WorktreeCompareViewTests {
         #expect(modal.card.bounds.contains(modal.backButton.frame))
 
         // Tab shows focus ring only after Tab; repeated Return/Esc do not double-trigger.
+        modal.takeKeyboard()
         #expect(!modal.model.showsFocusRing)
-        scene.tab()
+        scene.key("\t", code: 48)
         #expect(modal.model.showsFocusRing && modal.hasKeyboard(modal.backButton))
-        scene.pressReturn(repeat: true)
+        scene.key("\r", code: 36, isRepeat: true)
         #expect(scene.compareModal === modal)
-        scene.pressEsc(repeat: true)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
         #expect(scene.compareModal === modal)
-        scene.pressEsc(repeat: false)
+        scene.key("\u{1B}", code: 53, isRepeat: false)
         #expect(scene.compareModal == nil)
     }
 
-    @Test func `single binary diff shows Ver arquivo in footer and only reveals in Finder safely`() async throws {
+    @Test func `single binary diff shows Ver arquivo in footer and falls back or disables when missing`() async throws {
         let tempDir = FileManager.default.temporaryDirectory.appending(path: "nexo-reveal-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        let assetsDir = tempDir.appending(path: "assets/icons")
+        try FileManager.default.createDirectory(at: assetsDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tempDir) }
-        let logoPath = tempDir.appending(path: "logo.png").path(percentEncoded: false)
+        let logoPath = assetsDir.appending(path: "logo.png").path(percentEncoded: false)
         try Data([0x89, 0x50, 0x4E, 0x47]).write(to: URL(filePath: logoPath))
 
         let stub = CompareStub()
@@ -249,7 +246,7 @@ struct WorktreeCompareViewTests {
             sourceBranch: "feat/logo", targetBranch: "main",
             sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceStatus: .clean
         )
-        let binary = DiffFile(path: "logo.png", change: .modified, kind: .binary, oldBytes: 32_768, newBytes: 41_984)
+        let binary = DiffFile(path: "assets/icons/logo.png", change: .modified, kind: .binary, oldBytes: 32_768, newBytes: 41_984)
         stub.setCompare(.diff(WorktreeDiff(
             header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [binary], isTruncated: false
         )))
@@ -265,17 +262,38 @@ struct WorktreeCompareViewTests {
         try #require(await waitUntil { modal.state.isSingleBinary })
         #expect(!modal.state.showsFileList)
         #expect(!modal.revealButton.isHidden && modal.revealButton.isEnabled)
-        #expect(WorktreePresentation.binaryTitle(path: "logo.png", oldBytes: 32_768, newBytes: 41_984) == "logo.png   ·   32 KB → 41 KB")
+        #expect(WorktreePresentation.binaryTitle(path: "assets/icons/logo.png", oldBytes: 32_768, newBytes: 41_984) == "logo.png   ·   32 KB → 41 KB")
 
+        // 1. Existing file reveals exact path.
         modal.revealButton.onClick?()
         #expect(revealed == [URL(filePath: logoPath).resolvingSymlinksInPath().standardized.path(percentEncoded: false)])
+
+        // 2. If file and its parent subfolder disappear later, falls back to closest existing folder inside worktree.
+        try FileManager.default.removeItem(at: assetsDir)
+        modal.revealButton.onClick?()
+        let assetsResolved = tempDir.appending(path: "assets").resolvingSymlinksInPath().standardized.path(percentEncoded: false)
+        #expect(revealed.last == assetsResolved && modal.revealButton.isEnabled)
+
+        // 3. If the entire worktree folder disappears, announces to VoiceOver and disables the button.
+        try FileManager.default.removeItem(at: tempDir)
+        modal.revealButton.onClick?()
+        #expect(!modal.revealButton.isEnabled && !modal.state.canRevealSelectedFile)
+        #expect(scene.announcements.last == "O arquivo não está mais disponível nesta worktree.")
+
+        // Non-UTF-8 rawPath disables reveal uniformly under the single availability rule.
+        let nonUTF8 = DiffFile(path: "bad.bin", rawPath: Data([0xFF]), change: .modified, kind: .binary)
+        let badState = WorktreeCompareState(
+            sourceBranch: "feat/logo", targetBranch: "main",
+            content: .diff(WorktreeDiff(header: header, addedLines: 0, removedLines: 0, totalFiles: 1, files: [nonUTF8]), selectedIndex: 0)
+        )
+        #expect(!badState.canRevealSelectedFile)
 
         // Path traversal is always rejected.
         #expect(WorktreeCompareController.safeRevealPath(relativePath: "../etc/passwd", in: linked.path) == nil)
         #expect(WorktreeCompareController.safeRevealPath(relativePath: "/etc/passwd", in: linked.path) == nil)
     }
 
-    @Test func `identical state and saved CanvasArea origin target resolution work cleanly`() async throws {
+    @Test func `identical state, saved origin, search and map dismissal, and Space repeat protection work cleanly`() async throws {
         let stub = CompareStub()
         let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true)
         let linked = Worktree(path: "/wt/release-fix", branch: "fix/release", commit: commitA)
@@ -298,12 +316,109 @@ struct WorktreeCompareViewTests {
         // Persisted `origin` takes precedence over main branch (`main`).
         #expect(scene.project.compareTarget(for: linked) == "release/v1")
 
+        // Opening compare closes search and map panels.
+        scene.controller.openSearchPanel()
+        #expect(scene.canvas.searchPanel != nil)
         scene.project.comparer.open(for: linked, targetBranch: "release/v1")
+        #expect(scene.canvas.searchPanel == nil && scene.canvas.mapPanel == nil)
+
         let modal = try #require(scene.compareModal)
         try #require(await waitUntil {
             if case .identical = modal.state.content { true } else { false }
         })
+        scene.window.layoutIfNeeded()
         #expect(stub.compareRequests.last?.targetBranch == "release/v1")
         #expect(modal.revealButton.isHidden && modal.confirmButton.isHidden)
+        #expect(modal.card.frame.minX + modal.backButton.frame.minX == 639)
+
+        // Closing compare, opening map panel, and reopening compare closes the map panel too.
+        scene.key("\u{1B}", code: 53)
+        #expect(scene.compareModal == nil)
+        scene.controller.openMapPanel()
+        #expect(scene.canvas.mapPanel != nil)
+        scene.project.comparer.open(for: linked, targetBranch: "release/v1")
+        #expect(scene.canvas.mapPanel == nil)
+        scene.key("\u{1B}", code: 53)
+        #expect(scene.compareModal == nil)
+
+        // Held Space (`isARepeat == true`) is ignored by ActionButton in dialogs too.
+        var dialogAnswer: Int?
+        let dialog = DialogView(
+            DialogContent(
+                layout: .closing, title: "Confirmar", text: "Teste", secondary: "",
+                buttons: [DialogContent.Button(title: "Cancelar", style: .normal, width: Metrics.Dialog.cancelWidth)]
+            ),
+            theme: .light
+        ) {
+            dialogAnswer = $0
+            scene.canvas.show(dialog: nil)
+        }
+        scene.canvas.show(dialog: dialog)
+        scene.window.makeFirstResponder(dialog.buttons[0])
+        scene.key(" ", code: 49, isRepeat: true)
+        #expect(dialogAnswer == nil && scene.canvas.modal === dialog)
+        scene.key(" ", code: 49, isRepeat: false)
+        #expect(dialogAnswer == 0 && scene.canvas.modal == nil)
+    }
+
+    @Test func `stale summaries are evicted immediately when identity, branch, or target changes`() async throws {
+        let stub = CompareStub()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true, identity: Worktree.mainIdentity)
+        let wt1 = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA, identity: "wt@1")
+        stub.setWorktrees(.repository([main, wt1], .complete), for: homePath)
+        stub.setSummary(.summary(WorktreeDiffSummary(files: 1, addedLines: 5, removedLines: 2)), for: wt1.path)
+
+        let scene = Scene(service: stub.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil { scene.project.worktreeSummaries[wt1.path] == WorktreeDiffSummary(files: 1, addedLines: 5, removedLines: 2) })
+
+        // Same path, different worktree identity: old summary leaves immediately even before next summary arrives.
+        stub.setSummary(.unavailable, for: wt1.path)
+        let wt2 = Worktree(path: "/wt/a", branch: "feat/a", commit: commitA, identity: "wt@2")
+        stub.setWorktrees(.repository([main, wt2], .complete), for: homePath)
+        scene.project.worktrees.refresh()
+        try await scene.settleReadings()
+        #expect(scene.project.worktreeSummaries[wt2.path] == nil)
+
+        // Restore summary, then change branch on same identity -> evicted immediately.
+        stub.setSummary(.summary(WorktreeDiffSummary(files: 2, addedLines: 9, removedLines: 1)), for: wt2.path)
+        scene.project.worktrees.refresh()
+        try await scene.settleReadings()
+        try #require(await waitUntil { scene.project.worktreeSummaries[wt2.path] != nil })
+
+        stub.setSummary(.unavailable, for: wt2.path)
+        let wtRenamed = Worktree(path: "/wt/a", branch: "feat/b", commit: commitA, identity: "wt@2")
+        stub.setWorktrees(.repository([main, wtRenamed], .complete), for: homePath)
+        scene.project.worktrees.refresh()
+        try await scene.settleReadings()
+        #expect(scene.project.worktreeSummaries[wtRenamed.path] == nil)
+    }
+
+    @Test func `treesSingle height is 288 with clean subtitle and treesDetached drops folder only when unique`() async throws {
+        let stub = CompareStub()
+        let main = Worktree(path: homePath, branch: "main", commit: commitB, isMain: true, isCurrent: true, identity: Worktree.mainIdentity)
+        stub.setWorktrees(.repository([main], .complete), for: homePath)
+        stub.setSummary(.summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)), for: homePath)
+
+        let scene = Scene(service: stub.service())
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil { scene.project.isOnlyWorktreeClean })
+
+        scene.click(scene.canvas.worktreeBar)
+        let panel = try #require(scene.canvas.worktreePanel)
+        #expect(panel.model.desiredHeight == 288)
+        #expect(WorktreePresentation.subtitle(
+            of: main, isOnly: true, isCleanOnly: panel.model.isOnlyWorktreeClean
+        ) == "Principal  ·  sem alterações")
+        #expect(WorktreePresentation.subtitle(of: main, isOnly: true, isCleanOnly: false) == "Principal  ·  tmp")
+
+        // Detached worktree: unique title shows "Sem branch ativa" alone; duplicate titles keep folder names.
+        let det1 = Worktree(path: "/wt/det-a", branch: nil, commit: commitA)
+        let det2 = Worktree(path: "/wt/det-b", branch: nil, commit: commitA)
+        #expect(WorktreePresentation.subtitle(of: det1, isOnly: false, hasUniqueTitle: true) == "Sem branch ativa")
+        #expect(WorktreePresentation.subtitle(of: det1, isOnly: false, hasUniqueTitle: false) == "Sem branch ativa  ·  det-a")
+        #expect(WorktreePresentation.subtitle(of: det2, isOnly: false, hasUniqueTitle: false) == "Sem branch ativa  ·  det-b")
     }
 }

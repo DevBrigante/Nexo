@@ -513,6 +513,7 @@ final class WorkspaceController {
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         model.summaries = active.worktreeSummaries
+        model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
         model.canCreate = active.canCreateWorktree
         model.canCompareWorktree = { [weak self] worktree in
             self?.active.canCompare(worktree) ?? false
@@ -736,6 +737,7 @@ final class WorkspaceController {
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
                 panel.model.summaries = active.worktreeSummaries
+                panel.model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
                 panel.model.canCreate = active.canCreateWorktree
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()

@@ -120,9 +120,20 @@ struct WorktreeComparison {
     }
 
     /// Lightweight diff summary for the worktree panel row and canvas area label.
+    /// When `sourceBranch == targetBranch`, checks only whether the single worktree is clean within the summary deadline.
     func summary(_ request: WorktreeCompareRequest) -> WorktreeDiffSummaryReport {
         let deadline = GitCommand.Deadline(awakeFor: limits.summary)
         do throws(WorktreeCompareProblem) {
+            if request.sourceBranch == request.targetBranch {
+                for attempt in 0..<2 {
+                    let (context, isClean) = try singleCleanStatusOnce(request, until: deadline)
+                    if try matchesSingleSnapshot(context, request: request, until: deadline) {
+                        return isClean ? .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)) : .unavailable
+                    }
+                    if attempt == 1 { return .unavailable }
+                }
+                return .unavailable
+            }
             for attempt in 0..<2 {
                 let (context, report) = try summaryOnce(request, until: deadline)
                 if try matchesSnapshot(context, request: request, until: deadline) {
@@ -134,6 +145,14 @@ struct WorktreeComparison {
         } catch {
             return .unavailable
         }
+    }
+
+    private func singleCleanStatusOnce(
+        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> (Context, Bool) {
+        let context = try prepareSingle(request, until: deadline)
+        let status = try checkSourceStatus(context, until: deadline)
+        return (context, status == .clean)
     }
 
     private func summaryOnce(
@@ -228,6 +247,77 @@ struct WorktreeComparison {
             sourceRecord: sourceRecord, sourceCommit: sourceCommit,
             targetCommit: targetCommit, mergeBase: mergeBase, off: programs.off
         )
+    }
+
+    /// Preparation for the single-worktree clean check (`sourceBranch == targetBranch`).
+    private func prepareSingle(
+        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> Context {
+        guard let repository = WorktreeCreation.Repository(project: request.project) else { throw .notRepository }
+        guard GitCommand.isPath(request.sourcePath), let sourcePath = GitCommand.resolved(request.sourcePath) else {
+            throw .sourceMissing
+        }
+        let owner = repository.records.owner(of: sourcePath)
+        switch owner {
+        case .main, .linked: break
+        case .other: throw .sourceMissing
+        case .unreadable(let reason): throw reason == EACCES || reason == EPERM ? .noAccess : .sourceMissing
+        }
+        guard let sourceRecord = WorktreeRecords.record(of: sourcePath) else { throw .sourceMissing }
+        guard Self.isUsableBranchName(request.sourceBranch) else { throw .branchMissing }
+
+        let prefix = ["--git-dir", sourceRecord]
+        let rawConfig = try demand(
+            prefix + GitPrograms.question, in: sourcePath, until: deadline, limit: GitPrograms.limit
+        )
+        guard let programs = GitPrograms(rawConfig.data) else { throw .failed }
+        guard !programs.isConditional else { throw .conditionalSettings }
+        guard !programs.isPartialClone else { throw .partialClone }
+        try confirmOff(programs, prefix: prefix, in: sourcePath, until: deadline)
+
+        let head = try ask(
+            prefix + ["symbolic-ref", "--quiet", "HEAD"], in: sourcePath, until: deadline, settings: programs.off
+        )
+        if head.code == 1 { throw .detachedHead }
+        guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
+        guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
+
+        let commit = try resolveBranch(
+            request.sourceBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
+        )
+        return Context(
+            sourcePath: sourcePath, commonRecord: repository.records.common, owner: owner,
+            sourceRecord: sourceRecord, sourceCommit: commit,
+            targetCommit: commit, mergeBase: commit, off: programs.off
+        )
+    }
+
+    private func matchesSingleSnapshot(
+        _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> Bool {
+        guard let repository = WorktreeCreation.Repository(project: request.project),
+              repository.records.common == context.commonRecord,
+              let resolvedSource = GitCommand.resolved(request.sourcePath),
+              resolvedSource == context.sourcePath,
+              repository.records.owner(of: resolvedSource) == context.owner,
+              WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
+            return false
+        }
+        let head = try ask(
+            context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
+            in: context.sourcePath, until: deadline, settings: context.off
+        )
+        guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
+            return false
+        }
+        do throws(WorktreeCompareProblem) {
+            let current = try resolveBranch(
+                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+            )
+            return current == context.sourceCommit
+        } catch .branchMissing {
+            return false
+        }
     }
 
     /// Re-verifies worktree identity, HEAD, and both branch commits at the end of a read so mixed-moment snapshots are rejected.

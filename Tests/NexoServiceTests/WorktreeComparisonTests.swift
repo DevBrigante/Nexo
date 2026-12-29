@@ -246,10 +246,10 @@ struct WorktreeComparisonTests {
         let longLine = try #require(longFile.hunks.first?.lines.first(where: { $0.kind == .added }))
         #expect(longLine.text.hasSuffix("…") && longLine.text.count == 81)
 
-        // Large file exceeding maxFileBytes falls back to `.tooLarge` with byte sizes.
+        // Large file exceeding maxFileBytes falls back to `.tooLarge` with exact byte sizes.
         var byteCap = patientCompare
-        byteCap.maxDiffBytes = 100
-        byteCap.maxFileBytes = 100
+        byteCap.maxDiffBytes = 1400
+        byteCap.maxFileBytes = 400
         let largeReport = await compare(
             disk, project: project, sourcePath: worktree, sourceBranch: "feat/limits", targetBranch: "main", limits: byteCap
         )
@@ -258,7 +258,8 @@ struct WorktreeComparisonTests {
             return
         }
         #expect(largeDiff.isTruncated)
-        #expect(largeDiff.files.contains(where: { $0.kind == .tooLarge && $0.newBytes != nil }))
+        let tooLargeFile = try #require(largeDiff.files.first(where: { $0.path == "long.txt" }))
+        #expect(tooLargeFile.kind == .tooLarge && tooLargeFile.oldBytes == nil && tooLargeFile.newBytes == 501 && tooLargeFile.isTruncated)
 
         // Timeout via slow git script.
         let slowGit = try disk.git(at: "diff-tree", "sleep 2")
@@ -570,5 +571,24 @@ struct WorktreeComparisonTests {
             disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "main"
         )
         #expect(sum == .summary(WorktreeDiffSummary(files: 2, addedLines: 2, removedLines: 2)))
+    }
+
+    @Test func `single worktree summary checks clean status while full compare still rejects same branch`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+
+        // Full compare rejects same branch; lightweight summary checks clean status for `treesSingle`.
+        #expect(await compare(disk, project: project, sourcePath: project, sourceBranch: "main", targetBranch: "main") == .problem(.sameBranch))
+        #expect(await summary(disk, project: project, sourcePath: project, sourceBranch: "main", targetBranch: "main") == .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)))
+
+        // Failing status is never treated as clean.
+        let failingStatusGit = try disk.git(at: "status --porcelain", "exit 128")
+        #expect(await summary(
+            disk, project: project, sourcePath: project, sourceBranch: "main", targetBranch: "main", git: failingStatusGit
+        ) == .unavailable)
+
+        // Uncommitted changes report unavailable (so `treesSingle` does not say "sem alterações").
+        try "dirty\n".write(toFile: project + "/dirty.txt", atomically: true, encoding: .utf8)
+        #expect(await summary(disk, project: project, sourcePath: project, sourceBranch: "main", targetBranch: "main") == .unavailable)
     }
 }
