@@ -351,6 +351,52 @@ struct WorktreeAreaTests {
         #expect(scene.activeFolder == "/wt/exportar")
     }
 
+    @Test(arguments: [false, true])
+    func `a drawing that ends before Git answers opens only on the branch it started on`(changes: Bool) async throws {
+        let scene = try await scene([], empty: [("exportar", rect(300, 200, 560, 334))]), areas = scene.controller.document.areas
+        let looks = git.looks("/wt/exportar"), gate = git.holdLook("/wt/exportar")
+        scene.pickTool()
+        scene.mouse(.leftMouseDown, 320, 220)
+        scene.mouse(.leftMouseDragged, 720, 520)
+        try #require(await waitUntil { git.looks("/wt/exportar") == looks + 1 })
+        // The saved name is not what the service will check.
+        #expect(scene.canvas.preview != nil && scene.canvas.previewBranch == nil)
+        scene.mouse(.leftMouseUp, 720, 520)
+        if changes { git.change("/wt/exportar", to: "outra") }
+        #expect(scene.service.shells.isEmpty)
+        gate.signal()
+        if changes {
+            #expect(await waitUntil { scene.canvas.notice?.notice == .destinationChanged })
+            #expect(scene.service.shells.isEmpty && scene.canvas.frameViews.isEmpty)
+        } else {
+            #expect(await waitUntil { scene.canvas.frameViews.count == 1 })
+            #expect(scene.service.shells.map(\.folder) == ["/wt/exportar"] && scene.canvas.notice == nil)
+        }
+        #expect(scene.controller.document.areas.map(\.id) == areas.map(\.id))
+    }
+
+    @Test func `when nobody can tell the branch, the drawing does not show the last one known`() async throws {
+        // In Git, with nothing there that tells a branch.
+        let disk = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: disk.appending(path: ".git"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: disk) }
+        let folder = disk.path(percentEncoded: false), lost = Worktree(path: folder, branch: "feat/busca", commit: commit)
+        git.report = .repository([main, lost], .complete)
+        let scene = try await start()
+        scene.project.choose(lost)
+        try #require(scene.activeFolder == folder)
+        scene.pickTool()
+        #expect(scene.canvas.previewBranch == "feat/busca")
+        scene.mouse(.leftMouseDown, 320, 300)
+        scene.mouse(.leftMouseDragged, 720, 520)
+        #expect(scene.canvas.preview != nil && scene.canvas.previewBranch == nil)
+        // By the end of this, the look has answered too.
+        try await scene.read(git.report, git)
+        #expect(git.looks(folder) >= 1 && scene.canvas.previewBranch == nil)
+        scene.mouse(.leftMouseUp, 720, 520)
+        #expect(await waitUntil { scene.service.shells.map(\.folder) == [folder] })
+    }
+
     // MARK: Enlarged
 
     @Test func `a new branch while the terminal is enlarged leaves the area where the terminal is`() async throws {

@@ -198,6 +198,8 @@ struct WorkspaceScreensTests {
             }
             scene.pickTool()
             scene.mouse(.leftMouseDown, 100, 100)
+            // The name of a branch comes with the look of the stroke itself.
+            #expect(await waitUntil { scene.canvas.previewBranch == entry.branch })
             scene.mouse(.leftMouseDragged, 640, 442)
             let preview = try #require(scene.canvas.preview)
             preview.layoutSubtreeIfNeeded()
@@ -222,6 +224,7 @@ struct WorkspaceScreensTests {
         scene.pickTool()
         #expect(await waitUntil { scene.canvas.previewBranch == longBranch })
         scene.mouse(.leftMouseDown, 100, 100)
+        #expect(await waitUntil { scene.canvas.previewBranch == longBranch })
         scene.mouse(.leftMouseDragged, 439, 299)
         let narrowPreview = try #require(scene.canvas.preview)
         narrowPreview.layoutSubtreeIfNeeded()

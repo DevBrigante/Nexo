@@ -86,13 +86,22 @@ final class CanvasController {
         var identity: String?
     }
 
+    /// What the service said when the stroke began.
+    private enum StrokeBranch {
+        /// `nil` outside Git, and also when nobody could tell: then the preview does not tell either.
+        case known(String?)
+        /// The service was gone before it answered. The next one would open the terminal without anybody checking the branch.
+        case lost
+    }
+
     /// Of the drawing going on, from its start to its end.
     private var drawing: Destination?
-    /// Which look at the folder of a destination counts, for the dashed preview and `expectedBranch`.
+    /// Which look at the folder of a destination counts, for the dashed preview.
     private var inspectGeneration = 0
-    private var drawingBranch: String?
+    /// The branch when the stroke began, which may still be on its way when it ends.
+    private var strokeBranch: Task<StrokeBranch, Never>?
     /// What the last look said.
-    private var inspected: (folder: String, branch: String?)?
+    private var inspected: (folder: String, info: FolderInfo)?
     /// Terminals that already received a live `.changed` event; a late `attach` response must not overwrite it.
     private var receivedChange: Set<TerminalID> = []
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
@@ -256,15 +265,15 @@ final class CanvasController {
         canvasView.onDrawArea = { [weak self] frame in
             guard let self else { return }
             let destination = self.drawing ?? self.destination(in: self.model.activeArea)
-            let expectedBranch = self.drawingBranch
-            self.drawingBranch = nil
+            let branch = self.strokeBranch
+            self.strokeBranch = nil
             self.keyboardChoice += 1
             // Before the task starts, a click may already have come.
             let choice = self.keyboardChoice
             // From now on: a reading of the worktrees may come before the task starts.
             let id = TerminalID()
             self.opening[id] = destination
-            Task { await self.openTerminal(id, at: frame, in: destination, expectedBranch: expectedBranch, choice: choice) }
+            Task { await self.openTerminal(id, at: frame, in: destination, expecting: branch, choice: choice) }
         }
         canvasView.onToolChange = { [weak self] in self?.toolChanged($0) }
         canvasView.onStartDrawing = { [weak self] in self?.startDrawing(at: $0) }
@@ -449,56 +458,69 @@ final class CanvasController {
     private func showDestination() {
         let destination = drawing ?? self.destination(in: model.activeArea)
         let folder = CleanName.withoutControls(TerminalFrameView.abbreviate(destination.folder, home: environment().home))
-        let inspectedBranch = inspected?.folder == destination.folder ? inspected?.branch : nil
+        let info = inspected.flatMap { $0.folder == destination.folder ? $0.info : nil }
+        // The service opens the terminal only on the branch it told when the stroke began. Until then, and when it could not
+        // tell, the stroke shows no other.
+        let isStroke = drawing != nil
         if destination.area != nil {
-            let branch = inspectedBranch ?? model.area(destination.area)?.branch
+            let branch = info?.branch ?? (isStroke ? nil : model.area(destination.area)?.branch)
             return canvasView.setPreviewDestination(folder: folder, branch: branch.map(CleanName.withoutControls))
         }
         // The reading of the terminals only looks at a file. It may have a newer name for the branch, but Git is who says
         // that there is one: the file is there even when Git cannot be read, and without a branch it has the commit.
         let isOnBranch = ![nil, WorkspacePanelModel.noGit, WorkspacePanelModel.detachedHead].contains(gitLabel)
-        canvasView.setPreviewDestination(folder: folder, branch: isOnBranch ? inspectedBranch ?? gitLabel : gitLabel)
+        let known = !isStroke ? gitLabel : info?.usesGit == false ? WorkspacePanelModel.noGit : nil
+        canvasView.setPreviewDestination(folder: folder, branch: isOnBranch ? info?.branch ?? known : gitLabel)
     }
 
     private func toolChanged(_ active: Bool) {
         inspectGeneration += 1
         drawing = nil
-        drawingBranch = nil
+        strokeBranch = nil
         inspected = nil
         showDestination()
         showAreas()
         guard active else { return }
-        inspectDestination(forStroke: false)
+        inspectDestination()
         worktrees.refresh()
         onToolActivate?()
     }
 
     private func startDrawing(at point: CGPoint) {
         drawing = destination(in: model.destination(from: point))
-        drawingBranch = nil
+        inspected = nil
         showDestination()
         showAreas()
-        inspectDestination(forStroke: true)
+        strokeBranch = inspectDestination()
     }
 
     private func cancelDrawing() {
         drawing = nil
-        drawingBranch = nil
+        strokeBranch = nil
         showDestination()
         showAreas()
     }
 
-    private func inspectDestination(forStroke: Bool) {
-        guard let client = connection.client else { return }
+    /// Gives the branch even to a stroke that ended before the answer, when there is no preview left to show it.
+    @discardableResult
+    private func inspectDestination() -> Task<StrokeBranch, Never>? {
+        guard let client = connection.client else { return nil }
         inspectGeneration += 1
         let current = inspectGeneration, destination = drawing ?? self.destination(in: model.activeArea)
-        Task {
-            guard let info = try? await client.request(.inspect(folder: destination.folder), as: FolderInfo.self) else { return }
-            guard current == inspectGeneration, isStillThere(destination), connection.client === client, isActive
-            else { return }
-            if forStroke { drawingBranch = info.branch }
-            inspected = (destination.folder, info.branch)
-            showDestination()
+        return Task {
+            let info: FolderInfo
+            do {
+                info = try await client.request(.inspect(folder: destination.folder), as: FolderInfo.self)
+            } catch NexoError.channelClosed {
+                return .lost
+            } catch {
+                return .known(nil)
+            }
+            if current == inspectGeneration, isStillThere(destination), connection.client === client, isActive {
+                inspected = (destination.folder, info)
+                showDestination()
+            }
+            return .known(info.branch)
         }
     }
 
@@ -623,9 +645,18 @@ final class CanvasController {
 
     /// The answer may come with another project on the screen. The terminal is still of this one, where it was drawn.
     private func openTerminal(
-        _ id: TerminalID, at frame: CGRect, in destination: Destination, expectedBranch: String?, choice: Int
+        _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
+        choice: Int
     ) async {
         defer { opening[id] = nil }
+        // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
+        var expectedBranch: String?
+        switch await branch?.value {
+        case .known(let known): expectedBranch = known
+        // The canvas already says that the service is gone, and the person draws again.
+        case .lost: return
+        case nil: break
+        }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
         guard let client = await connection.connect(), isStillThere(destination) else { return }
 
