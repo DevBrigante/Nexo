@@ -107,8 +107,17 @@ struct WorktreeRemoval: GitWorker {
         try Self.judge(told.references)
         guard !told.isSparse else { throw .hiddenFiles }
         let index = try Self.judge(index: told.index)
+        // Also one that was only taken out of the index. Git does not tell it with the other changes.
+        guard !told.hadSubmodule else { throw .hasSubmodule }
+        guard contents.repositories.allSatisfy(isCache) else { throw .hasRepository }
         guard !told.isFiltered else { throw .git(.needsPrograms) }
-        let ignored = try Self.judge(status: told.status)
+        let status: Data
+        do throws(WorktreeProblem) {
+            status = try told.askStatus()
+        } catch {
+            throw .git(error)
+        }
+        let ignored = try Self.judge(status: status)
         try judge(contents, index: index, ignored: ignored)
         return Found(
             branch: kept.name, commit: kept.commit, ignored: ignored, number: UInt64(info.st_ino), contents: contents.hash,
@@ -223,8 +232,6 @@ struct WorktreeRemoval: GitWorker {
         for file in contents.files where !isInIgnoredFolder(file) {
             guard known.contains(written(file)), seen.insert(file.lowercased()).inserted else { throw .hiddenFiles }
         }
-        // What is in one that got here is all in an ignored folder.
-        guard contents.repositories.allSatisfy(isCache) else { throw .hasRepository }
     }
 
     /// The clones that SwiftPM and Xcode make again by themselves. One that somebody made a worktree of is not only that.
@@ -253,11 +260,16 @@ struct WorktreeRemoval: GitWorker {
         var branches: [BranchRecord]
         var worktrees: [String]
         var index: Data
+        /// The commit has one that the index does not have.
+        var hadSubmodule: Bool
         var isFiltered: Bool
         var isSparse: Bool
         /// The ones that no other worktree has.
         var references: [String]
-        var status: Data
+        /// Every change. Git reads the files for it, and in a submodule it would do as the settings of that one say. So only when
+        /// there is none, no other repository and no filter.
+        var askStatus: () throws(WorktreeProblem) -> Data
+        /// Of the project and of the worktree.
         var off: [(name: String, value: String)]
     }
 
@@ -269,7 +281,7 @@ struct WorktreeRemoval: GitWorker {
         // The worktree may have settings of its own, and the project too.
         let place = ["--git-dir", record, "--work-tree", folder]
         let programs = try programs(in: folder, of: place, until: deadline)
-        let off = try self.programs(in: repository.top, until: deadline).off
+        let off = try self.programs(in: repository.top, until: deadline).off + programs.off
         guard !programs.isPartialClone else { throw .filesMissing }
         // Nothing of what the repository says about the disk, and nothing that Git keeps of the last time. With any of these,
         // a file that was changed may pass for one that was not.
@@ -291,15 +303,20 @@ struct WorktreeRemoval: GitWorker {
             reference: head.code == 0 ? head.text.trimmingCharacters(in: .newlines) : nil,
             branches: try branches(repository, until: deadline), worktrees: try worktrees(repository, until: deadline),
             index: try list(["ls-files", "-v", "--stage", "-z"]),
+            hadSubmodule: try list([
+                "diff-index", "--cached", "--raw", "-z", "--no-renames", "--ignore-submodules=dirty", "HEAD", "--",
+            ]).split(separator: 0).contains { $0.starts(with: Data(":160000 ".utf8)) },
             isFiltered: filtered.isEmpty ? false : try !list(["ls-files", "-z", "--"] + filtered).isEmpty,
             isSparse: programs.isSparse,
             references: String(decoding: try list(
                 ["for-each-ref", "--format=%(refname)", "refs/bisect", "refs/worktree", "refs/rewritten"] + together
             ), as: UTF8.self).split(separator: "\n").map(String.init),
-            status: try list([
-                "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=none",
-                "--no-renames",
-            ]),
+            askStatus: { () throws(WorktreeProblem) in
+                try list([
+                    "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching", "--ignore-submodules=all",
+                    "--no-renames",
+                ])
+            },
             off: off
         )
     }

@@ -410,7 +410,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
     enum Reason: String, CaseIterable, Sendable {
         case staged, unstaged, deleted, untracked, hiddenUntracked, both, stashConflict
-        case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule
+        case merge, mergeConflict, rebase, cherryPick, bisect, assumeUnchanged, skipWorktree, sparse, submodule, submoduleOut
         case emptyPick, notesMerge, autostash, ownReference, bisectReference, otherProgram, sparseWithAll, moduleOfAnotherBranch
         case checkStat, fileMode, symlinks, caseOfDisk, twoCases, twoAccents, nameOfCopy, registeredInside
         case cleanFilter, processFilter, includeIf, partial, locked, unfinished, detached, unborn, indexLock
@@ -554,6 +554,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         case .submodule:
             try await disk.run(place, "update-index", "--add", "--cacheinfo", "160000,\(site.commit),module")
             try await disk.run(place, "commit", "-m", "module")
+            expected = .hasSubmodule
+        case .submoduleOut:
+            try await disk.run(place, "update-index", "--add", "--cacheinfo", "160000,\(site.commit),module")
+            try await disk.run(place, "commit", "-m", "module")
+            try await disk.run(place, "rm", "--cached", "module")
             expected = .hasSubmodule
         case .cleanFilter, .processFilter:
             try write(".gitattributes", "a.txt filter=lfs\n")

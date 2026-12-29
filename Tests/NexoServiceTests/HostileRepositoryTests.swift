@@ -107,6 +107,72 @@ private struct Traps {
         }
     }
 
+    /// It has settings of its own, that nobody looks at.
+    @Test(arguments: [false, true], [false, true])
+    func `no program of a submodule runs while a worktree with it is looked at`(hasGitFile: Bool, isInstalled: Bool) async throws {
+        let site = try await RemovalSite(), traps = try Traps(site), disk = site.disk, found = try #require(await site.look().found)
+        let module = try await disk.repository("trees/exportar/module").folder, files = FileManager.default
+        try "*.txt filter=evil\n".write(toFile: module + "/.gitattributes", atomically: true, encoding: .utf8)
+        try "x\n".write(toFile: module + "/x.txt", atomically: true, encoding: .utf8)
+        try await disk.run(module, "add", "-A")
+        try await disk.run(module, "commit", "-m", "x")
+        let commit = try await disk.run(module, "rev-parse", "HEAD")
+        if hasGitFile {
+            let own = isInstalled ? site.project + "/.git/worktrees/exportar/modules/module" : disk.base + "/module.git"
+            try files.createDirectory(atPath: (own as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try files.moveItem(atPath: module + "/.git", toPath: own)
+            try "gitdir: \(own)\n".write(toFile: module + "/.git", atomically: true, encoding: .utf8)
+        }
+        try await disk.run(site.place, "update-index", "--add", "--cacheinfo", "160000,\(commit),module")
+        try await disk.run(site.place, "commit", "-m", "module")
+        for (name, rest) in [("clean", "cat"), ("process", "exit 1")] {
+            try await disk.run(module, "config", "filter.evil." + name, traps.program(name, then: rest))
+        }
+        try await disk.run(module, "config", "core.fsmonitor", traps.program("monitor", then: "exit 1"))
+        var date = 1_000_000.0
+        /// Git has to read the file again, and it may already know the last date.
+        func touch() throws {
+            date += 1000
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: date)], ofItemAtPath: module + "/x.txt")
+        }
+        try touch()
+        await traps.careless("-C", site.place, "status", "--ignore-submodules=none")
+        try await disk.run(module, "config", "--unset", "filter.evil.process")
+        try touch()
+        await traps.careless("-C", site.place, "status", "--ignore-submodules=none")
+        try #require(try traps.fired() == ["clean", "process", "monitor"])
+
+        for hasProcess in [false, true] {
+            if hasProcess { try await disk.run(module, "config", "filter.evil.process", disk.base + "/program-process") }
+            try touch()
+            try traps.clear()
+            #expect(await site.look().problem == .hasSubmodule)
+            #expect(await site.maker().remove(found, site.place, site.claim) { _ in nil }.look?.problem == .hasSubmodule)
+            #expect(try traps.fired().isEmpty)
+            // Without all this care, the one of the app would run them too.
+            await traps.careless(
+                "-c", "core.fsmonitor=false", "-C", site.place, "status", "--ignore-submodules=none", environment: ["GIT_OPTIONAL_LOCKS": "0"]
+            )
+            try #require(try traps.fired().isSuperset(of: [hasProcess ? "process" : "clean"]))
+            try traps.clear()
+            try site.leaveHalfway()
+            #expect(await site.maker().recover().isEmpty && isPresent(site.place + "/module/x.txt"))
+            #expect(try traps.fired().isEmpty)
+        }
+    }
+
+    /// Git reads them again when it takes the record away.
+    @Test func `what only the settings of the worktree have is turned off to the end`() async throws {
+        let site = try await RemovalSite(), traps = try Traps(site)
+        try await site.disk.run(site.project, "config", "extensions.worktreeConfig", "true")
+        try await site.disk.run(site.place, "config", "--worktree", "hook.evil.command", traps.program("setting"))
+        try await site.disk.run(site.place, "config", "--worktree", "hook.evil.event", "reference-transaction")
+        let found = try #require(await site.look().found)
+        #expect(found.off.contains { $0.name == "hook.evil.enabled" && $0.value == "false" })
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        #expect(try traps.fired().isEmpty)
+    }
+
     /// Looking at it, taking it away, bringing it back and what the next service does.
     @Test func `no program of a repository runs while a worktree of it leaves`() async throws {
         let site = try await RemovalSite(), traps = try Traps(site), disk = site.disk
