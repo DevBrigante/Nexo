@@ -2367,7 +2367,18 @@ struct WorkspaceScreensTests {
         return found.isNull ? nil : found
     }
 
-    /// For the message of a test that did not find the color of a text.
+    /// For the darkest pixel of a dark text. The strokes of a light weight may have none with all of the color, and up to 5% of
+    /// the background is left in it.
+    private func isInk(_ color: ColorValue?, of text: ColorValue, on background: ColorValue) -> Bool {
+        guard let color else { return false }
+        return [\ColorValue.r, \.g, \.b].allSatisfy { channel in
+            let full = Double(text[keyPath: channel]), behind = Double(background[keyPath: channel])
+            // As in `isClose`, a color may be off by one.
+            return (-1...max(1, (behind - full) * 0.05)).contains(Double(color[keyPath: channel]) - full)
+        }
+    }
+
+    /// In the light theme, the closest to the color of a text.
     private func darkest(in area: CGRect, _ image: NSBitmapImageRep) -> ColorValue? {
         var darkest: ColorValue?
         _ = find(in: area, image) { color in
@@ -2511,7 +2522,8 @@ struct WorkspaceScreensTests {
         // Only the icon is blue: the name would be hard to read on this background.
         let name = CGRect(x: 72, y: 215, width: 180, height: 24)
         #expect(find(in: name, image) { $0.isClose(tokens.blue) } == nil)
-        #expect(find(in: name, image) { $0.isClose(tokens.text) } != nil, "\(String(describing: darkest(in: name, image)))")
+        let nameInk = darkest(in: name, image)
+        #expect(isInk(nameInk, of: tokens.text, on: tokens.selectedRowBackground), "\(String(describing: nameInk))")
 
         // The dot of a running program is beside the arrow, and the project on the screen has none.
         panel.model.runningProjects = Set(panel.model.list.workspaces.map(\.id))
@@ -2531,7 +2543,8 @@ struct WorkspaceScreensTests {
         let message = CGRect(x: 25, y: 200, width: 280, height: 90)
         let text = try place(in: message, image) { !$0.isClose(tokens.dialogBackground) }
         #expect(abs(text.minX - 40) <= 1 && abs(text.minY - 254) <= 1, "\(text)")
-        #expect(find(in: message, image) { $0.isClose(tokens.text) } != nil, "\(String(describing: darkest(in: message, image)))")
+        let messageInk = darkest(in: message, image)
+        #expect(isInk(messageInk, of: tokens.text, on: tokens.dialogBackground), "\(String(describing: messageInk))")
         let clear = try place(of: tokens.buttonBorder, in: CGRect(x: 25, y: 280, width: 280, height: 80), image)
         #expect(isAt(clear, 39, 300, 140, 32))
     }
@@ -2686,8 +2699,8 @@ struct WorkspaceScreensTests {
             let message = CGRect(x: 25, y: 216, width: 400, height: 84)
             let text = find(in: message, image) { !$0.isClose(tokens.dialogBackground) }
             #expect(text.map { abs($0.minX - 43) <= 1 && abs($0.minY - 264) <= 1 } == true, "\(filter): \(String(describing: text))")
-            let hasColor = find(in: message, image) { $0.isClose(tokens.text) } != nil
-            #expect(hasColor, "\(filter): \(String(describing: darkest(in: message, image)))")
+            let ink = darkest(in: message, image)
+            #expect(isInk(ink, of: tokens.text, on: tokens.dialogBackground), "\(filter): \(String(describing: ink))")
             let clear = find(in: CGRect(x: 25, y: 300, width: 400, height: 60), image) { $0.isClose(tokens.buttonBorder) }
             #expect(clear.map { isAt($0, 42, 310, 140, 32) } == true, "\(filter): \(String(describing: clear))")
         }
