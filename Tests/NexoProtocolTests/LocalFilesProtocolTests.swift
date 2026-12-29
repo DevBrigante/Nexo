@@ -27,6 +27,66 @@ import Testing
         }
     }
 
+    /// A window and the other side of it, which answers with a new list each time it is asked for one.
+    private func connect() throws -> (NexoClient, Channel) {
+        var ends: [Int32] = [0, 0]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &ends) == 0)
+        let client = NexoClient(channel: Channel(descriptor: ends[0], inputLimit: Frame.serviceToWindowLimit)) { _ in }
+        return (client, Channel(descriptor: ends[1], inputLimit: Frame.windowToServiceLimit))
+    }
+
+    private let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
+
+    private func list(_ client: NexoClient, _ service: Channel) async throws -> (ticket: UUID, number: Int) {
+        let preview = LocalFilesPreview(
+            ticket: UUID(), sourceBranch: "main", targetBranch: "b", files: [], hasProtected: false, hasIgnored: false
+        )
+        let plan = plan
+        async let report = client.inspectLocalFiles(plan)
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        #expect(call.request == .inspectLocalFiles(plan))
+        service.send(try Message.encode(.success(LocalFilesReport.ready(preview)), n: call.n))
+        #expect(try await report == .ready(preview))
+        return (preview.ticket, call.n)
+    }
+
+    /// What the service hears next, after everything that was sent until now.
+    private func heard(_ client: NexoClient, _ service: Channel) async throws -> [Request?] {
+        client.post(.clock)
+        var all: [Request?] = []
+        while let frame = try await service.next() {
+            let request = try Message.readCall(frame.body).request
+            if request == .clock { break }
+            all.append(request)
+        }
+        return all
+    }
+
+    @Test func aListIsReleasedByTheNumberOfItsRequestAndOnlyOnce() async throws {
+        let (client, service) = try connect()
+        defer { client.close(); service.close() }
+        let first = try await list(client, service), second = try await list(client, service)
+        // The service let go of the first when it was asked for the second.
+        await client.releaseLocalFiles(first.ticket)
+        await client.releaseLocalFiles(UUID())
+        #expect(try await heard(client, service).isEmpty)
+        await client.releaseLocalFiles(second.ticket)
+        await client.releaseLocalFiles(second.ticket)
+        #expect(try await heard(client, service) == [.cancelLocalFiles(request: second.number)])
+    }
+
+    @Test func aListThatACreationTookIsNotReleased() async throws {
+        let (client, service) = try connect()
+        defer { client.close(); service.close() }
+        let ticket = try await list(client, service).ticket, plan = plan
+        async let outcome = client.createWorktreeWithFiles(plan, ticket: ticket, fileIDs: [])
+        let call = try Message.readCall(try #require(try await service.next()).body)
+        await client.releaseLocalFiles(ticket)
+        #expect(try await heard(client, service).isEmpty)
+        service.send(try Message.encode(.success(LocalFilesOutcome.refused(.reviewRequired)), n: call.n))
+        #expect(try await outcome == .refused(.reviewRequired))
+    }
+
     @Test func theRequestLimitCountsEncodedBytes() throws {
         let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
         let request = Request.createWorktreeWithFiles(plan, ticket: UUID(), fileIDs: [UUID()])

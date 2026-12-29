@@ -91,10 +91,23 @@ public struct LocalFilesOutcome: Codable, Equatable, Sendable {
 
 extension NexoClient {
     public func inspectLocalFiles(_ plan: WorktreePlan) async throws -> LocalFilesReport {
-        try await request(.inspectLocalFiles(plan), as: LocalFilesReport.self, isCancellable: true)
+        let (report, number) = try await numbered(.inspectLocalFiles(plan), as: LocalFilesReport.self, isCancellable: true)
+        // The service only has the last one that was asked for.
+        if case .ready(let preview) = report, number > localFiles?.number ?? 0 { localFiles = (preview.ticket, number) }
+        return report
+    }
+
+    /// Nobody will use this list, and the service need not keep it. Nobody waits for the answer, either. Nothing is sent about
+    /// a list that was already used, or that gave way to another.
+    public func releaseLocalFiles(_ ticket: UUID) {
+        guard let list = localFiles, list.ticket == ticket else { return }
+        localFiles = nil
+        post(.cancelLocalFiles(request: list.number))
     }
 
     public func createWorktreeWithFiles(_ plan: WorktreePlan, ticket: UUID, fileIDs: [UUID]) async throws -> LocalFilesOutcome {
-        try await request(.createWorktreeWithFiles(plan, ticket: ticket, fileIDs: fileIDs), as: LocalFilesOutcome.self)
+        // The service takes it once, however it goes.
+        if localFiles?.ticket == ticket { localFiles = nil }
+        return try await request(.createWorktreeWithFiles(plan, ticket: ticket, fileIDs: fileIDs), as: LocalFilesOutcome.self)
     }
 }
