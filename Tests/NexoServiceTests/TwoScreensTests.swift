@@ -443,6 +443,19 @@ private final class Service {
         #expect(service.savedText.contains("line-3\n\n── Sessão restaurada"))
     }
 
+    /// The snapshot does not have these, but the engine answers whether they are on.
+    @Test(arguments: ["", "\(esc)[?47h"])
+    func `a reset turns off the modes that only the engine knows`(screen: String) {
+        let service = restored(3).service, plain = Service(), modes = [12, 18, 19, 35, 42, 95, 2026, 2033, 2048, 5522]
+        let on = modes.map { "\(esc)[?\($0)h" }.joined() + "\(esc) G"
+        for terminal in [service, plain] {
+            terminal.feed(on + screen + on + "\(esc)c")
+            terminal.answers = ""
+            terminal.feed(modes.map { "\(esc)[?\($0)$p" }.joined())
+        }
+        #expect(!plain.answers.isEmpty && service.answers == plain.answers)
+    }
+
     @Test func `a new size while the shell opens does not lose the place of its text`() {
         let previous = (1...6).map { "\($0)" + String(repeating: "-", count: 50) }.joined(separator: "\n")
         for sizes in [[Grid(columns: 30, rows: 13)], [Grid(columns: 62, rows: 9), Grid(columns: 90, rows: 20)], [Grid(columns: 20, rows: 30)]] {

@@ -743,7 +743,9 @@ final class TerminalEmulator {
     /// cursor, the scroll region, the margins, the colors and the protection of characters.
     private func resetSequences(of engine: SwiftTerm.Terminal) -> String {
         var output = ModeTracker().handover(to: .main, from: modes, position: "", pen: "")
-        output += "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[?2026l\u{1B}[!p"
+        output += "\u{1B}[?1000l\u{1B}[?1006l\u{1B}[!p"
+        // What it leaves on and `ModeTracker` does not know: modes, and answers in 8 bits.
+        output += "\u{1B}[?12;18;19;35;42;95;2026;2033;2048;5522l\u{1B} F"
         if changedTabStops(of: engine) != nil { output += Self.setting(tabStops: Array(stride(from: 0, to: grid.columns, by: 8))) }
         return output
     }
