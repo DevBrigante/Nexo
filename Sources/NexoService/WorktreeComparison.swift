@@ -27,112 +27,142 @@ struct WorktreeComparison {
     var limits = Limits()
     let stop: GitCommand.Stop
 
-    /// Full comparison for the compare modal.
+    /// Full comparison for the compare modal. Retries once if HEAD, branches, or worktree identity changed mid-read.
     func compare(_ request: WorktreeCompareRequest) -> WorktreeCompareReport {
         let deadline = GitCommand.Deadline(awakeFor: limits.compare)
         do throws(WorktreeCompareProblem) {
-            let context = try prepare(request, until: deadline)
-            let sourceHasChanges = try checkSourceHasChanges(context, until: deadline)
-            let header = WorktreeDiffHeader(
-                sourceBranch: request.sourceBranch, targetBranch: request.targetBranch,
-                sourceCommit: context.sourceCommit, targetCommit: context.targetCommit,
-                mergeBase: context.mergeBase, sourceHasChanges: sourceHasChanges
-            )
-            if context.mergeBase == context.sourceCommit { return .identical(header) }
-
-            let rawAnswer = try demand(
-                context.prefix + [
-                    "diff-tree", "-r", "-z", "-O/dev/null", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv",
-                    "--no-color", "--abbrev=40", context.mergeBase, context.sourceCommit, "--",
-                ],
-                in: context.sourcePath, until: deadline, limit: limits.metadataLimit, settings: context.off
-            )
-            let numstatAnswer = try demand(
-                context.prefix + [
-                    "diff", "--numstat", "-z", "-O/dev/null", "--no-renames", "--no-ext-diff", "--no-textconv",
-                    "--no-color", "--submodule=short", context.mergeBase, context.sourceCommit, "--",
-                ],
-                in: context.sourcePath, until: deadline, limit: limits.metadataLimit, settings: context.off
-            )
-
-            let rawEntries = Self.parseRaw(rawAnswer.data)
-            let numstatEntries = Self.parseNumstat(numstatAnswer.data)
-            guard !rawEntries.isEmpty else { return .identical(header) }
-
-            let statsByPath = Dictionary(numstatEntries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
-            var totalAdded = 0, totalRemoved = 0
-            for entry in numstatEntries {
-                totalAdded += entry.added
-                totalRemoved += entry.removed
-            }
-            let totalFiles = rawEntries.count
-            var isTruncated = totalFiles > limits.maxFiles
-            let capped = Array(rawEntries.prefix(limits.maxFiles))
-
-            var files: [DiffFile] = []
-            files.reserveCapacity(capped.count)
-            for entry in capped {
-                let stat = statsByPath[entry.path]
-                let displayPath = Self.sanitizePath(entry.path, limit: limits.maxPathLength)
-                let rawPath = entry.path.elementsEqual(displayPath.utf8) ? nil : entry.path
-                let kind = Self.fileKind(oldMode: entry.oldMode, newMode: entry.newMode, isBinary: stat?.isBinary ?? false)
-                var oldBytes: Int64?, newBytes: Int64?
-                if kind == .binary {
-                    oldBytes = try blobSize(entry.oldOid, context: context, until: deadline)
-                    newBytes = try blobSize(entry.newOid, context: context, until: deadline)
+            for attempt in 0..<2 {
+                let (context, report) = try compareOnce(request, until: deadline)
+                if try matchesSnapshot(context, request: request, until: deadline) {
+                    return report
                 }
-                files.append(DiffFile(
-                    path: displayPath, rawPath: rawPath, oldPath: nil, change: entry.change, kind: kind,
-                    addedLines: stat?.added ?? 0, removedLines: stat?.removed ?? 0,
-                    oldBytes: oldBytes, newBytes: newBytes, hunks: [], isTruncated: false
-                ))
+                if attempt == 1 { return .problem(.failed) }
             }
-
-            if files.contains(where: { $0.kind != .binary }) {
-                try populateHunks(
-                    &files, rawEntries: capped, context: context, isTruncated: &isTruncated, until: deadline
-                )
-            }
-
-            var diff = WorktreeDiff(
-                header: header, addedLines: totalAdded, removedLines: totalRemoved,
-                totalFiles: totalFiles, files: files, isTruncated: isTruncated
-            )
-            Self.trimToEncodedLimit(&diff, limit: limits.maxEncodedBytes)
-            return .diff(diff)
+            return .problem(.failed)
         } catch {
             return .problem(error)
         }
+    }
+
+    private func compareOnce(
+        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> (Context, WorktreeCompareReport) {
+        let context = try prepare(request, until: deadline)
+        let sourceStatus = try checkSourceStatus(context, until: deadline)
+        let header = WorktreeDiffHeader(
+            sourceBranch: request.sourceBranch, targetBranch: request.targetBranch,
+            sourceCommit: context.sourceCommit, targetCommit: context.targetCommit,
+            mergeBase: context.mergeBase, sourceStatus: sourceStatus
+        )
+        if context.mergeBase == context.sourceCommit { return (context, .identical(header)) }
+
+        let rawAnswer = try demand(
+            context.prefix + [
+                "diff-tree", "-r", "-z", "-O/dev/null", "--raw", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--no-abbrev", "--ignore-submodules=none", context.mergeBase, context.sourceCommit, "--",
+            ],
+            in: context.sourcePath, until: deadline, limit: limits.metadataLimit, settings: context.off
+        )
+        let numstatAnswer = try demand(
+            context.prefix + [
+                "diff", "--numstat", "-z", "-O/dev/null", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--submodule=short", "--ignore-submodules=none",
+                context.mergeBase, context.sourceCommit, "--",
+            ],
+            in: context.sourcePath, until: deadline, limit: limits.metadataLimit, settings: context.off
+        )
+
+        let rawEntries = Self.parseRaw(rawAnswer.data)
+        let numstatEntries = Self.parseNumstat(numstatAnswer.data)
+        guard !rawEntries.isEmpty else { return (context, .identical(header)) }
+
+        let statsByPath = Dictionary(numstatEntries.map { ($0.path, $0) }, uniquingKeysWith: { first, _ in first })
+        var totalAdded = 0, totalRemoved = 0
+        for entry in numstatEntries {
+            totalAdded += entry.added
+            totalRemoved += entry.removed
+        }
+        let totalFiles = rawEntries.count
+        var isTruncated = totalFiles > limits.maxFiles
+        let capped = Array(rawEntries.prefix(limits.maxFiles))
+
+        var files: [DiffFile] = []
+        files.reserveCapacity(capped.count)
+        for entry in capped {
+            let stat = statsByPath[entry.path]
+            let displayPath = Self.sanitizePath(entry.path, limit: limits.maxPathLength)
+            let rawPath = entry.path.elementsEqual(displayPath.utf8) ? nil : entry.path
+            let kind = Self.fileKind(oldMode: entry.oldMode, newMode: entry.newMode, isBinary: stat?.isBinary ?? false)
+            var oldBytes: Int64?, newBytes: Int64?
+            if kind == .binary {
+                oldBytes = try blobSize(entry.oldOid, context: context, until: deadline)
+                newBytes = try blobSize(entry.newOid, context: context, until: deadline)
+            }
+            files.append(DiffFile(
+                path: displayPath, rawPath: rawPath, oldPath: nil, change: entry.change, kind: kind,
+                addedLines: stat?.added ?? 0, removedLines: stat?.removed ?? 0,
+                oldBytes: oldBytes, newBytes: newBytes, hunks: [], isTruncated: false
+            ))
+        }
+
+        if files.contains(where: { $0.kind != .binary }) {
+            try populateHunks(
+                &files, rawEntries: capped, context: context, isTruncated: &isTruncated, until: deadline
+            )
+        }
+
+        var diff = WorktreeDiff(
+            header: header, addedLines: totalAdded, removedLines: totalRemoved,
+            totalFiles: totalFiles, files: files, isTruncated: isTruncated
+        )
+        Self.trimToEncodedLimit(&diff, limit: limits.maxEncodedBytes)
+        return (context, .diff(diff))
     }
 
     /// Lightweight diff summary for the worktree panel row and canvas area label.
     func summary(_ request: WorktreeCompareRequest) -> WorktreeDiffSummaryReport {
         let deadline = GitCommand.Deadline(awakeFor: limits.summary)
         do throws(WorktreeCompareProblem) {
-            let context = try prepare(request, until: deadline)
-            if context.mergeBase == context.sourceCommit {
-                return .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0))
+            for attempt in 0..<2 {
+                let (context, report) = try summaryOnce(request, until: deadline)
+                if try matchesSnapshot(context, request: request, until: deadline) {
+                    return report
+                }
+                if attempt == 1 { return .unavailable }
             }
-            let answer = try demand(
-                context.prefix + [
-                    "diff", "--numstat", "-z", "-O/dev/null", "--no-renames", "--no-ext-diff", "--no-textconv",
-                    "--no-color", "--submodule=short", context.mergeBase, context.sourceCommit, "--",
-                ],
-                in: context.sourcePath, until: deadline, limit: limits.summaryLimit, settings: context.off
-            )
-            let entries = Self.parseNumstat(answer.data)
-            let added = entries.reduce(0) { $0 + $1.added }
-            let removed = entries.reduce(0) { $0 + $1.removed }
-            return .summary(WorktreeDiffSummary(files: entries.count, addedLines: added, removedLines: removed))
+            return .unavailable
         } catch {
             return .unavailable
         }
+    }
+
+    private func summaryOnce(
+        _ request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> (Context, WorktreeDiffSummaryReport) {
+        let context = try prepare(request, until: deadline)
+        if context.mergeBase == context.sourceCommit {
+            return (context, .summary(WorktreeDiffSummary(files: 0, addedLines: 0, removedLines: 0)))
+        }
+        let answer = try demand(
+            context.prefix + [
+                "diff", "--numstat", "-z", "-O/dev/null", "--no-renames", "--no-ext-diff", "--no-textconv",
+                "--no-color", "--submodule=short", "--ignore-submodules=none",
+                context.mergeBase, context.sourceCommit, "--",
+            ],
+            in: context.sourcePath, until: deadline, limit: limits.summaryLimit, settings: context.off
+        )
+        let entries = Self.parseNumstat(answer.data)
+        let added = entries.reduce(0) { $0 + $1.added }
+        let removed = entries.reduce(0) { $0 + $1.removed }
+        return (context, .summary(WorktreeDiffSummary(files: entries.count, addedLines: added, removedLines: removed)))
     }
 
     // MARK: Preparation
 
     private struct Context {
         let sourcePath: String
+        let commonRecord: String
+        let owner: WorktreeRecords.Owner
         let sourceRecord: String
         let sourceCommit: String
         let targetCommit: String
@@ -149,7 +179,8 @@ struct WorktreeComparison {
         guard GitCommand.isPath(request.sourcePath), let sourcePath = GitCommand.resolved(request.sourcePath) else {
             throw .sourceMissing
         }
-        switch repository.records.owner(of: sourcePath) {
+        let owner = repository.records.owner(of: sourcePath)
+        switch owner {
         case .main, .linked: break
         case .other: throw .sourceMissing
         case .unreadable(let reason): throw reason == EACCES || reason == EPERM ? .noAccess : .sourceMissing
@@ -174,8 +205,7 @@ struct WorktreeComparison {
         )
         if head.code == 1 { throw .detachedHead }
         guard head.code == 0 else { throw Self.complaintProblem(head.complaint) }
-        let activeRef = head.text.trimmingCharacters(in: .newlines)
-        guard activeRef == "refs/heads/\(request.sourceBranch)" else { throw .branchMissing }
+        guard head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else { throw .branchMissing }
 
         let sourceCommit = try resolveBranch(
             request.sourceBranch, prefix: prefix, in: sourcePath, off: programs.off, until: deadline
@@ -194,9 +224,42 @@ struct WorktreeComparison {
         guard GitCommand.isCommit(mergeBase) else { throw .failed }
 
         return Context(
-            sourcePath: sourcePath, sourceRecord: sourceRecord, sourceCommit: sourceCommit,
+            sourcePath: sourcePath, commonRecord: repository.records.common, owner: owner,
+            sourceRecord: sourceRecord, sourceCommit: sourceCommit,
             targetCommit: targetCommit, mergeBase: mergeBase, off: programs.off
         )
+    }
+
+    /// Re-verifies worktree identity, HEAD, and both branch commits at the end of a read so mixed-moment snapshots are rejected.
+    private func matchesSnapshot(
+        _ context: Context, request: WorktreeCompareRequest, until deadline: GitCommand.Deadline
+    ) throws(WorktreeCompareProblem) -> Bool {
+        guard let repository = WorktreeCreation.Repository(project: request.project),
+              repository.records.common == context.commonRecord,
+              let resolvedSource = GitCommand.resolved(request.sourcePath),
+              resolvedSource == context.sourcePath,
+              repository.records.owner(of: resolvedSource) == context.owner,
+              WorktreeRecords.record(of: resolvedSource) == context.sourceRecord else {
+            return false
+        }
+        let head = try ask(
+            context.prefix + ["symbolic-ref", "--quiet", "HEAD"],
+            in: context.sourcePath, until: deadline, settings: context.off
+        )
+        guard head.code == 0, head.data.elementsEqual(Data("refs/heads/\(request.sourceBranch)\n".utf8)) else {
+            return false
+        }
+        do throws(WorktreeCompareProblem) {
+            let currentSource = try resolveBranch(
+                request.sourceBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+            )
+            let currentTarget = try resolveBranch(
+                request.targetBranch, prefix: context.prefix, in: context.sourcePath, off: context.off, until: deadline
+            )
+            return currentSource == context.sourceCommit && currentTarget == context.targetCommit
+        } catch .branchMissing {
+            return false
+        }
     }
 
     private func confirmOff(
@@ -211,27 +274,57 @@ struct WorktreeComparison {
         guard left.isOff else { throw .needsPrograms }
     }
 
+    /// Validates `name` as a strict branch name (rejecting revision syntax such as `example~1`) and resolves `refs/heads/<name>`
+    /// by exact byte equality via `for-each-ref`.
     private func resolveBranch(
         _ name: String, prefix: [String], in folder: String, off: [(name: String, value: String)],
         until deadline: GitCommand.Deadline
     ) throws(WorktreeCompareProblem) -> String {
+        let settings = off + Self.keeping(name)
+        let formatCheck = try ask(
+            prefix + ["check-ref-format", "--branch", name], in: folder, until: deadline, settings: settings
+        )
+        guard formatCheck.code == 0, formatCheck.data.elementsEqual(Data("\(name)\n".utf8)) else {
+            if let complaint = formatCheck.complaint { throw Self.complaintProblem(complaint) }
+            throw .branchMissing
+        }
+        let fullRef = "refs/heads/\(name)"
         let answer = try ask(
-            prefix + ["rev-parse", "--verify", "--quiet", "--end-of-options", "refs/heads/\(name)^{commit}"],
-            in: folder, until: deadline, settings: off + Self.keeping(name)
+            prefix + [
+                "for-each-ref", "--format=%(refname)%00%(objectname)%00%(symref)%00%(objecttype)%00", fullRef,
+            ],
+            in: folder, until: deadline, limit: limits.metadataLimit, settings: settings
         )
         guard answer.code == 0 else {
             if let complaint = answer.complaint { throw Self.complaintProblem(complaint) }
             throw .branchMissing
         }
-        let commit = answer.text.trimmingCharacters(in: .newlines)
-        guard GitCommand.isCommit(commit) else { throw .branchMissing }
+        guard let commit = Self.parseExactBranchCommit(answer.data, expectedRef: Data(fullRef.utf8)) else {
+            throw .branchMissing
+        }
         return commit
     }
 
+    static func parseExactBranchCommit(_ data: Data, expectedRef: Data) -> String? {
+        guard !data.isEmpty else { return nil }
+        let fields = data.split(separator: 0, omittingEmptySubsequences: false)
+        guard fields.count % 4 == 1 else { return nil }
+        let commitType = Data("commit".utf8)
+        for i in stride(from: 0, to: fields.count - 1, by: 4) {
+            let ref = fields[i].first == UInt8(ascii: "\n") ? fields[i].dropFirst() : fields[i]
+            guard ref.elementsEqual(expectedRef) else { continue }
+            guard fields[i + 2].isEmpty, fields[i + 3].elementsEqual(commitType) else { return nil }
+            let commit = String(decoding: fields[i + 1], as: UTF8.self)
+            return GitCommand.isCommit(commit) ? commit : nil
+        }
+        return nil
+    }
+
     /// Checks for uncommitted changes or untracked files in `sourcePath` without running filters or fsmonitor.
-    private func checkSourceHasChanges(
+    /// Never turns a failed status check into `.clean`.
+    private func checkSourceStatus(
         _ context: Context, until deadline: GitCommand.Deadline
-    ) throws(WorktreeCompareProblem) -> Bool {
+    ) throws(WorktreeCompareProblem) -> WorktreeDiffHeader.SourceStatus {
         do throws(GitCommand.Failure) {
             let answer = try git.run(
                 context.prefix + [
@@ -241,13 +334,20 @@ struct WorktreeComparison {
                 in: context.sourcePath, until: deadline, limit: limits.statusLimit,
                 GitCommand.Options(settings: context.off, stop: stop)
             )
-            guard answer.code == 0 else { return false }
-            return !answer.data.isEmpty
-        } catch .tooMuch {
-            // More than 1 MiB of status output means there are certainly uncommitted/untracked changes.
-            return true
+            guard answer.code == 0 else { return .unknown }
+            return answer.data.isEmpty ? .clean : .dirty
         } catch {
-            throw Self.failureProblem(error)
+            switch error {
+            case .tooMuch:
+                // More than 1 MiB of status output means there are certainly uncommitted/untracked changes.
+                return .dirty
+            case .late:
+                throw .timedOut
+            case .stopped:
+                throw .failed
+            case .notStarted, .killed:
+                return .unknown
+            }
         }
     }
 
@@ -268,7 +368,7 @@ struct WorktreeComparison {
                 let answer = try git.run(
                     context.prefix + [
                         "diff", "-U3", "-O/dev/null", "--no-renames", "--no-ext-diff", "--no-textconv", "--no-color",
-                        "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
+                        "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short", "--ignore-submodules=none",
                         context.mergeBase, context.sourceCommit, "--",
                     ],
                     in: context.sourcePath, until: deadline, limit: limits.maxDiffBytes,
@@ -332,7 +432,7 @@ struct WorktreeComparison {
                     context.prefix + [
                         "--literal-pathspecs", "diff", "-U3", "-O/dev/null", "--no-renames", "--no-ext-diff",
                         "--no-textconv", "--no-color", "--src-prefix=a/", "--dst-prefix=b/", "--submodule=short",
-                        context.mergeBase, context.sourceCommit, "--", pathString,
+                        "--ignore-submodules=none", context.mergeBase, context.sourceCommit, "--", pathString,
                     ],
                     in: context.sourcePath, until: deadline, limit: fileBudget,
                     GitCommand.Options(settings: context.off, stop: stop)
@@ -611,7 +711,7 @@ struct WorktreeComparison {
         _ data: Data, maxLines: Int, maxBytes: Int, maxLineLength: Int
     ) -> (hunks: [DiffHunk], isTruncated: Bool) {
         let nl = UInt8(ascii: "\n"), cr = UInt8(ascii: "\r")
-        let diffHeader = Array("diff --git ".utf8)
+        let diffHeader = Array("diff --git ".utf8), hunkHeader = Array("@@ ".utf8)
         var hunks: [DiffHunk] = []
         var currentHeader: String?
         var currentLines: [DiffLine] = []
@@ -633,29 +733,27 @@ struct WorktreeComparison {
                 flush()
                 continue
             }
-            let lineText = String(decoding: trimmed, as: UTF8.self)
-            if lineText.hasPrefix("@@ ") {
+            if trimmed.starts(with: hunkHeader) {
                 flush()
-                let clean = sanitizeLine(lineText, maxLength: maxLineLength)
+                let clean = sanitizeLine(String(decoding: trimmed, as: UTF8.self), maxLength: maxLineLength)
                 if clean.wasCut { isTruncated = true }
                 currentHeader = clean.text
                 continue
             }
-            guard currentHeader != nil else { continue }
-            guard let first = lineText.first else { continue }
+            guard currentHeader != nil, let firstByte = trimmed.first else { continue }
             let kind: DiffLine.Kind
-            switch first {
-            case "+": kind = .added
-            case "-": kind = .removed
-            case " ": kind = .context
-            case "\\": kind = .note
+            switch firstByte {
+            case UInt8(ascii: "+"): kind = .added
+            case UInt8(ascii: "-"): kind = .removed
+            case UInt8(ascii: " "): kind = .context
+            case UInt8(ascii: "\\"): kind = .note
             default: continue
             }
             if totalLines >= maxLines || totalBytes + trimmed.count > maxBytes {
                 isTruncated = true
                 break
             }
-            let clean = sanitizeLine(lineText, maxLength: maxLineLength)
+            let clean = sanitizeLine(String(decoding: trimmed, as: UTF8.self), maxLength: maxLineLength)
             if clean.wasCut { isTruncated = true }
             currentLines.append(DiffLine(kind: kind, text: clean.text))
             totalLines += 1
@@ -688,7 +786,7 @@ struct WorktreeComparison {
     }
 
     private static func isUsableBranchName(_ name: String) -> Bool {
-        !name.isEmpty && !name.utf8.contains(0) && name.utf8.first != UInt8(ascii: "-")
+        !name.isEmpty && !name.utf8.contains(0) && name.utf8.first != UInt8(ascii: "-") && !["HEAD", "@"].contains(name)
     }
 
     private static func keeping(_ branch: String) -> [(name: String, value: String)] {

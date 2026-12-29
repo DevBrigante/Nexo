@@ -374,9 +374,7 @@ private struct WorktreeCompareBodyView: View {
                 title: "A mesma versão nas duas branches",
                 subtitle: "Não há alterações para integrar."
             ) {
-                if header.sourceHasChanges {
-                    uncommittedNote
-                }
+                sourceStatusNote(header.sourceStatus)
             }
         case .diff(let diff, let selectedIndex):
             if state.isSingleBinary, let file = diff.files.first {
@@ -387,9 +385,7 @@ private struct WorktreeCompareBodyView: View {
                     ),
                     subtitle: "A comparação em texto não está disponível."
                 ) {
-                    if diff.header.sourceHasChanges {
-                        uncommittedNote
-                    }
+                    sourceStatusNote(diff.header.sourceStatus)
                 }
             } else {
                 splitDiff(diff, selectedIndex: selectedIndex)
@@ -402,8 +398,20 @@ private struct WorktreeCompareBodyView: View {
         }
     }
 
-    private var uncommittedNote: some View {
-        Text("Alterações sem commit na worktree não aparecem na comparação.")
+    @ViewBuilder
+    private func sourceStatusNote(_ status: WorktreeDiffHeader.SourceStatus) -> some View {
+        switch status {
+        case .clean:
+            EmptyView()
+        case .dirty:
+            statusNote("Alterações sem commit na worktree não aparecem na comparação.")
+        case .unknown:
+            statusNote("Não foi possível conferir alterações sem commit.")
+        }
+    }
+
+    private func statusNote(_ text: String) -> some View {
+        Text(text)
             .font(Fonts.secondaryText.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)
             .multilineTextAlignment(.center)
@@ -598,9 +606,14 @@ private struct WorktreeCompareBodyView: View {
     }
 
     private func noteLine(for diff: WorktreeDiff) -> some View {
-        let text = diff.header.sourceHasChanges
-            ? "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
-            : "O destino é \(state.targetBranch). A worktree será mantida."
+        let text: String = switch diff.header.sourceStatus {
+        case .clean:
+            "O destino é \(state.targetBranch). A worktree será mantida."
+        case .dirty:
+            "O destino é \(state.targetBranch). Alterações sem commit não aparecem aqui."
+        case .unknown:
+            "Não foi possível conferir alterações sem commit."
+        }
         return Text(text)
             .font(Fonts.secondaryText.swiftUI)
             .foregroundStyle(tokens.secondary.swiftUI)

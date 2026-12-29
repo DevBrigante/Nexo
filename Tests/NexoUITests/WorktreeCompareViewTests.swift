@@ -159,7 +159,7 @@ struct WorktreeCompareViewTests {
 
         let header = WorktreeDiffHeader(
             sourceBranch: "feat/filtros", targetBranch: "main",
-            sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceHasChanges: true
+            sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceStatus: .dirty
         )
         let file1 = DiffFile(
             path: "src/pedidos/Lista.tsx", change: .modified, kind: .text, addedLines: 2, removedLines: 1,
@@ -247,7 +247,7 @@ struct WorktreeCompareViewTests {
 
         let header = WorktreeDiffHeader(
             sourceBranch: "feat/logo", targetBranch: "main",
-            sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceHasChanges: false
+            sourceCommit: commitA, targetCommit: commitB, mergeBase: commitBase, sourceStatus: .clean
         )
         let binary = DiffFile(path: "logo.png", change: .modified, kind: .binary, oldBytes: 32_768, newBytes: 41_984)
         stub.setCompare(.diff(WorktreeDiff(
@@ -283,7 +283,7 @@ struct WorktreeCompareViewTests {
 
         let header = WorktreeDiffHeader(
             sourceBranch: "fix/release", targetBranch: "release/v1",
-            sourceCommit: commitA, targetCommit: commitA, mergeBase: commitA, sourceHasChanges: false
+            sourceCommit: commitA, targetCommit: commitA, mergeBase: commitA, sourceStatus: .clean
         )
         stub.setCompare(.identical(header))
 

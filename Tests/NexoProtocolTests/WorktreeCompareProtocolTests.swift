@@ -28,9 +28,16 @@ import Testing
     @Test func `compare reports cover diff, identical and every problem`() throws {
         let header = WorktreeDiffHeader(
             sourceBranch: "feat/filtros", targetBranch: "main",
-            sourceCommit: Self.shaA, targetCommit: Self.shaB, mergeBase: Self.shaBase, sourceHasChanges: true
+            sourceCommit: Self.shaA, targetCommit: Self.shaB, mergeBase: Self.shaBase, sourceStatus: .dirty
         )
         #expect(try roundTrip(WorktreeCompareReport.identical(header)) == .identical(header))
+        for status in [WorktreeDiffHeader.SourceStatus.clean, .dirty, .unknown] {
+            let candidate = WorktreeDiffHeader(
+                sourceBranch: "feat/filtros", targetBranch: "main",
+                sourceCommit: Self.shaA, targetCommit: Self.shaB, mergeBase: Self.shaBase, sourceStatus: status
+            )
+            #expect(try roundTrip(candidate) == candidate)
+        }
 
         let textFile = DiffFile(
             path: "src/pedidos/Lista.tsx",
@@ -80,7 +87,7 @@ import Testing
     @Test func `heavy compare payload near frame limit passes through FrameReader and oversized frame is rejected`() throws {
         let header = WorktreeDiffHeader(
             sourceBranch: "feat/heavy", targetBranch: "main",
-            sourceCommit: Self.shaA, targetCommit: Self.shaB, mergeBase: Self.shaBase, sourceHasChanges: false
+            sourceCommit: Self.shaA, targetCommit: Self.shaB, mergeBase: Self.shaBase, sourceStatus: .clean
         )
         // Build a large diff (~5.5 MiB encoded) that approaches the 6 MiB comparison cap and stays under 8 MiB.
         let lineBody = "+" + String(repeating: "a", count: 500)
