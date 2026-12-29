@@ -168,7 +168,7 @@ struct PanelAccessibilityTests {
         }
         let view = LocalFilesView(theme: .light) { _ in }
         view.show(LocalFilesState(source: "main", target: "feat/a", content: .files(LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/a", files: files, hasProtected: false, hasIgnored: false
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "feat/a", files: files, hasProtected: false, hasIgnored: false
         ))))
         scene.canvas.show(dialog: view)
         #expect(await waitUntil(.seconds(10)) {

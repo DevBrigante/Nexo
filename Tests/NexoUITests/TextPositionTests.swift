@@ -217,7 +217,7 @@ struct TextPositionTests {
         files.frame = CGRect(origin: .zero, size: Metrics.window)
         let chosen = LocalFile(id: UUID(), path: "Sources/App.swift", size: 1)
         files.show(LocalFilesState(source: "main", target: "feat/exportar", content: .files(LocalFilesPreview(
-            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
+            ticket: UUID(), sourceFolder: "/a", sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
         )), picked: [chosen.id]))
         expect([
             ("Alterações locais", 22, 18, 18), ("Excluídos da cópia", 25, 315, 14),

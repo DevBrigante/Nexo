@@ -108,7 +108,7 @@ public enum Message {
         let request = try? JSONDecoder().decode(Received<Request>.self, from: body).body
         if body.count > 64 << 10 {
             switch request {
-            case .inspectLocalFiles, .createWorktreeWithFiles: return Call(n: n, request: nil)
+            case .countLocalFiles, .inspectLocalFiles, .createWorktreeWithFiles: return Call(n: n, request: nil)
             default: break
             }
         }

@@ -15,6 +15,16 @@ public struct LocalFile: Codable, Equatable, Sendable {
     }
 }
 
+public struct LocalFileCount: Codable, Equatable, Sendable {
+    public let folder: String
+    public let available: Int
+
+    public init(folder: String, available: Int) {
+        self.folder = folder
+        self.available = available
+    }
+}
+
 public struct LocalFilesPreview: Codable, Equatable, Sendable {
     public static let fileLimit = 50 << 20
     public static let selectionLimit = 500
@@ -22,6 +32,7 @@ public struct LocalFilesPreview: Codable, Equatable, Sendable {
     public static let listLimit = 1_000
 
     public let ticket: UUID
+    public let sourceFolder: String
     public let sourceBranch: String
     public let targetBranch: String
     public let files: [LocalFile]
@@ -29,9 +40,11 @@ public struct LocalFilesPreview: Codable, Equatable, Sendable {
     public let hasIgnored: Bool
 
     public init(
-        ticket: UUID, sourceBranch: String, targetBranch: String, files: [LocalFile], hasProtected: Bool, hasIgnored: Bool
+        ticket: UUID, sourceFolder: String, sourceBranch: String, targetBranch: String, files: [LocalFile],
+        hasProtected: Bool, hasIgnored: Bool
     ) {
         self.ticket = ticket
+        self.sourceFolder = sourceFolder
         self.sourceBranch = sourceBranch
         self.targetBranch = targetBranch
         self.files = files
@@ -44,9 +57,12 @@ public enum LocalFilesProblem: String, Codable, Error, Sendable {
     case unavailable, operationUnderway, unsafeIndex, tooManyFiles, fileTooLarge, selectionTooLarge, reviewRequired
 }
 
+public typealias LocalFilesReport = LocalFilesResult<LocalFilesPreview>
+public typealias LocalFileCountReport = LocalFilesResult<LocalFileCount>
+
 /// Response to inspection. Repository and form failures keep the same reasons as plain creation.
-public enum LocalFilesReport: Equatable, Sendable, Codable {
-    case ready(LocalFilesPreview)
+public enum LocalFilesResult<Value: Equatable & Sendable & Codable>: Equatable, Sendable, Codable {
+    case ready(Value)
     case blocked(LocalFilesProblem)
     case git(WorktreeProblem)
 
@@ -54,7 +70,7 @@ public enum LocalFilesReport: Equatable, Sendable, Codable {
         let container = try decoder.container(keyedBy: Key.self)
         let name = try container.onlyName()
         switch name {
-        case "ready": self = .ready(try container.decode(LocalFilesPreview.self, forKey: Key(name)))
+        case "ready": self = .ready(try container.decode(Value.self, forKey: Key(name)))
         case "blocked": self = .blocked(try container.decode(LocalFilesProblem.self, forKey: Key(name)))
         case "git": self = .git(try container.decode(WorktreeProblem.self, forKey: Key(name)))
         default: throw NexoError.invalidResponse
@@ -90,6 +106,10 @@ public struct LocalFilesOutcome: Codable, Equatable, Sendable {
 }
 
 extension NexoClient {
+    public func countLocalFiles(project: String, branch: String) async throws -> LocalFileCountReport {
+        try await request(.countLocalFiles(project: project, branch: branch), as: LocalFileCountReport.self, isCancellable: true)
+    }
+
     public func inspectLocalFiles(_ plan: WorktreePlan) async throws -> LocalFilesReport {
         let (report, number) = try await numbered(.inspectLocalFiles(plan), as: LocalFilesReport.self, isCancellable: true)
         // The service only has the last one that was asked for.

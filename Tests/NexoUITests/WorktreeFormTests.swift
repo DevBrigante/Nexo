@@ -176,7 +176,7 @@ private final class FakeRepository: Sendable {
             let ticket = UUID(), files = state.local.map { LocalFile(id: UUID(), path: $0.0, size: $0.1) }
             state.offers[ticket] = (number, plan, files)
             return .ready(LocalFilesPreview(
-                ticket: ticket, sourceBranch: "main", targetBranch: plan.branch, files: files, hasProtected: true, hasIgnored: true
+                ticket: ticket, sourceFolder: home, sourceBranch: "main", targetBranch: plan.branch, files: files, hasProtected: true, hasIgnored: true
             ))
         }
     }
