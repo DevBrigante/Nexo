@@ -68,9 +68,13 @@ final class SearchPanelModel {
             notifyHeightChange()
         }
     }
+    var onEdit: (() -> Void)?
     var query = "" {
         didSet {
-            if query != oldValue { showsFocusRing = false }
+            if query != oldValue {
+                onEdit?()
+                showsFocusRing = false
+            }
             syncSelection(reset: true)
             scroll(to: isSearching ? selectedTarget : nil)
             announceResultCount()

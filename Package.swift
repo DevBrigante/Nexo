@@ -20,6 +20,7 @@ let package = Package(
             cSettings: [.unsafeFlags(["-working-directory", Context.packageDirectory])]
         ),
         .target(name: "NexoStorage"),
+        .target(name: "NexoUpdate"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
@@ -33,7 +34,7 @@ let package = Package(
         .target(name: "NexoCanvas", dependencies: ["NexoStorage"]),
         .target(
             name: "NexoUI",
-            dependencies: ["NexoStorage", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
+            dependencies: ["NexoStorage", "NexoUpdate", "NexoProtocol", "NexoProcess", "NexoCanvas", "NexoTerminal", .product(name: "SwiftTerm", package: "SwiftTerm")],
             resources: [.copy("Resources/Fonts")]
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
@@ -57,7 +58,7 @@ let package = Package(
         .testTarget(
             name: "NexoUITests",
             dependencies: [
-                "NexoUI", "NexoStorage", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
+                "NexoUI", "NexoStorage", "NexoUpdate", "NexoService", "NexoProcess", "NexoTerminal", "NexoTestSupport", "Nexo", "nexo-service",
                 .product(name: "SwiftTerm", package: "SwiftTerm"),
             ]
         ),

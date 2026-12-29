@@ -6,6 +6,8 @@ import NexoProtocol
 final class QuestionBoard {
     /// The project on the screen. It has the keyboard back when the question ends.
     weak var canvas: CanvasController?
+    weak var updates: UpdateFlow?
+    var onAvailable: (() -> Void)?
     /// The question about leaving comes first, and until it is over nothing else is asked.
     var isLeaving = false
     /// The window is closing, and there is nobody to ask anymore.

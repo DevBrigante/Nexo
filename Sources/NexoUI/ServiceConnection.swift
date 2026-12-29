@@ -644,20 +644,24 @@ final class ServiceConnection {
     typealias EndRequest = @MainActor (NexoClient, _ deadline: ContinuousClock.Instant) async throws -> QuitResult
 
     /// The shells of every project, and the service with them.
-    func end(within limit: Duration, _ request: @escaping EndRequest) async -> QuitFlow.EndResult {
+    func end(
+        within limit: Duration, reconnecting: Bool = true, clock: any Clock<Duration> = ContinuousClock(),
+        _ request: @escaping EndRequest
+    ) async -> QuitFlow.EndResult {
         if case .noService = state { return .noService }
         isEnding = true
         // Taken before the race starts, so that the service gives up first.
         let deadline = ContinuousClock.now + limit
-        let result = await Self.race(limit) { await self.requestEnd(request, deadline) } ?? .silent
+        let result = await Self.race(limit, clock) { await self.requestEnd(request, deadline, reconnecting: reconnecting) } ?? .silent
         guard result != .ended else { return result }
         isEnding = false
         if case .disconnected = state, attempt == nil { recover() }
         return result
     }
 
-    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant) async -> QuitFlow.EndResult {
+    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant, reconnecting: Bool) async -> QuitFlow.EndResult {
         while !Task.isCancelled {
+            if !reconnecting, client == nil { return .noService }
             guard let client = await connect() else { return isOfOtherVersion ? .noService : .silent }
             // Meanwhile the person may have been told that it did not answer, and stayed.
             if Task.isCancelled { break }
@@ -671,6 +675,7 @@ final class ServiceConnection {
             } catch NexoError.channelClosed, NexoError.serviceUnavailable {
                 // It stopped by itself. The next one brings the terminals back, and is the one to end.
                 if self.client === client { lost() }
+                if !reconnecting { return .silent }
             } catch {
                 return .silent
             }

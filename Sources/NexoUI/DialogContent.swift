@@ -50,6 +50,12 @@ struct DialogContent {
         var width: CGFloat?
     }
 
+    enum UpdateBody {
+        case found(notes: String, busy: Bool)
+        case loss(warning: String?)
+    }
+
+    var updateBody: UpdateBody?
     var layout = Layout.alert
     var title: String
     /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the other texts.

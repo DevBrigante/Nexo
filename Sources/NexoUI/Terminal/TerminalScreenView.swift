@@ -24,6 +24,7 @@ struct HistoryPosition: Equatable {
 /// Here is only what the library does differently from what Nexo needs. Each exception says why it exists.
 final class TerminalScreenView: TerminalView {
     var onInput: ((Data) -> Void)?
+    var onTyping: (() -> Void)?
     var onClick: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
     var onHistoryChange: (() -> Void)?
@@ -393,6 +394,7 @@ final class TerminalScreenView: TerminalView {
 
     /// What the person typed or pasted, and wants to see arrive.
     private func sendTyped(_ bytes: Data) {
+        onTyping?()
         wasUsed = true
         scrollToEnd()
         sendInput(bytes)

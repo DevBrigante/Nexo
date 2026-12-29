@@ -10,6 +10,9 @@ struct WindowEnvironment {
     var connect: @Sendable () async throws -> Channel
     /// Where the window keeps its files.
     var base: URL
+    var availableBytes: (URL) -> Int? = { folder in
+        try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    }
     var home: String
     var clipboard: any Clipboard
     /// Without a default, so that no test holds the keyboard of the real Mac.
@@ -67,6 +70,8 @@ struct WindowEnvironment {
     var runningShells: @Sendable (pid_t) throws(NexoError) -> [HelloResponse.Summary] = RunningShells.of
     /// macOS waits 3 s at the most when it is shutting down.
     var systemExitLimit: Duration = .milliseconds(2500)
+    /// For system exit timeouts. Continuous time matches the shutdown deadline of macOS.
+    var systemExitClock: any Clock<Duration> = ContinuousClock()
     /// A service that stops again this soon is not started again by itself.
     var relapse: Duration = .seconds(10)
     /// How long to wait before covering the canvas with the loading screen.

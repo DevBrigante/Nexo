@@ -42,12 +42,18 @@ private final class Desk: Sendable {
         var worktrees = [main, filters, export, timeout]
         /// Nobody hears what the service found in a worktree while this is true.
         var holdsLooks = false
+        var usesServiceQuit = false
+        var holdsProbe = false
         fileprivate(set) var looks = 0
+        fileprivate(set) var heldProbes = 0
+        fileprivate(set) var savedQuits = 0
         fileprivate var waiting: [Change: [(n: Int, channel: Channel)]] = [:]
     }
 
     let state = Mutex(State())
     var looks: Int { state.withLock { $0.looks } }
+    var heldProbes: Int { state.withLock { $0.heldProbes } }
+    var savedQuits: Int { state.withLock { $0.savedQuits } }
     func change(_ change: (inout State) -> Void) { state.withLock { change(&$0) } }
     func has(_ change: Change) -> Bool { count(change) > 0 }
     /// Of the ones without an end.
@@ -67,7 +73,26 @@ private final class Desk: Sendable {
         let far = try service.connect()
         Task {
             while let frame = try? await near.next() {
-                if frame.kind == .control, let call = try? Message.readCall(frame.body), takes(call, near) { continue }
+                if frame.kind == .control, let call = try? Message.readCall(frame.body) {
+                    if case .quit(_, let saving, let until) = call.request, state.withLock({ $0.usesServiceQuit }) {
+                        if saving {
+                            change { $0.savedQuits += 1 }
+                            far.send(frame)
+                            continue
+                        }
+                        if until == 0, state.withLock({ $0.holdsProbe }) {
+                            change { $0.heldProbes += 1 }
+                            Task {
+                                while state.withLock({ $0.holdsProbe }) { try? await Task.sleep(for: .milliseconds(5)) }
+                                far.send(frame)
+                            }
+                            continue
+                        }
+                        far.send(frame)
+                        continue
+                    }
+                    if takes(call, near) { continue }
+                }
                 far.send(frame)
             }
             far.close()
@@ -144,10 +169,11 @@ struct WorktreeResultsTests {
 
     private let other = Workspace(id: UUID(), folder: "/other")
 
-    private func start() async throws -> Scene {
+    private func start(updates: UpdateFlow? = nil) async throws -> Scene {
         let service = desk.service(), desk = desk
         let scene = Scene(
-            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home), other]
+            service: service, noticeDuration: .seconds(60), projects: [Workspace(id: Scene.project, folder: home), other],
+            updates: updates
         ) { try desk.connect(to: service) }
         scene.controller.environment.typingPause = .zero
         await scene.controller.start()
@@ -220,6 +246,76 @@ struct WorktreeResultsTests {
         guard change == .create else { return }
         #expect(scene.canvas.modal is WorktreeFormView)
         scene.esc()
+    }
+
+    @Test(arguments: Change.allCases)
+    private func `updates wait for repository changes even after switching projects`(change: Change) async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = try await start(updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        engine.pause = .download
+        engine.flow.runMenu()
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").confirmButton)
+        try #require(await waitUntil { engine.paused })
+        try await ask(for: change, in: scene)
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        engine.flow.now = { .now + .seconds(4) }
+        engine.resume()
+        try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+        #expect(!engine.steps.contains(.preflight) && engine.installed.isEmpty)
+        switch change {
+        case .create: try desk.end(change, WorktreeOutcome.created(worktree("nova")))
+        case .remove: try desk.end(change, RemovalOutcome.removed(branch: "feat/exportar"))
+        case .integrate: try desk.end(change, merged)
+        }
+        _ = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(engine.steps.last == .preflight && engine.installed.isEmpty)
+    }
+
+    private enum RemovalTiming: CaseIterable { case preflight, inspect }
+
+    @Test(arguments: RemovalTiming.allCases)
+    private func `a worktree removal started after update confirmation is not interrupted`(
+        timing: RemovalTiming
+    ) async throws {
+        desk.change { $0.usesServiceQuit = true }
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        let scene = try await start(updates: engine.flow)
+        defer {
+            desk.change { $0.holdsProbe = false }
+            scene.controller.shutDown()
+            engine.clean()
+        }
+        _ = try await scene.open()
+        let shell = scene.service.shells[0]
+        shell.inForeground = .program(name: "vim", agent: nil)
+        engine.flow.runMenu()
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").confirmButton)
+        let confirm = try await scene.dialog("Encerrar tudo e atualizar?")
+        switch timing {
+        case .preflight: engine.pause = .preflight
+        case .inspect: desk.change { $0.holdsProbe = true }
+        }
+        scene.click(confirm.confirmButton)
+        switch timing {
+        case .preflight: try #require(await waitUntil { engine.paused })
+        case .inspect: try #require(await waitUntil { desk.heldProbes == 1 })
+        }
+        try await ask(for: .remove, in: scene)
+        switch timing {
+        case .preflight: engine.resume()
+        case .inspect: desk.change { $0.holdsProbe = false }
+        }
+        try #require(await waitUntil { if case .waiting = engine.flow.state { true } else { false } })
+        #expect(desk.savedQuits == 0 && !shell.terminated && engine.installed.isEmpty)
+        #expect(desk.has(.remove) && scene.project.remover.isRemoving)
+        try desk.end(.remove, RemovalOutcome.removed(branch: "feat/exportar"))
+        try #require(await waitUntil { scene.quitRequests == 1 })
+        #expect(!scene.project.remover.isRemoving && desk.savedQuits == 1)
+        #expect(shell.terminated && engine.installed == engine.packages)
     }
 
     // MARK: One at a time

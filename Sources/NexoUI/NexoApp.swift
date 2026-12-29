@@ -61,12 +61,16 @@ public enum NexoApp {
         Fonts.register()
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        app.mainMenu = menu()
+        app.mainMenu = menu(updates: delegate.updates)
         app.delegate = delegate
         app.run()
     }
 
-    static func menu(channel: AppChannel = .current) -> NSMenu {
+    static func updates(for channel: AppChannel, _ updates: UpdateFlow?) -> UpdateFlow? {
+        channel == .production ? updates : nil
+    }
+
+    static func menu(channel: AppChannel = .current, updates: UpdateFlow? = nil) -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -93,9 +97,11 @@ public enum NexoApp {
         let about = NSMenuItem(title: "Sobre o \(channel.name)", action: #selector(AppDelegate.showAbout), keyEquivalent: "")
         about.target = delegate
         let menuBar = NSMenu()
+        let updateItems = Self.updates(for: channel, updates).map { UpdateMenu($0).items } ?? []
         menuBar.addItem(submenu(channel.name, [
             about,
             .separator(),
+        ] + updateItems + [
             NSMenuItem(title: "Ocultar \(channel.name)", action: #selector(NSApplication.hide), keyEquivalent: "h"),
             .separator(),
             NSMenuItem(title: "Encerrar \(channel.name)", action: #selector(NSApplication.terminate), keyEquivalent: "q"),
@@ -142,6 +148,7 @@ public enum NexoApp {
     @MainActor final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         private var window: CanvasWindow?
         var controller: WorkspaceController?
+        var updates: UpdateFlow?
         /// What to do once it may leave. The app asks again, and this time goes.
         var terminate: @MainActor () -> Void = { NSApplication.shared.terminate(nil) }
         private var mayLeave = false
@@ -165,7 +172,7 @@ public enum NexoApp {
                 connectIfRunning: { try await launcher.connectIfRunning() },
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() }
-            ))
+            ), updates: NexoApp.updates(for: .current, updates))
             window.onCloseTerminal = { [weak controller] in controller?.closeFocused() }
             window.onOpenFolder = { [weak controller] in
                 Task { await controller?.chooseFolder() }
@@ -203,6 +210,11 @@ public enum NexoApp {
         /// is no, and the app asks again when it may leave. Only macOS itself waits, and then there is no question.
         func reply(systemExit: Bool, whenReady: @escaping @MainActor () -> Void) -> NSApplication.TerminateReply {
             guard let controller, !mayLeave else { return .terminateNow }
+            if systemExit {
+                controller.updates?.leave()
+            } else if controller.updates?.isEnding == true {
+                return .terminateCancel
+            }
             Task {
                 guard await controller.quit(systemExit: systemExit) else { return }
                 mayLeave = true

@@ -1,13 +1,26 @@
 import AppKit
 import NexoCanvas
 import NexoProtocol
+import SwiftUI
 
 /// Covers the canvas while the saved terminals of a project are still coming back.
 final class LoadingView: NSView {
     let title: TextLabel
     let progressBar: ProgressBarView
     let subtitle: TextLabel
+    private var activity: NSHostingView<IndeterminateBar>?
     private var tokens: Tokens
+
+    static func savingUpdate(theme: Theme) -> LoadingView {
+        let view = LoadingView(project: "", progress: 0, theme: theme)
+        view.title.text = "Preparando a atualização"
+        view.subtitle.text = "Salvando os terminais…"
+        view.progressBar.removeFromSuperview()
+        let activity = NSHostingView(rootView: IndeterminateBar(tokens: .of(theme), maxWidth: Metrics.Loading.barWidth))
+        view.activity = activity
+        view.addSubview(activity)
+        return view
+    }
 
     var progress: Double {
         get { progressBar.progress }
@@ -33,6 +46,7 @@ final class LoadingView: NSView {
         tokens = .of(theme)
         title.color = tokens.text.ns
         progressBar.apply(theme)
+        activity?.rootView = IndeterminateBar(tokens: tokens, maxWidth: Metrics.Loading.barWidth)
         subtitle.color = tokens.secondary.ns
         needsDisplay = true
     }
@@ -55,6 +69,7 @@ final class LoadingView: NSView {
             x: ((bounds.width - barWidth) / 2).rounded(), y: (bounds.midY + L.barOffsetY).rounded(),
             width: barWidth, height: L.barHeight
         )
+        activity?.frame = progressBar.frame
         subtitle.place(x: textX, midY: bounds.midY + L.subtitleOffsetY, width: textWidth)
     }
 

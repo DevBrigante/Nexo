@@ -391,6 +391,32 @@ struct WorktreeConflictViewTests {
 
     // MARK: Refusals
 
+    @Test func `choosing during an update defers it and later restores the conflict intact`() async throws {
+        let engine = TestUpdater()
+        defer { engine.clean() }
+        engine.history.automatic = false
+        engine.pause = .download
+        let instant = ContinuousClock.now
+        engine.flow.now = { instant }
+        let stage = try await Stage(updates: engine.flow), scene = stage.scene, view = try await stage.resolve()
+        engine.flow.runMenu()
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").confirmButton)
+        try #require(await waitUntil { scene.conflict === view && engine.paused })
+        try await stage.choose(view.sourceButton, in: view)
+        engine.resume()
+        try #require(await waitUntil { engine.flow.state.notice == .ready("1.2") })
+        engine.flow.runMenu()
+        let dialog = try await scene.dialog("Encerrar tudo e atualizar?")
+        #expect(dialog.warning?.text == "Também se perdem as escolhas nos conflitos de feat/filtros.")
+        #expect(dialog.programItems.map(\.name) == ["npm"])
+        scene.tab()
+        #expect(scene.window.firstResponder === dialog.confirmButton)
+        scene.esc()
+        try #require(await waitUntil { scene.conflict === view })
+        #expect(view.state.choices == [list.pathBytes: .source])
+        #expect(engine.installed.isEmpty)
+    }
+
     @Test func `a refusal goes back to the choices`() async throws {
         let stage = try await Stage(), scene = stage.scene, view = try await stage.resolve()
         try await stage.choose(view.sourceButton, in: view)

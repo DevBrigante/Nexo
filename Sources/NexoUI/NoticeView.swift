@@ -43,6 +43,7 @@ enum LayoutMessage: Equatable, Sendable {
 
 /// What the canvas has to say outside the terminals.
 enum CanvasNotice: Equatable, Sendable {
+    case update(UpdateNotice)
     case shellFailedToOpen
     /// The terminal is there, with its text, waiting for a shell.
     case shellFailedToReopen
@@ -89,6 +90,7 @@ enum CanvasNotice: Equatable, Sendable {
         func short(_ name: String) -> String { truncateMiddle(CleanName.clean(name), to: nameLetters) }
         func branch(_ name: String) -> String { truncateMiddle(WorktreePresentation.cleanBranch(name), to: nameLetters) }
         return switch self {
+        case .update(let notice): notice.text
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
         case .noService: "Não foi possível iniciar o serviço do Nexo."
@@ -138,6 +140,9 @@ enum CanvasNotice: Equatable, Sendable {
 
     var tone: Tone {
         switch self {
+        case .update(.none), .update(.done): .success
+        case .update(.offline), .update(.problem): .error
+        case .update: .neutral
         case .folderMissing, .destinationChanged, .removalStopped: .warning
         case .reconnecting, .layout, .alreadyOpen, .removing: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
@@ -168,6 +173,7 @@ enum CanvasNotice: Equatable, Sendable {
     /// `nil` when there is nothing to do but wait: the notice leaves by itself.
     var action: String? {
         switch self {
+        case .update(let notice): notice.action
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen:
             "Tentar de novo"
         case .folderMissing: "Localizar"
@@ -216,11 +222,13 @@ final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
     /// The one that leaves by itself did, or something took it away.
-    var onTemporaryGone: (() -> Void)?
+    var onTemporaryGone: ((CanvasNotice) -> Void)?
     private let canvasView: CanvasView
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
+    /// Informational notices covered by progress get their first announcement when they actually appear.
+    private var waitingToAnnounce: [CanvasNotice] = []
     /// These leave by themselves. Only one at a time.
     private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
@@ -243,6 +251,27 @@ final class NoticeBoard {
         notices.lazy.compactMap { if case .folderMissing(let folder) = $0 { folder } else { nil } }.first
     }
 
+    /// Keep progress in its place in the stack. A new byte count must not cover an action or interrupt VoiceOver.
+    func showUpdate(_ next: UpdateNotice?) {
+        if let index = notices.firstIndex(where: { if case .update(let item) = $0 { item.action != nil } else { false } }),
+           case .update(let previous) = notices[index] {
+            guard previous != next else { return }
+            if let next, previous.isProgress, next.isProgress {
+                notices[index] = .update(next)
+                if previous.text != next.text { show() }
+                if case .downloading = previous, case .checking = next { environment().announce(next.text) }
+                return
+            }
+            notices.remove(at: index)
+            if next == nil { show() }
+        }
+        if let next { notify(.update(next)) }
+    }
+
+    private var hasProgress: Bool {
+        notices.contains { if case .update(let item) = $0 { item.isProgress } else { false } }
+    }
+
     /// The most recent notice shows. The others come back when it leaves.
     func notify(_ notice: CanvasNotice) {
         let wasShown = notices.last == notice
@@ -250,12 +279,19 @@ final class NoticeBoard {
         notices.removeAll { $0 == notice }
         notices.append(notice)
         show()
-        if !wasShown {
-            if notice.tone == .error {
-                environment().announceError(notice.text)
-            } else {
-                environment().announce(notice.text)
-            }
+        guard !wasShown else { return }
+        if hasProgress, notice.action == nil {
+            if !waitingToAnnounce.contains(notice) { waitingToAnnounce.append(notice) }
+        } else {
+            announce(notice)
+        }
+    }
+
+    private func announce(_ notice: CanvasNotice) {
+        if notice.tone == .error {
+            environment().announceError(notice.text)
+        } else {
+            environment().announce(notice.text)
         }
     }
 
@@ -267,6 +303,9 @@ final class NoticeBoard {
         interrupted = result == notice ? nil : result
         temporary = notice
         notify(notice)
+    }
+
+    private func startTimer() {
         temporaryEnd = Task { [weak self, duration = environment().noticeDuration] in
             try? await Task.sleep(for: duration)
             if !Task.isCancelled { self?.dismissTemporary() }
@@ -277,13 +316,14 @@ final class NoticeBoard {
 
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
+        waitingToAnnounce.removeAll(where: isIncluded)
         if let interrupted, isIncluded(interrupted) { self.interrupted = nil }
         show()
         guard let temporary, !has(temporary) else { return }
         self.temporary = nil
         temporaryEnd?.cancel()
         temporaryEnd = nil
-        onTemporaryGone?()
+        onTemporaryGone?(temporary)
     }
 
     func dismissTemporary() {
@@ -328,15 +368,28 @@ final class NoticeBoard {
     }
 
     private func show() {
-        let current = notices.last ?? message.map(CanvasNotice.layout)
+        let progress = hasProgress
+        let current = progress ? notices.last(where: { $0.action != nil }) : notices.last ?? message.map(CanvasNotice.layout)
+        if let temporary, has(temporary) {
+            if temporary.action == nil, current != temporary, progress || waitingToAnnounce.contains(temporary) {
+                temporaryEnd?.cancel()
+                temporaryEnd = nil
+            } else if temporaryEnd == nil {
+                startTimer()
+            }
+        }
         canvasView.show(notice: current) { [weak self] in
             if let current { self?.onAction?(current) }
+        }
+        if let current, let index = waitingToAnnounce.firstIndex(of: current) {
+            waitingToAnnounce.remove(at: index)
+            announce(current)
         }
     }
 }
 
 final class NoticeView: NSView {
-    let notice: CanvasNotice
+    private(set) var notice: CanvasNotice
     let text: TextLabel
     let button: ActionButton?
     private var tokens: Tokens
@@ -354,6 +407,17 @@ final class NoticeView: NSView {
             button.onClick = onAction
             addSubview(button)
         }
+    }
+
+    /// Preserve the button and its mouse tracking through progress events.
+    func updateProgress(_ next: CanvasNotice?) -> Bool {
+        guard case .update(let previous) = notice, previous.isProgress,
+              case .update(let progress) = next, progress.isProgress else { return false }
+        notice = .update(progress)
+        text.text = progress.text
+        text.accessibleText = progress.text
+        needsLayout = true
+        return true
     }
 
     private static func textColor(_ tone: CanvasNotice.Tone, _ tokens: Tokens) -> NSColor {
