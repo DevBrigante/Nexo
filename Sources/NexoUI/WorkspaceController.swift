@@ -1365,6 +1365,9 @@ final class WorkspaceController {
         case .folderLocated(let path, _):
             notices.dismiss(notice)
             environment.revealFolder(path)
+        case .removalStopped(let stranded):
+            connection.dismiss(stranded)
+            if stranded.state == .waiting, let place = stranded.place { environment.revealFolder(place) }
         default: notices.dismiss(notice)
         }
     }

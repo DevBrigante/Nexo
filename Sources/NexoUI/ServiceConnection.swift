@@ -45,6 +45,8 @@ final class ServiceConnection {
 
     /// The service stopped and has not come back yet.
     private var isRecovering = false
+    /// What the person already dealt with in this window. The service goes on telling it until the folder is back.
+    private var dismissedFolders: [StrandedFolder] = []
     private var lastRecovery: ContinuousClock.Instant?
     /// The service was asked to end, so the connection is going to close.
     private var isEnding = false
@@ -141,6 +143,7 @@ final class ServiceConnection {
             _ = try? await client.request(.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
                 guard let self, self.client === client else { return }
                 self.terminals = session.terminals
+                self.tell(session.stranded)
                 self.onTerminalsChange?()
             }
             return
@@ -342,6 +345,7 @@ final class ServiceConnection {
         if isRecovering { lastRecovery = .now }
         isRecovering = false
         tellWhatWasLost(session)
+        tell(session.stranded)
         onTerminalsChange?()
         onConnect?()
         // It may have stopped right behind the list, and nobody was there yet to hear of it.
@@ -360,6 +364,31 @@ final class ServiceConnection {
         case .newerVersion: notices.notify(.newerSession)
         case .unreadable: notices.notify(.unreadableSession)
         case .ok: if lost > 0 { notices.notify(.terminalsLost(lost)) }
+        }
+    }
+
+    // MARK: Removals that stopped halfway
+
+    /// All that there are now. The notice of one that is not here anymore leaves.
+    private func tell(_ stranded: [StrandedFolder]) {
+        notices.dismiss { if case .removalStopped(let folder) = $0 { !stranded.contains(folder) } else { false } }
+        stranded.forEach(tell)
+    }
+
+    func tell(_ stranded: StrandedFolder) {
+        guard !dismissedFolders.contains(stranded), !notices.has(.removalStopped(stranded)) else { return }
+        notices.notify(.removalStopped(stranded))
+    }
+
+    /// The person saw it. One that waits where Nexo put it is told again in the next window, and any other is over, if the
+    /// service hears of it.
+    func dismiss(_ stranded: StrandedFolder) {
+        notices.dismiss(.removalStopped(stranded))
+        dismissedFolders.append(stranded)
+        guard stranded.state != .waiting else { return }
+        Task {
+            guard (try? await client?.request(.dismissStranded(stranded.id), as: Done.self)) == nil else { return }
+            dismissedFolders.removeAll { $0 == stranded }
         }
     }
 
