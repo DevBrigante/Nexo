@@ -11,6 +11,8 @@ import NexoProtocol
 struct WorktreeCreation {
     /// Git keeps a worktree locked with this until it is whole, also if the service ends or the Mac does.
     static let lockReason = "Nexo: creating"
+    /// Of one that is not whole. The second is what Git itself writes while it makes one.
+    static let unfinishedLocks = [lockReason, "initializing"]
 
     struct Limits {
         /// For everything that is looked at while the person waits with the form open.
@@ -67,7 +69,7 @@ struct WorktreeCreation {
             return .created(try write(work, repository))
         } catch {
             // As the list will show it.
-            let leavesWorktree = folder.map { repository.records.isLocked($0, for: Self.lockReason) } ?? false
+            let leavesWorktree = folder.map { repository.records.isLocked($0, for: Self.unfinishedLocks) } ?? false
             return .failed(error, leavesWorktree: leavesWorktree)
         }
     }

@@ -487,6 +487,14 @@ func isPresent(_ path: String) -> Bool {
         #expect(await disk.worktrees(project).last?.creation == (isUnlocked ? .done : .unfinished))
     }
 
+    @Test func `one that Git itself did not finish is told the same way by the failure and by the list`() async throws {
+        let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
+        let git = try disk.git(at: "worktree add", "git \"$@\"; echo initializing > '\(project)/.git/worktrees/new/locked'; exit 1")
+        let outcome = await disk.make(project, .new(branch: "nova", from: .branch("main")), at: place, git: git)
+        #expect(outcome == .failed(.other, leavesWorktree: true))
+        #expect(await disk.worktrees(project).last?.creation == .unfinished)
+    }
+
     /// Git may write a path from the record, and the folder may be gone.
     @Test func `what a failure leaves is told by the record`() async throws {
         let disk = try Disk(), project = try await disk.project(), place = disk.base + "/new"
@@ -495,11 +503,11 @@ func isPresent(_ path: String) -> Bool {
         for path in [place + "/.git", "../../../../new/.git"] {
             try (path + "\n").write(toFile: record + "/gitdir", atomically: true, encoding: .utf8)
             try "mine\n".write(toFile: record + "/locked", atomically: true, encoding: .utf8)
-            #expect(records.isLocked(place, for: "mine") && !records.isLocked(place, for: "other"))
-            #expect(!records.isLocked(disk.base + "/ne", for: "mine") && !records.isLocked(project, for: "mine"))
+            #expect(records.isLocked(place, for: ["other", "mine"]) && !records.isLocked(place, for: ["other"]))
+            #expect(!records.isLocked(disk.base + "/ne", for: ["mine"]) && !records.isLocked(project, for: ["mine"]))
         }
         try FileManager.default.removeItem(atPath: place)
-        #expect(records.isLocked(place, for: "mine"))
+        #expect(records.isLocked(place, for: ["mine"]))
     }
 
     // MARK: More than one

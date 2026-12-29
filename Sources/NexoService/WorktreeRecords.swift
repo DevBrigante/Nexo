@@ -77,13 +77,13 @@ struct WorktreeRecords {
         return LocalGit.gitFolder(folder, info.st_mode).flatMap(GitCommand.resolved)
     }
 
-    /// Whether Git has a worktree in this folder with this lock, whatever is in the folder now.
-    func isLocked(_ folder: String, for reason: String) -> Bool {
+    /// Whether Git has a worktree in this folder with one of these locks, whatever is in the folder now.
+    func isLocked(_ folder: String, for reasons: [String]) -> Bool {
         let records = common + "/worktrees", names = (try? FileManager.default.contentsOfDirectory(atPath: records)) ?? []
         return names.contains {
             let record = records + "/" + $0
-            guard LocalGit.content(of: record + "/locked") == reason, let back = LocalGit.content(of: record + "/gitdir")
-            else { return false }
+            guard let lock = LocalGit.content(of: record + "/locked"), reasons.contains(lock),
+                  let back = LocalGit.content(of: record + "/gitdir") else { return false }
             return URL(filePath: Self.path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
         }
     }
