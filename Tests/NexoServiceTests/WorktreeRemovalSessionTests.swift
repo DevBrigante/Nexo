@@ -494,20 +494,25 @@ import Testing
         try await site.expectUntouched()
     }
 
-    @Test func `the person dismisses one that nobody can find, and the next service does not tell it either`() async throws {
+    @Test(arguments: [false, true])
+    func `the person dismisses one that nobody can find, and the next service does not tell it either`(mayBeInTrash: Bool) async throws {
         let site = try await RemovalSite(), away = site.disk.base + "/away"
-        try site.leaveHalfway(isPacked: true)
-        let life = try Life(site), (other, _) = try window(life.core)
+        try site.leaveHalfway(isPacked: true) { departure in
+            departure.isGoingToTrash = mayBeInTrash
+            try #require(RemovalJournal(files: site.journal).write(departure))
+        }
+        // Nobody looked while it was still waiting.
         try FileManager.default.moveItem(atPath: try #require(try site.waiting()), toPath: away)
+        let life = try Life(site), (other, _) = try window(life.core)
         for client in [life.client, other] {
-            #expect(try await client.request(.list, as: Session.self).stranded == site.stranded(at: nil))
+            #expect(try await client.request(.list, as: Session.self).stranded == site.stranded(at: nil, mayBeInTrash: mayBeInTrash))
         }
         // The window hears whether the disk forgot it.
         let id = try site.journaled(), folder = site.service + "/removals"
         try #require(chmod(folder, 0o500) == 0)
         defer { chmod(folder, 0o700) }
         await #expect(throws: NexoError.storageFailed) { try await other.request(.dismissStranded(id), as: Done.self) }
-        #expect(try await life.list().stranded == site.stranded(at: nil))
+        #expect(try await life.list().stranded == site.stranded(at: nil, mayBeInTrash: mayBeInTrash))
         try #require(chmod(folder, 0o700) == 0)
         _ = try await other.request(.dismissStranded(id), as: Done.self)
         #expect(try await life.list().stranded.isEmpty)

@@ -190,18 +190,21 @@ extension StrandedFolder {
         /// Back in its place, and Git has something else by its name.
         case notOfGit
         case lost
+        /// macOS was taking it there, and did not get to say so.
+        case maybeInTrash
 
         fileprivate var text: String {
             switch self {
             case .waiting: ". A pasta está inteira."
             case .notOfGit: ". O Git não reconhece a pasta."
             case .lost: ", e a pasta não foi localizada."
+            case .maybeInTrash: ". A pasta pode estar na Lixeira."
             }
         }
     }
 
     var state: State {
-        guard let place else { return .lost }
+        guard let place else { return mayBeInTrash ? .maybeInTrash : .lost }
         return place == folder ? .notOfGit : .waiting
     }
 }

@@ -84,11 +84,14 @@ public struct StrandedFolder: Codable, Equatable, Sendable {
     /// Where it is. The same as `folder` when it is back and Git does not take it, as when another worktree has its name there.
     /// `nil` when nobody knows: its disk is not there, somebody took it away, or macOS did and did not say where.
     public var place: String?
+    /// Nobody knows where it is, and it had got to where macOS takes it to the Trash.
+    public var mayBeInTrash: Bool
 
-    public init(id: UUID, folder: String, place: String?) {
+    public init(id: UUID, folder: String, place: String?, mayBeInTrash: Bool = false) {
         self.id = id
         self.folder = folder
         self.place = place
+        self.mayBeInTrash = mayBeInTrash
     }
 }
 

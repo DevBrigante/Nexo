@@ -319,18 +319,25 @@ final class WorktreeMaker: Sendable {
                 state.withLock { $0.settle(id) }
                 continue
             }
+            // And it may have written more of it.
+            guard let departure = journal.departure(id, moves) else { continue }
             // The next service finds it where it is.
             guard startWriting(in: key) else { return }
             let recovery = departure.recover(answers)
             if recovery == .over { journal.remove(id) }
             if recovery == .invalid { journal.setAside(id) }
+            if case .stranded(.some) = recovery, departure.isGoingToTrash {
+                // macOS did not take it.
+                departure.isGoingToTrash = false
+                journal.write(departure)
+            }
             state.withLock { state in
                 state.settle(id)
                 guard case .stranded(let place) = recovery, !state.dismissed.contains(id) else {
                     state.stranded[id] = nil
                     return
                 }
-                state.stranded[id] = StrandedFolder(id: id, folder: departure.folder, place: place)
+                state.stranded[id] = departure.stranded(at: place)
             }
         }
     }

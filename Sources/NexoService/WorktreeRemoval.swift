@@ -443,7 +443,7 @@ struct WorktreeRemoval: GitWorker {
             return .refused
         }
         func comeBack(_ ending: Ending) -> Ending {
-            guard departure.comeBack() else { return .stranded(StrandedFolder(id: id, folder: folder, place: departure.whereabouts)) }
+            guard departure.comeBack() else { return .stranded(departure.stranded(at: departure.whereabouts)) }
             journal.remove(id)
             return ending
         }
@@ -459,10 +459,13 @@ struct WorktreeRemoval: GitWorker {
         guard isStill(found, in: departure.place, record) else { return comeBack(.changed) }
         // It may be told to stop from here on, and then it goes back.
         let patience = Patience(until: .init(awakeFor: limits.contents), stop, entries: .max, orElse: .extraRecord)
-        guard departure.pack(patience), departure.isInRoom else { return comeBack(.refused) }
+        guard departure.pack(patience) else { return comeBack(.refused) }
+        // Nobody can look for it in the Trash, and the next service has to know that it may be there.
+        departure.isGoingToTrash = true
+        guard journal.write(departure), departure.isInRoom else { return comeBack(.refused) }
         guard let trashed = (try? moves.trash(departure.place)) ?? nil, !departure.isWaiting, departure.isAt(trashed) else {
             // Without it, nobody knows where it is, and Git keeps the worktree.
-            return departure.isWaiting ? comeBack(.refused) : .stranded(StrandedFolder(id: id, folder: folder, place: nil))
+            return departure.isWaiting ? comeBack(.refused) : .stranded(departure.stranded(at: nil))
         }
         departure.tidyRoom()
         journal.remove(id)

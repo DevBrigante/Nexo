@@ -1000,11 +1000,13 @@ struct WorktreeRemovalScreensTests {
         let waiting = StrandedFolder(id: UUID(), folder: "/wt/exportar", place: "/wt/.nexo-worktree/exportar")
         let lost = StrandedFolder(id: UUID(), folder: "/wt/busca", place: nil)
         let foreign = StrandedFolder(id: UUID(), folder: "/wt/timeout", place: "/wt/timeout")
-        removals.change { $0.stranded = [waiting, foreign, lost] }
+        let trashed = StrandedFolder(id: UUID(), folder: "/wt/filtros", place: nil, mayBeInTrash: true)
+        removals.change { $0.stranded = [waiting, foreign, trashed, lost] }
         let scene = try await start()
         var told: [String] = []
         for (folder, text, button) in [
             (lost, "A remoção de busca parou no meio, e a pasta não foi localizada.", "Dispensar"),
+            (trashed, "A remoção de filtros parou no meio. A pasta pode estar na Lixeira.", "Dispensar"),
             (foreign, "A remoção de timeout parou no meio. O Git não reconhece a pasta.", "Dispensar"),
             (waiting, "A remoção de exportar parou no meio. A pasta está inteira.", "Ver pasta"),
         ] {
@@ -1014,10 +1016,10 @@ struct WorktreeRemovalScreensTests {
             told.append(folder.folder)
             scene.click(try #require(notice.button))
         }
-        #expect(told.count == 3 && scene.canvas.notice == nil)
+        #expect(told.count == 4 && scene.canvas.notice == nil)
         #expect(scene.revealedFolders == ["/wt/.nexo-worktree/exportar"])
         // The one that waits is not over, and only this window does not hear of it again.
-        #expect(await waitUntil { Set(removals.dismissed) == [lost.id, foreign.id] })
+        #expect(await waitUntil { Set(removals.dismissed) == [lost.id, trashed.id, foreign.id] })
         await scene.controller.connection.refreshTerminals { true }
         #expect(scene.canvas.notice == nil)
         let next = await scene.reopen { [removals, service = scene.service] in try removals.connect(to: service) }
@@ -1034,6 +1036,7 @@ struct WorktreeRemovalScreensTests {
             .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: "/wt/.nexo-worktree/a")),
             .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: folder)),
             .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: nil)),
+            .removalStopped(StrandedFolder(id: UUID(), folder: folder, place: nil, mayBeInTrash: true)),
         ] as [CanvasNotice] {
             scene.canvas.show(notice: notice)
             scene.window.layoutIfNeeded()

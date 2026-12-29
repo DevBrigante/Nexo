@@ -138,8 +138,8 @@ struct RemovalSite {
     }
 
     /// Where it is, or that nobody knows.
-    func stranded(at place: String?) throws -> [StrandedFolder] {
-        [StrandedFolder(id: try journaled(), folder: self.place, place: place)]
+    func stranded(at place: String?, mayBeInTrash: Bool = false) throws -> [StrandedFolder] {
+        [StrandedFolder(id: try journaled(), folder: self.place, place: place, mayBeInTrash: mayBeInTrash)]
     }
 
     func look(_ claim: WorktreeClaim? = nil, at folder: String? = nil, _ maker: WorktreeMaker? = nil) async -> WorktreeRemoval.Look {
@@ -879,7 +879,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
 
         let next = site.maker()
         // macOS took it, and nobody was left to hear where.
-        #expect(try await next.recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
+        #expect(try await next.recover() == (step == .afterTrash ? site.stranded(at: nil, mayBeInTrash: true) : []))
         if isGone {
             #expect(try site.whole() == [.trash])
             #expect(site.journal.names().isEmpty == (step != .afterTrash))
@@ -1064,7 +1064,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             #expect(outcome == .refused)
             return try await site.expectUntouched()
         }
-        let stranded = try site.stranded(at: nil)[0]
+        let stranded = try site.stranded(at: nil, mayBeInTrash: true)[0]
         #expect(outcome == .stranded(stranded))
         #expect(try RemovalSite.ownEntries(away) == site.files)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
@@ -1084,11 +1084,11 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
             mkdir(path, 0o700)
             return try real.trash(path)
         }))
-        #expect(try await site.remove(maker).outcome == .stranded(site.stranded(at: nil)[0]))
+        #expect(try await site.remove(maker).outcome == .stranded(site.stranded(at: nil, mayBeInTrash: true)[0]))
         #expect(isPresent(site.trashed))
         #expect(try RemovalSite.ownEntries(away) == site.files)
         #expect(await site.disk.worktrees(site.project).first { $0.path == site.place }?.folder == .missing)
-        #expect(try await site.maker().recover() == site.stranded(at: nil))
+        #expect(try await site.maker().recover() == site.stranded(at: nil, mayBeInTrash: true))
     }
 
     /// The disk refuses to forget it.
@@ -1098,13 +1098,13 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         defer { chmod(folder, 0o700) }
         #expect(try await site.remove(maker).outcome == .removed(branch: "feat/exportar"))
         try #require(chmod(folder, 0o700) == 0)
-        for _ in 0..<2 { #expect(try await site.maker().recover() == site.stranded(at: nil)) }
+        for _ in 0..<2 { #expect(try await site.maker().recover() == site.stranded(at: nil, mayBeInTrash: true)) }
         #expect(try site.whole() == [.trash])
         // It is dismissed only when the disk forgets it.
         let last = site.maker(), id = try site.journaled()
         try #require(chmod(folder, 0o500) == 0)
         #expect(await !last.dismiss(id))
-        #expect(try await last.recover() == site.stranded(at: nil))
+        #expect(try await last.recover() == site.stranded(at: nil, mayBeInTrash: true))
         try #require(chmod(folder, 0) == 0)
         #expect(await !last.dismiss(id))
         try #require(chmod(folder, 0o700) == 0)
@@ -1502,7 +1502,7 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         let maker = site.maker()
         // Nobody knows yet how it ended.
         #expect(try await !maker.dismiss(site.journaled()))
-        #expect(try await maker.recover() == (step == .afterTrash ? site.stranded(at: nil) : []))
+        #expect(try await maker.recover() == (step == .afterTrash ? site.stranded(at: nil, mayBeInTrash: true) : []))
         if step != .afterTrash { return try await site.expectUntouched() }
         #expect(try await maker.dismiss(site.journaled()))
         #expect(try site.whole() == [.trash] && site.rooms().isEmpty && site.journal.names().isEmpty)

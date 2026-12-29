@@ -921,7 +921,7 @@ public actor ServiceCore {
     }
 
     private static func shown(_ folder: StrandedFolder) -> StrandedFolder {
-        StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown))
+        StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown), mayBeInTrash: folder.mayBeInTrash)
     }
 
     private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {

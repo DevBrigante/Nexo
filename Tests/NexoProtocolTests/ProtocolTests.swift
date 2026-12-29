@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 23 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 24 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -200,8 +200,9 @@ import Testing
             (.changed(.blocked(.terminals(2), branch: "b")), #"{"changed":{"blocked":{"branch":"b","problem":{"terminals":2}}}}"#),
             (.refused, #"{"refused":{}}"#),
             (.stranded(StrandedFolder(id: ticket, folder: "/b", place: "/.b/b")),
-             #"{"stranded":{"folder":"/b","id":"\#(ticket)","place":"/.b/b"}}"#),
-            (.stranded(StrandedFolder(id: ticket, folder: "/b", place: nil)), #"{"stranded":{"folder":"/b","id":"\#(ticket)"}}"#),
+             #"{"stranded":{"folder":"/b","id":"\#(ticket)","mayBeInTrash":false,"place":"/.b/b"}}"#),
+            (.stranded(StrandedFolder(id: ticket, folder: "/b", place: nil, mayBeInTrash: true)),
+             #"{"stranded":{"folder":"/b","id":"\#(ticket)","mayBeInTrash":true}}"#),
         ] as [(RemovalOutcome, String)] { try expect(outcome, json) }
     }
 

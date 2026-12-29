@@ -34,6 +34,8 @@ final class Departure {
     let record: String
     /// `nil` before `prepare`.
     private(set) var marks: Marks?
+    /// macOS was asked to take it, or is about to be, and its answer is not known.
+    var isGoingToTrash: Bool
     private let moves: FolderMoves
     private let name: String
     private let parent: String
@@ -44,10 +46,11 @@ final class Departure {
     /// Where the worktree waits.
     var place: String { Self.room(of: folder, id) + "/" + name }
 
-    init(id: UUID, folder: String, record: String, marks: Marks? = nil, moves: FolderMoves) {
+    init(id: UUID, folder: String, record: String, marks: Marks? = nil, isGoingToTrash: Bool = false, moves: FolderMoves) {
         (self.id, self.folder, self.record, self.marks, self.moves) = (id, folder, record, marks, moves)
         (parent, name) = FolderPlace.split(folder) ?? ("/", "")
         roomName = Self.roomName(id)
+        self.isGoingToTrash = isGoingToTrash
     }
 
     /// The folder where one waits.
@@ -74,6 +77,11 @@ final class Departure {
     var whereabouts: String? {
         if isWaiting { return place }
         return marks != nil && FileMark(folder) == marks?.folder ? folder : nil
+    }
+
+    /// To tell the person.
+    func stranded(at place: String?) -> StrandedFolder {
+        StrandedFolder(id: id, folder: folder, place: place, mayBeInTrash: place == nil && isGoingToTrash)
     }
 
     /// Makes the folders of ours, still empty, and moves nothing. False when the worktree is not `mark` anymore.
@@ -241,6 +249,7 @@ struct RemovalJournal: Sendable {
         var folder: String
         var record: String
         var marks: Departure.Marks
+        var isGoingToTrash: Bool?
     }
 
     private struct Version: Decodable {
@@ -252,10 +261,14 @@ struct RemovalJournal: Sendable {
 
     let files: PrivateFolder
 
+    @discardableResult
     func write(_ departure: Departure) -> Bool {
-        guard let marks = departure.marks,
-              let data = try? JSONEncoder().encode(Entry(folder: departure.folder, record: departure.record, marks: marks))
-        else { return false }
+        guard let marks = departure.marks else { return false }
+        let entry = Entry(
+            folder: departure.folder, record: departure.record, marks: marks,
+            isGoingToTrash: departure.isGoingToTrash ? true : nil
+        )
+        guard let data = try? JSONEncoder().encode(entry) else { return false }
         return (try? files.write(Self.name(departure.id), data)) != nil
     }
 
@@ -273,22 +286,30 @@ struct RemovalJournal: Sendable {
         files.readNames()?.sorted().compactMap { name in
             guard name.hasSuffix(Self.suffix), let id = UUID(uuidString: String(name.dropLast(Self.suffix.count))),
                   name == Self.name(id) else { return nil }
-            let data: Data
-            switch files.read(name, limit: Self.limit) {
-            case .data(let found): data = found
-            case .invalid:
-                setAside(id)
-                return nil
-            case .missing, .unreadable: return nil
-            }
-            // One of a newer Nexo is for it to finish.
-            if let version = try? JSONDecoder().decode(Version.self, from: data), version.version > 1 { return nil }
-            guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == 1 else {
-                setAside(id)
-                return nil
-            }
-            return Departure(id: id, folder: entry.folder, record: entry.record, marks: entry.marks, moves: moves)
+            return departure(id, moves)
         }
+    }
+
+    /// `nil` also when it cannot be read.
+    func departure(_ id: UUID, _ moves: FolderMoves) -> Departure? {
+        let data: Data
+        switch files.read(Self.name(id), limit: Self.limit) {
+        case .data(let found): data = found
+        case .invalid:
+            setAside(id)
+            return nil
+        case .missing, .unreadable: return nil
+        }
+        // One of a newer Nexo is for it to finish.
+        if let version = try? JSONDecoder().decode(Version.self, from: data), version.version > 1 { return nil }
+        guard let entry = try? JSONDecoder().decode(Entry.self, from: data), entry.version == 1 else {
+            setAside(id)
+            return nil
+        }
+        return Departure(
+            id: id, folder: entry.folder, record: entry.record, marks: entry.marks, isGoingToTrash: entry.isGoingToTrash == true,
+            moves: moves
+        )
     }
 
     private static func name(_ id: UUID) -> String { id.uuidString.lowercased() + suffix }
