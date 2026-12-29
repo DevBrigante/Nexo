@@ -13,7 +13,7 @@ private final class ScreenDisk: @unchecked Sendable {
     private let inspector: FolderInspector
     private let lock = NSLock()
     private var _answers: [String: FolderReport] = [:]
-    private var _held: Set<String> = []
+    private var _held: [String: Bool] = [:]
     private var _asked: [(folder: String, check: FolderCheck)] = []
 
     init() throws {
@@ -23,18 +23,23 @@ private final class ScreenDisk: @unchecked Sendable {
         defer { free(resolved) }
         base = String(cString: resolved)
         git = try #require(GitCommand(home: base))
-        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: .seconds(30))
+        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: .seconds(30), gitPatience: .seconds(30))
     }
 
     func answer(_ folder: String, _ report: FolderReport) { lock.withLock { _answers[folder] = report } }
-    func hold(_ folder: String) { lock.withLock { _ = _held.insert(folder) } }
-    func release(_ folder: String) { lock.withLock { _ = _held.remove(folder) } }
+    /// While held, the readings of this folder do not end. The quick ones may still do.
+    func hold(_ folder: String, onlyComplete: Bool = false) { lock.withLock { _held[folder] = onlyComplete } }
+    func release(_ folder: String) { lock.withLock { _held[folder] = nil } }
+    private func isHeld(_ folder: String, _ check: FolderCheck) -> Bool {
+        guard let onlyComplete = lock.withLock({ _held[folder] }) else { return false }
+        return !onlyComplete || check != .presence
+    }
     func wasAsked(_ folder: String) -> Bool { !checks(of: folder).isEmpty }
     func checks(of folder: String) -> [FolderCheck] { lock.withLock { _asked.filter { $0.folder == folder }.map(\.check) } }
 
     @Sendable func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
         lock.withLock { _asked.append((folder, check)) }
-        while lock.withLock({ _held.contains(folder) }) { try? await Task.sleep(for: .milliseconds(10)) }
+        while isHeld(folder, check) { try? await Task.sleep(for: .milliseconds(10)) }
         if let answer = lock.withLock({ _answers[folder] }) { return answer }
         return await inspector.inspect(folder, check)
     }
@@ -492,9 +497,10 @@ struct WorkspaceScreensTests {
         let service = RestartingService()
         defer { service.stall = nil }
         let scene = Scene(openingDelay: .milliseconds(20), projects: [app, site], connect: service.connect)
+        let clock = ManualClock()
         await scene.controller.start()
-        scene.controller.environment.silenceCheck = .milliseconds(20)
-        scene.controller.environment.silenceLimit = .milliseconds(200)
+        scene.controller.environment.silenceClock = clock
+        scene.controller.environment.silenceLimit = .seconds(5)
         let folders = scene.controller.list.workspaces.map(\.folder)
         scene.picker.answers = [try disk.folder("outra")]
         service.stall = .everything
@@ -505,17 +511,24 @@ struct WorkspaceScreensTests {
             case .locating: await scene.controller.locate(site.id)
             }
         }
+        try #require(await waitUntil { clock.waits == [.seconds(1)] })
+        #expect(scene.canvas.openingView != nil && scene.canvas.dialog == nil)
+        clock.advance(by: .seconds(1))
+        try #require(await waitUntil { clock.waits == [.seconds(5)] })
+        clock.advance(by: .seconds(5))
         let title = waiting == .switching ? "Localizar site-pessoal" : "Não foi possível abrir a pasta"
         try #require(await waitUntil { scene.canvas.dialog?.title.text == title })
         #expect(scene.canvas.openingView == nil && scene.controller.document.id == app.id)
+        // Nobody waits any more, and the service still says nothing.
+        await reading.value
 
         service.stall = nil
-        await reading.value
+        let asked = waiting == .switching ? site.folder : disk.base + "/outra"
+        try await waitForAnswers(about: asked, waiting == .switching ? .presence : .git(knownCommit: nil), in: scene)
         #expect(scene.canvas.dialog?.title.text == title && scene.canvas.openingView == nil)
         #expect(scene.controller.document.id == app.id && scene.controller.list.workspaces.map(\.folder) == folders)
         scene.esc()
-        // From here on it answers, as fast as this machine lets it.
-        scene.controller.environment.silenceLimit = .seconds(60)
+        // From here on it answers.
         await scene.controller.enter(site.id)
         #expect(scene.controller.document.id == site.id)
     }
@@ -523,18 +536,74 @@ struct WorkspaceScreensTests {
     @Test func `a slow folder is not a service that stopped answering`() async throws {
         defer { disk.cleanUp() }
         let app = makeProject(try disk.folder("app-pedidos")), slow = makeProject(try disk.folder("lento"))
-        let scene = makeScene(projects: [app, slow], openingDelay: .milliseconds(20))
+        let scene = makeScene(projects: [app, slow], openingDelay: .milliseconds(20)), clock = ManualClock()
         await scene.controller.start()
-        scene.controller.environment.silenceCheck = .milliseconds(20)
-        // Enough for a busy machine, and still less than the folder takes.
+        scene.controller.environment.silenceClock = clock
         scene.controller.environment.silenceLimit = .seconds(5)
-        disk.hold(slow.folder)
+        // As while macOS asks the person about it.
+        disk.hold(slow.folder, onlyComplete: true)
         let entering = Task { await scene.controller.enter(slow.id) }
         try #require(await waitUntil { scene.canvas.openingView != nil })
-        #expect(await !waitUntil(.seconds(7)) { scene.canvas.openingView == nil || scene.canvas.dialog != nil })
+        for _ in 0..<20 {
+            // The service answered the last time, and the window waits to ask again.
+            try #require(await waitUntil { clock.waits == [.seconds(1)] })
+            clock.advance(by: .seconds(1))
+        }
+        #expect(scene.canvas.openingView != nil && scene.canvas.dialog == nil && scene.controller.document.id == app.id)
         disk.release(slow.folder)
         await entering.value
         #expect(scene.controller.document.id == slow.id && scene.canvas.dialog == nil)
+    }
+
+    // MARK: Before the folder opens
+
+    @Test(arguments: [true, false])
+    func `a project comes to the screen, and is the last one used, only after its folder opens`(isAllowed: Bool) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
+        let scene = makeScene(projects: [app, site], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let saved = scene.listFile.read()
+        // macOS asks the person, who takes a while. The quick look already said that the folder is there.
+        disk.hold(site.folder, onlyComplete: true)
+        let entering = Task { await scene.controller.enter(site.id) }
+        try #require(await waitUntil {
+            scene.canvas.openingView != nil && disk.checks(of: site.folder) == [.presence, .git(knownCommit: nil)]
+        })
+        #expect(scene.controller.document.id == app.id && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspaces.map(\.id) == [app.id, site.id] && scene.listFile.read() == saved)
+
+        if !isAllowed { disk.answer(site.folder, .denied) }
+        disk.release(site.folder)
+        await entering.value
+        #expect(scene.canvas.dialog?.title.text == (isAllowed ? nil : "Sem acesso à pasta"))
+        #expect(scene.controller.document.id == (isAllowed ? site : app).id)
+        #expect(scene.controller.list.workspaces.first?.id == (isAllowed ? site : app).id)
+        #expect((scene.listFile.read() == saved) == !isAllowed)
+    }
+
+    @Test(arguments: [true, false])
+    func `a project the person gave up on is not read all the way`(byEsc: Bool) async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b")), c = makeProject(try disk.folder("c"))
+        let scene = makeScene(projects: [a, b, c], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        disk.hold(b.folder)
+        let entering = Task { await scene.controller.enter(b.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        if byEsc { scene.esc() } else { await scene.controller.enter(c.id) }
+        // It does not wait for the disk either.
+        await entering.value
+        disk.release(b.folder)
+        try await waitForAnswers(about: b.folder, .presence, in: scene)
+        #expect(disk.checks(of: b.folder) == [.presence, .presence])
+        #expect(scene.controller.document.id == (byEsc ? a : c).id && scene.canvas.dialog == nil)
+    }
+
+    /// What the window had asked of this folder is answered before this.
+    private func waitForAnswers(about folder: String, _ check: FolderCheck, in scene: Scene) async throws {
+        _ = try await scene.controller.connection.client?.request(.inspectFolder(folder, check), as: FolderReport.self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
     }
 
     // MARK: Sem acesso

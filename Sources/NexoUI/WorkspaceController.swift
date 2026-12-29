@@ -63,6 +63,8 @@ final class WorkspaceController {
     private var panelTask: Task<Void, Never>?
     /// Not `nil` while a folder is being read and the person waits for it.
     private var openingTask: Task<Void, Never>?
+    /// Ends the wait for what was asked of the service because of the last choice.
+    private var stopWaiting: (() -> Void)?
 
     init(canvasView: CanvasView, environment: WindowEnvironment) {
         self.canvasView = canvasView
@@ -188,8 +190,9 @@ final class WorkspaceController {
         let canvas = active, workspace = canvas.workspace, earlier = lastReading
         if !canvas.isSettled {
             let isAlive = hasLiveTerminals(workspace.id)
-            guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace)),
-                  isShowingProject, canvas === active, !canvas.isSettled else { return }
+            func isWaiting() -> Bool { isShowingProject && canvas === active && !canvas.isSettled }
+            guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace) { isWaiting() }),
+                  isWaiting() else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
                 showRecentOnly()
                 return tell(problem, about: workspace)
@@ -228,7 +231,8 @@ final class WorkspaceController {
             startOpeningIndicator(for: workspace.folder, choice: choice) { $0.tell(.moved, about: workspace) }
             // Whatever comes next may be a question, and the two are never together.
             defer { stopOpeningIndicator(of: choice) }
-            guard let report = await look(at: workspace), choice == self.choice else { return }
+            let answer = await wait { await self.look(at: workspace) { choice == self.choice } }
+            guard let report = answer, choice == self.choice else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(id) {
                 stopOpeningIndicator(of: choice)
                 return tell(problem, about: workspace)
@@ -278,7 +282,7 @@ final class WorkspaceController {
     /// through here.
     private func wakeTerminals(of id: UUID, choice: Int) async {
         guard !isLocating, connection.terminals.contains(where: { $0.project == id && $0.situation == .folderMissing }) else { return }
-        await connection.refreshTerminals { choice == self.choice && !self.isLocating }
+        await wait { await self.connection.refreshTerminals { choice == self.choice && !self.isLocating } }
     }
 
     // MARK: Welcome and panel
@@ -456,7 +460,7 @@ final class WorkspaceController {
             let problem = report == .denied ? FolderProblem.denied : .cannotOpen
             return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
         }
-        let client = connection.client, known = await project(in: path, choice)
+        let client = connection.client, known = await wait { await self.project(in: path, choice) }
         if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
@@ -475,9 +479,19 @@ final class WorkspaceController {
     @discardableResult
     private func startChoice(changingWorkspace: Bool = false) -> Int {
         choice += 1
+        stopWaiting?()
+        stopWaiting = nil
         canvasView.isChangingWorkspace = changingWorkspace
         stopOpeningIndicator()
         return choice
+    }
+
+    /// For what the last choice needs from the service. Another choice, or giving up on this one, also ends the wait: a
+    /// service that stopped answering would hold one more each time.
+    private func wait<R: Sendable>(_ work: @escaping @MainActor () async -> R) async -> R {
+        let task = Task.immediate { await work() }
+        stopWaiting = { task.cancel() }
+        return await task.value
     }
 
     private func finishWorkspaceChange(of choice: Int) {
@@ -504,13 +518,19 @@ final class WorkspaceController {
         let answer = await read(folder, .git(knownCommit: workspace.firstCommit), choice) {
             $0.ask(.cannotOpen, project: workspace.name, folder: folder) { await $0.locate(id) }
         }
-        guard let report = answer else { return }
+        guard var report = answer else { return }
+        // Here Git is what decides, and whoever asks again waits for it until the end.
+        if workspace.firstCommit != nil, case .ready(_, git: .notChecked) = report {
+            let answer = await wait { await self.inspect(folder, .git(knownCommit: workspace.firstCommit)) }
+            guard let complete = answer, choice == self.choice else { return stopOpeningIndicator(of: choice) }
+            report = complete
+        }
         func refuse(_ problem: FolderProblem) {
             stopOpeningIndicator(of: choice)
             ask(problem, project: workspace.name, folder: folder) { await $0.locate(id) }
         }
         guard case .ready(let path, let git) = report else { return refuse(report == .denied ? .denied : .cannotOpen) }
-        let client = connection.client, owner = await project(in: path, choice)
+        let client = connection.client, owner = await wait { await self.project(in: path, choice) }
         stopOpeningIndicator(of: choice)
         guard choice == self.choice, let client, connection.client === client else { return }
         if let owner, owner.id != id { return refuse(.otherProject) }
@@ -565,7 +585,8 @@ final class WorkspaceController {
     ) async -> FolderReport? {
         guard await connection.connect() != nil, choice == self.choice else { return nil }
         startOpeningIndicator(for: folder, choice: choice, onSilence: onSilence)
-        guard let report = await inspect(folder, check), choice == self.choice else {
+        let answer = await wait { await self.inspect(folder, check) }
+        guard let report = answer, choice == self.choice else {
             stopOpeningIndicator(of: choice)
             return nil
         }
@@ -598,10 +619,11 @@ final class WorkspaceController {
     /// macOS about the folder do not count: the service answers this from another place, and at once.
     private func isServiceSilent() async -> Bool {
         while let client = connection.client {
-            try? await Task.sleep(for: environment.silenceCheck)
+            let clock = environment.silenceClock
+            try? await clock.sleep(for: environment.silenceCheck)
             guard !Task.isCancelled else { return false }
-            let answer = await ServiceConnection.race(environment.silenceLimit) {
-                _ = try? await client.request(.clock, as: Int.self)
+            let answer = await ServiceConnection.race(environment.silenceLimit, clock) {
+                _ = try? await client.request(.clock, as: Int.self, isCancellable: true)
                 return true
             }
             if answer == nil { return !Task.isCancelled }
@@ -620,10 +642,10 @@ final class WorkspaceController {
         canvasView.show(opening: nil)
     }
 
-    /// `nil` when the service is gone, and then the canvas already says so.
+    /// `nil` when the service is gone, and then the canvas already says so, or when nobody waits for the answer any more.
     private func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport? {
         guard let client = connection.client else { return nil }
-        let report = try? await client.request(.inspectFolder(folder, check), as: FolderReport.self)
+        let report = try? await client.request(.inspectFolder(folder, check), as: FolderReport.self, isCancellable: true)
         return connection.client === client ? report : nil
     }
 
@@ -662,14 +684,14 @@ final class WorkspaceController {
     }
 
     /// What the folder of a project has to say before anything on the canvas changes for it. Only a complete reading tells
-    /// that macOS does not let Nexo in. A Git that takes too long does not keep the project from opening.
-    private func look(at workspace: Workspace) async -> FolderReport? {
-        guard let presence = await inspect(workspace, .presence) else { return nil }
+    /// that macOS does not let Nexo in, and while macOS asks the person about it there is no answer. A Git that takes too long
+    /// does not keep the project from opening: the service then answers without it. Once nobody waits, nothing else is read,
+    /// or macOS could ask about a project the person gave up on.
+    private func look(at workspace: Workspace, while isWanted: () -> Bool) async -> FolderReport? {
+        guard let presence = await inspect(workspace, .presence), isWanted() else { return nil }
         guard FolderProblem(presence) == nil else { return presence }
-        let answer = await ServiceConnection.race(environment.gitLimit) {
-            await self.inspect(workspace, .git(knownCommit: workspace.firstCommit))
-        }
-        guard let complete = answer else { return presence }
+        let complete = await inspect(workspace, .git(knownCommit: workspace.firstCommit))
+        guard isWanted() else { return nil }
         if complete == .denied { note(.unreadable, of: workspace.id) }
         return complete
     }

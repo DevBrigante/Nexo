@@ -25,7 +25,7 @@ private final class Disk: @unchecked Sendable {
         defer { free(resolved) }
         base = String(cString: resolved)
         git = try #require(GitCommand(home: base))
-        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout)
+        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: gitTimeout, gitPatience: gitTimeout)
     }
 
     /// Instead of what the disk says.
@@ -464,16 +464,18 @@ struct FolderProblemTests {
     @Test func `a Git that takes too long does not keep the project from opening, and its branch comes later`() async throws {
         defer { disk.cleanUp() }
         let current = project(try disk.folder("a")), slow = project(try await disk.repository("lento").folder)
-        let released = Record<Bool>(), disk = self.disk
+        let asked = Record<Bool>(), released = Record<Bool>(), disk = self.disk
         let service = TestService(inspectFolder: { folder, check in
             if case .git = check, folder == slow.folder {
+                asked.add(true)
+                // The service opened the folder, and Git goes on.
+                if asked.all.count == 1 { return .ready(path: folder, git: .notChecked) }
                 while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
             }
             return await disk.inspect(folder, check)
         })
         let scene = Scene(service: service, projects: [current, slow])
         await scene.controller.start()
-        scene.controller.environment.gitLimit = .milliseconds(100)
         await scene.controller.enter(slow.id)
         #expect(scene.controller.document.id == slow.id && scene.canvas.dialog == nil)
         #expect(scene.controller.list.workspace(slow.id)?.branch == nil)
@@ -512,7 +514,9 @@ struct FolderProblemTests {
         try #require(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "fix" })
         released.add(true)
         try #require(await waitUntil { !late.all.isEmpty })
-        try? await Task.sleep(for: .milliseconds(300))
+        // The late answer comes before these.
+        _ = try await scene.controller.connection.client?.request(.inspectFolder(app.folder, .presence), as: FolderReport.self)
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(scene.controller.list.workspace(app.id)?.branch == "fix" && scene.canvas.dialog == nil)
     }
 

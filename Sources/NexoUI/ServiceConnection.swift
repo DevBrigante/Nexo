@@ -118,8 +118,9 @@ final class ServiceConnection {
                 await withCheckedContinuation { waitingForShells.append($0) }
                 continue
             }
-            // An event right behind the list is newer than it.
-            _ = try? await client.request(.list, as: Session.self) { @MainActor [weak self] session in
+            // An event right behind the list is newer than it. Each shell also comes in an event of its own, and nobody has to
+            // wait for the list to know of it.
+            _ = try? await client.request(.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
                 guard let self, self.client === client else { return }
                 self.terminals = session.terminals
                 self.onTerminalsChange?()
@@ -486,14 +487,14 @@ final class ServiceConnection {
 
     /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
     static func race<R: Sendable>(
-        _ limit: Duration, _ work: @escaping @MainActor () async -> R
+        _ limit: Duration, _ clock: any Clock<Duration> = ContinuousClock(), _ work: @escaping @MainActor () async -> R
     ) async -> R? {
         let race = Race<R>()
         return await withCheckedContinuation { continuation in
             race.continuation = continuation
             let work = Task { race.finish(await work()) }
             race.timer = Task {
-                try? await Task.sleep(for: limit)
+                try? await clock.sleep(for: limit)
                 work.cancel()
                 race.finish(nil)
             }
