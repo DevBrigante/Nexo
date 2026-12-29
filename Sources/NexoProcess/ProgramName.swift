@@ -57,18 +57,21 @@ public enum ProgramName {
         readInvocation(pid, limit: 1)?.first.map(name)
     }
 
-    static func read(_ pid: pid_t) -> String? {
-        let (invocation, systemName) = lookUp(pid)
+    static func read(_ pid: pid_t) -> String? { read(pid, waiting: true) }
+
+    /// Without `waiting` it never sleeps.
+    static func read(_ pid: pid_t, waiting: Bool) -> String? {
+        let (invocation, systemName) = lookUp(pid, waiting: waiting)
         return choose(invocation: invocation ?? [], systemName: systemName)
     }
 
-    private static func lookUp(_ pid: pid_t) -> (invocation: [String]?, systemName: String?) {
+    private static func lookUp(_ pid: pid_t, waiting: Bool = true) -> (invocation: [String]?, systemName: String?) {
         let systemName = systemName(pid)
         // Reading may fail for a moment, and the system name may be a version number. It is used only
         // when the system never allows reading, as with another user's process.
-        for _ in 0..<3 {
+        for _ in 0..<(waiting ? 3 : 2) {
             if let invocation = readInvocation(pid) { return (invocation, systemName) }
-            usleep(1000)
+            if waiting { usleep(1000) }
         }
         return (nil, systemName)
     }

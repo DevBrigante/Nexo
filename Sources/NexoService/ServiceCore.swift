@@ -190,9 +190,13 @@ public actor ServiceCore {
 
         switch request {
         case .hello(let version):
-            window.versionMismatch = version != protocolVersion
+            let isOther = version != protocolVersion
+            window.versionMismatch = isOther
+            // Only a window of another version asks the person about these. One of this version drops them, and nothing is
+            // looked at for it.
+            if isOther { check(terminals.keys) }
             send(.success(HelloResponse(version: protocolVersion, terminals: inOrder.map {
-                HelloResponse.Summary(program: $0.state.program, folder: $0.state.folder)
+                HelloResponse.Summary(program: isOther ? programToEnd(in: $0) : $0.state.program, folder: $0.state.folder)
             })), call.n, window)
         case .shutdownService:
             send(end(saving: true).map { _ in Done() }, call.n, window)
@@ -718,12 +722,20 @@ public actor ServiceCore {
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
             check([id])
-            if let program = terminal.state.program {
+            if let program = programToEnd(in: terminal) {
                 return .success(.busy(program: program.isEmpty ? nil : program, folder: terminal.state.folder))
             }
         }
         remove(id, terminating: true)
         return .success(.closed)
+    }
+
+    /// What a question names: the program in front or, with the shell in front, a job it left behind. `nil` with nothing to
+    /// ask about, and empty without a name. The jobs are looked at only for an answer, never from time to time.
+    private func programToEnd(in terminal: LiveTerminal) -> String? {
+        if let program = terminal.state.program { return program }
+        guard case .program(let name, _)? = terminal.process?.background() else { return nil }
+        return name ?? ""
     }
 
     private func remove(_ id: TerminalID, terminating: Bool) {
@@ -1063,10 +1075,13 @@ public actor ServiceCore {
             /// Tells apart two terminals that had the same id, one after the other.
             let order: Int
             let occupant: Occupant
+            /// The groups of the jobs of the shell, also behind it. `nil` when the system did not tell.
+            let jobs: Set<pid_t>?
 
             /// A program that ended is no reason to refuse. One that started, or took the place of another, is.
             func permits(_ current: Terminal) -> Bool {
                 guard order == current.order, occupant != .unknown else { return false }
+                guard let jobs, let currentJobs = current.jobs, currentJobs.isSubset(of: jobs) else { return false }
                 switch current.occupant {
                 case .idle: return true
                 case .program: return occupant == current.occupant
@@ -1085,8 +1100,23 @@ public actor ServiceCore {
     /// Only looks: nobody hears of it, and the idle time goes on.
     func replacementSnapshot() -> ReplacementSnapshot {
         ReplacementSnapshot(terminals: terminals.mapValues { terminal in
-            ReplacementSnapshot.Terminal(order: terminal.order, occupant: occupant(of: terminal.process))
+            let occupant = occupant(of: terminal.process)
+            return ReplacementSnapshot.Terminal(
+                order: terminal.order, occupant: occupant, jobs: jobs(of: terminal.process, with: occupant)
+            )
         })
+    }
+
+    private func jobs(
+        of process: (any TerminalProcess)?, with occupant: ReplacementSnapshot.Terminal.Occupant
+    ) -> Set<pid_t>? {
+        guard let process else { return [] }
+        return switch occupant {
+        // In the place of the shell. What it starts is part of it.
+        case .program(_, group: let group) where group == process.pid: []
+        case .idle, .program: process.jobs()
+        case .unknown: nil
+        }
     }
 
     private func occupant(of process: (any TerminalProcess)?) -> ReplacementSnapshot.Terminal.Occupant {
@@ -1132,11 +1162,11 @@ public actor ServiceCore {
         return end(saving: saving, confirmed: confirmed, until: until)
     }
 
-    /// All the programs in use now, if any is in a terminal the person did not see in the question.
+    /// All the programs alive now, one for each terminal, if any is in a terminal the person did not see in the question.
     private func running(besides confirmed: Set<TerminalID>) -> [RunningProgram]? {
         check(terminals.keys)
         let running = inOrder.compactMap { terminal in
-            terminal.state.program.map {
+            programToEnd(in: terminal).map {
                 RunningProgram(id: terminal.state.id, program: $0.isEmpty ? nil : $0, folder: terminal.state.folder)
             }
         }
@@ -1180,7 +1210,8 @@ public actor ServiceCore {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
-            check(terminals.keys)
+            // With `confirmed`, `quit` has just looked at them.
+            if confirmed == nil { check(terminals.keys) }
             guard saveEverything() else { return .failure(.storageFailed) }
         }
         retryRemovalsBeforeClosing()

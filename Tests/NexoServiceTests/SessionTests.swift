@@ -166,7 +166,7 @@ import Testing
         let shells = service.shells.created
         shells[0].inForeground = .program(name: "claude", agent: nil)
         shells[1].inForeground = .unknown
-        // In the background it does not count.
+        // A helper of the prompt does not count.
         shells[2].inBackground = true
         let running = [
             RunningProgram(id: a, program: "claude", folder: api), RunningProgram(id: b, program: nil, folder: docs),
@@ -183,6 +183,41 @@ import Testing
         #expect(try await quit(client, [a, b, c]) == .ended)
         #expect(shells.allSatisfy { $0.terminated })
         await service.hasEnded()
+    }
+
+    @Test func `a job behind the shell is asked about too, and only the question tells of it`() async throws {
+        let service = Service(folder)
+        let (client, inbox) = try service.window()
+        let a = try await open(client, api), b = try await open(client, docs), c = try await open(client, docs)
+        let shells = service.shells.created
+        shells[0].job = .program(name: "npm", agent: nil)
+        // The one in front is the one the person sees.
+        shells[1].inForeground = .program(name: "vim", agent: nil)
+        shells[1].job = .program(name: "npm", agent: nil)
+        // The system did not tell, and that is not a free shell.
+        shells[2].job = .unknown
+        func close(_ id: TerminalID, evenIfRunning: Bool = false) async throws -> CloseResult {
+            try await client.request(.close(id, evenIfRunning: evenIfRunning), as: CloseResult.self)
+        }
+        #expect(try await close(a) == .busy(program: "npm", folder: api))
+        #expect(try await close(b) == .busy(program: "vim", folder: docs))
+        #expect(try await close(c) == .busy(program: nil, folder: docs))
+        #expect(try await quit(client, [a, b]) == .busy([
+            RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
+            RunningProgram(id: c, program: nil, folder: docs),
+        ]))
+        #expect(try await client.hello(as: protocolVersion + 1).terminals.map(\.program) == ["npm", "vim", ""])
+        // Who is of this version drops the summary, and it says only what is already known.
+        #expect(try await client.hello().terminals.map(\.program) == [nil, "vim", nil])
+        #expect(try await list(client).terminals.map(\.program) == [nil, "vim", nil])
+        #expect(await inbox.states(a).allSatisfy { $0.program == nil })
+        #expect(shells.allSatisfy { !$0.terminated })
+
+        // The answer is of the moment of the request.
+        shells[0].job = .shell
+        #expect(try await close(a) == .closed)
+        #expect(try await close(c, evenIfRunning: true) == .closed)
+        #expect(try await quit(client, [b]) == .ended)
     }
 
     /// The text of a closed terminal, which stays on the disk until the test holds the next attempt to delete it. On the way
@@ -228,8 +263,10 @@ import Testing
 
     /// The disk may take a while, also when only a text to delete is left for it, and what starts meanwhile was not in the
     /// question.
-    @Test(arguments: [true, false])
-    func `a program that starts while the disk is busy stops the end, and nothing ends`(saving: Bool) async throws {
+    @Test(arguments: [true, false], [true, false])
+    func `a program that starts while the disk is busy stops the end, and nothing ends`(
+        saving: Bool, isBehind: Bool
+    ) async throws {
         let text = StuckText(), service = startService(with: text)
         let (client, inbox) = try service.window()
         let a = try await open(client, api), b = try await open(client, docs)
@@ -241,7 +278,8 @@ import Testing
         text.hold()
         let quitting = Task { try await client.quit(confirmed: [a], saving: saving, before: .now + .seconds(60)) }
         try #require(await waitUntil { text.isWaiting })
-        shells[1].inForeground = .program(name: "vim", agent: nil)
+        let vim = Foreground.program(name: "vim", agent: nil)
+        if isBehind { shells[1].job = vim } else { shells[1].inForeground = vim }
         text.letGo()
         let running = [
             RunningProgram(id: a, program: "npm", folder: api), RunningProgram(id: b, program: "vim", folder: docs),
@@ -536,6 +574,7 @@ import Testing
 
     enum ReplacementChange: CaseIterable {
         case newProgram, changedGroup, changedWhileReading, newTerminal, unknownBefore, unknownAfter, unchanged, programEnded
+        case newJob, jobsUnknownBefore, jobsUnknownAfter, jobEnded, idleGainedJob, suspended, inPlaceOfShell
     }
 
     /// The system does not tell the name of some programs, such as `sudo`.
@@ -546,10 +585,18 @@ import Testing
         let id = try await open(client)
         let shell = service.shells.created[0]
         try await emit("important", shell, inbox, id)
-        if change != .newProgram {
+        if change != .newProgram, change != .idleGainedJob {
             shell.inForeground = program
             shell.group = change == .unknownBefore ? nil : 600
         }
+        switch change {
+        case .jobsUnknownBefore: shell.jobGroups = nil
+        case .idleGainedJob: shell.jobGroups = []
+        case .suspended: shell.jobGroups = [600]
+        default: shell.jobGroups = [700, 701]
+        }
+        // As after an `exec`.
+        if change == .inPlaceOfShell { shell.group = shell.pid }
         // One group before the look at the program, and another after it.
         if change == .changedWhileReading { shell.answerGroups([600, 601]) }
         let snapshot = await service.core.replacementSnapshot()
@@ -562,6 +609,19 @@ import Testing
         case .newTerminal: _ = try await open(client, docs)
         case .unknownBefore: shell.group = 600
         case .unknownAfter: shell.group = nil
+        case .newJob: shell.jobGroups = [700, 702]
+        case .jobsUnknownBefore: shell.jobGroups = []
+        case .jobsUnknownAfter: shell.jobGroups = nil
+        case .jobEnded: shell.jobGroups = [701]
+        case .idleGainedJob:
+            shell.job = program
+            shell.jobGroups = [700]
+        case .suspended:
+            shell.inForeground = .shell
+            shell.group = shell.pid
+            shell.job = program
+        // What the program starts comes and goes, and is part of it.
+        case .inPlaceOfShell: shell.jobGroups = [702]
         case .changedWhileReading, .unchanged: break
         case .programEnded:
             shell.inForeground = .shell
@@ -569,7 +629,7 @@ import Testing
         }
 
         let result = await service.core.endForReplacement(authorizedBy: { [snapshot] })
-        if change == .unchanged || change == .programEnded {
+        if [.unchanged, .programEnded, .jobEnded, .suspended, .inPlaceOfShell].contains(change) {
             #expect(result == .ended)
             #expect(shell.terminated)
             #expect(folder.text(id) == "important")
