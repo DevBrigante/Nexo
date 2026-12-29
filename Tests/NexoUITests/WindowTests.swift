@@ -651,8 +651,25 @@ struct CanvasTerminalTests {
         close.mouseEntered(with: scene.pointer(.mouseEntered, x))
         #expect(scene.canvas.tip == nil && !close.isHovered)
         // The pointer is still over the X, which can be clicked again.
+        scene.window.pointer = scene.canvas.convert(x, to: nil)
         scene.esc()
         #expect(scene.canvas.tip != nil && close.isHovered)
+    }
+
+    /// As when something else moves the pointer, and macOS tells only of the click.
+    @Test func `the X lets go of a pointer that jumped to the answer of the question`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let close = try await scene.open().closeButton
+        close.mouseEntered(with: scene.pointer(.mouseEntered, scene.center(close)))
+        try #require(close.isHovered && scene.canvas.tip != nil)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        scene.window.closeTerminal(nil)
+        let dialog = try await scene.dialog("Fechar este terminal?")
+        let answer = scene.center(dialog.cancelButton)
+        scene.window.pointer = scene.canvas.convert(answer, to: nil)
+        scene.click(at: answer)
+        #expect(scene.canvas.dialog == nil && !close.isHovered && scene.canvas.tip == nil)
     }
 
     @Test func `the X has no tip where another terminal covers it`() async throws {

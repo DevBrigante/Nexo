@@ -867,6 +867,8 @@ final class CanvasView: NSView {
         cancelGesturesOfGoneCards()
         guard let replacement else {
             syncDialogHighlight()
+            // The question kept the pointer to itself, wherever it went.
+            elementViews.forEach { $0.findPointer() }
             takeLostKeyboard()
             restoreWelcomeFocus()
             return
