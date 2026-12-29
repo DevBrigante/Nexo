@@ -2,6 +2,7 @@ import Foundation
 @testable import NexoProtocol
 @testable import NexoService
 import NexoTestSupport
+import Synchronization
 import Testing
 
 /// The terminals opened in a worktree, when another one, or nothing, is in its folder in the next service. With the Git of
@@ -16,11 +17,21 @@ import Testing
 
     deinit { store.cleanUp() }
 
+    /// While `isOn`, no shell opens.
+    private final class Refusal: Sendable {
+        private let state = Mutex(false)
+        var isOn: Bool {
+            get { state.withLock { $0 } }
+            set { state.withLock { $0 = newValue } }
+        }
+    }
+
     /// One life of the service.
     private struct Life {
         let client: NexoClient
         let inbox: Inbox
         let shells: Factory
+        let refusal: Refusal
         let inspectedGit: Flag
 
         func open(_ folder: String, _ claim: WorktreeClaim? = nil) async throws -> TerminalID {
@@ -43,12 +54,16 @@ import Testing
 
     /// Nothing here depends on how fast this Mac is. `check` stands for the disk.
     private func start(check: WorktreeChecking? = nil) throws -> Life {
-        let shells = Factory(), inspectedGit = Flag(), reader = WorktreeReader(git: nil, timeout: .seconds(30))
+        let shells = Factory(), refusal = Refusal(), inspectedGit = Flag()
+        let reader = WorktreeReader(git: nil, timeout: .seconds(30))
         let inspector = FolderInspector(git: disk.git, presenceTimeout: .seconds(60), gitPatience: .seconds(60))
         let core = ServiceCore(
             shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: TerminalStore(folder: store.url),
             timing: .init(listLimit: .seconds(60)), git: LocalGit(timeout: .seconds(30)), power: FakePower(),
-            opener: { _, folder, _, queue throws(NexoError) in shells.create(queue, folder: folder) },
+            opener: { _, folder, _, queue throws(NexoError) in
+                if refusal.isOn { throw .shellFailedToOpen }
+                return shells.create(queue, folder: folder)
+            },
             inspectFolder: { folder, check in
                 if check != .presence { inspectedGit.set() }
                 return await inspector.inspect(folder, check)
@@ -57,7 +72,7 @@ import Testing
             checkWorktree: check ?? { await reader.isStill($0, $1) }, findPlace: { await reader.place(of: $0, in: $1) }
         )
         let (client, inbox) = try window(core)
-        return Life(client: client, inbox: inbox, shells: shells, inspectedGit: inspectedGit)
+        return Life(client: client, inbox: inbox, shells: shells, refusal: refusal, inspectedGit: inspectedGit)
     }
 
     /// What the window has of this worktree.
@@ -234,7 +249,7 @@ import Testing
 
     @Test func `where macOS does not let Nexo in, the shell is what failed, and trying again opens it`() async throws {
         // `Disk` gives this one its permissions back.
-        let (_, place, claim) = try await project("closed"), first = try start(), id = try await first.open(place, claim)
+        let (folder, place, claim) = try await project("closed"), first = try start(), id = try await first.open(place, claim)
         try await first.quit()
         try #require(chmod(place, 0) == 0)
 
@@ -243,9 +258,47 @@ import Testing
         await #expect(throws: NexoError.shellFailedToOpen) {
             try await second.client.request(.reopen(id, folder: place), as: TerminalState.self)
         }
+        // Not even for the person, and it is still of that worktree.
+        await #expect(throws: NexoError.shellFailedToOpen) {
+            try await second.client.request(.reopen(id, folder: place, isChosen: true), as: TerminalState.self)
+        }
         #expect(second.shells.created.isEmpty)
         try #require(chmod(place, 0o700) == 0)
+        let away = disk.base + "/longe"
+        try await disk.run(folder, "worktree", "move", place, away)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+        await #expect(throws: NexoError.invalidFolder) {
+            try await second.client.request(.reopen(id, folder: place), as: TerminalState.self)
+        }
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "move", away, place)
         #expect(try await second.client.request(.reopen(id, folder: place), as: TerminalState.self).situation == .live)
+    }
+
+    @Test(arguments: [false, true])
+    func `a chosen folder where the shell does not open leaves the terminal in its worktree`(isElsewhere: Bool) async throws {
+        let (folder, place, claim) = try await project(), first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+        let chosen = isElsewhere ? try disk.folder("avulsa") : place
+
+        let second = try start()
+        _ = try await second.list()
+        second.refusal.isOn = true
+        await #expect(throws: NexoError.shellFailedToOpen) {
+            try await second.client.request(.reopen(id, folder: chosen, isChosen: true), as: TerminalState.self)
+        }
+        second.refusal.isOn = false
+        let state = try #require(try await second.list().first)
+        #expect(state.situation == (isElsewhere ? .folderMissing : .shellFailed) && state.folder == place)
+        #expect(second.shells.created.isEmpty)
+        try await second.quit()
+
+        let third = try start()
+        #expect(try await third.list().map(\.situation) == [.folderMissing])
+        _ = try await third.client.request(.reopen(id, folder: chosen, isChosen: true), as: TerminalState.self)
+        #expect(third.shells.created.map(\.folder) == [chosen])
     }
 
     @Test func `with Nexo open, the shell that was there stays, and the next one waits for the worktree`() async throws {

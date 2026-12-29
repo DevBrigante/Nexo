@@ -569,8 +569,15 @@ public actor ServiceCore {
 
     /// Below the text of the shell that ended. Without a shell, the text stays alone: no other folder takes the place of its
     /// own. Only after `isPresent`, and with the `same` occupant unless the person chose the folder.
-    private func startShell(_ terminal: LiveTerminal) {
-        let id = terminal.state.id, before = terminal.state
+    ///
+    /// `place` is where the terminal goes to. Its worktree changes only with a shell, and then the folder does not go alone:
+    /// out of the worktree, nothing would be checked anymore.
+    private func startShell(_ terminal: LiveTerminal, at place: Place? = nil) {
+        let id = terminal.state.id, before = terminal.state, origin = terminal.origin
+        if let place {
+            if place.folder != before.folder { terminal.move(to: place.folder) }
+            terminal.origin = place.origin
+        }
         do {
             try run(shell(), in: terminal) {
                 let mark = terminal.emulator.feed(Self.showCursor) + terminal.emulator.markRestored(at: time())
@@ -579,7 +586,12 @@ public actor ServiceCore {
             }
             terminal.isUntouched = true
         } catch {
-            terminal.state.situation = .shellFailed
+            if terminal.origin != origin, terminal.state.folder != before.folder {
+                terminal.state = before
+            } else {
+                terminal.state.situation = .shellFailed
+            }
+            terminal.origin = origin
         }
         if terminal.state != before { notify(.changed(terminal.state)) }
     }
@@ -636,22 +648,19 @@ public actor ServiceCore {
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
-        if !isChosen {
-            switch occupant {
-            case .same: break
-            // As without the folder: it waits for the worktree to be back. In another one, it stays as it was.
-            case .other:
-                if folder == before { leaveWithoutShell(terminal, .folderMissing) }
-                return .failure(.invalidFolder)
-            case .denied:
-                if folder == before { leaveWithoutShell(terminal, .shellFailed) }
-                return .failure(.shellFailedToOpen)
-            }
+        switch occupant {
+        case .same: startShell(terminal, at: Place(folder: folder, origin: origin))
+        // From here on the terminal is of the folder the person chose, whatever that is.
+        case .other where isChosen: startShell(terminal, at: Place(folder: folder, origin: nil))
+        // As without the folder: it waits for the worktree to be back. In another one, it stays as it was.
+        case .other:
+            if folder == before { leaveWithoutShell(terminal, .folderMissing) }
+            return .failure(.invalidFolder)
+        // Not even the person can open a shell there.
+        case .denied:
+            if folder == before { leaveWithoutShell(terminal, .shellFailed) }
+            return .failure(.shellFailedToOpen)
         }
-        // When it is not the same, the terminal is of the folder the person chose from here on, whatever that is.
-        terminal.origin = occupant == .same ? origin : nil
-        if folder != terminal.state.folder { terminal.move(to: folder) }
-        startShell(terminal)
         readBranch(terminal)
         saveList()
         return terminal.process == nil ? .failure(.shellFailedToOpen) : .success(terminal.state)
