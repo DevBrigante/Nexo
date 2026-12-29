@@ -9,7 +9,7 @@ extension LocalFilesProblem {
         case .unsafeIndex: "Não foi possível conferir os arquivos com segurança."
         case .tooManyFiles: "Há arquivos demais para conferir com segurança."
         case .fileTooLarge, .selectionTooLarge:
-            "Escolha até \(LocalFilesPreview.selectionLimit) arquivos e \(LocalFilesPreview.totalLimit >> 20) MiB no total."
+            "Escolha até \(LocalFilesPreview.selectionLimit) arquivos e \(LocalFilesPreview.totalLimit >> 20) MB no total."
         case .reviewRequired: "A seleção precisa ser revista. Confira os arquivos novamente."
         }
     }

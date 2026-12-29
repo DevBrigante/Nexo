@@ -31,7 +31,7 @@ private func state(_ files: [LocalFile], hasProtected: Bool = true, hasIgnored: 
 
     @Test func `more than the service takes cannot be asked for`() {
         let limit = LocalFilesProblem.selectionTooLarge.text
-        #expect(limit == "Escolha até 500 arquivos e 500 MiB no total.")
+        #expect(limit == "Escolha até 500 arquivos e 500 MB no total.")
         let big = (0..<11).map { file("\($0)", LocalFilesPreview.fileLimit) }
         var heavy = state(big)
         for file in big.dropLast() { heavy.toggle(file.id) }
@@ -95,7 +95,7 @@ private func state(_ files: [LocalFile], hasProtected: Bool = true, hasIgnored: 
     @Test(arguments: [
         (.checking, .other, .reviewRequired, "A seleção precisa ser revista. Confira os arquivos novamente."),
         (.checking, .other, .operationUnderway, "Conclua a operação do Git e resolva os conflitos antes de copiar."),
-        (.checking, .other, .fileTooLarge, "Escolha até 500 arquivos e 500 MiB no total."),
+        (.checking, .other, .fileTooLarge, "Escolha até 500 arquivos e 500 MB no total."),
         (.checking, .tooSlow, nil, "A leitura demorou demais. Tente novamente."),
         (.checking, .denied, nil, "Não foi possível iniciar a cópia. Revise a seleção."),
         (.checking, .folderInvalid, nil, "Escolha uma pasta vazia ou um caminho novo."),
