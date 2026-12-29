@@ -694,6 +694,11 @@ struct WorkspaceScreensTests {
         scene.window.layoutIfNeeded()
 
         #expect(reopenedPanel.model.results.map(\.id) == [app.id, sao.id, apiX.id, apiY.id])
+        // The terminals were opened behind the back of the window, and the panel only counts all of them once the service
+        // answers with the list it asks for on opening.
+        #expect(await waitUntil {
+            reopenedPanel.model.terminalCount(of: app.id) == 1 && reopenedPanel.model.terminalCount(of: sao.id) == 2
+        })
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(app.id)!) == "main  ·  1 terminal")
         #expect(reopenedPanel.model.subtitle(of: scene.controller.list.workspace(sao.id)!) == "Sem Git  ·  2 terminais")
         let apiXSub = reopenedPanel.model.subtitle(of: scene.controller.list.workspace(apiX.id)!)
