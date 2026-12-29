@@ -943,6 +943,19 @@ struct WorktreeRemovalScreensTests {
         #expect(scene.canvas.modal == nil)
     }
 
+    @Test func `a removal that got its answer has nothing else to tell when the service comes back`() async throws {
+        removals.change { $0.outcome = .refused }
+        let scene = try await start(), client = scene.controller.connection.client
+        try await scene.ask()
+        try scene.confirm()
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == "A pasta não foi removida" })
+        scene.esc()
+        scene.service.crash()
+        try #require(await waitUntil { scene.controller.connection.client.map { $0 !== client } == true })
+        try await scene.settle()
+        #expect(scene.canvas.modal == nil)
+    }
+
     /// It gave up, and the person asks again.
     @Test func `a removal that nobody answered for waits as long as the service takes to come back`() async throws {
         let scene = try await start()
