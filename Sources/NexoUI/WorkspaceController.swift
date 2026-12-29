@@ -506,18 +506,20 @@ final class WorkspaceController {
             $0.ask(.cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
         }
         guard let report = answer else { return }
-        guard case .ready(let path, _) = report else {
+        func refuse(_ report: FolderReport) {
             stopOpeningIndicator(of: choice)
-            let problem = report == .denied ? FolderProblem.denied : .cannotOpen
-            return ask(problem, project: "", folder: folder) { await $0.chooseFolder() }
+            ask(report == .denied ? .denied : .cannotOpen, project: "", folder: folder) { await $0.chooseFolder() }
         }
+        guard case .ready(let path, _) = report else { return refuse(report) }
         let client = connection.client, known = await wait { await self.project(in: path, choice) }
         if let known, choice == self.choice { await wakeTerminals(of: known.id, choice: choice) }
         stopOpeningIndicator(of: choice)
         // Without the answers of the same service, one that is in the list could pass for new.
         guard choice == self.choice, let client, connection.client === client else { return }
         guard let workspace = known ?? add(path) else { return notices.notify(.listFull) }
-        know(report, from: reading, of: workspace.id)
+        // Something else may have looked at the folder of this project later, and then that is what counts.
+        let current = know(report, from: reading, of: workspace.id)
+        guard case .ready = current else { return refuse(current) }
         if isShowing(workspace.id) { return notices.notifyForAMoment(.alreadyOpen(workspace.name)) }
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
         show(workspace.id, readAfter: earlier)
@@ -592,6 +594,11 @@ final class WorkspaceController {
 
         // Before anything changes: the person may give up when the layout is damaged.
         guard await canvas(of: workspace).readLayout(), choice == self.choice, connection.client != nil else { return }
+        // Something else may have looked at the same folder later, and then that is what counts.
+        if path == workspace.folder {
+            let current = know(report, from: reading, of: id)
+            guard case .ready = current else { return refuse(current == .denied ? .denied : .cannotOpen) }
+        }
         change { $0.relocate(id, to: path) }
         canvases[id]?.move(to: path)
         saidDenied.remove(id)
@@ -600,8 +607,8 @@ final class WorkspaceController {
             deniedProjects.remove(id)
             newestReadings[id] = nil
             newestGitReadings[id] = nil
+            know(report, from: reading, of: id)
         }
-        know(report, from: reading, of: id)
         if isShowing(id) {
             syncWorkspaceUI()
             saveList()

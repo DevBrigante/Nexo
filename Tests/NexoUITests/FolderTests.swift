@@ -556,6 +556,38 @@ struct FolderProblemTests {
         #expect(scene.controller.document.id == other.id)
     }
 
+    /// The person chooses the folder of a project or, with `isLocating`, shows that it is still in the same place.
+    @Test(arguments: [false, true])
+    func `a denial that arrives while the person waits for a folder keeps its project off the screen`(isLocating: Bool) async throws {
+        defer { disk.cleanUp() }
+        let current = project(try disk.folder("current")), app = project(try disk.folder("app-pedidos"))
+        let asked = Record<Bool>(), released = Record<Bool>()
+        let service = TestService(inspectFolder: { folder, check in
+            let ready = FolderReport.ready(path: folder, git: .none)
+            guard folder == app.folder else { return ready }
+            // The quick look of the panel comes later, and answers first.
+            guard case .git = check else { return .denied }
+            asked.add(true)
+            while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            return ready
+        })
+        // The card of the folder being read would close the panel.
+        let scene = Scene(service: service, openingDelay: .seconds(60), projects: [current, app])
+        await scene.controller.start()
+        let choosing = Task {
+            if isLocating { await scene.locate(app, app.folder) } else { await scene.choose(app.folder) }
+        }
+        try #require(await waitUntil { !asked.all.isEmpty })
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        try #require(await waitUntil { model.folderBadges[app.id] == .denied })
+
+        released.add(true)
+        await choosing.value
+        #expect(scene.said?.first == "Sem acesso à pasta")
+        #expect(scene.controller.document.id == current.id && scene.folders == [current.folder, app.folder])
+    }
+
     // MARK: Locating
 
     @Test func `a folder that is not of the project is refused, and nothing changes`() async throws {
