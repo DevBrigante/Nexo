@@ -38,6 +38,7 @@ final class CanvasController {
     /// The file on the disk stays as it is in this session.
     private var keepsLayoutFile = false
     private var isLayoutNewer = false
+    private var isLayoutUnreadable = false
     /// What is on the canvas is not on the disk yet.
     private var layoutPending = false
     /// The last try to save it failed, and the person knows.
@@ -141,6 +142,10 @@ final class CanvasController {
                 keepsLayoutFile = true
             }
         case .damaged(previous: nil): layoutNotice = .damagedLayout
+        case .unreadable:
+            // It may be good, and the next window tries again.
+            keepsLayoutFile = true
+            isLayoutUnreadable = true
         case .newerVersion:
             keepsLayoutFile = true
             isLayoutNewer = true
@@ -163,6 +168,7 @@ final class CanvasController {
         // Even if it did not change here: the canvas shows the camera of another project.
         canvasView.show(model.camera)
         if isLayoutNewer { notices.notify(.newerLayout) }
+        if isLayoutUnreadable { notices.notify(.damagedLayout) }
         if saveFailed { showSaveFailure() }
     }
 
@@ -234,7 +240,10 @@ final class CanvasController {
             default: false
             }
         }
-        if saveFailed { showSaveFailure() }
+        if saveFailed {
+            notices.dismiss(.layoutNotSaved)
+            showSaveFailure()
+        }
     }
 
     /// The enlarged terminal is about to leave the screen, and its program goes on with the grid of the frame.
@@ -252,9 +261,10 @@ final class CanvasController {
         // The frames are about to be replaced, and the canvas shows them all again.
         canvasView.show(enlarged: nil)
         let alive = connection.terminals.filter { $0.project == workspace.id && !opening.contains($0.id) }
-        let placed = Set(model.document.nodes.map(\.terminal))
+        let placed = Set(model.savedDocument.nodes.map(\.terminal))
         let changed = model.reconcile(
-            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea
+            alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea,
+            keepingPlaces: connection.keepsPlaces
         )
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.terminal, $0.frame) })
         canvasView.frameViews = []
@@ -288,7 +298,8 @@ final class CanvasController {
         updateSecureInput()
     }
 
-    /// Only for the project on the screen. What is about the others finds nothing here.
+    /// Only for the project on the screen. What is about the others finds nothing here. Of those only the end of a terminal
+    /// matters, and it goes to `removeTerminal`.
     func receive(_ notice: ServiceNotice) {
         switch notice {
         case .snapshot(let id, let bytes):
@@ -373,9 +384,10 @@ final class CanvasController {
             id: id, project: workspace.id, folder: folder, expectedBranch: expectedBranch,
             grid: TerminalFrameView.grid(for: frame.size)
         )
-        let state: TerminalState
         do {
-            state = try await client.request(request, as: TerminalState.self)
+            _ = try await client.request(request, as: TerminalState.self) { @MainActor [weak connection] state in
+                connection?.add(state, from: client)
+            }
         } catch {
             guard connection.client === client else { return }
             switch error as? NexoError {
@@ -386,12 +398,13 @@ final class CanvasController {
             return
         }
         guard connection.client === client else { return }
-        let known = connection.add(state)
         notices.dismiss(.serviceStopped)
         notices.dismiss(.shellFailedToOpen)
         notices.dismiss(.destinationChanged)
         // The folder is good after all.
         if !isSettled, isActive { showTerminals() }
+        // Its shell may have exited already.
+        guard let known = connection.terminals.first(where: { $0.id == id }) else { return }
         model.add(id.value, at: frame)
         if isActive {
             showFrameView(known, client, at: frame)
@@ -430,7 +443,7 @@ final class CanvasController {
         Task { [weak frameView] in
             // The shell may have exited between the response and this request.
             do {
-                let attached = try await client.request(.attach(id), as: TerminalState.self) { @MainActor [weak frameView] in
+                let attached = try await client.request(.attach(id), as: TerminalState.self) { @MainActor [weak frameView] _ in
                     frameView?.isAttached = true
                 }
                 guard connection.client === client else { return }
@@ -765,7 +778,8 @@ final class CanvasController {
         updateSecureInput()
     }
 
-    private func removeTerminal(_ id: TerminalID) {
+    /// It ended. Out of the screen only its place goes away.
+    func removeTerminal(_ id: TerminalID) {
         snapshotArrived(id)
         if isActive {
             if canvasView.enlarged?.id == id { canvasView.show(enlarged: nil) }
@@ -904,7 +918,7 @@ final class CanvasController {
     private func save() {
         guard !keepsLayoutFile, !connection.keepsLayoutFiles else { return }
         do {
-            try layoutFile.write(model.document)
+            try layoutFile.write(model.savedDocument)
             savedCamera = model.document.camera
             saved()
         } catch LayoutError.newerVersion {
@@ -929,9 +943,10 @@ final class CanvasController {
         notices.dismiss(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 
-    /// The notice names the project only when it is not the one on the screen.
+    /// The notice names the project only when it is not the one on the screen. Out of it, the one without a name is of
+    /// another project.
     private func showSaveFailure() {
-        notices.dismiss(isActive ? .otherLayoutNotSaved(workspace) : .layoutNotSaved)
+        if isActive { notices.dismiss(.otherLayoutNotSaved(workspace)) }
         notices.notify(isActive ? .layoutNotSaved : .otherLayoutNotSaved(workspace))
     }
 }

@@ -60,9 +60,26 @@ public struct PrivateFolder: Sendable {
         }
     }
 
-    /// The names of what is in the folder. Empty when it does not exist.
-    public func names() -> [String] {
-        isLinked ? [] : (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? []
+    /// The same, once more each time the system refuses, for as long as `retry` says so. It may wait before answering.
+    public func read(_ name: String, limit: Int, retry: () -> Bool) -> ReadResult {
+        while true {
+            let result = read(name, limit: limit)
+            guard case .unreadable = result, retry() else { return result }
+        }
+    }
+
+    /// The names of what is in the folder. Empty when it does not exist, and also when the system refuses.
+    public func names() -> [String] { readNames() ?? [] }
+
+    /// `nil` when the system refuses, which says nothing about what is there.
+    public func readNames() -> [String]? {
+        guard !isLinked else { return nil }
+        do {
+            return try FileManager.default.contentsOfDirectory(atPath: url.path)
+        } catch {
+            var info = stat()
+            return lstat(url.path, &info) != 0 && errno == ENOENT ? [] : nil
+        }
     }
 
     // MARK: Writing

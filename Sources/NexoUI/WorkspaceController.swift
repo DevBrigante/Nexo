@@ -69,11 +69,16 @@ final class WorkspaceController {
         connection.onStateChange = { [weak self] in self?.active.keyboardMoved() }
         connection.onConnect = { [weak self] in self?.connected() }
         connection.onTerminalsChange = { [weak self] in self?.syncWorkspaceUI() }
-        connection.onNotice = { [weak self] in self?.active.receive($0) }
+        connection.onNotice = { [weak self] in self?.receive($0) }
         connection.onLost = { [weak self] in
             // Before the notice that says why.
             self?.stopOpeningIndicator()
             self?.active.serviceLost()
+        }
+        connection.onRecover = { [weak self] in
+            // It stopped before the folder of the first project was read.
+            guard let self, isShowingProject, !active.isSettled else { return }
+            Task { await self.settle() }
         }
         connection.onWaiting = { [weak self] isWaiting in
             guard let self, isShowingProject else { return }
@@ -87,6 +92,14 @@ final class WorkspaceController {
     private final class Shared {
         var environment: WindowEnvironment
         init(_ environment: WindowEnvironment) { self.environment = environment }
+    }
+
+    private func receive(_ notice: ServiceNotice) {
+        active.receive(notice)
+        // It may be of a project out of the screen, whose layout still has its place.
+        if case .event(.ended(let id)) = notice {
+            for canvas in canvases.values where canvas !== active { canvas.removeTerminal(id) }
+        }
     }
 
     /// The layout of the project on the screen.
@@ -157,7 +170,7 @@ final class WorkspaceController {
     private func hasLegacyHomeLayout() -> Bool {
         switch layoutFile(of: firstProject).read() {
         case .current(let document), .damaged(previous: let document?): !document.nodes.isEmpty
-        case .partial, .newerVersion: true
+        case .partial, .unreadable, .newerVersion: true
         // If a terminal was left in it, the service brings the project back.
         case .missing, .damaged(previous: nil): false
         }
@@ -168,7 +181,8 @@ final class WorkspaceController {
     private func settle() async {
         let canvas = active, workspace = canvas.workspace
         if !canvas.isSettled {
-            guard let report = await inspect(workspace, .presence), canvas === active, !canvas.isSettled else { return }
+            guard let report = await inspect(workspace, .presence), isShowingProject, canvas === active, !canvas.isSettled
+            else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
                 showRecentOnly()
                 return tell(problem, about: workspace)

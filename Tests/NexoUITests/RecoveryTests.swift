@@ -5,6 +5,7 @@ import NexoCanvas
 @testable import NexoService
 import NexoTestSupport
 @testable import NexoUI
+import Synchronization
 import Testing
 
 /// Opens the terminals side by side, each one in the folder given.
@@ -177,6 +178,112 @@ struct ServiceStopTests {
         // There is nothing to end, and nothing to ask.
         #expect(await scene.controller.quit())
         #expect(service.current.connections == 0)
+    }
+
+    /// Each time the service is killed, with only what it had saved by then.
+    @Test func `after many stops in a row the terminals still have all their text, and nothing runs again`() async throws {
+        let service = RestartingService(timing: .init(firstSave: .milliseconds(10), saveInterval: .milliseconds(10)))
+        let scene = try await open(["/tmp", "/tmp"], in: service)
+        scene.controller.environment.relapse = .seconds(600)
+        let ids = scene.canvas.frameViews.map(\.id), places = scene.controller.document
+        for round in 1...5 {
+            for (index, id) in ids.enumerated() {
+                service.current.shells[index].emit("round \(round) of \(index)\r\n")
+                try #require(await waitUntil { service.text(id)?.contains("round \(round) of \(index)") == true })
+            }
+            service.crash()
+            if round > 1 {
+                let notice = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
+                #expect(service.current.connections == 0)
+                #expect(scene.canvas.frameViews.map(\.id) == ids)
+                scene.key("x")
+                scene.click(try #require(notice.button))
+            }
+            _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
+            try #require(await waitUntil { service.current.shells.count == 2 })
+            #expect(service.current.connections == 1)
+            #expect(scene.canvas.frameViews.map(\.id) == ids && scene.controller.document == places)
+        }
+        #expect(service.services.count == 6)
+        for (index, id) in ids.enumerated() {
+            let text = try #require(service.text(id))
+            let found = text.matches(of: /round (\d) of (\d)/).map { "\($0.1) \($0.2)" }
+            #expect(found == (1...5).map { "\($0) \(index)" })
+        }
+        #expect(service.services.flatMap(\.shells).allSatisfy { $0.typed.isEmpty })
+    }
+
+    /// As one that fails as soon as it starts.
+    @Test func `a service that never gets to answer is given up, and tried again only by the person`() async throws {
+        let service = service, dies = Mutex(false), attempts = Mutex(0)
+        let scene = Scene(service: service.current) {
+            guard dies.withLock({ $0 }) else { return try await service.connect() }
+            attempts.withLock { $0 += 1 }
+            let (windowSide, serviceSide) = try TestService.pair()
+            serviceSide.close()
+            return windowSide
+        }
+        await scene.controller.start()
+        let id = try await scene.open().id
+        scene.controller.environment.timeout = .milliseconds(300)
+        dies.withLock { $0 = true }
+        service.crash()
+        let notice = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
+        #expect(scene.canvas.frameViews.map(\.id) == [id])
+        // The window gives up only after the last one it began is over, so any other is a new one.
+        let tried = attempts.withLock { $0 }
+        #expect(tried > 0)
+        #expect(await !waitUntil(.milliseconds(300)) { attempts.withLock { $0 } != tried })
+
+        dies.withLock { $0 = false }
+        scene.controller.environment.timeout = .seconds(60)
+        scene.click(try #require(notice.button))
+        _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
+        #expect(scene.canvas.frameViews.map(\.id) == [id])
+    }
+
+    /// The end of the connection comes before the window counts on it. Without a folder, the project is not shown.
+    @Test(arguments: [true, false])
+    func `a service that stops right behind the list is not taken for one that is there`(hasFolder: Bool) async throws {
+        let stopped = ScriptedService(), next = service.current, hasStopped = Mutex(false)
+        stopped.script.withLock { $0.closesBehindList = true }
+        let scene = Scene(service: next, home: hasFolder ? Scene.home : TestFolder.new().path) {
+            let isNext = hasStopped.withLock { hasStopped in
+                defer { hasStopped = true }
+                return hasStopped
+            }
+            return try isNext ? next.connect() : stopped.connect()
+        }
+        await scene.controller.start()
+        try #require(await waitUntil { next.connections == 1 })
+        if hasFolder {
+            #expect(await waitUntil { scene.canvas.notice == nil })
+            try await scene.open()
+        } else {
+            #expect(await waitUntil { scene.canvas.dialog != nil && scene.canvas.welcomeView != nil })
+        }
+        #expect(next.connections == 1)
+    }
+
+    /// The end of a connection comes in two ways: as its last notice, and to who waits for it.
+    @Test func `a service that stops is lost once, and one that the window leaves is not lost`() async throws {
+        let scene = try await open(["/tmp"], in: service)
+        let connection = scene.controller.connection, tell = connection.onLost, losses = Mutex(0)
+        connection.onLost = {
+            losses.withLock { $0 += 1 }
+            tell?()
+        }
+        let first = try #require(connection.client)
+        service.crash()
+        await first.waitUntilClosed()
+        try #require(await waitUntil { connection.client != nil && connection.client !== first })
+        let second = try #require(connection.client)
+        #expect(await !waitUntil(.milliseconds(200)) { losses.withLock { $0 } != 1 || connection.client !== second })
+
+        scene.controller.shutDown()
+        await second.waitUntilClosed()
+        #expect(await !waitUntil(.milliseconds(200)) { losses.withLock { $0 } != 1 || connection.client != nil })
+        #expect(service.services.count == 2 && service.current.connections == 1)
     }
 
     @Test func `a stop long after the last one is recovered again`() async throws {
@@ -383,6 +490,81 @@ struct LastSessionTests {
         scene.drawArea()
         #expect(await waitUntil { scene.canvas.frameViews.count == (damage == "garbage" ? 1 : 2) })
     }
+
+    /// The disk refuses to give the list for the whole life of a window, and what the person opens in it is not lost either.
+    @Test func `a session that cannot be read for a while is told, and comes back later with its text and its places`() async throws {
+        let first = try await open(["/tmp", "/tmp"], in: service)
+        let places = first.controller.document.nodes, ids = first.canvas.frameViews.map(\.id)
+        #expect(await first.controller.quit())
+        first.controller.shutDown()
+        let list = service.folder.appending(path: "terminals.json").path
+        try #require(chmod(list, 0) == 0)
+
+        service.crash()
+        let scene = Scene(base: first.base, connect: service.connect)
+        await scene.controller.start()
+        let notice = try await scene.notice("Não foi possível recuperar os terminais anteriores.")
+        #expect(notice.button?.label.text == "Voltar")
+        #expect(scene.canvas.frameViews.isEmpty)
+        scene.drawArea(CGRect(x: 300, y: 450, width: 400, height: 250))
+        _ = try await scene.notice("Não foi possível salvar o texto dos terminais neste Mac.")
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let new = scene.canvas.frameViews[0].id
+        let quitting = scene.startQuitting()
+        let dialog = try await scene.dialog("Não foi possível salvar o texto dos terminais")
+        chmod(list, 0o600)
+        scene.click(dialog.buttons[2])
+        #expect(await quitting.value)
+        scene.controller.shutDown()
+
+        service.crash()
+        let last = Scene(base: first.base, connect: service.connect)
+        await last.controller.start()
+        #expect(last.canvas.notice == nil)
+        #expect(Set(last.canvas.frameViews.map(\.id)) == Set(ids + [new]))
+        for place in places { #expect(last.canvas.frameView(TerminalID(place.terminal))?.frame == place.frame) }
+        for (index, id) in ids.enumerated() {
+            #expect(await waitUntil { last.canvas.frameView(id)?.text.contains("text \(index)") == true })
+        }
+        #expect(service.current.shells.allSatisfy { $0.typed.isEmpty })
+    }
+
+    /// While the last session cannot be read, a terminal that is not there keeps its place. One that ended does not.
+    @Test(arguments: [true, false])
+    func `a terminal that ends with another project on the screen leaves no place behind`(isUnread: Bool) async throws {
+        if isUnread {
+            try FileManager.default.createDirectory(at: service.folder, withIntermediateDirectories: true)
+            let list = service.folder.appending(path: "terminals.json")
+            try Data(#"{"version":1,"terminals":[]}"#.utf8).write(to: list)
+            try #require(chmod(list.path, 0) == 0)
+        }
+        let folder = TestFolder.new()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let other = Workspace(id: UUID(), folder: folder.path)
+        let scene = Scene(projects: [Workspace(id: Scene.project, folder: Scene.home), other], connect: service.connect)
+        await scene.controller.start()
+        #expect(scene.controller.connection.keepsPlaces == isUnread)
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let id = scene.canvas.frameViews[0].id
+        func places() -> [UUID]? {
+            if case .current(let document) = scene.layoutFile.read() { document.nodes.map(\.terminal) } else { nil }
+        }
+        try #require(await waitUntil { places() == [id.value] })
+
+        await scene.controller.enter(other.id)
+        try #require(scene.controller.document.id == other.id)
+        #expect(places() == [id.value])
+        service.current.shells[0].exit()
+        #expect(await waitUntil { places() == [] })
+
+        await scene.controller.enter(Scene.project)
+        try #require(scene.controller.document.id == Scene.project)
+        #expect(scene.controller.document.nodes.isEmpty && scene.canvas.frameViews.isEmpty)
+        scene.controller.shutDown()
+        #expect(places() == [])
+    }
 }
 
 @MainActor
@@ -473,6 +655,30 @@ struct DamagedLayoutTests {
         #expect(scene.canvas.frameViews.allSatisfy { scene.canvas.bounds.contains($0.frame) && $0.frame.minY >= 62 })
         #expect(scene.layoutFile.read() == .current(scene.controller.document))
         #expect(try String(contentsOfFile: scene.json.path + ".corrupted", encoding: .utf8) == "{ cut in the mid")
+    }
+
+    @Test func `a layout that cannot be read for a while is told and stays as it is`() async throws {
+        let (old, scene) = try await damaged()
+        try old.layoutFile.write(old.controller.document)
+        let before = try files(old)
+        try #require(chmod(old.json.path, 0) == 0)
+        await scene.controller.start()
+        // The question about the copy would say that the file is damaged.
+        #expect(scene.canvas.dialog == nil)
+        _ = try await scene.notice("Não foi possível recuperar o layout. Os terminais ganharam lugares novos.")
+        #expect(scene.canvas.frameViews.count == 2)
+        chmod(old.json.path, 0o600)
+        // Now it could be written.
+        scene.click(scene.canvas.frameViews[0].surface)
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 3 })
+        scene.controller.shutDown()
+        #expect(try files(old) == before)
+
+        let again = Scene(service: old.service, base: old.base)
+        await again.controller.start()
+        #expect(again.canvas.dialog == nil && again.canvas.notice == nil)
+        #expect(again.canvas.frameViews.prefix(2).map(\.frame) == Self.places)
     }
 
     @Test func `a damaged place takes only itself away, and how many is told`() async throws {
@@ -732,6 +938,30 @@ struct OtherVersionTests {
         scene.click(dialog.buttons[1])
         await start.value
         #expect(other.next.connections == 1)
+    }
+
+    /// Both in the same turn, before the answer is heard. In a window that is gone, nobody would answer the next question.
+    @Test(arguments: [0, 1])
+    func `leaving right behind the answer about a full disk asks nothing else`(button: Int) async throws {
+        let other = Other(busy, next: TestService())
+        await other.setFailsToSave(true)
+        let scene = Scene { try await other.connect() }
+        let isOver = Mutex(false)
+        Task {
+            await scene.controller.start()
+            isOver.withLock { $0 = true }
+        }
+        scene.click(try await scene.dialog(Self.title).buttons[1])
+        let dialog = try await scene.dialog("Não foi possível salvar o texto dos terminais")
+        // It has already told the service that it only waits.
+        try #require(await waitUntil { await other.requests.last == Self.hello })
+        let requests = await other.requests.count
+        scene.click(dialog.buttons[button])
+        scene.controller.shutDown()
+        #expect(await waitUntil { isOver.withLock { $0 } || scene.canvas.dialog != nil })
+        #expect(isOver.withLock { $0 } && scene.canvas.dialog == nil)
+        #expect(await other.requests.count == requests)
+        #expect(other.next.connections == 0)
     }
 
     @Test func `without terminals, going back after it cannot save asks before trying again`() async throws {

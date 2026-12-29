@@ -268,13 +268,14 @@ struct QuitFlowTests {
         (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        // Another build with the same number.
         (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (10, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        // Another build with the same number.
+        (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (11, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 9)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 10)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)

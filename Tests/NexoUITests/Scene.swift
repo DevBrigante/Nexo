@@ -6,6 +6,7 @@ import NexoCanvas
 @testable import NexoService
 import NexoTestSupport
 @testable import NexoUI
+import Synchronization
 import Testing
 
 /// GitHub Actions has PTYs, so there the tests are never skipped. Some local sandboxes refuse one.
@@ -233,6 +234,13 @@ actor SnapshotHolder {
         isHolding = true
         while !released { try? await Task.sleep(for: .milliseconds(10)) }
     }
+}
+
+/// What happened, in order. A reference, so that a task of any thread may write in it.
+final class Record<Item: Sendable>: Sendable {
+    private let items = Mutex<[Item]>([])
+    var all: [Item] { items.withLock { $0 } }
+    func add(_ item: Item) { items.withLock { $0.append(item) } }
 }
 
 final class FakeClipboard: Clipboard {

@@ -69,7 +69,7 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, protocolVersion] {
+        for version in [8, 9, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
         let requests: [Request] = [
@@ -475,7 +475,9 @@ struct StrangerWithRealShellTests {
         let told = try await window.hello().terminals
         #expect(try RunningShells.of(service: service.pid) == told)
 
-        for request in [Request.hello(version: 9), .list, .attach(busy), .close(busy, evenIfRunning: true), .shutdownService] {
+        for request in [
+            Request.hello(version: protocolVersion), .list, .attach(busy), .close(busy, evenIfRunning: true), .shutdownService,
+        ] {
             var answer = ""
             // The service gives up on who takes 2 s to say something, as this may on a busy machine.
             while answer.isEmpty {

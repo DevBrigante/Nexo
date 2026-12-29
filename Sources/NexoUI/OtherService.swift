@@ -212,6 +212,8 @@ final class ProtectedService: OtherService {
         while !Task.isCancelled {
             if isGone { return .gone }
             if let refusal = answer.refusal.withLock({ $0 }) { return refusal }
+            // The service may not have read the signal yet. With the connection over, it ends nothing.
+            guard isWanted() else { return .kept }
             try? await Task.sleep(for: .milliseconds(20))
         }
         return .kept

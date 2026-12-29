@@ -258,6 +258,50 @@ struct OtherBuildTests {
         scene.controller.shutDown()
     }
 
+    /// The real service of the tests always has the number of the window.
+    @Test(arguments: [
+        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (protocolVersion + 1, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+    ])
+    func `a service that checks its windows ends by the signal, whatever its number`(version: Int, ending: String) async throws {
+        let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"]), fresh = TestService(), shells = Shells()
+        shells.set(["npm"])
+        let process = ProcessToken(pid: program.pid, version: 0)
+        let connections = Mutex(0), requests = Record<Request?>()
+        let scene = Scene(service: fresh) {
+            let number = connections.withLock { value in
+                value += 1
+                return value
+            }
+            // The first one finds it, and the second one asks it to end.
+            if number > 2 { return try fresh.connect() }
+            let (window, far) = try TestService.pair(otherProcess: process)
+            Task {
+                while let frame = try? await far.next(), let call = try? Message.readCall(frame.body) {
+                    requests.add(call.request)
+                    let hello = Result<HelloResponse, NexoError>.success(HelloResponse(version: version, terminals: []))
+                    if let answer = try? Message.encode(hello, n: call.n) { far.send(answer) }
+                }
+            }
+            return window
+        }
+        scene.controller.environment.runningShells = shells.read
+        let start = Task { await scene.controller.start() }
+        let dialog = try await scene.dialog(Self.title)
+        #expect(dialog.text.text == "Encerrar vai parar: npm em api." && dialog.secondary.text == ending)
+        #expect(program.exitCode() == nil)
+
+        scene.click(dialog.buttons[1])
+        await start.value
+        #expect(program.exitCode() == -SIGUSR1)
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        #expect(fresh.connections == 1)
+        // Nothing else was asked of it.
+        let hello = Request.hello(version: protocolVersion)
+        #expect(requests.all == [hello, hello])
+        scene.controller.shutDown()
+    }
+
     @Test func `when the system does not say what is open, nothing ends`() async throws {
         let home = try home()
         defer { try? FileManager.default.removeItem(at: home) }
@@ -583,6 +627,25 @@ struct OtherBuildTests {
         #expect(hasAsked == (moment == .waiting))
         #expect(program.heard() == (moment == .waiting ? "rs" : "r"))
         #expect(program.process.exitCode() == nil)
+    }
+
+    /// The time is not over yet, and a service that reads the signal late must not find the window there.
+    @Test func `when the window leaves after the signal, the service finds the connection closed`() async throws {
+        let isWanted = Mutex(true), program = try SignalListener()
+        try #require(await waitUntil { program.heard() == "r" })
+        let (service, _, far) = try fakeService(program.process) { _ in [] }
+        defer { service.close() }
+        let ending = Task {
+            await service.end([], before: .now + .seconds(600)) { isWanted.withLock { $0 } }
+        }
+        defer { ending.cancel() }
+        try await answerHello(far)
+        try #require(await waitUntil { program.heard() == "rs" })
+        #expect(far.peerIsConnected)
+        isWanted.withLock { $0 = false }
+        try #require(await waitUntil { !far.peerIsConnected })
+        #expect(await ending.value == .kept)
+        #expect(program.heard() == "rs" && program.process.exitCode() == nil)
     }
 
     /// What came before was the answer to another window, and the service of the next build may say more than this one knows.

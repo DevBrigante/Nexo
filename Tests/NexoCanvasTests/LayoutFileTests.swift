@@ -1,5 +1,6 @@
 import Foundation
 import NexoTestSupport
+import Synchronization
 import Testing
 @testable import NexoCanvas
 
@@ -265,6 +266,34 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
             #expect(read.camera == nil)
             #expect(read.nodes.map(\.frame) == [CGRect(x: 0, y: 62, width: 540, height: 342)])
         }
+    }
+
+    /// Before, it passed for damage: with another layout in its place, the good one was gone after two more changes.
+    @Test(arguments: [true, false])
+    func aFileThatCannotBeReadNowIsNotADamagedOne(isCopy: Bool) throws {
+        let c = Fixture()
+        defer { c.cleanUp() }
+        let first = c.document(), second = c.document(2)
+        try c.layoutFile.write(first)
+        try c.layoutFile.write(second)
+        if isCopy { try c.write("garbage") }
+        let place = isCopy ? c.previous : c.current
+        let names = try Set(FileManager.default.contentsOfDirectory(atPath: c.folder.path))
+        try #require(chmod(place.path, 0) == 0)
+        for _ in 0..<2 { #expect(LayoutFile(base: c.base, id: c.id, pause: {}).read() == .unreadable) }
+        #expect(try Set(FileManager.default.contentsOfDirectory(atPath: c.folder.path)) == names)
+
+        // It works again after the second try.
+        let pauses = Mutex(0)
+        let layoutFile = LayoutFile(base: c.base, id: c.id, pause: {
+            let count = pauses.withLock { count in
+                count += 1
+                return count
+            }
+            if count == 2 { chmod(place.path, 0o600) }
+        })
+        #expect(layoutFile.read() == (isCopy ? .damaged(previous: first) : .current(second)))
+        #expect(pauses.withLock { $0 } == 2)
     }
 
     @Test func symbolicLinkIsNotFollowed() throws {

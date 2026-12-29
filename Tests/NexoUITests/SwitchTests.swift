@@ -793,6 +793,27 @@ struct WorkspaceStorageTests {
 
     // MARK: What does not save
 
+    @Test func `a layout that fails out of view does not take away the notice of the one on the screen`() async throws {
+        defer { folders.cleanUp() }
+        let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")
+        let scene = await start([a, b])
+        try await scene.open(at: 100, 100)
+        await scene.enter(b)
+        try setWritable(false, scene.folder)
+        let id = try await scene.open(at: 200, 200).id
+        #expect(scene.canvas.notice?.notice == .layoutNotSaved)
+        scene.service.shells[0].exit()
+        #expect(await waitUntil { scene.canvas.notice?.notice == .otherLayoutNotSaved(a) })
+
+        try setWritable(true, scene.folder)
+        try retry(scene)
+        #expect(scene.savedNodes(of: a)?.isEmpty == true)
+        #expect(scene.canvas.notice?.notice == .layoutNotSaved)
+        try retry(scene)
+        #expect(scene.canvas.notice == nil)
+        #expect(scene.savedNodes(of: b)?.map(\.terminal) == [id.value])
+    }
+
     @Test func `a layout that cannot be written does not hold the switch, and trying again writes the right one`() async throws {
         defer { folders.cleanUp() }
         let a = try folders.project("app-pedidos"), b = try folders.project("site-pessoal")

@@ -39,6 +39,15 @@ public final class CanvasModel {
     /// The terminals the next action is about. Like the history, it is only in memory.
     public private(set) var selection: Set<UUID> = []
     private var history = LayoutHistory()
+    /// The places of terminals the service could not bring back for now. They are not on the canvas.
+    private var waiting: [CanvasNode] = []
+
+    /// What goes to the file.
+    public var savedDocument: CanvasDocument {
+        var saved = document
+        saved.nodes = waiting + document.nodes
+        return saved
+    }
 
     public init(document: CanvasDocument) {
         self.document = document
@@ -47,6 +56,7 @@ public final class CanvasModel {
     /// Replaces everything with what was saved.
     public func load(_ saved: CanvasDocument) {
         document = saved
+        waiting = []
         selection = []
         history = LayoutHistory()
     }
@@ -107,8 +117,13 @@ public final class CanvasModel {
         selection = terminals.intersection(document.nodes.map(\.terminal))
     }
 
+    /// Also a place that waits: the terminal is not coming back.
     @discardableResult
     public func remove(_ terminal: UUID) -> Bool {
+        if let i = waiting.firstIndex(where: { $0.terminal == terminal }) {
+            waiting.remove(at: i)
+            return true
+        }
         guard let i = document.nodes.firstIndex(where: { $0.terminal == terminal }) else { return false }
         document.nodes.remove(at: i)
         selection.remove(terminal)
@@ -164,11 +179,16 @@ public final class CanvasModel {
     }
 
     /// The service says what exists; the layout says where it goes. A terminal without a place gets one in the visible
-    /// area. Returns `true` if something changed.
+    /// area. With `keepingPlaces`, a terminal that is not there may still come back, and its place waits in the file.
+    /// Returns `true` if something in the file changed.
     @discardableResult
-    public func reconcile(alive: [(id: UUID, size: CGSize)], visibleArea: CGRect) -> Bool {
+    public func reconcile(
+        alive: [(id: UUID, size: CGSize)], visibleArea: CGRect, keepingPlaces: Bool = false
+    ) -> Bool {
         let existing = Set(alive.map(\.id))
-        let before = document.nodes
+        let before = savedDocument.nodes
+        document.nodes = before
+        waiting = []
         // In whole points, so that the frame is sharp at its real size.
         let left = visibleArea.minX.rounded(.up), top = visibleArea.minY.rounded(.up)
         let area = CGRect(
@@ -180,7 +200,9 @@ public final class CanvasModel {
             let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
             add(terminal, at: frame)
         }
-        return document.nodes != before
+        // Only now, or the loop above would take them away.
+        if keepingPlaces { waiting = before.filter { !existing.contains($0.terminal) } }
+        return savedDocument.nodes != before
     }
 
     static func freeSpot(of size: CGSize, among occupied: [CGRect], visibleArea area: CGRect) -> CGRect {

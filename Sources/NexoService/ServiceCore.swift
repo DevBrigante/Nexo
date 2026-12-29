@@ -252,7 +252,8 @@ public actor ServiceCore {
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
         send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), n, window)
-        if phase != .readOnly { loaded = TerminalStore.Loaded() }
+        // Of terminals that are still not here, every window hears: it must not take their places away.
+        if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
         if hasTextToRemove { send(.textRemoval(done: false), window) }
     }
@@ -741,8 +742,13 @@ public actor ServiceCore {
     private func writeList() {
         guard persists, let store else { return }
         let revision = listRevision
-        store.save(entries: entries) { saved in
-            self.queue.async { self.assumeIsolated { $0.didSaveList(revision, saved) } }
+        store.save(entries: entries) { saved, foundText in
+            self.queue.async {
+                self.assumeIsolated {
+                    if foundText { $0.didFailToRemoveText() }
+                    $0.didSaveList(revision, saved)
+                }
+            }
         }
     }
 
@@ -824,10 +830,13 @@ public actor ServiceCore {
     /// The text of a closed terminal is still on the disk.
     private var hasTextToRemove = false
     private var removalRetry: Task<Void, Never>?
+    /// An attempt asked before the last of these says nothing about it.
+    private var removalFailures = 0
 
     /// Told for each terminal: the person may have dismissed the notice about another one.
     private func didFailToRemoveText() {
         hasTextToRemove = true
+        removalFailures += 1
         for window in windows.values { send(.textRemoval(done: false), window) }
         retryRemovals()
     }
@@ -837,15 +846,16 @@ public actor ServiceCore {
         removalRetry = Task {
             try? await Task.sleep(for: timing.retry)
             guard phase != .ending, let store else { return }
+            let failures = removalFailures
             store.retryRemovals { done in
-                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done) } }
+                self.queue.async { self.assumeIsolated { $0.didRetryRemovals(done, failures) } }
             }
         }
     }
 
-    private func didRetryRemovals(_ done: Bool) {
+    private func didRetryRemovals(_ done: Bool, _ failures: Int) {
         removalRetry = nil
-        guard done else { return retryRemovals() }
+        guard done, failures == removalFailures else { return retryRemovals() }
         hasTextToRemove = false
         for window in windows.values { send(.textRemoval(done: true), window) }
     }
@@ -860,6 +870,7 @@ public actor ServiceCore {
         guard persists, let store else { return true }
         let unsaved = (Array(terminals.values) + Array(exited.values)).filter { $0.savedRevision != $0.textRevision }
         let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
+        defer { if store.takeLateTextToRemove() { didFailToRemoveText() } }
         do {
             try store.saveAll(entries, texts: Dictionary(uniqueKeysWithValues: texts))
         } catch {
@@ -999,8 +1010,9 @@ public actor ServiceCore {
     }
 
     private func retryRemovalsBeforeClosing() {
-        // The last chance here. What is left is up to the next service, and is no reason to stay.
-        if hasTextToRemove { store?.retryRemovalsNow() }
+        // The last chance here. What is left is up to the next service, and is no reason to stay. The store knows of what may
+        // not have been told here yet, and with nothing left does nothing.
+        store?.retryRemovalsNow()
     }
 
     /// Nothing else opens or goes to the disk. The windows are not told that the terminals ended, because they are coming
@@ -1025,20 +1037,23 @@ public actor ServiceCore {
         }
     }
 
-    /// Nothing ends when saving fails, takes longer than `until`, or gives time for a program to start in a terminal that is
-    /// not `confirmed`. Without `confirmed` there was no question, and programs end too.
+    /// Nothing ends when saving fails, or when the disk takes longer than `until` or gives time for a program to start in a
+    /// terminal that is not `confirmed`. Without `confirmed` there was no question, and programs end too, unless it is
+    /// `onlyIfIdle`.
     private func end(
-        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil
+        saving: Bool, keepingExited: Bool = false, confirmed: Set<TerminalID>? = nil, until: Int? = nil, onlyIfIdle: Bool = false
     ) -> Result<QuitResult, NexoError> {
         guard phase != .ending else { return .success(.ended) }
         if saving {
             if !keepingExited { forgetExited(Array(exited.keys)) }
             check(terminals.keys)
             guard saveEverything() else { return .failure(.storageFailed) }
-            if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
         }
-        if let until, clock >= until { return .failure(.tooLate) }
         retryRemovalsBeforeClosing()
+        // Nothing waits for the disk from here on, so what these see is still true when it ends.
+        if let confirmed, let running = running(besides: confirmed) { return .success(.busy(running)) }
+        if onlyIfIdle, !isIdle() { return .success(.busy([])) }
+        if let until, clock >= until { return .failure(.tooLate) }
         finishEnding()
         return .success(.ended)
     }
@@ -1065,11 +1080,13 @@ public actor ServiceCore {
                 // With the Mac asleep no time passes here, so that opening the lid does not end everything.
                 try? await Task.sleep(for: delay, clock: .suspending)
                 if Task.isCancelled { return }
-                if !hasShell || isQuiet(), case .success = end(saving: true) { return }
+                if isIdle(), case .success(.ended) = end(saving: true, onlyIfIdle: true) { return }
                 delay = timing.quietCheck
             }
         }
     }
+
+    private func isIdle() -> Bool { !hasShell || isQuiet() }
 
     private var hasShell: Bool { terminals.values.contains { $0.process != nil } }
 
