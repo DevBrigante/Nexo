@@ -236,7 +236,7 @@ enum Metrics {
         static let edgeShareOfHeader: CGFloat = 1 / 3
         /// Of a corner, along each of its sides.
         static let corner: CGFloat = 12
-        static let handle: CGFloat = 10
+        static let handle: CGFloat = 9
         static let handleRadius: CGFloat = 2
         static let handleThickness: CGFloat = 2
         static let guideThickness: CGFloat = 1
@@ -251,13 +251,19 @@ enum Metrics {
         let height, radius, sideMargin: CGFloat
         /// Below the area.
         let distance: CGFloat
+        /// From the top to the middle of the text.
+        let textY: CGFloat
+        /// Past the right edge of the area.
+        var overhang: CGFloat = 0
         /// What stays free up to the edge of the window.
         static let windowMargin: CGFloat = 8
 
         /// Of what is being resized.
-        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14)
+        static let size = Tag(height: 25, radius: 6, sideMargin: 20, distance: 14, textY: 13, overhang: 4)
+        /// The same, when it cannot be smaller.
+        static let minimumSize = Tag(height: 26, radius: 5, sideMargin: 24, distance: 14, textY: 13, overhang: 4)
         /// Of what the lasso takes.
-        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9)
+        static let count = Tag(height: 28, radius: 7, sideMargin: 30, distance: 9, textY: 15)
     }
 
     /// The box around the group, and the lasso. All of it is in points of the screen, at any scale.

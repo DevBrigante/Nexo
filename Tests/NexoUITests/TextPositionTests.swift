@@ -63,6 +63,24 @@ struct TextPositionTests {
         #expect(isClose(empty.pathLabel.baseline, line(middle: CanvasMetrics.areaLabel + 178.5, 14, isMono: true)))
     }
 
+    @Test func `the tags have the size and the text of the design`() {
+        // The right edge of the area is at 700, and its bottom at 400.
+        let area = CGRect(x: 200, y: 200, width: 500, height: 200), window = CGRect(origin: .zero, size: Metrics.window)
+        for (text, metrics, expected, middle, isMono) in [
+            ("428 × 405", .size, CGRect(x: 600, y: 414, width: 104, height: 25), 13, true),
+            ("Mínimo · 120 × 110", .minimumSize, CGRect(x: 526, y: 414, width: 178, height: 26), 13, true),
+            ("2 terminais", .count, CGRect(x: 570, y: 409, width: 130, height: 28), 15, false),
+        ] as [(String, Metrics.Tag, CGRect, CGFloat, Bool)] {
+            let tag = TagView(font: isMono ? Fonts.sizeTag : Fonts.lassoCount, theme: .light)
+            tag.show(text, as: metrics, below: area, in: window)
+            tag.layout()
+            #expect(tag.frame.minY == expected.minY && tag.frame.height == expected.height, "\(text)")
+            // AppKit and the browser do not measure a text exactly the same.
+            #expect(abs(tag.frame.maxX - expected.maxX) <= 1 && abs(tag.frame.width - expected.width) <= 4, "\(tag.frame)")
+            #expect(isClose(tag.text.baseline, line(middle: middle, isMono ? 12 : 13, isMono: isMono)), "\(text)")
+        }
+    }
+
     @Test func `the texts of a project that is coming back sit where the design has them`() {
         let loading = LoadingView(project: "app-pedidos", progress: 0.5, theme: .light)
         loading.frame = CGRect(origin: .zero, size: Metrics.window)
