@@ -585,6 +585,25 @@ struct OtherBuildTests {
         #expect(program.process.exitCode() == nil)
     }
 
+    /// The time is not over yet, and a service that reads the signal late must not find the window there.
+    @Test func `when the window leaves after the signal, the service finds the connection closed`() async throws {
+        let isWanted = Mutex(true), program = try SignalListener()
+        try #require(await waitUntil { program.heard() == "r" })
+        let (service, _, far) = try fakeService(program.process) { _ in [] }
+        defer { service.close() }
+        let ending = Task {
+            await service.end([], before: .now + .seconds(600)) { isWanted.withLock { $0 } }
+        }
+        defer { ending.cancel() }
+        try await answerHello(far)
+        try #require(await waitUntil { program.heard() == "rs" })
+        #expect(far.peerIsConnected)
+        isWanted.withLock { $0 = false }
+        try #require(await waitUntil { !far.peerIsConnected })
+        #expect(await ending.value == .kept)
+        #expect(program.heard() == "rs" && program.process.exitCode() == nil)
+    }
+
     /// What came before was the answer to another window, and the service of the next build may say more than this one knows.
     @Test(arguments: [
         (.storage(saved: false), .replacementRefused, .changed(nil)), (.replacementRefused, .storage(saved: false), .notSaved),

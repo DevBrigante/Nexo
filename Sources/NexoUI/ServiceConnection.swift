@@ -349,7 +349,9 @@ final class ServiceConnection {
                 agreed = false
                 mayReplace = false
             case .notSaved:
-                guard let answer = await askAboutOtherVersion(.otherVersionNotSaved) else { return nil }
+                let answer = await askAboutOtherVersion(.otherVersionNotSaved)
+                // As above: the window may leave right behind the answer.
+                guard let answer, generation == self.generation else { return nil }
                 agreed = answer == 1
                 // Going back takes the agreement away, and then only the person starts it again, even with no shell open.
                 mayReplace = false

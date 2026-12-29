@@ -883,6 +883,30 @@ struct OtherVersionTests {
         #expect(other.next.connections == 1)
     }
 
+    /// Both in the same turn, before the answer is heard. In a window that is gone, nobody would answer the next question.
+    @Test(arguments: [0, 1])
+    func `leaving right behind the answer about a full disk asks nothing else`(button: Int) async throws {
+        let other = Other(busy, next: TestService())
+        await other.setFailsToSave(true)
+        let scene = Scene { try await other.connect() }
+        let isOver = Mutex(false)
+        Task {
+            await scene.controller.start()
+            isOver.withLock { $0 = true }
+        }
+        scene.click(try await scene.dialog(Self.title).buttons[1])
+        let dialog = try await scene.dialog("Não foi possível salvar o texto dos terminais")
+        // It has already told the service that it only waits.
+        try #require(await waitUntil { await other.requests.last == Self.hello })
+        let requests = await other.requests.count
+        scene.click(dialog.buttons[button])
+        scene.controller.shutDown()
+        #expect(await waitUntil { isOver.withLock { $0 } || scene.canvas.dialog != nil })
+        #expect(isOver.withLock { $0 } && scene.canvas.dialog == nil)
+        #expect(await other.requests.count == requests)
+        #expect(other.next.connections == 0)
+    }
+
     @Test func `without terminals, going back after it cannot save asks before trying again`() async throws {
         let other = Other([], next: TestService())
         await other.setFailsToSave(true)
