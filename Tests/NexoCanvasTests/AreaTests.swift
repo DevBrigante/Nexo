@@ -97,6 +97,26 @@ private func model(
         #expect(m.cameraShowing(id, in: small) == far)
     }
 
+    @Test func `an area that is still to come has its place, and nobody saves it`() {
+        let (m, _) = model([(rect(100, 80, 600, 400), nil)]), before = m.document
+        let place = m.placeForArea(visibleArea: screen)
+        #expect(place == rect(840, 80))
+        m.reserved = place
+        #expect(m.document == before)
+        // It counts for what comes next, and for the camera.
+        #expect(m.placeForArea(visibleArea: screen) == rect(1540, 80))
+        #expect(m.cameraShowingAll(in: window)?.shows(place, in: window) == true)
+        #expect(m.cameraShowing(areaIn: place, in: window) == Camera(origin: CGPoint(x: 300, y: -14)))
+
+        m.reserved = nil
+        let new = ListedWorktree(folder: "/exportar", title: "feat/exportar")
+        // Something else may have taken the way to the right meanwhile.
+        #expect(m.addArea(for: ListedWorktree(folder: "/busca", title: "feat/busca"), visibleArea: screen) != nil)
+        let id = m.addArea(for: new, visibleArea: screen, at: rect(840, 900))
+        #expect(m.document.areas.last?.id == id && m.document.areas.last?.frame == rect(840, 900))
+        #expect(m.addArea(for: new, visibleArea: screen, at: rect(0, 0)) == id && m.document.areas.last?.frame == rect(840, 900))
+    }
+
     @Test func `the project has nothing to show without terminals`() {
         let (m, _) = model([], [area("/a", rect(5000, 5000))])
         #expect(m.bounds(of: nil) == nil && m.cameraShowing(nil, in: window) == m.camera)
