@@ -107,6 +107,10 @@ import Testing
         #expect(ServiceCore.Timing().localFilesLimit == .seconds(600))
         let early = try await preview(plan, client)
         #expect(try await client.createWorktreeWithFiles(plan, ticket: early.ticket, fileIDs: early.files.map(\.id)) == .refused(.reviewRequired))
+        #expect(try await client.hello(as: 24).version == protocolVersion)
+        await #expect(throws: NexoError.versionMismatch) {
+            _ = try await client.countLocalFiles(project: site.project, branch: "main")
+        }
         #expect(try await client.hello(as: 19).version == protocolVersion)
         await #expect(throws: NexoError.versionMismatch) { _ = try await client.inspectLocalFiles(plan) }
         #expect(!isPresent(plan.folder))
@@ -267,7 +271,10 @@ import Testing
         try #require(fd >= 0)
         let core = ServiceCore(power: FakePower(), maker: site.maker())
         Task { await core.serve(Channel(descriptor: fd, inputLimit: Frame.windowToServiceLimit)) }
+        let count = try await client.countLocalFiles(project: site.project, branch: "main")
+        #expect(count == .ready(.init(folder: site.project, available: 1)))
         let files = try await preview(site.plan, client)
+        #expect(files.sourceFolder == site.project)
         let result = try await client.createWorktreeWithFiles(site.plan, ticket: files.ticket, fileIDs: files.files.map(\.id))
         guard case .created = result.outcome else { throw NexoError.invalidResponse }
         #expect(isPresent(site.plan.folder + "/file"))
