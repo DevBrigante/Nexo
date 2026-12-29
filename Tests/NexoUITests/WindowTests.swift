@@ -326,6 +326,24 @@ struct CloseTests {
         #expect(scene.layoutFile.read() == .current(CanvasDocument(id: Scene.project)))
     }
 
+    /// With the shell in front, the header has nothing to show about it.
+    @Test func `a job behind the shell brings the question, and the frame goes on showing the shell`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open()
+        scene.service.shells[0].job = .program(name: "npm", agent: nil)
+        scene.service.shells[0].folder = "/private/tmp/projects/api"
+        scene.window.closeTerminal(nil)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.text.text == "npm está em execução em api.")
+        #expect(frameView.state.program == nil && frameView.state.agent == nil)
+        #expect(!scene.service.shells[0].terminated)
+        scene.click(dialog.confirmButton)
+        #expect(await waitUntil { scene.service.shells[0].terminated })
+        #expect(await waitUntil { scene.canvas.frameViews.isEmpty })
+    }
+
     enum Answer: CaseIterable {
         case cancel, x, esc, enter
     }

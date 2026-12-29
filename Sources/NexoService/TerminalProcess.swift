@@ -13,6 +13,12 @@ protocol TerminalProcess: AnyObject {
     func foreground() -> Foreground
     /// The process group in front. `nil` when the system does not tell.
     func foregroundGroup() -> pid_t?
+    /// With the shell in front, the job it has in the background or suspended. `.shell` without any, and never for a helper
+    /// of the shell or of its prompt.
+    func background() -> Foreground
+    /// The process groups of the jobs of the shell, also the one in front. `nil` when the system does not tell. With another
+    /// program in the place of the shell, they are of that program.
+    func jobs() -> Set<pid_t>?
     /// Whether what is typed now is a line the program does not show.
     func hidesInput() -> Bool
     /// Whether what is typed now goes key by key to who reads it, as at the prompt of a shell.
@@ -20,8 +26,8 @@ protocol TerminalProcess: AnyObject {
     /// Delivers now what was already printed and not read yet.
     func drain()
     func currentFolder() -> String?
-    /// Whether anything the shell started is alive, also in the background, suspended or in the place of the shell. True when
-    /// the system does not tell.
+    /// Whether anything the shell started is alive, even a helper, also in the background, suspended or in the place of the
+    /// shell. True when the system does not tell.
     func hasPrograms() -> Bool
     /// The shell and everything it started have exited.
     var isGone: Bool { get }
@@ -32,6 +38,7 @@ protocol TerminalProcess: AnyObject {
 /// For who has none to tell.
 extension TerminalProcess {
     func foregroundGroup() -> pid_t? { nil }
+    func jobs() -> Set<pid_t>? { [] }
     func readsKeys() -> Bool { true }
     func drain() {}
 }
@@ -173,6 +180,10 @@ final class PTYProcess: TerminalProcess, @unchecked Sendable {
         let group = nexo_foreground_group(master)
         return group > 0 ? group : nil
     }
+
+    func background() -> Foreground { exited ? .shell : .background(of: pid) }
+
+    func jobs() -> Set<pid_t>? { exited ? [] : Foreground.jobs(of: pid) }
 
     func hidesInput() -> Bool { !released && nexo_hides_input(master) != 0 }
 
