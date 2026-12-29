@@ -167,12 +167,14 @@ enum CanvasNotice: Equatable, Sendable {
 final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
+    /// The one that leaves by itself did, or something took it away.
+    var onTemporaryGone: (() -> Void)?
     private let canvasView: CanvasView
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
     private var notices: [CanvasNotice] = []
     /// These leave by themselves. Only one at a time.
-    private var temporary: CanvasNotice?
+    private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
     private var message: LayoutMessage?
     /// The terminals `message` offers to undo or redo.
@@ -223,15 +225,15 @@ final class NoticeBoard {
     func dismiss(where isIncluded: (CanvasNotice) -> Bool) {
         notices.removeAll(where: isIncluded)
         show()
+        guard let temporary, !has(temporary) else { return }
+        self.temporary = nil
+        temporaryEnd?.cancel()
+        temporaryEnd = nil
+        onTemporaryGone?()
     }
 
     func dismissTemporary() {
-        temporaryEnd?.cancel()
-        temporaryEnd = nil
-        if let notice = temporary {
-            temporary = nil
-            dismiss(notice)
-        }
+        if let temporary { dismiss(temporary) }
     }
 
     // MARK: Message about the layout

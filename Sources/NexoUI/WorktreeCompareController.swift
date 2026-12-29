@@ -11,16 +11,26 @@ final class WorktreeCompareController {
     private(set) var lastReport: WorktreeCompareReport?
     private(set) var currentRequest: WorktreeCompareRequest?
     private var reading: Task<Void, Never>?
-    /// Waits for the project to be on the screen, with nothing over it.
-    private var untold: Untold?
+    /// The integration the service has of this project. Until it answers or the connection closes, there is no other.
+    private var unanswered: Unanswered?
+    /// What the person still has to hear, in the order it came. It waits for the project to be on the screen, with nothing
+    /// over it.
+    private var untold: [Outcome] = []
 
-    /// What the person has to hear of an integration, even if its comparison is gone. After any other refusal everything is
-    /// as it was.
-    private enum Untold {
-        case merged(WorktreeCompareRequest)
-        /// Something may have changed on the disk.
-        case unfinished(DialogContent)
+    private enum Unanswered {
+        case waiting
+        /// The person was told that nobody knows how it went.
+        case givenUp
     }
+
+    private struct Outcome {
+        let request: WorktreeCompareRequest
+        /// `nil` when it was integrated.
+        let refusal: DialogContent?
+        /// The comparison to go back to, unless something took it away before the answer.
+        let modal: WorktreeCompareView?
+    }
+
 
     /// The disk may take forever to tell where a file is, and more clicks would only hold more threads.
     private var isRevealing = false
@@ -61,7 +71,7 @@ final class WorktreeCompareController {
         let initial = WorktreeCompareState(
             sourceBranch: WorktreePresentation.cleanBranch(request.sourceBranch),
             targetBranch: WorktreePresentation.cleanBranch(request.targetBranch),
-            content: .loading
+            content: .loading, isUnanswered: isUnanswered
         )
         let modal = WorktreeCompareView(state: initial, theme: canvasView.theme) { [weak self] in
             self?.act($0)
@@ -110,7 +120,8 @@ final class WorktreeCompareController {
         guard let request = currentRequest else { return }
         lastReport = nil
         let loading = WorktreeCompareState(
-            sourceBranch: modal.state.sourceBranch, targetBranch: modal.state.targetBranch, content: .loading
+            sourceBranch: modal.state.sourceBranch, targetBranch: modal.state.targetBranch, content: .loading,
+            isUnanswered: isUnanswered
         )
         modal.show(loading)
         environment().announce("Comparando com \(loading.targetBranch)…")
@@ -171,28 +182,58 @@ final class WorktreeCompareController {
 
     // MARK: Integrating
 
+    var isUnanswered: Bool { unanswered != nil }
+
     private func integrate(in modal: WorktreeCompareView) {
-        guard modal.state.canIntegrate, let request = currentRequest, let header = modal.state.diff?.header else { return }
+        guard modal.state.canIntegrate, !isUnanswered, let request = currentRequest,
+              let header = modal.state.diff?.header else { return }
         let plan = WorktreeIntegrationPlan(
             project: request.project, sourcePath: request.sourcePath,
             sourceBranch: request.sourceBranch, targetBranch: request.targetBranch,
             expectedSourceCommit: header.sourceCommit, expectedTargetCommit: header.targetCommit
         )
+        unanswered = .waiting
         var state = modal.state
         state.isIntegrating = true
+        state.isUnanswered = true
         modal.show(state)
         environment().announce("Integrando em \(state.targetBranch)…")
         Task { [weak modal] in
             let client = await connection.connect()
             // Something else took the comparison away, and nothing was asked yet.
-            guard modal != nil, view === modal else { return }
-            var outcome = IntegrationOutcome.problem(.failed)
-            if let client {
-                // Without an answer nobody knows how far it went.
-                do { outcome = try await client.integrate(plan) } catch { outcome = .problem(.unconfirmed) }
+            guard modal != nil, view === modal else { return answered() }
+            guard let client else {
+                answered()
+                return finish(.problem(.failed), of: request, in: modal)
             }
-            finish(outcome, of: request, in: modal)
+            let patience = giveUpLater(on: request, in: modal)
+            let outcome: IntegrationOutcome
+            // Without an answer nobody knows how far it went.
+            do { outcome = try await client.integrate(plan) } catch { outcome = .problem(.unconfirmed) }
+            patience.cancel()
+            let isLate = unanswered == .givenUp
+            answered()
+            if isLate { canvas?.worktrees.readAnew() } else { finish(outcome, of: request, in: modal) }
         }
+    }
+
+    /// The service goes on with it: only the wait of the person ends. It stops while the Mac sleeps, as the service does.
+    private func giveUpLater(on request: WorktreeCompareRequest, in modal: WorktreeCompareView?) -> Task<Void, Never> {
+        Task { [weak self, weak modal, limit = environment().integrationLimit] in
+            try? await Task.sleep(for: limit, clock: .suspending)
+            guard !Task.isCancelled, let self else { return }
+            unanswered = .givenUp
+            finish(.problem(.unconfirmed), of: request, in: modal)
+        }
+    }
+
+    /// Another one may be asked for, also in a comparison that was opened meanwhile.
+    private func answered() {
+        unanswered = nil
+        guard let view, !view.state.isIntegrating, view.state.isUnanswered else { return }
+        var state = view.state
+        state.isUnanswered = false
+        view.show(state)
     }
 
     /// `modal` is only still there when nothing took the comparison away meanwhile.
@@ -200,47 +241,50 @@ final class WorktreeCompareController {
         // Also after a refusal: something changed since the last list.
         canvas?.worktrees.readAnew()
         let shown = view === modal ? modal : nil
-        switch outcome {
-        case .merged:
-            untold = .merged(request)
-            if shown != nil { questions.answer(nil) }
-        case .headChanged(let branch, _), .sourceChanged(let branch, _):
-            if let shown { ask(.branchChanged(branch), over: shown) }
-        case .problem(let problem):
-            let content = DialogContent.integrationProblem(problem, target: request.targetBranch)
-            if let shown {
-                ask(content, over: shown)
-            } else if problem == .targetUnfinished || problem == .unconfirmed {
-                untold = .unfinished(content)
-            }
+        let refusal: DialogContent? = switch outcome {
+        case .merged: nil
+        case .headChanged(let branch, _), .sourceChanged(let branch, _): .branchChanged(branch)
+        case .problem(let problem): .integrationProblem(problem, target: request.targetBranch)
         }
+        untold.append(Outcome(request: request, refusal: refusal, modal: refusal == nil ? nil : shown))
+        // What came before is told first, and the comparison comes back after its own.
+        if shown != nil { questions.answer(nil) }
         tellOutcome()
-    }
-
-    /// Takes the place of the comparison, which comes back as it was.
-    private func ask(_ content: DialogContent, over modal: WorktreeCompareView) {
-        var state = modal.state
-        state.isIntegrating = false
-        modal.show(state)
-        questions.show(content) { [weak self] answer in
-            guard let self, let answer else { return }
-            // The theme may have changed while it was away.
-            modal.apply(canvasView.theme)
-            show(modal)
-            guard view === modal else { return }
-            if answer == 1 { compareAgain(in: modal) } else { modal.returnToIntegrate() }
-        }
     }
 
     /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
     func tellOutcome() {
-        guard let untold, !questions.isLeaving, canvas?.isOnScreen == true, canvasView.modal == nil, canvasView.openingView == nil,
-              canvasView.loading == nil else { return }
-        self.untold = nil
-        switch untold {
-        case .merged(let request): notices.notifyForAMoment(.merged(request))
-        case .unfinished(let content): questions.show(content) { _ in }
+        guard let outcome = untold.first, questions.canAsk, canvas?.isOnScreen == true, !canvasView.hasCard else { return }
+        guard let refusal = outcome.refusal else {
+            // The one before it has its time on the canvas, and calls this when it leaves.
+            if case .merged? = notices.temporary { return }
+            untold.removeFirst()
+            return notices.notifyForAMoment(.merged(outcome.request))
         }
+        questions.show(refusal) { [weak self] answer in
+            // Without an answer something took it away, such as leaving. The person may still stay, and then it comes back.
+            guard let self, let answer else { return }
+            untold.removeFirst()
+            if let modal = outcome.modal {
+                goBack(to: modal, of: outcome.request, comparingAgain: answer == 1)
+            } else if answer == 1 {
+                open(outcome.request)
+            }
+        }
+    }
+
+    /// The comparison as it was.
+    private func goBack(to modal: WorktreeCompareView, of request: WorktreeCompareRequest, comparingAgain: Bool) {
+        currentRequest = request
+        var state = modal.state
+        state.isIntegrating = false
+        state.isUnanswered = isUnanswered
+        modal.show(state)
+        // The theme may have changed while it was away.
+        modal.apply(canvasView.theme)
+        show(modal)
+        guard view === modal else { return }
+        if comparingAgain { compareAgain(in: modal) } else { modal.returnToIntegrate() }
     }
 
     // MARK: Files

@@ -925,7 +925,7 @@ final class CanvasController {
     }
 
     /// Not now: whatever was over the canvas is still leaving.
-    private func tellFailureLater() {
+    func tellFailureLater() {
         Task { [weak self] in self?.tellWhatWaited() }
     }
 

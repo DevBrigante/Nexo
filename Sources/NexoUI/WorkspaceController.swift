@@ -109,6 +109,7 @@ final class WorkspaceController {
         }
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
+        notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
         active.takeCanvas()
     }
 
@@ -239,6 +240,8 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        // Whoever waits for the service hears that it is gone, and has nobody to tell.
+        questions.isClosed = true
         startChoice()
         closePanel()
         closeWorktreePanel()
@@ -1187,6 +1190,7 @@ final class WorkspaceController {
         canvasView.cancelArranging()
         if connection.isOfOtherVersion || isChoosingLayout { return true }
         if systemExit {
+            questions.isClosed = true
             questions.answer(nil)
             _ = saveEverything()
             // Nobody can give up on this one, so it may also arrive late.

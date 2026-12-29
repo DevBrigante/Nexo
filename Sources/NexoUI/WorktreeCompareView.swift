@@ -20,6 +20,8 @@ struct WorktreeCompareState: Equatable {
     var unavailableRevealIndices: Set<Int> = []
     /// The service is integrating what this shows, and the modal waits for its answer.
     var isIntegrating = false
+    /// The service still has an integration of this project, maybe of another comparison.
+    var isUnanswered = false
 
     var diff: WorktreeDiff? {
         if case .diff(let diff, _) = content { diff } else { nil }
@@ -61,7 +63,7 @@ struct WorktreeCompareState: Equatable {
     /// The commits to integrate are the ones of the diff. A single binary file has "Ver arquivo" in the place of the button.
     var canIntegrate: Bool {
         guard let diff, diff.totalFiles > 0 else { return false }
-        return !isSingleBinary && !isIntegrating
+        return !isSingleBinary && !isIntegrating && !isUnanswered
     }
 
     /// Single availability rule for "Ver arquivo" in both single-binary and multi-file layouts.
