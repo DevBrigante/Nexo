@@ -827,6 +827,8 @@ enum Metrics {
         static let sidebarWidth: CGFloat = 237
         static let minSidebarWidth: CGFloat = 168
         static let sidebarMaxRatio: CGFloat = 0.34
+        /// From the end of the line beside the files to the footer divider.
+        static let sidebarLineBottom: CGFloat = 2
         static let filesTitleLeading: CGFloat = 25
         static let filesTitleTop: CGFloat = 19
         static let filesTitleBottom: CGFloat = 15
@@ -843,9 +845,12 @@ enum Metrics {
         static let contentTrailing: CGFloat = 14
         static let contentHeaderLeading: CGFloat = 13
         static let contentHeaderTop: CGFloat = 22
+        static let contentHeaderHeight: CGFloat = 17
         static let contentHeaderBottom: CGFloat = 18
         static let codeLineHeight: CGFloat = 30
         static let codeTextInset: CGFloat = 14
+        /// The box of the text starts 6 points below the top of its line, and not in the middle of it.
+        static let codeTextOffset: CGFloat = -0.875
         /// From the middle of the destination note to the footer divider.
         static let noteToDivider: CGFloat = 54
         static let noteHeight: CGFloat = 18
