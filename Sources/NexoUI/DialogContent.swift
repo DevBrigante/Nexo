@@ -160,7 +160,7 @@ extension DialogContent {
 }
 
 extension HelloResponse {
-    /// The terminals with a program in the foreground.
+    /// The terminals with a program, also in the background or suspended.
     var runningPrograms: [Summary] { terminals.filter { $0.program != nil } }
 }
 

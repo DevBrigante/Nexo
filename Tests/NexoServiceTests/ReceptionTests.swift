@@ -459,6 +459,7 @@ struct StrangerWithRealShellTests {
         let window = NexoClient(channel: service.confirmed) { await inbox.receive($0) }
         #expect(try RunningShells.of(service: service.pid).isEmpty)
         var states: [TerminalState] = []
+        defer { for state in states { nexo_signal_session(state.pid, SIGKILL) } }
         for folder in ["/private/tmp", "/"] {
             let state = try await window.request(
                 .open(id: TerminalID(), project: UUID(), folder: folder, expectedBranch: nil, grid: defaultGrid), as: TerminalState.self
@@ -474,6 +475,16 @@ struct StrangerWithRealShellTests {
         })
         let told = try await window.hello().terminals
         #expect(try RunningShells.of(service: service.pid) == told)
+        // Behind the shell too, and only the question tells it: the state has what is in front.
+        window.sendInput(idle, Data("sleep 600 &\n".utf8))
+        let other = protocolVersion + 1
+        #expect(try await waitUntil {
+            try await window.hello(as: other).terminals.map(\.program) == ["sleep", "sleep"]
+        })
+        let toldBehind = try await window.hello(as: other).terminals
+        _ = try await window.hello()
+        #expect(try RunningShells.of(service: service.pid) == toldBehind)
+        #expect(try await window.request(.list, as: Session.self).terminals.map(\.program) == ["sleep", nil])
 
         for request in [
             Request.hello(version: protocolVersion), .list, .attach(busy), .close(busy, evenIfRunning: true), .shutdownService,
