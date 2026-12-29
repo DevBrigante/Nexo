@@ -25,7 +25,8 @@ import Foundation
 /// person chose it.
 /// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
 /// 18: `compareWorktree` and `worktreeDiffSummary`, read-only commit comparison between a worktree and its target branch.
-public let protocolVersion = 18
+/// 19: `inspectRemoval` and `removeWorktree`, and `list` tells of a worktree whose folder could not go back to its place.
+public let protocolVersion = 19
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -185,11 +186,14 @@ public struct Session: Codable, Equatable, Sendable {
     public var previous: Previous
     /// How many did not come back because their record was damaged.
     public var lost: Int
+    /// Told in every list, until the person takes each one from where it is.
+    public var stranded: [StrandedFolder]
 
-    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0) {
+    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0, stranded: [StrandedFolder] = []) {
         self.terminals = terminals
         self.previous = previous
         self.lost = lost
+        self.stranded = stranded
     }
 }
 

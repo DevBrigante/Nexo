@@ -14,6 +14,15 @@ public struct PrivateFolder: Sendable {
     /// No path inside: the error may end up in a log or on the screen.
     public struct WriteError: Error {}
 
+    /// What the disk may refuse in the middle of a write. The tests have their own.
+    struct Disk: Sendable {
+        var write: @Sendable (FileHandle, Data) throws -> Void = { try $0.write(contentsOf: $1) }
+        var sync: @Sendable (Int32) -> Int32 = { fsync($0) }
+        var rename: @Sendable (_ from: String, _ to: String) -> Int32 = { Darwin.rename($0, $1) }
+    }
+
+    var disk = Disk()
+
     private static let temporarySuffix = ".tmp"
 
     private let url: URL
@@ -30,7 +39,9 @@ public struct PrivateFolder: Sendable {
     }
 
     public func subfolder(_ name: String) -> PrivateFolder {
-        PrivateFolder(url.appendingPathComponent(name, isDirectory: false), below: chain)
+        var folder = PrivateFolder(url.appendingPathComponent(name, isDirectory: false), below: chain)
+        folder.disk = disk
+        return folder
     }
 
     private func path(_ name: String) -> String { url.appendingPathComponent(name, isDirectory: false).path }
@@ -93,12 +104,12 @@ public struct PrivateFolder: Sendable {
         defer { unlink(temporary) }
         let file = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         do {
-            try file.write(contentsOf: data)
+            try disk.write(file, data)
         } catch {
             throw WriteError()
         }
         // The umask may have removed owner bits.
-        guard fchmod(descriptor, 0o600) == 0, fsync(descriptor) == 0, rename(temporary, path(name)) == 0
+        guard fchmod(descriptor, 0o600) == 0, disk.sync(descriptor) == 0, disk.rename(temporary, path(name)) == 0
         else { throw WriteError() }
     }
 

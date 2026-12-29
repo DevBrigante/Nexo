@@ -14,6 +14,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var onFinish: (() -> Void)?
     private var _typed = Data()
     private var _terminated = false
+    private var _exited = false
     private var _inForeground = Foreground.shell
     private var _foregroundGroup: pid_t?
     private var _nextGroups: [pid_t] = []
@@ -26,6 +27,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _unread = ""
     private var _keyChecks = 0
     private var _folder: String
+    private var _programFolders: Set<String>? = []
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
     private var _checks = 0
@@ -97,6 +99,11 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         get { lock.withLock { _folder } }
         set { lock.withLock { _folder = newValue } }
     }
+    /// Where the programs of the shell are. `nil` as when the system does not tell.
+    var programFolders: Set<String>? {
+        get { lock.withLock { _programFolders } }
+        set { lock.withLock { _programFolders = newValue } }
+    }
     /// How long the service took to look at the foreground after it changed.
     var noticedAfter: Duration? { lock.withLock { _noticedAfter } }
 
@@ -108,7 +115,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     func failNextCheck() { lock.withLock { _failsNextCheck = true } }
 
     func emit(_ text: String) { queue.async { self.onOutput?(Data(text.utf8)) } }
-    func exit() { queue.async { self.onFinish?() } }
+    func exit() {
+        queue.async {
+            self.lock.withLock { self._exited = true }
+            self.onFinish?()
+        }
+    }
 
     func monitor(onOutput: @escaping (Data) -> Void, onFinish: @escaping () -> Void) {
         self.onOutput = onOutput
@@ -135,6 +147,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         }
     }
     func currentFolder() -> String? { folder }
+    func folders() -> Set<String>? { programFolders.map { $0.union([folder]) } }
     func hidesInput() -> Bool { hidingInput }
     /// How many times the service asked who reads the keys.
     var keyChecks: Int { lock.withLock { _keyChecks } }
@@ -157,7 +170,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         }
     }
     func jobs() -> Set<pid_t>? { jobGroups }
-    var isGone: Bool { lock.withLock { _terminated && !_ignoresHangUp } }
+    var isGone: Bool { lock.withLock { _terminated ? !_ignoresHangUp : _exited && !_inBackground } }
     func terminate() { lock.withLock { _terminated = true } }
 }
 

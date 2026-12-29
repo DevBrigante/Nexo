@@ -5,7 +5,7 @@ import NexoTestSupport
 import Testing
 
 /// Temporary folders and repositories, with a Git that does not know the settings of whoever runs the tests.
-final class Disk {
+final class Disk: Sendable {
     /// Without links, as `FolderInspector` answers.
     let base: String
     let git: GitCommand

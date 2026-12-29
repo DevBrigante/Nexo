@@ -1,20 +1,24 @@
 import Foundation
 import NexoProtocol
+import NexoStorage
 import Synchronization
 
-/// Everything it takes to make a worktree, away from the queue of the terminals. Two may be made at the same time only in
-/// different repositories.
+/// Everything it takes to make a worktree or to remove one, away from the queue of the terminals. Two at the same time are
+/// always of different repositories.
 final class WorktreeMaker: Sendable {
     private struct State {
-        /// Where Git keeps each repository that is making one.
+        /// Where Git keeps each repository that is making or removing one.
         var repositories: Set<String> = []
         /// Of the ones with something being written.
         var folders: Set<String> = []
+        /// Of the ones on their way out. Nothing opens there.
+        var leaving: Set<String> = []
+        /// The records in the journal that are of these.
+        var departures: Set<UUID> = []
 
         /// Not when another one has it, is inside it or has it inside, also of another repository.
-        mutating func reserve(_ folder: String) -> Bool {
-            guard !folders.contains(where: { Self.overlap($0, folder) }) else { return false }
-            return folders.insert(folder).inserted
+        func mayReserve(_ folder: String) -> Bool {
+            !folders.union(leaving).contains { Self.overlap($0, folder) }
         }
 
         /// The disk of a Mac does not tell `Feat` from `feat`.
@@ -31,10 +35,31 @@ final class WorktreeMaker: Sendable {
     private let queue = DispatchQueue(label: "nexo.creation", attributes: .concurrent)
     private let lists: FreshReadings<String, BranchReport>
     private let checks: FreshReadings<WorktreePlan, WorktreeCheck>
+    private let places: FreshReadings<Place, Bool>
+    private let recoveries: FreshReadings<Bool, [StrandedFolder]>
+    /// Without it, nothing is removed.
+    private let journal: RemovalJournal?
+    private let moves: FolderMoves
 
-    init(git: GitCommand?, limits: WorktreeCreation.Limits = WorktreeCreation.Limits()) {
+    private struct Place: Hashable {
+        var path: String
+        var folder: String
+    }
+
+    /// Why the terminals do not let a folder go.
+    typealias Occupation = @Sendable (_ folder: String) async -> RemovalProblem?
+
+    /// `journal` is a folder of the service, for what it is removing.
+    init(
+        git: GitCommand?, limits: WorktreeCreation.Limits = WorktreeCreation.Limits(), journal: PrivateFolder? = nil,
+        moves: FolderMoves = FolderMoves()
+    ) {
         self.git = git
         self.limits = limits
+        self.journal = journal.map(RemovalJournal.init)
+        self.moves = moves
+        places = FreshReadings(queue: queue)
+        recoveries = FreshReadings(queue: queue)
         lists = FreshReadings(queue: queue)
         checks = FreshReadings(queue: queue)
     }
@@ -63,9 +88,7 @@ final class WorktreeMaker: Sendable {
 
     func create(_ plan: WorktreePlan) async -> WorktreeOutcome {
         guard let git else { return .failed(.other, leavesWorktree: false) }
-        return await withCheckedContinuation { continuation in
-            queue.async { [self] in continuation.resume(returning: make(plan, git)) }
-        }
+        return await perform { [self] in make(plan, git) }
     }
 
     private func make(_ plan: WorktreePlan, _ git: GitCommand) -> WorktreeOutcome {
@@ -80,10 +103,108 @@ final class WorktreeMaker: Sendable {
         var reserved: String?
         defer { if let reserved { state.withLock { _ = $0.folders.remove(reserved) } } }
         return WorktreeCreation(git: git, plan: plan, limits: limits, stop: end).create(in: repository) { folder in
-            guard state.withLock({ $0.reserve(folder) }) else { return false }
+            guard state.withLock({ $0.mayReserve(folder) && $0.folders.insert(folder).inserted }) else { return false }
             reserved = folder
             return true
         }
+    }
+
+    // MARK: Removing
+
+    func inspect(_ folder: String, _ claim: WorktreeClaim, _ terminals: @escaping Occupation) async -> WorktreeRemoval.Look {
+        guard let git else { return .blocked(.git(.other), branch: nil) }
+        return await perform { [self] in removal(folder, claim, git, terminals).look() }
+    }
+
+    enum Removal: Sendable {
+        case ended(RemovalOutcome)
+        /// Nothing was removed, and this is how it is now.
+        case changed(WorktreeRemoval.Look)
+    }
+
+    /// Only what the person confirmed.
+    func remove(
+        _ confirmed: WorktreeRemoval.Found, _ folder: String, _ claim: WorktreeClaim, _ terminals: @escaping Occupation
+    ) async -> Removal {
+        guard let git, let journal else { return .changed(.blocked(.git(.other), branch: nil)) }
+        return await perform { [self] in
+            let removal = removal(folder, claim, git, terminals)
+            guard let key = WorktreeCreation.Repository(project: claim.project)?.records.common else { return .changed(removal.look()) }
+            // Where it waits is as closed as where it was.
+            let id = UUID(), places = [folder, Departure.room(of: folder, id)]
+            guard state.withLock({ state in
+                guard !state.repositories.contains(key), state.mayReserve(folder) else { return false }
+                state.repositories.insert(key)
+                state.leaving.formUnion(places)
+                state.departures.insert(id)
+                return true
+            }) else { return .changed(.blocked(.git(.gitBusy), branch: confirmed.branch)) }
+            defer {
+                state.withLock {
+                    $0.repositories.remove(key)
+                    $0.leaving.subtract(places)
+                    $0.departures.remove(id)
+                }
+            }
+            let look = removal.look()
+            guard case .found(let found) = look, found.isSame(as: confirmed) else { return .changed(look) }
+            switch removal.remove(found, as: id, journal, moves) {
+            case .trashed(isWhole: true): return .ended(.removed(branch: found.branch))
+            case .trashed(isWhole: false): return .ended(.trashed(branch: found.branch))
+            case .changed: return .changed(removal.look())
+            case .refused: return .ended(.refused)
+            case .stranded(let folder): return .ended(.stranded(folder))
+            }
+        }
+    }
+
+    /// How long the list of the terminals waits for it, at most. What is late comes in the next one.
+    private static let recoveryLimit = Duration.seconds(2)
+
+    /// Takes back what a service before this one left halfway. The answer is what could not go back.
+    func recover() async -> [StrandedFolder] {
+        guard let journal else { return [] }
+        return await recoveries.read(true, within: Self.recoveryLimit) { [self] in
+            journal.recover(moves) { id in state.withLock { $0.departures.contains(id) } }
+        } ?? []
+    }
+
+    /// Also when nobody can tell.
+    func isLeaving(_ folder: String) async -> Bool {
+        for leaving in state.withLock({ $0.leaving }) where await isInside(folder, leaving) != false { return true }
+        return false
+    }
+
+    /// Whether a path is in a folder. `nil` when the disk does not answer.
+    func isInside(_ path: String, _ folder: String) async -> Bool? {
+        if FolderPlace.writtenRest(of: path, in: folder) != nil { return true }
+        return await places.read(Place(path: path, folder: folder), within: WorktreeReader.limit) {
+            FolderPlace.rest(of: path, in: folder) != nil
+        }
+    }
+
+    private func removal(
+        _ folder: String, _ claim: WorktreeClaim, _ git: GitCommand, _ terminals: @escaping Occupation
+    ) -> WorktreeRemoval {
+        WorktreeRemoval(git: git, folder: folder, claim: claim, limits: limits, stop: end) { folder in
+            // The thread is one of `queue`, so no task waits for it.
+            let ended = DispatchSemaphore(value: 0), answer = Answer()
+            Task {
+                let problem = await terminals(folder)
+                answer.problem.withLock { $0 = problem }
+                ended.signal()
+            }
+            ended.wait()
+            return answer.problem.withLock { $0 }
+        }
+    }
+
+    private final class Answer: Sendable {
+        let problem = Mutex<RemovalProblem?>(nil)
+    }
+
+    private func perform<Value: Sendable>(_ work: @escaping @Sendable () -> Value) async -> Value {
+        await withCheckedContinuation { continuation in queue.async { continuation.resume(returning: work()) } }
     }
 }
 
