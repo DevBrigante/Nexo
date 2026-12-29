@@ -246,18 +246,20 @@ final class WorktreeCompareController {
         case .headChanged(let branch, _), .sourceChanged(let branch, _): .branchChanged(branch)
         case .problem(let problem): .integrationProblem(problem, target: request.targetBranch)
         }
+        // The person is looking at the comparison, and with nothing before it a refusal takes its place at once.
+        let isExpected = untold.isEmpty && shown != nil && refusal != nil
         untold.append(Outcome(request: request, refusal: refusal, modal: refusal == nil ? nil : shown))
         // What came before is told first, and the comparison comes back after its own.
         if shown != nil { questions.answer(nil) }
-        tellOutcome()
+        tellOutcome(overNotice: isExpected)
     }
 
-    /// Whoever takes away what is over the canvas, or brings the project to it, calls this.
-    func tellOutcome() {
+    /// One at a time. Whoever takes away what is over the canvas, or brings the project to it, calls this.
+    func tellOutcome(overNotice: Bool = false) {
         guard let outcome = untold.first, questions.canAsk, canvas?.isOnScreen == true, !canvasView.hasCard else { return }
+        // A notice that leaves by itself has its time on the canvas, and this is called again when it does.
+        guard overNotice || notices.temporary == nil else { return }
         guard let refusal = outcome.refusal else {
-            // The one before it has its time on the canvas, and calls this when it leaves.
-            if case .merged? = notices.temporary { return }
             untold.removeFirst()
             return notices.notifyForAMoment(.merged(outcome.request))
         }

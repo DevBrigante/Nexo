@@ -526,19 +526,40 @@ struct WorktreeIntegrationViewTests {
         #expect(scene.canvas.notice?.notice == .merged(timeoutRequest) && scene.canvas.modal == nil)
     }
 
-    @Test func `the second of two successes waits for the notice of the first to leave`() async throws {
+    @Test(arguments: [merged, .problem(.targetDirty)])
+    func `what comes after a success waits for its notice to leave`(outcome: IntegrationOutcome) async throws {
         let stage = try await Stage(), scene = stage.scene
         try await stage.integrate()
         let second = try await stage.compare(timeout)
-        try await stage.relay.answer(merged)
-        try #require(await waitUntil { second.integrateButton.isEnabled })
-        scene.controller.environment.noticeDuration = .milliseconds(300)
+        try await stage.answer(merged)
         try await stage.integrate(in: second)
-        try await stage.relay.answer(merged)
+        try await stage.answer(outcome)
         let texts = [request, timeoutRequest].map { CanvasNotice.merged($0).text }
-        // Each one is announced when it comes to the canvas.
-        #expect(await waitUntil { scene.announcements.filter(texts.contains) == texts })
-        #expect(await waitUntil { scene.canvas.notice == nil })
+        // Each one is announced when it comes to the canvas, and only the first did.
+        #expect(scene.canvas.notice?.notice == .merged(request) && scene.canvas.modal == nil)
+        #expect(scene.announcements.filter(texts.contains) == [texts[0]])
+
+        // As it does by itself after a while.
+        scene.controller.notices.dismissTemporary()
+        if outcome == merged {
+            try #require(await waitUntil { scene.canvas.notice != nil })
+            #expect(scene.canvas.notice?.notice == .merged(timeoutRequest))
+            #expect(scene.announcements.filter(texts.contains) == texts)
+        } else {
+            scene.click(try await scene.dialog("A integração não foi feita").cancelButton)
+            #expect(scene.compareModal === second && scene.canvas.notice == nil)
+        }
+    }
+
+    @Test func `a refusal with nothing before it does not wait for the notice of an older success`() async throws {
+        let stage = try await Stage(), scene = stage.scene
+        try await stage.integrate()
+        try await stage.answer(merged)
+        #expect(scene.canvas.notice?.notice == .merged(request))
+        try await stage.integrate(in: try await stage.compare(timeout))
+        try await stage.answer(.problem(.targetDirty))
+        #expect(scene.canvas.dialog?.title.text == "A integração não foi feita")
+        #expect(scene.canvas.notice?.notice == .merged(request))
     }
 
     // MARK: Leaving

@@ -14,7 +14,7 @@ final class WorkspaceController {
     private let shared: Shared
     /// For those that may still be waiting for something when the window is gone.
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
-    private lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
+    private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
     private lazy var questions = QuestionBoard(canvasView: canvasView)
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
