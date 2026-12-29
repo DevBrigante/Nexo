@@ -104,7 +104,7 @@ struct ContrastTests {
             ("worktree bar", t.blue, t.toolbarBackground),
             ("active area icon", t.blue, t.canvas),
             ("inactive area icon", t.secondary, t.canvas),
-            ("dialog close", t.secondary, t.dialogBackground),
+            ("dialog close", t.frameIcons, t.dialogBackground),
             ("in use", t.blue, t.activeIconBackground),
             ("selected row", t.blue, t.selectedRowBackground),
             ("loading progress", t.blue, t.canvas),
@@ -222,6 +222,22 @@ struct FontTests {
         for font in [Fonts.secondaryText, Fonts.terminal] {
             var output = [CGGlyph](repeating: 0, count: units.count)
             #expect(CTFontGetGlyphsForCharacters(font, &units, &output, units.count))
+        }
+    }
+
+    @Test("the zoom percentage uses weight 600 and fits its label width")
+    func zoomPercentageFits() {
+        #expect(Fonts.zoom == Fonts.inter(13, weight: 600))
+        let zoom = ZoomControls(theme: .light) { _ in }
+        zoom.place(in: CGRect(origin: .zero, size: Metrics.window))
+        zoom.layout()
+        zoom.percentage.layout()
+        let label = zoom.percentage.label
+        #expect(label.frame.width > 0)
+        for text in ["100%", "156%", "32%"] {
+            zoom.percentage.text = text
+            #expect(label.naturalWidth <= label.frame.width, "\(text): \(label.naturalWidth) > \(label.frame.width)")
+            #expect(CGFloat(glyphs(text, Fonts.zoom).width) <= label.frame.width, "\(text)")
         }
     }
 }

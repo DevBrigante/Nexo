@@ -22,6 +22,8 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
+    /// True while the person is locating a project folder, so automatic shell recovery waits.
+    var isProjectLocating: (() -> Bool)?
     /// What Git says of the folder of the project, as the preview shows it. `nil` while it says nothing. The name of the
     /// branch may be newer in a reading of the preview.
     var gitLabel: String? {
@@ -82,6 +84,8 @@ final class CanvasController {
     /// What is wrong with the folders whose terminals have no shell because of them.
     private var badFolders: [String: FolderProblem] = [:]
     private var folderCheck: Task<Void, Never>?
+    private var missingReopen: Task<Void, Never>?
+    private var needsMissingReopen = false
     private struct LoadingState {
         var expected: Int
         var received = 0
@@ -673,6 +677,7 @@ final class CanvasController {
         checkFolders(Set(badFolders.keys.filter { folder in
             worktree(around: folder).map { !$0.isCurrent && $0.folder == .ready } ?? false
         }))
+        reopenMissingShells()
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
@@ -1340,6 +1345,9 @@ final class CanvasController {
     private func stopCheckingFolders() {
         folderCheck?.cancel()
         folderCheck = nil
+        missingReopen?.cancel()
+        missingReopen = nil
+        needsMissingReopen = false
     }
 
     /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
@@ -1360,7 +1368,11 @@ final class CanvasController {
         }
         guard !isChoosingFolder else { return }
         isChoosingFolder = true
-        defer { isChoosingFolder = false }
+        connection.cancelAutomaticReopen()
+        defer {
+            isChoosingFolder = false
+            resumeMissingReopen()
+        }
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
@@ -1382,12 +1394,68 @@ final class CanvasController {
         if isActive { showSituations(checkingAgain: true) }
     }
 
+    private var hasReadyMissingShells: Bool {
+        connection.terminals.contains {
+            $0.project == workspace.id && $0.situation == .folderMissing
+                && worktree(around: $0.folder)?.folder == .ready
+        }
+    }
+
+    private var isMissingReopenBlocked: Bool {
+        isChoosingFolder || canvasView.isChangingWorkspace || connection.isReopening || isProjectLocating?() == true
+    }
+
+    /// Terminals waiting for a worktree folder that Git now sees as ready try to reopen, without claiming another worktree.
+    private func reopenMissingShells() {
+        guard isActive, isSettled, connection.client != nil, hasReadyMissingShells else { return }
+        if missingReopen != nil || isMissingReopenBlocked {
+            needsMissingReopen = true
+            return
+        }
+        needsMissingReopen = false
+        let client = connection.client
+        missingReopen = Task { [weak self] in
+            guard !Task.isCancelled, let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    self.missingReopen = nil
+                    self.resumeMissingReopen()
+                }
+            }
+            guard self.isActive, self.isSettled, self.connection.client === client else { return }
+            if self.isMissingReopenBlocked {
+                self.needsMissingReopen = true
+                return
+            }
+            let shells: [(id: TerminalID, folder: String)] = self.connection.terminals.compactMap { state in
+                guard state.project == self.workspace.id, state.situation == .folderMissing,
+                      self.worktree(around: state.folder)?.folder == .ready else { return nil }
+                return (state.id, state.folder)
+            }
+            guard !shells.isEmpty else { return }
+            let result = await self.connection.reopenAutomatically(shells)
+            if result != .completed, self.isActive, self.isSettled, self.connection.client === client {
+                self.needsMissingReopen = true
+            }
+        }
+    }
+
+    /// Retries a deferred automatic recovery once what blocked it ends, checking project, connection, situation and folder again.
+    func resumeMissingReopen() {
+        guard needsMissingReopen else { return }
+        if missingReopen != nil || isMissingReopenBlocked { return }
+        needsMissingReopen = false
+        reopenMissingShells()
+    }
+
     /// In the folder each one gets. The notice stays while one of them fails.
     private func reopenShells(chosen: String? = nil, in folder: (TerminalState) -> String?) async {
-        await connection.reopen(connection.terminals.compactMap { state in
+        let shells: [(id: TerminalID, folder: String)] = connection.terminals.compactMap { state in
             guard state.project == workspace.id, let folder = folder(state) else { return nil }
             return (state.id, folder)
-        }, chosen: chosen)
+        }
+        guard !shells.isEmpty else { return }
+        await connection.reopen(shells, chosen: chosen)
     }
 
     // MARK: Focus and order

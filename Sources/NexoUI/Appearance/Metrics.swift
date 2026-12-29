@@ -597,7 +597,7 @@ enum Metrics {
         static let noGitHeight: CGFloat = 102
         static let noGitHorizontal: CGFloat = 23
         static let noGitVertical: CGFloat = 19
-        static let noGitGap: CGFloat = 14
+        static let noGitGap: CGFloat = 13
         static let errorHeight: CGFloat = 132
         static let shadow: CGFloat = 30
     }

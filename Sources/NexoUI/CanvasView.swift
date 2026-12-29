@@ -152,6 +152,9 @@ final class CanvasView: NSView {
         notifications.addObserver(
             self, selector: #selector(appLeftFront), name: NSApplication.didResignActiveNotification, object: nil
         )
+        notifications.addObserver(
+            self, selector: #selector(appCameToFront), name: NSApplication.didBecomeActiveNotification, object: nil
+        )
     }
 
     @available(*, unavailable)
@@ -250,6 +253,7 @@ final class CanvasView: NSView {
         show(searchPanel: nil)
         show(mapPanel: nil)
         show(enlarged: nil)
+        isTerminalDrag = false
         cancelGestures()
         cancelArranging()
         deactivateTool()
@@ -862,15 +866,31 @@ final class CanvasView: NSView {
 
     /// The release may never arrive, and what waits for it would be stuck.
     @objc private func appLeftFront() {
+        isAppActive = false
+        isTerminalDrag = false
+        pointer = nil
+        appliedCursor = nil
         deactivateTool()
         cancelArranging()
         if isArranging { press = .cancelled }
+        arrange.pointerMoved(to: nil)
+    }
+
+    @objc private func appCameToFront() {
+        isAppActive = true
     }
 
     func deactivateTool() {
-        if case .drawing = press { press = .cancelled }
+        let wasDrawing: Bool
+        if case .drawing = press {
+            press = .cancelled
+            wasDrawing = true
+        } else {
+            wasDrawing = false
+        }
         hidePreview()
         if isToolActive { isToolActive = false }
+        if wasDrawing { updateCursor(endingCanvasGesture: true) }
     }
 
     /// The window hands events here before anyone else: what is at the top is under the title bar, a drawing may start
@@ -881,6 +901,7 @@ final class CanvasView: NSView {
         case (.leftMouseDown, _):
             cancelArranging()
             press = .none
+            isTerminalDrag = false
             if event.clickCount < 2 { ignoresSecondClick = false }
             if ignoresSecondClick {
                 press = .cancelled
@@ -970,12 +991,15 @@ final class CanvasView: NSView {
                 // As any click on the empty canvas.
                 if !isAdding { mouseDown(with: event) }
             } else if point.y < CanvasMetrics.topInset, let target = view(at: point), target !== self {
+                isTerminalDrag = target is TerminalScreenView
                 forward(event, to: target)
             } else {
+                isTerminalDrag = view(at: point) is TerminalScreenView
                 return false
             }
         case (.leftMouseDragged, .drawing(var drawing)):
             pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
             drawing.move(to: camera.toDocument(point), visibleArea: visibleArea)
             press = .drawing(drawing)
             if toolbar.frame.contains(point) {
@@ -985,6 +1009,7 @@ final class CanvasView: NSView {
             }
         case (.leftMouseUp, .drawing(let drawing)):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             // A click draws nothing, and the tool waits for the next press.
             if toolbar.frame.contains(point) {
                 deactivateTool()
@@ -995,19 +1020,35 @@ final class CanvasView: NSView {
             } else {
                 onCancelDrawing?()
             }
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .arranging):
             pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
             arrange.drag(to: point, snapping: !event.modifierFlags.contains(.command))
         case (.leftMouseUp, .arranging):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             arrange.release()
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
         case (.leftMouseUp, .forwarded(let target)):
+            let wasTerminalDrag = isTerminalDrag
+            isTerminalDrag = false
             press = .none
+            pointer = bounds.contains(point) ? point : nil
             target?.mouseUp(with: event)
+            updateCursor(endingCanvasGesture: !wasTerminalDrag)
         case (.leftMouseUp, .cancelled), (.leftMouseUp, .arrangingCancelled):
             press = .none
+            pointer = bounds.contains(point) ? point : nil
+        case (.leftMouseUp, .none):
+            if isTerminalDrag {
+                isTerminalDrag = false
+                pointer = bounds.contains(point) ? point : nil
+                appliedCursor = nil
+            }
+            return false
         case (.leftMouseDragged, .cancelled), (.leftMouseDragged, .arrangingCancelled):
             break
         case (.keyDown, _):
@@ -1259,7 +1300,9 @@ final class CanvasView: NSView {
     func cancelArranging() -> ArrangeGesture.Kind? {
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
-        return arrange.cancel()
+        let kind = arrange.cancel()
+        updateCursor(endingCanvasGesture: true)
+        return kind
     }
 
     /// Whether a press here may be for the frame of a terminal.
@@ -1321,30 +1364,80 @@ final class CanvasView: NSView {
 
     // MARK: Pointer
 
+    /// How the canvas applies a cursor. Tests observe it without relying only on `NSCursor.current`.
+    var applyCursor: (NSCursor) -> Void = { $0.set() }
     /// The last place of the pointer in the canvas. `nil` when it left.
     private var pointer: CGPoint?
+    /// The cursor this view last set while the pointer stayed inside it. `nil` after leaving the canvas or hitting an edge,
+    /// where macOS may change the visible cursor without changing `NSCursor.current`.
+    private var appliedCursor: NSCursor?
+    /// `false` while another app is in front.
+    private var isAppActive = true
+    /// `true` from a press inside terminal text until its release, so the terminal keeps its cursor across exits.
+    private var isTerminalDrag = false
 
-    override func mouseEntered(with event: NSEvent) { pointerMoved(event) }
+    /// Whether the canvas may change the visible cursor right now.
+    private var ownsPointer: Bool {
+        isAppActive && !isTerminalDrag && window?.attachedSheet == nil
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
+
     override func mouseExited(with event: NSEvent) {
         pointer = nil
-        updateCursor()
+        appliedCursor = nil
+        updateCursor(leavingCanvas: true)
     }
-    override func cursorUpdate(with event: NSEvent) { pointerMoved(event) }
+
+    override func cursorUpdate(with event: NSEvent) {
+        appliedCursor = nil
+        pointerMoved(event)
+    }
 
     func pointerMoved(_ event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
+        if event.type == .leftMouseUp {
+            isTerminalDrag = false
+            if !bounds.contains(point) {
+                appliedCursor = nil
+                window?.invalidateCursorRects(for: self)
+            }
+        }
+        guard isAppActive, window?.attachedSheet == nil else {
+            pointer = nil
+            appliedCursor = nil
+            return
+        }
         pointer = bounds.contains(point) ? point : nil
         updateCursor()
     }
 
     /// The canvas decides for everything in it, because only what is on top under the pointer counts.
-    private func updateCursor() {
+    private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false) {
+        guard ownsPointer else {
+            arrange.pointerMoved(to: nil)
+            appliedCursor = nil
+            return
+        }
         arrange.pointerMoved(to: pointer)
         var shown = cursorInUse ?? pointer.flatMap(cursor)
-        // Out of the canvas nobody else may take away the one of the drawing.
-        if shown == nil, pointer == nil, NSCursor.current == Cursors.drawing { shown = .arrow }
-        guard let shown, NSCursor.current != shown else { return }
-        shown.set()
+        // Out of the canvas, reset to the arrow only when a canvas gesture ends or the drawing cursor leaves.
+        if shown == nil, pointer == nil {
+            if endingCanvasGesture, NSCursor.current != .arrow {
+                shown = .arrow
+            } else if leavingCanvas, NSCursor.current == Cursors.drawing {
+                shown = .arrow
+            }
+        }
+        guard let shown else {
+            appliedCursor = nil
+            return
+        }
+        if appliedCursor != shown || NSCursor.current != shown { applyCursor(shown) }
+        appliedCursor = pointer == nil ? nil : shown
     }
 
     /// Of the gesture, wherever the pointer goes. `nil` while there is none.
@@ -1402,6 +1495,7 @@ final class CanvasView: NSView {
 
     /// What this terminal shows instead of its own cursor, when it is not what the pointer reaches.
     func cursorAbove(_ screen: TerminalScreenView) -> NSCursor? {
+        guard ownsPointer else { return nil }
         if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.

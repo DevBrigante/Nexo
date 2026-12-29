@@ -37,6 +37,10 @@ private final class FakeGit: @unchecked Sendable {
     private var _missing: Set<String> = []
     private var _denied: Set<String> = []
     private var _identities: [String: String] = [:]
+    private var _worktreeChecks = 0
+    private var _checkedFolders: [String] = []
+    private var _heldCheckFolders: Set<String> = []
+    private var _heldChecks: [(String, CheckedContinuation<Void, Never>)] = []
 
     /// What the next reading says, of the folder of the project.
     var report: WorktreeReport {
@@ -44,6 +48,18 @@ private final class FakeGit: @unchecked Sendable {
         set { lock.withLock { _report = newValue } }
     }
     var readings: Int { lock.withLock { _readings } }
+    var worktreeChecks: Int { lock.withLock { _worktreeChecks } }
+    var checkedFolders: [String] { lock.withLock { _checkedFolders } }
+    func holdChecks(of folder: String) { lock.withLock { _ = _heldCheckFolders.insert(folder) } }
+    func releaseChecks(of folder: String) {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            _heldCheckFolders.remove(folder)
+            let ready = _heldChecks.filter { $0.0 == folder }.map(\.1)
+            _heldChecks.removeAll { $0.0 == folder }
+            return ready
+        }
+        for continuation in waiting { continuation.resume() }
+    }
     /// A reading that starts now has its answer, but only gives it at `releaseReadings`. The ones after `false` do not wait.
     var holdsReadings: Bool {
         get { lock.withLock { _holdsReadings } }
@@ -103,8 +119,25 @@ private final class FakeGit: @unchecked Sendable {
             },
             checkWorktree: { [self] folder, claim in
                 // To open one again, the service asks the worktree itself.
-                [home, folder].contains(claim.project)
-                    && lock.withLock { _identities[folder] ?? claim.identity } == claim.identity
+                let shouldHold = lock.withLock {
+                    _worktreeChecks += 1
+                    _checkedFolders.append(folder)
+                    return _heldCheckFolders.contains(folder)
+                }
+                if shouldHold {
+                    await withCheckedContinuation { continuation in
+                        let resumeNow = lock.withLock {
+                            guard _heldCheckFolders.contains(folder) else { return true }
+                            _heldChecks.append((folder, continuation))
+                            return false
+                        }
+                        if resumeNow { continuation.resume() }
+                    }
+                }
+                return lock.withLock {
+                    [home, folder].contains(claim.project)
+                        && (_identities[folder] ?? claim.identity) == claim.identity
+                }
             }
         )
     }
@@ -764,6 +797,355 @@ struct WorktreeAreaTests {
             scene.controller.openPanel()
         }
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @Test func `the worktrees panel reopens a returned worktree, refuses another in its place, and does not keep asking`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        let other = Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")
+        git.report = .repository([main, other], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == folder }) >= 4 && !scene.controller.connection.isReopening
+        })
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+
+        // While another worktree is in the folder, opening the worktrees panel sends a bounded refusal and stops asking.
+        let checksBefore = git.worktreeChecks
+        #expect(scene.controller.openWorktreePanel())
+        try await scene.settleReadings()
+        try #require(await waitUntil { git.worktreeChecks > checksBefore && !scene.controller.connection.isReopening })
+        let settledChecks = git.worktreeChecks, settledReadings = git.readings
+        #expect(settledChecks - checksBefore <= 2)
+        #expect(await !waitUntil(.milliseconds(200)) {
+            git.worktreeChecks != settledChecks || git.readings != settledReadings
+        })
+        #expect(scene.canvas.worktreePanel != nil)
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+        scene.esc()
+
+        // When the original worktree returns to the folder, opening the worktrees panel brings its shell back.
+        git.replace(folder, by: "exportar@1")
+        git.report = repository("exportar")
+        #expect(scene.controller.openWorktreePanel())
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @MainActor
+    private final class HeldPicker: FolderPicker {
+        private var waiting: CheckedContinuation<String?, Never>?
+        private(set) var isOpen = false
+        func pick(message: String, prompt: String) async -> String? {
+            isOpen = true
+            return await withCheckedContinuation { waiting = $0 }
+        }
+        func finish(with answer: String?) {
+            isOpen = false
+            waiting?.resume(returning: answer)
+            waiting = nil
+        }
+    }
+
+    @Test func `a deferred worktree recovery resumes after cancelling the folder picker`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        git.report = .repository([main, Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == folder }) >= 4 && !scene.controller.connection.isReopening
+        })
+
+        // While the folder picker is open, a fresh worktree reading queues recovery instead of dropping it.
+        let locating = Task { await scene.project.locate(folder) }
+        try #require(await waitUntil { picker.isOpen })
+        git.replace(folder, by: "exportar@1")
+        try await scene.read(repository("exportar"), git)
+        #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.shells.isEmpty)
+
+        picker.finish(with: nil)
+        await locating.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @Test func `opening the folder picker in the same turn as a worktree reading defers the automatic batch`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        git.report = .repository([main, Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == folder }) >= 4 && !scene.controller.connection.isReopening
+        })
+
+        // Queue `missingReopen` and enter `locate` in the same MainActor turn before the Task starts.
+        git.replace(folder, by: "exportar@1")
+        let before = git.checkedFolders.count
+        let observer = Task<Bool, Never> {
+            guard await waitUntil({ picker.isOpen }) else { return false }
+            let quiet = await !waitUntil(.milliseconds(150)) {
+                git.checkedFolders.dropFirst(before).contains(folder)
+            }
+            picker.finish(with: nil)
+            return quiet
+        }
+        scene.project.worktrees.onAnswer?(repository("exportar"))
+        await scene.project.locate(folder)
+        #expect(await observer.value)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    @Test func `cancelling the folder picker after interrupting an automatic batch resumes the remaining shells`() async throws {
+        let store = TestFolder.new(), firstID = TerminalID(), secondID = TerminalID()
+        let firstFolder = "/wt/exportar", secondFolder = "/wt/busca"
+        let firstFrame = rect(100, 100, 540, 342), secondFrame = rect(680, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        for (id, folder, identity, frame) in [
+            (firstID, firstFolder, "exportar@1", firstFrame),
+            (secondID, secondFolder, "busca@1", secondFrame),
+        ] {
+            _ = try await client.request(.open(
+                id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+                worktree: WorktreeClaim(project: home, identity: identity), grid: TerminalFrameView.grid(for: frame.size)
+            ), as: TerminalState.self)
+        }
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(firstFolder, by: "exportar@2")
+        git.replace(secondFolder, by: "busca@2")
+        git.report = .repository([
+            main,
+            Worktree(path: firstFolder, branch: "feat/exportar", commit: commit, identity: "exportar@2"),
+            Worktree(path: secondFolder, branch: "feat/busca", commit: commit, identity: "busca@2"),
+        ], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        let firstArea = CanvasArea(folder: firstFolder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        let secondArea = CanvasArea(folder: secondFolder, branch: "feat/busca", identity: "busca@1", frame: rect(600, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project,
+            nodes: [
+                CanvasNode(terminal: firstID.value, frame: firstFrame, area: firstArea.id),
+                CanvasNode(terminal: secondID.value, frame: secondFrame, area: secondArea.id),
+            ],
+            areas: [firstArea, secondArea]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == firstFolder }) >= 4
+                && git.checkedFolders.count(where: { $0 == secondFolder }) >= 4
+                && !scene.controller.connection.isReopening
+        })
+
+        // Both worktrees return; open the folder picker while the first request is in flight so the batch is interrupted.
+        git.replace(firstFolder, by: "exportar@1")
+        git.replace(secondFolder, by: "busca@1")
+        git.holdChecks(of: firstFolder)
+        let before = git.checkedFolders.count
+        try await scene.read(repository("exportar", "busca"), git)
+        try #require(await waitUntil {
+            git.checkedFolders.dropFirst(before).contains(firstFolder) && scene.controller.connection.isReopening
+        })
+        let readingsBeforeCancel = git.readings
+
+        let locating = Task { await scene.project.locate(firstFolder) }
+        try #require(await waitUntil { picker.isOpen })
+        git.releaseChecks(of: firstFolder)
+        try #require(await waitUntil {
+            scene.canvas.frameView(firstID)?.state.situation == .live && !scene.controller.connection.isReopening
+        })
+        #expect(scene.canvas.frameView(secondID)?.state.situation == .folderMissing)
+        #expect(!git.checkedFolders.dropFirst(before).contains(secondFolder))
+
+        // Cancelling the picker resumes the remaining shell without another worktree reading.
+        picker.finish(with: nil)
+        await locating.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .live] })
+        #expect(service.shells.map(\.folder) == [firstFolder, secondFolder])
+        #expect(git.readings == readingsBeforeCancel)
+    }
+
+    @Test func `cancelling an automatic reopen stops remaining requests, and explicit reopen takes priority over it`() async throws {
+        let store = TestFolder.new(), firstID = TerminalID(), secondID = TerminalID()
+        let firstFolder = "/wt/exportar", secondFolder = "/wt/busca", chosenFolder = "/wt/timeout"
+        let firstFrame = rect(100, 100, 540, 342), secondFrame = rect(680, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        for (id, folder, identity, frame) in [
+            (firstID, firstFolder, "exportar@1", firstFrame),
+            (secondID, secondFolder, "busca@1", secondFrame),
+        ] {
+            _ = try await client.request(.open(
+                id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+                worktree: WorktreeClaim(project: home, identity: identity), grid: TerminalFrameView.grid(for: frame.size)
+            ), as: TerminalState.self)
+        }
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(firstFolder, by: "exportar@2")
+        git.replace(secondFolder, by: "busca@2")
+        git.report = .repository([
+            main,
+            Worktree(path: firstFolder, branch: "feat/exportar", commit: commit, identity: "exportar@2"),
+            Worktree(path: secondFolder, branch: "feat/busca", commit: commit, identity: "busca@2"),
+        ], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let firstArea = CanvasArea(folder: firstFolder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        let secondArea = CanvasArea(folder: secondFolder, branch: "feat/busca", identity: "busca@1", frame: rect(600, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project,
+            nodes: [
+                CanvasNode(terminal: firstID.value, frame: firstFrame, area: firstArea.id),
+                CanvasNode(terminal: secondID.value, frame: secondFrame, area: secondArea.id),
+            ],
+            areas: [firstArea, secondArea]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == firstFolder }) >= 4
+                && git.checkedFolders.count(where: { $0 == secondFolder }) >= 4
+                && !scene.controller.connection.isReopening
+        })
+        let connection = scene.controller.connection
+
+        // A batch where the service refuses every shell still completes with a bounded number of checks.
+        let beforeRefused = git.worktreeChecks
+        #expect(await connection.reopenAutomatically([(firstID, firstFolder), (secondID, secondFolder)]) == .completed)
+        #expect(git.worktreeChecks - beforeRefused == 4 && service.shells.isEmpty)
+
+        // Cancelling mid-batch lets the in-flight request finish, skips the rest, reports interrupted, and clears isReopening.
+        git.holdChecks(of: firstFolder)
+        let beforeCancel = git.checkedFolders.count
+        let cancelled = Task { await connection.reopenAutomatically([(firstID, firstFolder), (secondID, secondFolder)]) }
+        try #require(await waitUntil {
+            git.checkedFolders.dropFirst(beforeCancel).contains(firstFolder) && connection.isReopening
+        })
+        cancelled.cancel()
+        git.releaseChecks(of: firstFolder)
+        #expect(await cancelled.value == .interrupted)
+        #expect(!connection.isReopening)
+        let afterCancel = git.checkedFolders.dropFirst(beforeCancel)
+        #expect(afterCancel.contains(firstFolder) && !afterCancel.contains(secondFolder))
+
+        // An explicit choice cancels the rest of an automatic batch, waits for the in-flight one, and respects a shell that
+        // already came back in its old folder.
+        git.replace(firstFolder, by: "exportar@1")
+        git.holdChecks(of: firstFolder)
+        let beforeExplicit = git.checkedFolders.count
+        let automatic = Task { await connection.reopenAutomatically([(firstID, firstFolder), (secondID, secondFolder)]) }
+        try #require(await waitUntil {
+            git.checkedFolders.dropFirst(beforeExplicit).contains(firstFolder) && connection.isReopening
+        })
+        let explicit = Task {
+            await connection.reopen([(firstID, chosenFolder), (secondID, chosenFolder)], chosen: chosenFolder)
+        }
+        // Explicit waits for the in-flight automatic request before sending anything of its own.
+        #expect(await !waitUntil(.milliseconds(100)) {
+            git.checkedFolders.dropFirst(beforeExplicit).contains(chosenFolder)
+        })
+        git.releaseChecks(of: firstFolder)
+        #expect(await automatic.value == .interrupted)
+        await explicit.value
+        #expect(!connection.isReopening)
+        #expect(!git.checkedFolders.dropFirst(beforeExplicit).contains(secondFolder))
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live, .live] })
+        #expect(service.shells.map(\.folder) == [firstFolder, chosenFolder])
+        #expect(scene.canvas.frameView(firstID)?.state.folder == firstFolder)
+        #expect(scene.canvas.frameView(secondID)?.state.folder == chosenFolder)
+    }
+
+    @Test func `concurrent list and reopen requests open at most one shell`() async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = "/wt/exportar", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil,
+            worktree: WorktreeClaim(project: home, identity: "exportar@1"), grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.replace(folder, by: "exportar@2")
+        git.report = .repository([main, Worktree(path: folder, branch: "feat/exportar", commit: commit, identity: "exportar@2")], .complete)
+        let service = git.service(folder: store, firstPID: 2000), scene = Scene(service: service)
+        let area = CanvasArea(folder: folder, branch: "feat/exportar", identity: "exportar@1", frame: rect(0, 0, 560, 334))
+        try scene.layoutFile.write(CanvasDocument(
+            id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame, area: area.id)], areas: [area]
+        ))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        try #require(await waitUntil {
+            git.checkedFolders.count(where: { $0 == folder }) >= 4 && !scene.controller.connection.isReopening
+        })
+
+        git.replace(folder, by: "exportar@1")
+        git.holdChecks(of: folder)
+        let clientNow = try #require(scene.controller.connection.client)
+        let before = git.worktreeChecks
+        let listing = Task { _ = try? await clientNow.request(.list, as: Session.self) }
+        let reopening = Task { _ = try? await clientNow.request(.reopen(id, folder: folder, isChosen: false), as: TerminalState.self) }
+        try #require(await waitUntil { git.worktreeChecks >= before + 2 })
+        git.releaseChecks(of: folder)
+        await listing.value
+        await reopening.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
         #expect(service.shells.map(\.folder) == [folder])
     }
 
