@@ -270,12 +270,23 @@ final class WorkspacePanelModel {
         return stops
     }
 
+    static let closeTitle = "Fechar"
+    static let clearTitle = "Limpar filtro"
+    static let openFolderTitle = "Abrir outra pasta…"
+
     func moveFocus(step: Int) {
         let stops = focusOrder
         guard !stops.isEmpty else { return }
         let current = stops.firstIndex(of: focus) ?? 0
         focus = stops[(current + step + stops.count) % stops.count]
         showsFocusRing = true
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
+        switch focus {
+        case .clearFilter: onAnnounce(Self.clearTitle)
+        case .openFolder: onAnnounce(Self.openFolderTitle)
+        case .close: onAnnounce(Self.closeTitle)
+        case .filter, .list: break
+        }
     }
 
     func hideFocusRing() { showsFocusRing = false }
@@ -303,7 +314,7 @@ final class WorkspacePanelModel {
     }
 }
 
-/// AppKit container for the SwiftUI workspace switcher panel.
+/// AppKit container for the SwiftUI workspace switcher panel. The keyboard works here as in `SearchPanelHostView`.
 final class WorkspacePanelHostView: NSView {
     let model: WorkspacePanelModel
     private let hosting: NSHostingView<WorkspacePanelView>
@@ -385,6 +396,14 @@ final class WorkspacePanelHostView: NSView {
         }
     }
 
+    /// What is typed on the list or on a button goes on with the text of the field.
+    override func keyDown(with event: NSEvent) {
+        guard event.isOfText else { return super.keyDown(with: event) }
+        model.hideFocusRing()
+        focusFilter()
+        filterField?.typeAtEnd(event)
+    }
+
     /// The menu does not have these for a text, and its ⌘Z is of the layout. A window asks its views before the menu.
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         guard let editor = filterField?.currentEditor() as? NSTextView, window?.firstResponder === editor else {
@@ -421,7 +440,6 @@ private struct WorkspacePanelView: View {
     let onFieldReady: (NSTextField) -> Void
     let onClearFocus: () -> Void
     let onTab: (Int) -> Void
-    @FocusState private var focusedButton: WorkspacePanelModel.Focus?
 
     private var tokens: Tokens { Tokens.of(model.theme) }
     private var shape: P.Shape { model.shape }
@@ -436,15 +454,6 @@ private struct WorkspacePanelView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .cardChrome(radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens)
-        .onChange(of: focusedButton) { _, target in
-            if let target { model.focus = target }
-        }
-        .onChange(of: model.focus) { _, focus in
-            switch focus {
-            case .close, .clearFilter, .openFolder: focusedButton = focus
-            case .filter, .list: focusedButton = nil
-            }
-        }
     }
 
     private var header: some View {
@@ -461,9 +470,8 @@ private struct WorkspacePanelView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.clickable)
-            .focused($focusedButton, equals: .close)
             .focusOutline(model.showsFocusRing && model.focus == .close, radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel("Fechar")
+            .accessibilityLabel(WorkspacePanelModel.closeTitle)
         }
         .padding(.leading, P.headerLeading)
         .padding(.trailing, P.closeTrailing)
@@ -597,11 +605,12 @@ private struct WorkspacePanelView: View {
             Text("Nenhum projeto encontrado.")
                 .font(Fonts.emptyPanel.swiftUI)
                 .foregroundStyle(tokens.text.swiftUI)
-            SwiftUIButton(title: "Limpar filtro", style: .normal, tokens: tokens, width: P.clearButtonWidth) {
+            SwiftUIButton(
+                title: WorkspacePanelModel.clearTitle, style: .normal, tokens: tokens, width: P.clearButtonWidth
+            ) {
                 model.clearFilter()
                 onClearFocus()
             }
-            .focused($focusedButton, equals: .clearFilter)
             .focusOutline(model.showsFocusRing && model.focus == .clearFilter, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         }
         // Otherwise the list, with nothing as wide as itself, puts it in the middle.
@@ -665,12 +674,11 @@ private struct WorkspacePanelView: View {
 
     private var footer: some View {
         SwiftUIButton(
-            title: "Abrir outra pasta…", style: .normal, tokens: tokens,
+            title: WorkspacePanelModel.openFolderTitle, style: .normal, tokens: tokens,
             width: shape.buttonWidth
         ) {
             model.onOpenFolder()
         }
-        .focused($focusedButton, equals: .openFolder)
         .focusOutline(model.showsFocusRing && model.focus == .openFolder, radius: Metrics.Dialog.buttonRadius, tokens: tokens)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, shape.footerPadding)
