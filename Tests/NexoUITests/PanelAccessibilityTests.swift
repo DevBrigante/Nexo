@@ -16,6 +16,12 @@ private func elements(in view: NSView) -> [any NSAccessibilityProtocol] {
     return inside(view, 0)
 }
 
+/// AppKit tells the name of a box as its title, and SwiftUI may tell it as its label.
+@MainActor
+private func element(named name: String, in view: NSView) -> (any NSAccessibilityProtocol)? {
+    elements(in: view).first { [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) }
+}
+
 /// SwiftUI may build this tree only while something like VoiceOver is on. Without it there is nothing to look at here.
 @MainActor
 private func tellsWhatIsSelected() async -> Bool {
@@ -167,11 +173,8 @@ struct PanelAccessibilityTests {
         scene.canvas.show(dialog: view)
         #expect(await waitUntil(.seconds(10)) {
             scene.window.layoutIfNeeded()
-            /// AppKit tells the name of a box as its title, and SwiftUI may tell it as its label.
-            func row(_ name: String) -> (any NSAccessibilityProtocol)? {
-                elements(in: view).first { [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) }
-            }
-            guard let free = row("a.swift"), let large = row("filme.mov, Maior que 50 MB") else { return false }
+            guard let free = element(named: "a.swift", in: view),
+                  let large = element(named: "filme.mov, Maior que 50 MB", in: view) else { return false }
             return free.isAccessibilityEnabled() && !large.isAccessibilityEnabled()
         })
     }
