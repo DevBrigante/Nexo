@@ -230,11 +230,10 @@ struct ServiceStopTests {
         service.crash()
         let notice = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
         #expect(scene.canvas.frameViews.map(\.id) == [id])
-        // One that was on its way when the time was over may still have counted.
-        try await Task.sleep(for: .milliseconds(200))
+        // The window gives up only after the last one it began is over, so any other is a new one.
         let tried = attempts.withLock { $0 }
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(attempts.withLock { $0 } == tried)
+        #expect(tried > 0)
+        #expect(await !waitUntil(.milliseconds(300)) { attempts.withLock { $0 } != tried })
 
         dies.withLock { $0 = false }
         scene.controller.environment.timeout = .seconds(60)
@@ -546,7 +545,9 @@ struct LastSessionTests {
         let scene = Scene(projects: [Workspace(id: Scene.project, folder: Scene.home), other], connect: service.connect)
         await scene.controller.start()
         #expect(scene.controller.connection.keepsPlaces == isUnread)
-        let id = try await scene.open().id
+        scene.drawArea()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        let id = scene.canvas.frameViews[0].id
         func places() -> [UUID]? {
             if case .current(let document) = scene.layoutFile.read() { document.nodes.map(\.terminal) } else { nil }
         }
