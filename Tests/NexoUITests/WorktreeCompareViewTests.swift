@@ -120,6 +120,11 @@ struct WorktreeCompareViewTests {
         #expect(!scene.project.canCompare(detached))
         #expect(!scene.project.canCompare(preparing))
         #expect(!scene.project.canCompare(unfinished))
+        for folder in [Worktree.Folder.missing, .denied, .volumeMissing, .notResponding] {
+            var unavailable = linked
+            unavailable.folder = folder
+            #expect(!scene.project.canCompare(unavailable))
+        }
 
         // Tab through Nova worktree keeps Comparar enabled; focusing Comparar highlights and acts on the same worktree.
         scene.key("\t", code: 48)

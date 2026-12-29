@@ -427,6 +427,43 @@ struct WorktreeComparisonTests {
         #expect(!lines.contains("+other-content"))
     }
 
+    @Test func `a stuck disk times out without holding the lane or renewing the next deadline`() async throws {
+        let lane = WorktreeComparer.Lane<WorktreeCompareReport>(
+            label: "test.compare", maxQueued: 2, timeout: .seconds(1),
+            timedOutValue: .problem(.timedOut), cancelledValue: .problem(.failed)
+        )
+        let gate = DispatchSemaphore(value: 0), started = Flag(), returned = Flag()
+        defer { gate.signal() }
+        let (answers, sender) = AsyncStream.makeStream(of: WorktreeCompareReport.self)
+        var iterator = answers.makeAsyncIterator()
+        let finish: @Sendable (WorktreeCompareReport) -> Void = { sender.yield($0) }
+        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in
+            started.set()
+            _ = gate.wait(timeout: .now() + 30)
+            returned.set()
+            return .problem(.failed)
+        }, finish: finish)
+        lane.submit(connection: nil, folder: "/queued", work: { _, deadline in
+            // It can already have expired by the time the lane advances.
+            #expect(deadline.remaining() < 0.5)
+            return .problem(.branchMissing)
+        }, finish: finish)
+
+        #expect(await iterator.next() == .problem(.timedOut))
+        let queued = await iterator.next()
+        #expect(queued == .problem(.timedOut) || queued == .problem(.branchMissing))
+        try #require(started.isSet && !returned.isSet)
+
+        // Another click cannot strand a second worker on the same folder.
+        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in .problem(.failed) }, finish: finish)
+        #expect(await iterator.next() == .problem(.timedOut))
+        lane.submit(connection: nil, folder: "/ready", work: { _, _ in .problem(.sameBranch) }, finish: finish)
+        #expect(await iterator.next() == .problem(.sameBranch))
+        #expect(!returned.isSet)
+        gate.signal()
+        try #require(await waitUntil { returned.isSet })
+    }
+
     @Test func `comparer caps concurrency, replaces same-connection requests and kills git on disconnect`() async throws {
         let disk = try Disk()
         let project = try await disk.project()
