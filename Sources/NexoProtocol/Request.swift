@@ -33,8 +33,8 @@ public enum Request: Equatable, Sendable {
     /// The Mac is shutting down, restarting or logging out: the same as `quit`, without asking about programs. A shell that
     /// has just exited may have been closed by the Mac, and comes back too.
     case systemExit
-    /// A new shell for a terminal that only shows its text. `isChosen` when the person showed this very folder: then what
-    /// is in it does not have to be the worktree the terminal was opened in.
+    /// A new shell for a terminal that only shows its text. `isChosen` when the person showed this very folder, and not only
+    /// the one of the project: then what is in it does not have to be the worktree the terminal was opened in.
     case reopen(TerminalID, folder: String, isChosen: Bool = false)
 }
 

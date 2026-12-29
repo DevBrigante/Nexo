@@ -307,6 +307,64 @@ import Testing
         #expect(try await start().list().map(\.situation) == [.folderMissing])
     }
 
+    /// The person showed only where the project is.
+    @Test(arguments: [false, true])
+    func `with the project in another place, a terminal gets a shell there only in its own worktree`(isSame: Bool) async throws {
+        let (folder, _) = try await disk.repository("app"), old = folder + "/trees/exportar", away = disk.base + "/longe"
+        try await disk.run(folder, "worktree", "add", "-b", "feat/exportar", old)
+        let first = try start(), id = try await first.open(old, try await claim(old, from: folder))
+        try await first.quit()
+
+        let moved = disk.base + "/novo", place = moved + "/trees/exportar"
+        if !isSame { try await disk.run(folder, "worktree", "move", old, away) }
+        try move(folder, to: moved)
+        if isSame {
+            try await disk.run(moved, "worktree", "repair", place)
+        } else {
+            try await disk.run(moved, "worktree", "add", "-b", "feat/outra", place)
+        }
+
+        let second = try start()
+        #expect(try await second.list().map(\.situation) == [.folderMissing])
+        for path in [place, place + "/"] {
+            let request = Request.reopen(id, folder: path)
+            if isSame {
+                let state = try await second.client.request(request, as: TerminalState.self)
+                #expect(state.situation == .live && state.folder == place)
+            } else {
+                await #expect(throws: NexoError.invalidFolder) {
+                    try await second.client.request(request, as: TerminalState.self)
+                }
+                let state = try #require(try await second.list().first)
+                #expect(state.situation == .folderMissing && state.folder == old)
+            }
+        }
+        #expect(second.shells.created.map(\.folder) == (isSame ? [place] : []))
+        guard isSame else { return }
+
+        // It went along, and is still told from the next one.
+        try await second.quit()
+        try await disk.run(moved, "worktree", "remove", place)
+        try await disk.run(moved, "worktree", "add", "-b", "feat/outra", place)
+        #expect(try await start().list().map(\.situation) == [.folderMissing])
+    }
+
+    @Test func `a slash at the end does not make it another folder`() async throws {
+        let (folder, place, claim) = try await project(), first = try start(), id = try await first.open(place, claim)
+        try await first.quit()
+        try await disk.run(folder, "worktree", "remove", place)
+        try await disk.run(folder, "worktree", "add", "-b", "feat/outra", place)
+
+        let second = try start()
+        _ = try await second.list()
+        await #expect(throws: NexoError.invalidFolder) {
+            try await second.client.request(.reopen(id, folder: place + "/"), as: TerminalState.self)
+        }
+        #expect(second.shells.created.isEmpty)
+        let request = Request.reopen(id, folder: place + "/", isChosen: true)
+        #expect(try await second.client.request(request, as: TerminalState.self).folder == place)
+    }
+
     @Test func `without the identity of a worktree only the folder counts, as in the records of before`() async throws {
         let (folder, place, claim) = try await project(), plain = try disk.folder("avulsa"), first = try start()
         _ = try await first.open(place, claim)

@@ -624,8 +624,8 @@ public actor ServiceCore {
         return formatter.string(from: now())
     }
 
-    /// Another folder is always a choice of the person, who showed where this one or the one of the project is. In the same
-    /// one, without `isChosen`, the shell only opens while the worktree is still there.
+    /// Without `isChosen`, the shell only opens where the worktree is, also in another folder: the person may have shown only
+    /// where the one of the project is.
     private func reopen(_ id: TerminalID, _ folder: String, _ isChosen: Bool) async -> Result<TerminalState, NexoError> {
         guard let known = terminals[id] else { return .failure(.unknownTerminal) }
         // The panel of macOS may leave a slash at the end.
@@ -636,15 +636,15 @@ public actor ServiceCore {
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
-        if !isChosen, folder == before {
+        if !isChosen {
             switch occupant {
             case .same: break
-            // As without the folder: it waits for the worktree to be back.
+            // As without the folder: it waits for the worktree to be back. In another one, it stays as it was.
             case .other:
-                leaveWithoutShell(terminal, .folderMissing)
+                if folder == before { leaveWithoutShell(terminal, .folderMissing) }
                 return .failure(.invalidFolder)
             case .denied:
-                leaveWithoutShell(terminal, .shellFailed)
+                if folder == before { leaveWithoutShell(terminal, .shellFailed) }
                 return .failure(.shellFailedToOpen)
             }
         }
