@@ -815,6 +815,41 @@ struct KeyboardAccessibilityTests {
         #expect(panel.field()?.stringValue == "  " && panel.opened() == 1)
     }
 
+    /// A family, the flag of the rainbow and the one of England: parts joined by characters that alone write nothing.
+    private static let joinedEmoji = [
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    ]
+
+    @Test(arguments: Panel.allCases)
+    func `an emoji of many parts typed out of the field arrives whole`(kind: Panel) async throws {
+        for emoji in Self.joinedEmoji {
+            let scene = Scene(), panel = try await open(kind, in: scene)
+            scene.key("\t", code: 48)
+            await settle(scene)
+            // Alone they write nothing.
+            for scalar in ["\u{200D}", "\u{E0067}", "\u{FEFF}"] { scene.key(scalar) }
+            await settle(scene)
+            #expect(panel.isOnList() && panel.query().isEmpty)
+            scene.key(emoji)
+            await settle(scene)
+            #expect(panel.isOnField() && panel.hasKeyboard)
+            #expect(Array(panel.query().unicodeScalars) == Array(emoji.unicodeScalars))
+        }
+    }
+
+    @Test func `an emoji of many parts typed before the field of the search exists arrives whole`() throws {
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: Self.joinedEmoji[0], charactersIgnoringModifiers: Self.joinedEmoji[0], isARepeat: false, keyCode: 0
+        ))
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let isTaken = SearchPanelHostView(model: model).takeEarlyText(key)
+        #expect(isTaken && Array(model.query.unicodeScalars) == Array(Self.joinedEmoji[0].unicodeScalars))
+    }
+
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
         let scene = Scene()
         await scene.controller.start()

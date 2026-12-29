@@ -245,12 +245,12 @@ extension NSEvent {
     /// Whether this key writes in a text or deletes from it. One that waits for the next, as an accent, has no characters.
     var isOfText: Bool {
         guard modifierFlags.isDisjoint(with: [.command, .control]), let characters else { return false }
-        return characters == "\u{7F}" || characters.unicodeScalars.allSatisfy { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse: false
-            default: true
-            }
-        }
+        guard characters != "\u{7F}" else { return true }
+        let categories = characters.unicodeScalars.map(\.properties.generalCategory)
+        guard categories.allSatisfy({ ![.control, .lineSeparator, .paragraphSeparator, .privateUse].contains($0) })
+        else { return false }
+        // A format one joins the parts of an emoji, and alone it writes nothing.
+        return categories.isEmpty || categories.contains { $0 != .format }
     }
 }
 
