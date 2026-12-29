@@ -46,6 +46,7 @@ final class CardView: ElementFrameView {
     override var takesEsc: Bool { keepsEsc }
     override func contentCursor(at point: CGPoint) -> NSCursor? { link.contains(point) ? nil : .iBeam }
     override func updateHover() { removeButton.updateHover() }
+    override func findPointer() { removeButton.findPointer() }
     override func beginScroll() { gestures += 1 }
     override func scroll(by delta: CGSize, at point: CGPoint) {
         scrolled = CGSize(width: scrolled.width + delta.width, height: scrolled.height + delta.height)
