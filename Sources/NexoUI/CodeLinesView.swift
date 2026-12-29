@@ -133,6 +133,12 @@ final class CodeLine: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// The table makes a line before it has the width of the longest one.
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        needsLayout = true
+    }
+
     override func layout() {
         super.layout()
         guard let look else { return }

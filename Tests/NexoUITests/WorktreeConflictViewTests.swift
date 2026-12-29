@@ -640,7 +640,10 @@ struct WorktreeConflictViewTests {
         scene.window.layoutIfNeeded()
         let table = view.lines.table
         let line = try #require(table.view(atColumn: 0, row: 1, makeIfNecessary: true) as? CodeLine)
-        #expect(line.label.text == long && line.label.naturalWidth <= line.label.frame.width)
+        // One that was only made now waits for the next layout, as it does before it is drawn.
+        line.layoutSubtreeIfNeeded()
+        let widths = "\(line.label.naturalWidth) in \(line.label.frame.width), line \(line.frame.width), table \(table.frame.width)"
+        #expect(line.label.text == long && line.label.naturalWidth <= line.label.frame.width, "\(widths)")
         #expect(table.frame.width > view.lines.contentSize.width)
         // The colors go up to the end of the pane in the short ones too.
         let short = try #require(table.view(atColumn: 0, row: 4, makeIfNecessary: true))
