@@ -182,6 +182,11 @@ final class CanvasController {
         if case .repository(let items, _)? = worktrees.report { items } else { [] }
     }
 
+    /// The innermost one that has this folder.
+    private func worktree(around folder: String) -> Worktree? {
+        reported.filter { FolderPath.rest(of: folder, in: $0.path) != nil }.max { $0.path.utf8.count < $1.path.utf8.count }
+    }
+
     /// Keeps Git metadata from `WorkspaceController` in sync with this canvas.
     func syncWorkspace(_ updated: Workspace) {
         guard updated.id == workspace.id else { return }
@@ -680,11 +685,16 @@ final class CanvasController {
         canvasView.show(areas: displays)
     }
 
-    /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not.
+    /// `git switch` in a terminal changes what the worktrees are called. Going to another folder does not, but both may come
+    /// at once, and then the branch is not the one the list has. The names always come from Git: the terminal may be in
+    /// another repository inside the worktree.
     private func noteBranch(_ state: TerminalState) {
         guard state.project == workspace.id, let branch = state.branch else { return }
         let last = lastBranches.updateValue((state.folder, branch), forKey: state.id)
-        if let last, last.folder == state.folder, last.branch != branch { worktrees.refresh() }
+        if let last, last.folder == state.folder, last.branch == branch { return }
+        // The list may be about to change to what was there before this.
+        let isListOld = worktree(around: state.folder).map { $0.title != branch || (last != nil && worktrees.isReading) }
+        if last?.folder == state.folder || isListOld == true { worktrees.refresh() }
     }
 
     // MARK: Open

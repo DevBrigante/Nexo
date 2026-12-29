@@ -1,5 +1,5 @@
 /// Absolute paths, only as text: nothing here goes to the disk.
-enum FolderPath {
+public enum FolderPath {
     /// The list of projects may have one more slash at the start. See `WorkspaceList.adopt`.
     static func normal(_ path: String) -> String {
         let path: String = "/" + path.drop { $0 == "/" }
@@ -7,7 +7,7 @@ enum FolderPath {
     }
 
     /// What comes after `folder`, from the slash on: empty for the folder itself, and `nil` for what is not in it.
-    static func rest(of path: String, in folder: String) -> String? {
+    public static func rest(of path: String, in folder: String) -> String? {
         let path = normal(path), folder = normal(folder)
         if folder == "/" { return path }
         if path == folder { return "" }

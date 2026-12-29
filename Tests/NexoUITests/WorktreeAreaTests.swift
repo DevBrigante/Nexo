@@ -536,6 +536,26 @@ struct WorktreeAreaTests {
         #expect(await waitUntil { git.readings == readings + 2 })
     }
 
+    @Test func `a switch that comes with another folder reaches the bar and the area, and another repository does not`() async throws {
+        let scene = try await scene([(rect(100, 100, 300, 200), nil)]), shell = scene.service.shells[0]
+        let footer = scene.canvas.frameViews[0].branch
+        func names() -> [String?] { [scene.canvas.worktreeBar.label] + scene.canvas.areaViews.map(\.titleLabel.accessibleText) }
+        try #require(await waitUntil { footer.text == "main" })
+        #expect(names() == ["main", "main"])
+        // `cd src && git switch nova`, between two looks of the service.
+        git.report = .repository([Worktree(path: home, branch: "nova", commit: commit, isMain: true, isCurrent: true)], .complete)
+        git.change(home + "/src", to: "nova")
+        shell.folder = home + "/src"
+        #expect(await waitUntil { names() == ["nova", "nova"] && footer.text == "nova" })
+
+        // A repository inside the worktree.
+        git.change(home + "/src/lib", to: "outra")
+        shell.folder = home + "/src/lib"
+        try #require(await waitUntil { footer.text == "outra" })
+        try await scene.settleReadings()
+        #expect(names() == ["nova", "nova"])
+    }
+
     // MARK: The folder of a worktree
 
     @Test func `one that Git moved keeps its terminals and its place, and the next one opens in the new folder`() async throws {
