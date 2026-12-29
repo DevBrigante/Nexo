@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 17 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 18 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -55,6 +55,12 @@ import Testing
             )),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .new(branch: "a", from: .commit("0a")), folder: "/wt/a")),
             .createWorktree(WorktreePlan(project: "/tmp/a", start: .existing(branch: "--detach"), folder: "/wt/a")),
+            .compareWorktree(WorktreeCompareRequest(
+                project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main"
+            )),
+            .worktreeDiffSummary(WorktreeCompareRequest(
+                project: "/tmp/a", sourcePath: "/wt/filtros", sourceBranch: "feat/filtros", targetBranch: "main"
+            )),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),

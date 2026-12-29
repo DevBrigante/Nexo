@@ -198,6 +198,57 @@ private func model(
         #expect(place("/p/src", project: "/p") == nil)
         // The project may be a worktree inside another.
         #expect(place("/w/app/inner/src", project: "//w/app/inner/") == nil)
+    }
+
+    @Test func `area origin persists in layout files and legacy files without origin still decode`() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "nexo-origin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let projectID = UUID()
+        let file = LayoutFile(base: base, id: projectID)
+        let withOrigin = CanvasArea(
+            folder: "/wt/filtros", branch: "feat/filtros", identity: "filtros@1", origin: "release/v1", frame: rect(840, 80)
+        )
+        let withoutOrigin = CanvasArea(
+            folder: "/wt/timeout", branch: "fix/timeout", identity: "timeout@1", frame: rect(1540, 80)
+        )
+        let document = CanvasDocument(id: projectID, areas: [withOrigin, withoutOrigin])
+        #expect(document.version == 2)
+        try file.write(document)
+
+        guard case .current(let loaded) = file.read() else {
+            Issue.record("Expected .current layout")
+            return
+        }
+        #expect(loaded.areas.count == 2)
+        #expect(loaded.areas[0].origin == "release/v1")
+        #expect(loaded.areas[1].origin == nil)
+
+        // Legacy layout JSON without the optional `origin` field decodes cleanly at version 2.
+        let legacyJSON = """
+        {
+          "areas": [
+            {
+              "branch": "feat/old",
+              "folder": "/wt/old",
+              "height": 334,
+              "id": "\(UUID().uuidString)",
+              "identity": "old@1",
+              "width": 560,
+              "x": 840,
+              "y": 80
+            }
+          ],
+          "id": "\(projectID.uuidString)",
+          "nodes": [],
+          "version": 2
+        }
+        """
+        let decoded = try JSONDecoder().decode(CanvasDocument.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.areas.count == 1)
+        #expect(decoded.areas[0].origin == nil)
+        #expect(decoded.areas[0].branch == "feat/old")
         #expect(place("/w/app/exportar/src", project: "/w") == export.id)
     }
 

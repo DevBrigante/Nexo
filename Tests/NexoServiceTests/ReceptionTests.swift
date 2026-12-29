@@ -69,7 +69,7 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, 9, 10, 11, 12, 13, 15, 16, protocolVersion] {
+        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
         let requests: [Request] = [
@@ -79,6 +79,12 @@ import Testing
             .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"),
             .inspectFolder("/private/tmp", .git(knownCommit: nil)), .resize(id, Grid(columns: 40, rows: 5)),
             .reopen(id, folder: "/private/tmp"),
+            .compareWorktree(WorktreeCompareRequest(
+                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
+            )),
+            .worktreeDiffSummary(WorktreeCompareRequest(
+                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
+            )),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

@@ -75,13 +75,18 @@ struct ContrastTests {
             ("tip", t.tipText, t.tipBackground),
             ("zoom percentage", t.text, t.toolbarBackground),
             ("show items", t.primaryButtonText, t.primaryButtonBackground),
+            ("unavailable button", t.secondary, t.frameHeader),
+            ("diff summary", t.success, t.dialogBackground),
+            ("diff context line", t.text, t.diffContextBackground),
+            ("diff removed line", t.error, t.diffRemovedBackground),
+            ("diff added line", t.success, t.diffAddedBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // The only exception: the approved design has the title of the active worktree in this blue on this background, and
-        // in the light theme that is 4.40. Nothing else may go below the limit because of it.
+        // The approved design has blue text on light blue tint in the worktree panel (4.40) and diff file list (4.30).
         #expect(Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5), "active worktree title")
+        #expect(Contrast.ratio(t.blue, t.diffActiveRow) >= (theme == .light ? 4.3 : 4.5), "active diff file")
     }
 
     @Test("icons", arguments: Theme.allCases)

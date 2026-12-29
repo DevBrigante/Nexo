@@ -405,4 +405,70 @@ private struct Traps {
         #expect(changed("smudge", "x") == [":(attr:filter=lfs)"] && changed("process", "x") == [":(attr:filter=lfs)"])
         #expect(changed("smudge", "x", "a b") == [".", ":(exclude,attr:!filter)", ":(exclude,attr:-filter)"])
     }
+
+    @Test func `comparing a hostile repository runs no diff driver, textconv, filter, hook or pager and neutralizes hostile text`() async throws {
+        let traps = try await Traps(), disk = traps.disk
+        let worktree = disk.base + "/wt-hostile"
+        try await disk.run(traps.project, "worktree", "add", "-b", "feat/ação-ç", worktree)
+
+        // Commit hostile files: leading dash, spaces/quotes/shell metachars, ANSI escape and BiDi override, plus tab indentation.
+        try "*.txt diff=trap filter=trap\n".write(toFile: worktree + "/.gitattributes", atomically: true, encoding: .utf8)
+        let hostileName = "a b \"c\" ; $(touch pwn).txt"
+        try "\tlet safe = \"\u{1B}[31mred\u{202E}evil\"\n".write(toFile: worktree + "/-flag.txt", atomically: true, encoding: .utf8)
+        try "hello\n".write(toFile: worktree + "/" + hostileName, atomically: true, encoding: .utf8)
+        try await disk.run(worktree, "add", "-A")
+        try await disk.run(worktree, "commit", "-m", "hostile files")
+
+        // Install traps across every diff/status/hook vector.
+        try await disk.run(traps.project, "config", "diff.external", try traps.program("ext-diff"))
+        try await disk.run(traps.project, "config", "diff.trap.command", try traps.program("diff-cmd"))
+        try await disk.run(traps.project, "config", "diff.trap.textconv", try traps.program("textconv", then: "cat"))
+        try await disk.run(traps.project, "config", "filter.trap.clean", try traps.program("clean", then: "cat"))
+        try await disk.run(traps.project, "config", "filter.trap.smudge", try traps.program("smudge", then: "cat"))
+        try await disk.run(traps.project, "config", "core.fsmonitor", try traps.program("monitor", then: "exit 1"))
+        try await disk.run(traps.project, "config", "core.pager", try traps.program("pager", then: "cat"))
+        try await disk.run(traps.project, "config", "core.editor", try traps.program("editor"))
+        _ = try traps.program("post-index-change", at: "trap/.git/hooks/post-index-change")
+
+        // Prove a careless git diff triggers the external diff trap first.
+        await traps.careless("diff", "main...feat/ação-ç")
+        try #require(try traps.fired().contains("ext-diff"))
+        try traps.clear()
+
+        let request = WorktreeCompareRequest(
+            project: traps.project, sourcePath: worktree, sourceBranch: "feat/ação-ç", targetBranch: "main"
+        )
+        let comparer = WorktreeComparer(git: disk.git, limits: WorktreeComparison.Limits(compare: .seconds(60), summary: .seconds(30)))
+        let report = await comparer.compare(request)
+        let sum = await comparer.summary(request)
+
+        // Zero traps fired during both full comparison and lightweight summary.
+        #expect(try traps.fired().isEmpty)
+        #expect(sum == .summary(WorktreeDiffSummary(files: 3, addedLines: 3, removedLines: 0)))
+
+        guard case .diff(let diff) = report else {
+            Issue.record("Expected .diff, got \(report)")
+            return
+        }
+        #expect(diff.files.map({ $0.path }).contains("-flag.txt"))
+        #expect(diff.files.map({ $0.path }).contains(hostileName))
+        let flagFile = try #require(diff.files.first(where: { $0.path == "-flag.txt" }))
+        let addedLine = try #require(flagFile.hunks.first?.lines.first(where: { $0.kind == .added }))
+        // Tab expanded to 4 spaces; ESC and BiDi override U+202E stripped.
+        #expect(addedLine.text == "+    let safe = \"[31mredevil\"")
+        #expect(!addedLine.text.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+        }))
+
+        // Conditional settings (`includeIf` in local scope) and partial clones are refused without running anything.
+        try await disk.run(traps.project, "config", "includeIf.onbranch:feat/.path", disk.base + "/extra")
+        #expect(await comparer.compare(request) == .problem(.conditionalSettings))
+        #expect(await comparer.summary(request) == .unavailable)
+        try await disk.run(traps.project, "config", "--unset", "includeIf.onbranch:feat/.path")
+
+        try await disk.run(traps.project, "config", "extensions.partialClone", "origin")
+        #expect(await comparer.compare(request) == .problem(.partialClone))
+        #expect(await comparer.summary(request) == .unavailable)
+        #expect(try traps.fired().isEmpty)
+    }
 }
