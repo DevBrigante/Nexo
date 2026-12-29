@@ -42,7 +42,10 @@ final class DialogView: ModalView {
         for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
         closeButton.onClick = { onAnswer(0) }
         secondary.setAccessibilityElement(!content.secondary.isEmpty)
-        setAccessibilityLabel(title.text)
+        title.accessibleText = content.spokenTitle
+        text.accessibleText = content.spokenText
+        secondary.accessibleText = content.spokenSecondary
+        setAccessibilityLabel(content.spokenTitle ?? content.title)
         // It does the same as the first button, which would be read twice.
         closeButton.setAccessibilityElement(false)
     }

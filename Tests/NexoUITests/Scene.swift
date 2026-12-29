@@ -123,7 +123,8 @@ final class TestService: @unchecked Sendable {
     init(
         folder: URL? = nil, firstPID: Int = 1000, git branches: LocalGit = LocalGit(timeout: .seconds(30)),
         timing: ServiceCore.Timing = .init(), inspectFolder: FolderInspecting? = nil,
-        readWorktrees: WorktreeReading? = nil, checkWorktree: WorktreeChecking? = nil
+        readWorktrees: WorktreeReading? = nil, checkWorktree: WorktreeChecking? = nil,
+        comparer: WorktreeComparer? = nil
     ) {
         var timing = timing
         timing.listLimit = .seconds(60)
@@ -150,7 +151,8 @@ final class TestService: @unchecked Sendable {
             lookInto: lookInto,
             readWorktrees: readWorktrees ?? { await reader.read($0) },
             checkWorktree: checkWorktree ?? { isOnDisk ? await reader.isStill($0, $1) : true },
-            maker: WorktreeMaker(git: git)
+            maker: WorktreeMaker(git: git),
+            comparer: comparer ?? WorktreeComparer(git: git)
         )
     }
 
@@ -371,10 +373,13 @@ final class FakeFolderPicker: FolderPicker {
     private(set) var questions: [String] = []
     /// What happens on the disk while the person chooses.
     var whilePicking: (() throws -> Void)?
+    /// The person takes this long to choose.
+    var isOpen = false
 
     func pick(message: String, prompt: String) async -> String? {
         questions.append(message)
         do { try whilePicking?() } catch { Issue.record("the disk did not change") }
+        while isOpen { try? await Task.sleep(for: .milliseconds(10)) }
         return answers.isEmpty ? nil : answers.removeFirst()
     }
 }
@@ -395,6 +400,13 @@ final class TestWindow: CanvasWindow {
     override func miniaturize(_ sender: Any?) { actions.append(.minimize) }
     override func makeKeyAndOrderFront(_ sender: Any?) {}
     override func orderFrontRegardless() { actions.append(.comeToFront) }
+}
+
+extension CanvasController {
+    /// Comes back when nothing is about to be told: whatever waits, waits for something else.
+    func finishTelling() async {
+        while let telling { await telling.value }
+    }
 }
 
 /// A window that never appears, a service and a temporary folder, with one project unless the test says otherwise.

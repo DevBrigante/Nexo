@@ -2,7 +2,7 @@ import CoreGraphics
 import NexoProtocol
 
 enum WorktreeField: Equatable, Sendable {
-    case base, branch, folder
+    case base, branch, folder, files
 }
 
 /// What is wrong with a field of the form, below it.
@@ -51,7 +51,7 @@ enum WorktreeRemedy {
         }
     }
 
-    fileprivate var button: String {
+    var button: String {
         switch self {
         case .review: "Rever destino"
         case .chooseFolder: "Escolher pasta…"
@@ -61,6 +61,9 @@ enum WorktreeRemedy {
 }
 
 extension DialogContent {
+    static let gitBusyText = "Outra operação está usando este repositório."
+    static let gitBusySecondary = "Aguarde a conclusão antes de tentar novamente."
+
     /// The worktree was not made, or not all of it.
     static func notCreated(_ problem: WorktreeProblem, folder: String, home: String) -> DialogContent {
         typealias D = Metrics.Dialog
@@ -86,9 +89,7 @@ extension DialogContent {
                 layout: .occupied, back: D.locateBackWidth, other: D.locateWidth
             )
         case .gitBusy:
-            return content(
-                "Git ocupado", "Outra operação está usando este repositório.", "Aguarde a conclusão antes de tentar novamente."
-            )
+            return content("Git ocupado", gitBusyText, gitBusySecondary)
         case .noSpace:
             return content(
                 "Espaço insuficiente", "A cópia não terminou. A origem foi preservada.",

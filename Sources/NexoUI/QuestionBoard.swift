@@ -8,6 +8,9 @@ final class QuestionBoard {
     weak var canvas: CanvasController?
     /// The question about leaving comes first, and until it is over nothing else is asked.
     var isLeaving = false
+    /// The window is closing, and there is nobody to ask anymore.
+    var isClosed = false
+    var canAsk: Bool { !isLeaving && !isClosed }
     private let canvasView: CanvasView
     private var onAnswer: ((Int?) -> Void)?
 
@@ -17,13 +20,16 @@ final class QuestionBoard {
 
     /// `onAnswer` gets the position of the button, or `nil` when the question went away or could not be asked.
     func show(_ content: DialogContent, over frameView: TerminalFrameView? = nil, onAnswer: @escaping (Int?) -> Void) {
-        if isLeaving { onAnswer(nil) } else { present(content, over: frameView, onAnswer: onAnswer) }
+        if !canAsk { onAnswer(nil) } else { present(content, over: frameView, onAnswer: onAnswer) }
     }
 
     /// Covers the canvas with this until `answer`. `onGone` comes when it leaves, whatever took it away, and also when it could
     /// not come.
-    func show(_ view: ModalView, onGone: @escaping () -> Void) {
-        if isLeaving { onGone() } else { present(view, over: nil) { _ in onGone() } }
+    func show(_ view: ModalView, onGone: @escaping () -> Void) { ask(view) { _ in onGone() } }
+
+    /// A question with a view of its own, which gives its answers to `answer`.
+    func ask(_ view: ModalView, onAnswer: @escaping (Int?) -> Void) {
+        if !canAsk { onAnswer(nil) } else { present(view, over: nil, onAnswer: onAnswer) }
     }
 
     func ask(_ content: DialogContent) async -> Int? {

@@ -31,6 +31,31 @@ public enum Request: Equatable, Sendable {
     /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
     /// meanwhile, also without the window, and one repository makes one at a time.
     case createWorktree(WorktreePlan)
+    /// Compares committed changes of a worktree against a target branch. Read-only. Answers `WorktreeCompareReport`.
+    case compareWorktree(WorktreeCompareRequest)
+    /// Lightweight diff counts for a worktree against a target branch. Read-only. Answers `WorktreeDiffSummaryReport`.
+    case worktreeDiffSummary(WorktreeCompareRequest)
+    case inspectLocalFiles(WorktreePlan)
+    case cancelLocalFiles(request: Int)
+    case createWorktreeWithFiles(WorktreePlan, ticket: UUID, fileIDs: [UUID])
+    /// Whether this worktree can be removed, and what would go with it. Changes nothing. The answer is a `RemovalReport`, and
+    /// may take as long as looking at every file does. `projects` are the folders of every project of the window: only it
+    /// knows them, and none of them goes with a worktree.
+    case inspectRemoval(folder: String, worktree: WorktreeClaim, projects: [String])
+    /// Looks at everything again, and takes the folder to the Trash only if it is still what `inspectRemoval` told. The branch
+    /// stays. The answer is a `RemovalOutcome`, and everything else goes on meanwhile, as with `createWorktree`.
+    case removeWorktree(ticket: UUID)
+    /// The person was told of the `StrandedFolder` with this `id` and does not want to hear of it again, also from the next
+    /// service. Does nothing to one that still waits where Nexo put it. Answers `Done` only when the disk has it no more.
+    case dismissStranded(UUID)
+    /// Checks everything again, and takes the branch of a worktree into another one when there is no conflict. When there is, it
+    /// only tells the files. The answer is an `IntegrationOutcome`. One repository has one operation at a time. The window that
+    /// leaves cancels it, but only before anything is written.
+    case startIntegration(WorktreeIntegrationPlan)
+    /// What is in a file in conflict. Read-only. Answers `ConflictReport`.
+    case readConflict(ConflictQuery)
+    /// The same as `startIntegration`, from the start, with a choice for each file in conflict.
+    case finishIntegration(ResolvedIntegration)
     /// Saves, and then ends the shells and the service. Nothing ends if a program is running in a terminal that is not in
     /// `confirmed`, or if saving fails. Without `saving`, the disk keeps what it already had. After `until`, in the `clock`
     /// of the service, nothing ends either: the person may have been told that it did not answer, and stayed.
@@ -150,8 +175,42 @@ extension Request: Codable {
             self = .branches(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "checkWorktree":
             self = .checkWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
-        case "createWorktree":
-            self = .createWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
+        case "createWorktree", "inspectLocalFiles", "createWorktreeWithFiles":
+            let payload = try payload()
+            let plan = try payload.decode(WorktreePlan.self, forKey: Key("plan"))
+            if name == "createWorktreeWithFiles" {
+                guard payload.allKeys.count == 3 else { throw NexoError.unknownRequest }
+                self = .createWorktreeWithFiles(
+                    plan, ticket: try payload.decode(UUID.self, forKey: Key("ticket")),
+                    fileIDs: try payload.decode([UUID].self, forKey: Key("fileIDs"))
+                )
+            } else {
+                guard payload.allKeys.count == 1 else { throw NexoError.unknownRequest }
+                self = name == "createWorktree" ? .createWorktree(plan) : .inspectLocalFiles(plan)
+            }
+        case "cancelLocalFiles":
+            self = .cancelLocalFiles(request: try payload().decode(Int.self, forKey: Key("request")))
+        case "compareWorktree":
+            self = .compareWorktree(try payload().decode(WorktreeCompareRequest.self, forKey: Key("request")))
+        case "worktreeDiffSummary":
+            self = .worktreeDiffSummary(try payload().decode(WorktreeCompareRequest.self, forKey: Key("request")))
+        case "inspectRemoval":
+            let payload = try payload()
+            self = .inspectRemoval(
+                folder: try payload.decode(String.self, forKey: Key("folder")),
+                worktree: try payload.decode(WorktreeClaim.self, forKey: Key("worktree")),
+                projects: try payload.decode([String].self, forKey: Key("projects"))
+            )
+        case "removeWorktree":
+            self = .removeWorktree(ticket: try payload().decode(UUID.self, forKey: Key("ticket")))
+        case "dismissStranded":
+            self = .dismissStranded(try payload().decode(UUID.self, forKey: Key("id")))
+        case "startIntegration":
+            self = .startIntegration(try payload().decode(WorktreeIntegrationPlan.self, forKey: Key("plan")))
+        case "readConflict":
+            self = .readConflict(try payload().decode(ConflictQuery.self, forKey: Key("query")))
+        case "finishIntegration":
+            self = .finishIntegration(try payload().decode(ResolvedIntegration.self, forKey: Key("resolved")))
         case "quit":
             let payload = try payload()
             self = .quit(
@@ -232,6 +291,43 @@ extension Request: Codable {
         case .createWorktree(let plan):
             var payload = payload("createWorktree")
             try payload.encode(plan, forKey: Key("plan"))
+        case .compareWorktree(let request):
+            var payload = payload("compareWorktree")
+            try payload.encode(request, forKey: Key("request"))
+        case .worktreeDiffSummary(let request):
+            var payload = payload("worktreeDiffSummary")
+            try payload.encode(request, forKey: Key("request"))
+        case .inspectLocalFiles(let plan):
+            var payload = payload("inspectLocalFiles")
+            try payload.encode(plan, forKey: Key("plan"))
+        case .cancelLocalFiles(let number):
+            var payload = payload("cancelLocalFiles")
+            try payload.encode(number, forKey: Key("request"))
+        case .createWorktreeWithFiles(let plan, let ticket, let fileIDs):
+            var payload = payload("createWorktreeWithFiles")
+            try payload.encode(plan, forKey: Key("plan"))
+            try payload.encode(ticket, forKey: Key("ticket"))
+            try payload.encode(fileIDs, forKey: Key("fileIDs"))
+        case .inspectRemoval(let folder, let worktree, let projects):
+            var payload = payload("inspectRemoval")
+            try payload.encode(folder, forKey: Key("folder"))
+            try payload.encode(worktree, forKey: Key("worktree"))
+            try payload.encode(projects, forKey: Key("projects"))
+        case .removeWorktree(let ticket):
+            var payload = payload("removeWorktree")
+            try payload.encode(ticket, forKey: Key("ticket"))
+        case .dismissStranded(let id):
+            var payload = payload("dismissStranded")
+            try payload.encode(id, forKey: Key("id"))
+        case .startIntegration(let plan):
+            var payload = payload("startIntegration")
+            try payload.encode(plan, forKey: Key("plan"))
+        case .readConflict(let query):
+            var payload = payload("readConflict")
+            try payload.encode(query, forKey: Key("query"))
+        case .finishIntegration(let resolved):
+            var payload = payload("finishIntegration")
+            try payload.encode(resolved, forKey: Key("resolved"))
         case .quit(let confirmed, let saving, let until):
             var payload = payload("quit")
             try payload.encode(confirmed, forKey: Key("confirmed"))

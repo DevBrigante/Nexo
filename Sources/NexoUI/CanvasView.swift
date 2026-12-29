@@ -42,10 +42,14 @@ final class CanvasView: NSView {
     var onDismissMap: (() -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
+    /// The same, of the one of the worktrees.
+    var onWorktreePanelGone: (() -> Void)?
     /// The person pressed Esc while a slow folder was being read.
     var onCancelReading: (() -> Void)?
     /// Nothing is over the terminals any more.
     var onUncover: (() -> Void)?
+    /// What the person was in the middle of ended, done or cancelled. See `isBusy`.
+    var onIdle: (() -> Void)?
     /// A press started to draw, move, resize or select.
     var onGesture: (() -> Void)?
     /// A key while the canvas has the keyboard.
@@ -379,6 +383,17 @@ final class CanvasView: NSView {
     /// Behind something the person has to leave first. The menu still works then, and nothing it does may reach the terminals.
     var isCovered: Bool { hasCard || window?.attachedSheet != nil }
 
+    /// In the middle of something that a question would cancel: moving, resizing or selecting terminals, drawing one, selecting
+    /// text, or going to another project.
+    var isBusy: Bool { isArranging || isDrawing || isToolActive || isTerminalDrag || isChangingWorkspace }
+    private var wasBusy = false
+
+    private func busyMayHaveChanged() {
+        let ended = wasBusy && !isBusy
+        wasBusy = isBusy
+        if ended { onIdle?() }
+    }
+
     /// Neither while drawing, moving or resizing, which would slip from under the pointer, nor while covered.
     private var takesGestures: Bool {
         if case .drawing = press { return false }
@@ -628,7 +643,10 @@ final class CanvasView: NSView {
             worktreePanel?.removeFromSuperview()
             worktreePanel = replacement
             worktreeBar.isOpen = replacement != nil
-            guard let replacement else { return placePanelAndNotice() }
+            guard let replacement else {
+                onWorktreePanelGone?()
+                return placePanelAndNotice()
+            }
             cancelArranging()
             deactivateTool()
             show(searchPanel: nil)
@@ -836,12 +854,15 @@ final class CanvasView: NSView {
         case arrangingCancelled
     }
 
-    private var press = Press.none
+    private var press = Press.none { didSet { busyMayHaveChanged() } }
     private var previewFolder = "~"
     private(set) var previewBranch: String?
     /// A stroke belongs to the canvas on screen. Wait for the destination before accepting another stroke.
     var isChangingWorkspace = false {
-        didSet { if isChangingWorkspace { deactivateTool() } }
+        didSet {
+            if isChangingWorkspace { deactivateTool() }
+            busyMayHaveChanged()
+        }
     }
     /// While active, pressing the canvas draws an area.
     private(set) var isToolActive = false {
@@ -851,6 +872,7 @@ final class CanvasView: NSView {
             updateChromeVisibility()
             updateCursor()
             onToolChange?(isToolActive)
+            busyMayHaveChanged()
         }
     }
 
@@ -1067,7 +1089,9 @@ final class CanvasView: NSView {
                     return true
                 }
             } else {
-                tookSpace = false
+                // A panel says it by itself: what is typed before its field comes is a text too.
+                let isInPanel = modal == nil && (searchPanel != nil || workspacePanel != nil)
+                tookSpace = event.charactersIgnoringModifiers == " " && !isInPanel && !(window?.firstResponder is NSTextInputClient)
             }
             if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
@@ -1109,8 +1133,14 @@ final class CanvasView: NSView {
     private var ignoresSecondClick = false
     /// Whether the last key was not for a terminal.
     private var tookKey = false
-    /// Whether the last key was a Space that the list or a button of a panel took.
+    /// Whether the last key was a Space that a list or a button took.
     private var tookSpace = false
+
+    /// An Esc that the input method kept for itself takes nothing away later: the next command may come without a key of its own.
+    func keyIsOver() {
+        searchPanel?.model.pendingAccent = nil
+        workspacePanel?.model.pendingAccent = nil
+    }
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         panel.model.pendingAccent = PendingAccent(in: window?.firstResponder, before: event)
@@ -1395,7 +1425,7 @@ final class CanvasView: NSView {
     /// `false` while another app is in front.
     private var isAppActive = true
     /// `true` from a press inside terminal text until its release, so the terminal keeps its cursor across exits.
-    private var isTerminalDrag = false
+    private var isTerminalDrag = false { didSet { busyMayHaveChanged() } }
 
     /// Whether the canvas may change the visible cursor right now.
     private var ownsPointer: Bool {

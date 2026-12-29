@@ -262,7 +262,7 @@ struct ManyProjectsTests {
             // What stays is about the service, which did stop.
             #expect(await waitUntil {
                 scene.canvas.frameViews.map(\.state.situation) == [.live]
-                    && scene.canvas.notice?.text.text != "A pasta app-pedidos não foi encontrada."
+                    && [nil, .serviceStopped].contains(scene.canvas.notice?.notice)
             })
             #expect(shells(service) == ["app-pedidos"])
         case .another, .nothing:

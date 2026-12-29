@@ -105,7 +105,14 @@ public enum Message {
 
     public static func readCall(_ body: Data) throws -> Call {
         guard let n = try? JSONDecoder().decode(Number.self, from: body).n else { throw NexoError.invalidFrame }
-        return Call(n: n, request: try? JSONDecoder().decode(Received<Request>.self, from: body).body)
+        let request = try? JSONDecoder().decode(Received<Request>.self, from: body).body
+        if body.count > 64 << 10 {
+            switch request {
+            case .inspectLocalFiles, .createWorktreeWithFiles: return Call(n: n, request: nil)
+            default: break
+            }
+        }
+        return Call(n: n, request: request)
     }
 
     static func readNumber(_ body: Data) throws -> Int {

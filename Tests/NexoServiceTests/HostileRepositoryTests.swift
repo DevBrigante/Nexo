@@ -17,6 +17,13 @@ private struct Traps {
         _ = try disk.folder("trap/.git/hooks")
     }
 
+    init(_ site: RemovalSite) throws {
+        (disk, project) = (site.disk, site.project)
+        traces = try disk.folder("traces")
+        _ = try disk.folder("app/.git/hooks")
+        _ = try disk.folder("app/.git/info")
+    }
+
     func fired() throws -> Set<String> { Set(try FileManager.default.contentsOfDirectory(atPath: traces)) }
 
     func clear() throws {
@@ -98,6 +105,110 @@ private struct Traps {
             #expect(try disk.files(made.path) == disk.files(traps.project))
             #expect(FileManager.default.contents(atPath: traps.project + "/.git/config") == settings)
         }
+    }
+
+    /// It has settings of its own, that nobody looks at.
+    @Test(arguments: [false, true], [false, true])
+    func `no program of a submodule runs while a worktree with it is looked at`(hasGitFile: Bool, isInstalled: Bool) async throws {
+        let site = try await RemovalSite(), traps = try Traps(site), disk = site.disk, found = try #require(await site.look().found)
+        let module = try await disk.repository("trees/exportar/module").folder, files = FileManager.default
+        try "*.txt filter=evil\n".write(toFile: module + "/.gitattributes", atomically: true, encoding: .utf8)
+        try "x\n".write(toFile: module + "/x.txt", atomically: true, encoding: .utf8)
+        try await disk.run(module, "add", "-A")
+        try await disk.run(module, "commit", "-m", "x")
+        let commit = try await disk.run(module, "rev-parse", "HEAD")
+        if hasGitFile {
+            let own = isInstalled ? site.project + "/.git/worktrees/exportar/modules/module" : disk.base + "/module.git"
+            try files.createDirectory(atPath: (own as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try files.moveItem(atPath: module + "/.git", toPath: own)
+            try "gitdir: \(own)\n".write(toFile: module + "/.git", atomically: true, encoding: .utf8)
+        }
+        try await disk.run(site.place, "update-index", "--add", "--cacheinfo", "160000,\(commit),module")
+        try await disk.run(site.place, "commit", "-m", "module")
+        for (name, rest) in [("clean", "cat"), ("process", "exit 1")] {
+            try await disk.run(module, "config", "filter.evil." + name, traps.program(name, then: rest))
+        }
+        try await disk.run(module, "config", "core.fsmonitor", traps.program("monitor", then: "exit 1"))
+        var date = 1_000_000.0
+        /// Git has to read the file again, and it may already know the last date.
+        func touch() throws {
+            date += 1000
+            try files.setAttributes([.modificationDate: Date(timeIntervalSince1970: date)], ofItemAtPath: module + "/x.txt")
+        }
+        try touch()
+        await traps.careless("-C", site.place, "status", "--ignore-submodules=none")
+        try await disk.run(module, "config", "--unset", "filter.evil.process")
+        try touch()
+        await traps.careless("-C", site.place, "status", "--ignore-submodules=none")
+        try #require(try traps.fired() == ["clean", "process", "monitor"])
+
+        for hasProcess in [false, true] {
+            if hasProcess { try await disk.run(module, "config", "filter.evil.process", disk.base + "/program-process") }
+            try touch()
+            try traps.clear()
+            #expect(await site.look().problem == .hasSubmodule)
+            #expect(await site.maker().remove(found, site.place, site.claim) { _ in nil }.look?.problem == .hasSubmodule)
+            #expect(try traps.fired().isEmpty)
+            // Without all this care, the one of the app would run them too.
+            await traps.careless(
+                "-c", "core.fsmonitor=false", "-C", site.place, "status", "--ignore-submodules=none",
+                environment: ["GIT_OPTIONAL_LOCKS": "0"]
+            )
+            try #require(try traps.fired().isSuperset(of: [hasProcess ? "process" : "clean"]))
+            try traps.clear()
+            try site.leaveHalfway()
+            #expect(await site.maker().recover().isEmpty && isPresent(site.place + "/module/x.txt"))
+            #expect(try traps.fired().isEmpty)
+        }
+    }
+
+    /// Git reads them again when it takes the record away.
+    @Test func `what only the settings of the worktree have is turned off to the end`() async throws {
+        let site = try await RemovalSite(), traps = try Traps(site)
+        try await site.disk.run(site.project, "config", "extensions.worktreeConfig", "true")
+        try await site.disk.run(site.place, "config", "--worktree", "hook.evil.command", traps.program("setting"))
+        try await site.disk.run(site.place, "config", "--worktree", "hook.evil.event", "reference-transaction")
+        let found = try #require(await site.look().found)
+        #expect(found.off.contains { $0.name == "hook.evil.enabled" && $0.value == "false" })
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        #expect(try traps.fired().isEmpty)
+    }
+
+    /// Looking at it, taking it away, bringing it back and what the next service does.
+    @Test func `no program of a repository runs while a worktree of it leaves`() async throws {
+        let site = try await RemovalSite(), traps = try Traps(site), disk = site.disk
+        let events = ["post-checkout", "reference-transaction", "post-index-change"]
+        for name in events { _ = try traps.program(name, at: "app/.git/hooks/" + name) }
+        await traps.careless("config", "core.fsmonitor", try traps.program("monitor", then: "exit 1"))
+        await traps.careless("config", "hook.evil.command", try traps.program("setting"))
+        for event in events { await traps.careless("config", "--add", "hook.evil.event", event) }
+        let filter = try traps.program("filter", then: "cat")
+        for name in ["clean", "smudge", "process"] { await traps.careless("config", "filter.evil." + name, filter) }
+        try traps.write("a.txt filter=evil\n", ".git/info/attributes")
+        /// Git has to read the file again, and to write what it found.
+        func touch() throws {
+            try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: site.place + "/a.txt")
+        }
+        try touch()
+        await traps.careless("-C", site.place, "status")
+        await traps.careless("worktree", "add", "-b", "one", disk.base + "/one")
+        var sprung = Set(events + ["monitor", "filter"])
+        if try await traps.hasSettingHooks() { sprung.insert("setting") }
+        try #require(try traps.fired() == sprung)
+
+        try traps.clear()
+        try touch()
+        #expect(await site.look().problem == .git(.needsPrograms))
+        // Of a file that this worktree does not have.
+        try traps.write("*.psd filter=evil\n", ".git/info/attributes")
+        #expect(try await site.remove(site.maker(site.moves(refusesTrash: true))).outcome == .refused)
+        #expect(try site.whole() == [.home])
+        try touch()
+        #expect(try await site.remove(site.maker()).outcome == .removed(branch: "feat/exportar"))
+        #expect(await site.maker().recover().isEmpty)
+        #expect(try site.whole() == [.trash])
+        #expect(try traps.fired().isEmpty)
+        try await site.expectBranch()
     }
 
     /// Each worktree may have settings of its own, and the ones of another are not in the list of what is turned off.
@@ -395,6 +506,9 @@ private struct Traps {
         #expect(GitPrograms(hook + line("command", "hook.a.enabled", "false"))?.isOff == true)
         #expect(GitPrograms(hook + line("command", "hook.a.enabled", "false") + line("command", "hook.a.enabled"))?.isOff == false)
         #expect(GitPrograms(line("local", "hook.jobs", "2"))?.off.isEmpty == true)
+        for (value, isPartial) in [(nil, true), ("yes", true), ("1", true), ("TRUE", true), ("off", false), ("", false)] as [(String?, Bool)] {
+            #expect(GitPrograms(line("local", "remote.o.promisor", value))?.isPartialClone == isPartial)
+        }
         for (scope, isConditional) in [("system", false), ("global", false), ("local", true), ("worktree", true)] {
             #expect(GitPrograms(line(scope, "includeif.onbranch:a.b.path", "/x"))?.isConditional == isConditional)
         }
@@ -404,5 +518,71 @@ private struct Traps {
         #expect(changed("clean", "x") == [] && changed("smudge", "cat") == [] && changed("required", "true") == [])
         #expect(changed("smudge", "x") == [":(attr:filter=lfs)"] && changed("process", "x") == [":(attr:filter=lfs)"])
         #expect(changed("smudge", "x", "a b") == [".", ":(exclude,attr:!filter)", ":(exclude,attr:-filter)"])
+    }
+
+    @Test func `comparing a hostile repository runs no diff driver, textconv, filter, hook or pager and neutralizes hostile text`() async throws {
+        let traps = try await Traps(), disk = traps.disk
+        let worktree = disk.base + "/wt-hostile"
+        try await disk.run(traps.project, "worktree", "add", "-b", "feat/ação-ç", worktree)
+
+        // Commit hostile files: leading dash, spaces/quotes/shell metachars, ANSI escape and BiDi override, plus tab indentation.
+        try "*.txt diff=trap filter=trap\n".write(toFile: worktree + "/.gitattributes", atomically: true, encoding: .utf8)
+        let hostileName = "a b \"c\" ; $(touch pwn).txt"
+        try "\tlet safe = \"\u{1B}[31mred\u{202E}evil\"\n".write(toFile: worktree + "/-flag.txt", atomically: true, encoding: .utf8)
+        try "hello\n".write(toFile: worktree + "/" + hostileName, atomically: true, encoding: .utf8)
+        try await disk.run(worktree, "add", "-A")
+        try await disk.run(worktree, "commit", "-m", "hostile files")
+
+        // Install traps across every diff/status/hook vector.
+        try await disk.run(traps.project, "config", "diff.external", try traps.program("ext-diff"))
+        try await disk.run(traps.project, "config", "diff.trap.command", try traps.program("diff-cmd"))
+        try await disk.run(traps.project, "config", "diff.trap.textconv", try traps.program("textconv", then: "cat"))
+        try await disk.run(traps.project, "config", "filter.trap.clean", try traps.program("clean", then: "cat"))
+        try await disk.run(traps.project, "config", "filter.trap.smudge", try traps.program("smudge", then: "cat"))
+        try await disk.run(traps.project, "config", "core.fsmonitor", try traps.program("monitor", then: "exit 1"))
+        try await disk.run(traps.project, "config", "core.pager", try traps.program("pager", then: "cat"))
+        try await disk.run(traps.project, "config", "core.editor", try traps.program("editor"))
+        _ = try traps.program("post-index-change", at: "trap/.git/hooks/post-index-change")
+
+        // Prove a careless git diff triggers the external diff trap first.
+        await traps.careless("diff", "main...feat/ação-ç")
+        try #require(try traps.fired().contains("ext-diff"))
+        try traps.clear()
+
+        let request = WorktreeCompareRequest(
+            project: traps.project, sourcePath: worktree, sourceBranch: "feat/ação-ç", targetBranch: "main"
+        )
+        let comparer = WorktreeComparer(git: disk.git, limits: WorktreeComparison.Limits(compare: .seconds(60), summary: .seconds(30)))
+        let report = await comparer.compare(request)
+        let sum = await comparer.summary(request)
+
+        // Zero traps fired during both full comparison and lightweight summary.
+        #expect(try traps.fired().isEmpty)
+        #expect(sum == .summary(WorktreeDiffSummary(files: 3, addedLines: 3, removedLines: 0)))
+
+        guard case .diff(let diff) = report else {
+            Issue.record("Expected .diff, got \(report)")
+            return
+        }
+        #expect(diff.files.map({ $0.path }).contains("-flag.txt"))
+        #expect(diff.files.map({ $0.path }).contains(hostileName))
+        let flagFile = try #require(diff.files.first(where: { $0.path == "-flag.txt" }))
+        let addedLine = try #require(flagFile.hunks.first?.lines.first(where: { $0.kind == .added }))
+        // Tab expanded to 4 spaces; ESC and BiDi override U+202E stripped.
+        #expect(addedLine.text == "+    let safe = \"[31mredevil\"")
+        #expect(!addedLine.text.unicodeScalars.contains(where: {
+            $0.properties.generalCategory == .control || $0.properties.generalCategory == .format
+        }))
+
+        // Conditional settings (`includeIf` in local scope) and partial clones are refused without running anything.
+        try await disk.run(traps.project, "config", "includeIf.onbranch:feat/.path", disk.base + "/extra")
+        #expect(await comparer.compare(request) == .problem(.conditionalSettings))
+        #expect(await comparer.summary(request) == .unavailable)
+        try await disk.run(traps.project, "config", "--unset", "includeIf.onbranch:feat/.path")
+
+        try await disk.run(traps.project, "config", "extensions.partialClone", "origin")
+        #expect(await comparer.compare(request) == .problem(.partialClone))
+        #expect(await comparer.summary(request) == .unavailable)
+        #expect(try traps.fired().isEmpty)
     }
 }

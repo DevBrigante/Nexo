@@ -22,6 +22,8 @@ public actor NexoClient {
 
     private var waiters: [Int: Waiter] = [:]
     private var disconnected = false
+    /// The last list of local files that came, while the service may still have it. It goes by the number of its request.
+    var localFiles: (ticket: UUID, number: Int)?
     private var closeWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// The channel reads the next frame only after `receive` returns. That is what holds back a service faster than the screen.
@@ -37,10 +39,17 @@ public actor NexoClient {
     /// may take the place of something newer. Like `receive`, it must not wait for a `request`.
     ///
     /// With `isCancellable`, cancelling the task ends the wait, and an answer that comes later is ignored. Only for what
-    /// changes nothing: the service does it all the same.
+    /// changes nothing: only a local file inspection also stops its work.
     public func request<R: Decodable & Sendable>(
         _ request: Request, as type: R.Type, isCancellable: Bool = false, onAnswer: (@Sendable (R) async -> Void)? = nil
     ) async throws -> R {
+        try await numbered(request, as: type, isCancellable: isCancellable, onAnswer: onAnswer).answer
+    }
+
+    /// The same, for whoever has to speak of the request later.
+    func numbered<R: Decodable & Sendable>(
+        _ request: Request, as type: R.Type, isCancellable: Bool = false, onAnswer: (@Sendable (R) async -> Void)? = nil
+    ) async throws -> (answer: R, number: Int) {
         guard !disconnected else { throw NexoError.channelClosed }
         lastNumber += 1
         let n = lastNumber
@@ -61,14 +70,16 @@ public actor NexoClient {
             }
         } onCancel: {
             // It gets its turn only after the waiter is there.
-            if isCancellable { Task { await self.stopWaiting(for: n) } }
+            if isCancellable { Task { await self.stopWaiting(for: n, request) } }
         }
-        return try Message.readResponse(body, as: type)
+        return (try Message.readResponse(body, as: type), n)
     }
 
     /// The answer takes the waiter away too, and whoever does it first is the one that goes on with it.
-    private func stopWaiting(for n: Int) {
-        waiters.removeValue(forKey: n)?.continuation.resume(throwing: CancellationError())
+    private func stopWaiting(for n: Int, _ request: Request) {
+        guard let waiter = waiters.removeValue(forKey: n) else { return }
+        if case .inspectLocalFiles = request { post(.cancelLocalFiles(request: n)) }
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     /// Who the service is, when it was not confirmed to be of the same build.

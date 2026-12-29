@@ -144,7 +144,7 @@ struct VoiceOverAccessibilityTests {
         scene.controller.closeMapPanel()
         #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
 
-        // Worktree form and branch list isolate VoiceOver to the modal card alone.
+        // Worktree form, branch list and local files isolate VoiceOver to the modal card alone.
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
         scene.canvas.show(notice: .reconnecting)
         scene.canvas.show(dialog: form)
@@ -155,6 +155,10 @@ struct VoiceOverAccessibilityTests {
         scene.canvas.show(dialog: branchList)
         let branchChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(branchChildren == [branchList])
+
+        let localFiles = LocalFilesView(theme: .light) { _ in }
+        scene.canvas.show(dialog: localFiles)
+        #expect((scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView } == [localFiles])
         scene.canvas.show(dialog: nil)
         scene.canvas.show(notice: nil)
 
@@ -320,6 +324,16 @@ struct VoiceOverAccessibilityTests {
         #expect(!tip.isAccessibilityElement())
         #expect(!tip.text.isAccessibilityElement())
     }
+}
+
+/// A text with an accent waiting, whose keys never get to macOS.
+private final class ComposingText: NSTextView {
+    private(set) var keys = 0
+    var isComposing = true
+
+    override func hasMarkedText() -> Bool { isComposing }
+    override func markedRange() -> NSRange { isComposing ? NSRange(location: 0, length: 1) : NSRange(location: NSNotFound, length: 0) }
+    override func keyDown(with event: NSEvent) { keys += 1 }
 }
 
 @MainActor
@@ -825,6 +839,24 @@ struct KeyboardAccessibilityTests {
         }
         scene.esc()
         #expect(!panel.isOpen())
+    }
+
+    /// The input method may take the accent away by itself, and then no command comes with the key.
+    @Test(arguments: Panel.allCases)
+    func `an accent that Esc found waiting counts only for that key`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene), field = try #require(panel.field())
+        await settle(scene)
+        let editor = ComposingText(frame: .zero)
+        try #require(scene.window.contentView).addSubview(editor)
+        try #require(scene.window.makeFirstResponder(editor))
+        editor.string = "alfa"
+        scene.esc()
+        #expect(editor.keys == 1 && panel.isOpen())
+        editor.isComposing = false
+        // As `⌘.` does, after something else was pasted.
+        editor.string = "alfa e beta"
+        #expect(field.delegate?.control?(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))) == true)
+        #expect(!panel.isOpen() && editor.string == "alfa e beta")
     }
 
     @Test(arguments: Panel.allCases)

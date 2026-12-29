@@ -69,16 +69,34 @@ import Testing
 
         // The same bytes with terminals open and without any.
         let hello = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
-        for version in [8, 9, 10, 11, 12, 13, 15, 16, protocolVersion] {
+        for version in [8, 9, 10, 11, 12, 13, 15, 16, 17, 18, 19, 21, 22, protocolVersion] {
             #expect(try await answers(reception, [Message.encode(.hello(version: version), n: 1)], count: 1) == [hello])
         }
+        let integration = WorktreeIntegrationPlan(
+            project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main",
+            expectedSourceCommit: "", expectedTargetCommit: ""
+        )
+        let plan = WorktreePlan(project: "/a", start: .new(branch: "b", from: .branch("main")), folder: "/b")
         let requests: [Request] = [
+            .inspectLocalFiles(plan), .cancelLocalFiles(request: 1),
+            .createWorktreeWithFiles(plan, ticket: UUID(), fileIDs: [UUID()]),
             .list, .attach(id), .detach(id),
             .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
             .close(id, evenIfRunning: true), .quit(confirmed: states.map(\.id)), .shutdownService, .systemExit, .clock,
             .appearance(ProtocolTestPalette.palette), .inspect(folder: "/private/tmp"),
             .inspectFolder("/private/tmp", .git(knownCommit: nil)), .resize(id, Grid(columns: 40, rows: 5)),
             .reopen(id, folder: "/private/tmp"),
+            .removeWorktree(ticket: UUID()), .dismissStranded(UUID()),
+            .inspectRemoval(folder: "/private/tmp", worktree: WorktreeClaim(project: "/private/tmp", identity: ""), projects: []),
+            .compareWorktree(WorktreeCompareRequest(
+                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
+            )),
+            .worktreeDiffSummary(WorktreeCompareRequest(
+                project: "/private/tmp", sourcePath: "/private/tmp/wt", sourceBranch: "feat/a", targetBranch: "main"
+            )),
+            .startIntegration(integration),
+            .readConflict(ConflictQuery(plan: integration, path: Data("a.txt".utf8))),
+            .finishIntegration(ResolvedIntegration(plan: integration, choices: [ConflictChoice(path: Data("a.txt".utf8), side: .target)])),
         ]
         for request in requests {
             let refusal = #"{"body":{"error":"versionMismatch"},"n":1}"#

@@ -201,6 +201,57 @@ private func model(
         #expect(place("/w/app/exportar/src", project: "/w") == export.id)
     }
 
+    @Test func `area origin persists in layout files and legacy files without origin still decode`() throws {
+        let base = FileManager.default.temporaryDirectory.appending(path: "nexo-origin-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: base) }
+
+        let projectID = UUID()
+        let file = LayoutFile(base: base, id: projectID)
+        let withOrigin = CanvasArea(
+            folder: "/wt/filtros", branch: "feat/filtros", identity: "filtros@1", origin: "release/v1", frame: rect(840, 80)
+        )
+        let withoutOrigin = CanvasArea(
+            folder: "/wt/timeout", branch: "fix/timeout", identity: "timeout@1", frame: rect(1540, 80)
+        )
+        let document = CanvasDocument(id: projectID, areas: [withOrigin, withoutOrigin])
+        #expect(document.version == 2)
+        try file.write(document)
+
+        guard case .current(let loaded) = file.read() else {
+            Issue.record("Expected .current layout")
+            return
+        }
+        #expect(loaded.areas.count == 2)
+        #expect(loaded.areas[0].origin == "release/v1")
+        #expect(loaded.areas[1].origin == nil)
+
+        // Legacy layout JSON without the optional `origin` field decodes cleanly at version 2.
+        let legacyJSON = """
+        {
+          "areas": [
+            {
+              "branch": "feat/old",
+              "folder": "/wt/old",
+              "height": 334,
+              "id": "\(UUID().uuidString)",
+              "identity": "old@1",
+              "width": 560,
+              "x": 840,
+              "y": 80
+            }
+          ],
+          "id": "\(projectID.uuidString)",
+          "nodes": [],
+          "version": 2
+        }
+        """
+        let decoded = try JSONDecoder().decode(CanvasDocument.self, from: Data(legacyJSON.utf8))
+        #expect(decoded.areas.count == 1)
+        #expect(decoded.areas[0].origin == nil)
+        #expect(decoded.areas[0].branch == "feat/old")
+    }
+
     @Test func `when the service no longer has them, the area stays where the last one was`() {
         let export = area("/exportar")
         let (m, _) = model([(rect(500, 600, 300, 200), export.id)], [export], active: export.id)
@@ -227,6 +278,27 @@ private func model(
         m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
         m.remove(ids[0])
         #expect(m.savedDocument.nodes.isEmpty && m.document.areas.map(\.frame) == [rect(500, 600)])
+    }
+
+    @Test func `one that was removed leaves what is in it to the project, also what waits for the service`() {
+        let export = area("/exportar"), search = area("/busca", rect(900, 0))
+        let (m, ids) = model([
+            (rect(0, 0), export.id), (rect(600, 0), export.id), (rect(900, 0), search.id), (rect(0, 600), nil),
+        ], [export, search], active: export.id, camera: Camera(origin: CGPoint(x: 40, y: 20), scale: 0.5))
+        let before = m.document
+        // The service is not there to say what is alive.
+        m.reconcile(alive: [], visibleArea: screen, keepingPlaces: true)
+        #expect(m.removeArea(export.id))
+        #expect(m.savedDocument.nodes.map(\.id) == ids && m.savedDocument.nodes.map(\.area) == [nil, nil, search.id, nil])
+        m.reconcile(alive: zip(ids, before.nodes).map { ($0, $1.frame.size) }, visibleArea: screen)
+        #expect(m.document.areas == [search] && m.activeArea == nil && m.document.camera == before.camera)
+        #expect(m.document.nodes.map(\.id) == ids && m.document.nodes.map(\.area) == [nil, nil, search.id, nil])
+        #expect(m.document.nodes.map(\.frame) == before.nodes.map(\.frame))
+
+        // Not in use, and with nothing left in it.
+        let after = m.document
+        #expect(!m.removeArea(export.id) && m.document == after)
+        #expect(m.removeArea(search.id) && m.document.areas.isEmpty && m.document.nodes.map(\.id) == ids)
     }
 
     // MARK: What Git says

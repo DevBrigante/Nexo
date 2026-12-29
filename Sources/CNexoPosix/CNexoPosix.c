@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/ioctl.h>
 #include <sys/proc.h>
 #include <sys/socket.h>
@@ -17,6 +18,22 @@
 #include <termios.h>
 #include <unistd.h>
 #include <util.h>
+
+int nexo_supports_copy_renames(const char *folder) {
+    struct attrlist attributes = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
+    };
+    struct {
+        uint32_t length;
+        vol_capabilities_attr_t volume;
+    } result = {0};
+    if (getattrlist(folder, &attributes, &result, sizeof result, FSOPT_NOFOLLOW) != 0 ||
+        result.length != sizeof result) return 0;
+    const uint32_t needed = VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
+    const int index = VOL_CAPABILITIES_INTERFACES;
+    return (result.volume.valid[index] & result.volume.capabilities[index] & needed) == needed;
+}
 
 // Only system calls run between fork and exec: the parent process has several threads.
 static void run_in_child(const char *path, char *const argv[], char *const envp[],
@@ -257,9 +274,11 @@ pid_t nexo_parent(pid_t pid) {
 
 int nexo_process_folder(pid_t pid, char *folder, size_t size) {
     struct proc_vnodepathinfo info;
-    if (proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info) != sizeof info) return -1;
-    if (info.pvi_cdir.vip_path[0] == 0) return -1;
-    return strlcpy(folder, info.pvi_cdir.vip_path, size) < size ? 0 : -1;
+    errno = 0;
+    if (whole_record(proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &info, sizeof info), sizeof info) != 0) return -1;
+    if (info.pvi_cdir.vip_path[0] != 0 && strlcpy(folder, info.pvi_cdir.vip_path, size) < size) return 0;
+    errno = EIO;
+    return -1;
 }
 
 int nexo_system_name(pid_t pid, char *name, size_t size) {
@@ -323,6 +342,62 @@ int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity) {
         if (session == shell && group != shell) groups[jobs++] = group;
     }
     return jobs;
+}
+
+// Adds to a list what is not there yet. -1 when it does not fit.
+static int add_process(pid_t *list, int count, int capacity, pid_t pid) {
+    for (int i = 0; i < count; i++) {
+        if (list[i] == pid) return count;
+    }
+    if (count == capacity) {
+        errno = E2BIG;
+        return -1;
+    }
+    list[count] = pid;
+    return count + 1;
+}
+
+int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity) {
+    int total, found = 0;
+    pid_t *all = all_processes(&total);
+    if (!all) return -1;
+    if (total <= 0) found = -1;
+    for (int i = 0; i < total && found >= 0; i++) {
+        if (all[i] > 1 && all[i] != shell && getsid(all[i]) == shell) found = add_process(programs, found, capacity, all[i]);
+    }
+    free(all);
+    // What one of them started may have opened another session.
+    for (int i = -1; i < found; i++) {
+        pid_t children[256];
+        int count = nexo_children(i < 0 ? shell : programs[i], children, 256);
+        if (count < 0) return -1;
+        for (int j = 0; j < count && found >= 0; j++) found = add_process(programs, found, capacity, children[j]);
+    }
+    return found;
+}
+
+static int is_ours(pid_t pid) {
+    // A number may be used again while this looks, and the way up would have no end.
+    for (int i = 0; i < 64 && pid > 1; i++) {
+        if (pid == getpid()) return 1;
+        pid = nexo_parent(pid);
+    }
+    return 0;
+}
+
+int nexo_other_programs(pid_t *programs, int capacity) {
+    int total, found = 0;
+    pid_t *all = all_processes(&total);
+    if (!all) return -1;
+    if (total <= 0) found = -1;
+    for (int i = 0; i < total && found >= 0; i++) {
+        struct proc_bsdshortinfo info;
+        // One that has just exited, or that is not to be known.
+        if (all[i] <= 1 || proc_pidinfo(all[i], PROC_PIDT_SHORTBSDINFO, 0, &info, sizeof info) != sizeof info) continue;
+        if (info.pbsi_uid == getuid() && !is_ours(all[i])) found = add_process(programs, found, capacity, all[i]);
+    }
+    free(all);
+    return found;
 }
 
 void nexo_signal_session(pid_t session, int number) {

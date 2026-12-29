@@ -57,11 +57,11 @@ final class LocalGit: Sendable {
             let base = directory == "/" ? "" : directory
             var information = stat()
             if stat(base + "/.git", &information) == 0 {
-                return gitFolder(base, information.st_mode).flatMap { content(of: $0 + "/HEAD") }.flatMap(branch)
+                guard let git = gitFolder(base, information.st_mode) else { return nil }
+                return content(of: git + "/HEAD", followingLinks: true).flatMap(branch)
             }
             guard errno == ENOENT || errno == ENOTDIR, !base.isEmpty else { return nil }
-            directory = base.lastIndex(of: "/").map { String(base[..<$0]) } ?? ""
-            if directory.isEmpty { directory = "/" }
+            directory = FolderPlace.split(base)?.parent ?? "/"
         }
     }
 
@@ -70,16 +70,19 @@ final class LocalGit: Sendable {
         let path = base + "/.git"
         if mode & S_IFMT == S_IFDIR { return path }
         let prefix = "gitdir:"
-        guard let text = content(of: path), text.hasPrefix(prefix) else { return nil }
+        guard let text = content(of: path, followingLinks: true), text.hasPrefix(prefix) else { return nil }
         let target = text.dropFirst(prefix.count).drop { $0 == " " }
         guard !target.isEmpty else { return nil }
-        return target.hasPrefix("/") ? String(target) : base + "/" + target
+        return FolderPlace.isAbsolute(String(target)) ? String(target) : base + "/" + target
     }
 
     /// Without the line break at the end. The repository may come from anyone: only an ordinary and small file is read, and
-    /// opening a pipe does not wait for the other side.
-    static func content(of path: String) -> String? {
-        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    /// opening a pipe does not wait for the other side. A link may lead to any file of the person. Git makes none in what it
+    /// keeps, except for an old `HEAD`, and follows one in the place of `.git`.
+    ///
+    /// Without `followingLinks`, none in the whole path: whoever asks starts from a folder that has none.
+    static func content(of path: String, followingLinks: Bool = false) -> String? {
+        let descriptor = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW_ANY))
         guard descriptor >= 0 else { return nil }
         defer { close(descriptor) }
         var information = stat()
@@ -114,8 +117,10 @@ final class LocalGit: Sendable {
     /// `refs/heads/main` is `main`.
     static func branchName(ofReference reference: String) -> String? {
         let prefix = "refs/heads/"
-        guard reference.hasPrefix(prefix) else { return nil }
-        let name = String(CleanName.withoutControls(String(reference.dropFirst(prefix.count))).prefix(nameLimit))
+        // By the bytes: an accent right after the bar is one letter with it, and still starts the name.
+        guard reference.utf8.starts(with: prefix.utf8) else { return nil }
+        let rest = String(decoding: reference.utf8.dropFirst(prefix.utf8.count), as: UTF8.self)
+        let name = String(CleanName.withoutControls(rest).prefix(nameLimit))
         // What repositories in the reftable format leave here for those that do not know it.
         return name.isEmpty || name == ".invalid" ? nil : name
     }

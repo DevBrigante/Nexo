@@ -18,7 +18,17 @@ final class WorktreePanelModel {
         case list
         case retry
         case create
+        case remove
+        case compare
         case close
+    }
+
+    /// Of a worktree of this project.
+    enum Removal: Equatable {
+        case none
+        /// The service is looking at the one in this folder.
+        case checking(String)
+        case underway
     }
 
     var theme: Theme
@@ -34,10 +44,24 @@ final class WorktreePanelModel {
         }
     }
     var onCanvasFolders: Set<String> { didSet { syncSelection() } }
+    /// Lightweight diff summaries keyed by worktree path.
+    var summaries: [String: WorktreeDiffSummary] = [:]
+    /// Whether the single main worktree's status was read and confirmed clean (`treesSingle`).
+    var isOnlyWorktreeClean = false
     /// Whether the last row makes another worktree.
     var canCreate = false { didSet { if canCreate != oldValue { syncSelection() } } }
+    /// Resolves whether a given worktree can be compared right now.
+    @ObservationIgnored var canCompareWorktree: (Worktree) -> Bool = { _ in false }
+    /// The same, to take it away.
+    @ObservationIgnored var canRemoveWorktree: (Worktree) -> Bool = { _ in false }
+    var removal = Removal.none { didSet { if removal != oldValue { syncSelection() } } }
     /// Of the selected row, or `createRow`.
-    private(set) var selectedPath: String?
+    private(set) var selectedPath: String? {
+        didSet {
+            // What the service answers now would be about a row that the person left.
+            if case .checking(let path) = removal, comparedWorktree?.path != path { onLeaveRemoval() }
+        }
+    }
     var focus: Focus = .list
     /// Blue ring shows only after Tab or Shift+Tab, and hides on click.
     var showsFocusRing = false
@@ -62,6 +86,9 @@ final class WorktreePanelModel {
 
     let onSelect: (Worktree) -> Void
     @ObservationIgnored var onCreate: () -> Void = {}
+    @ObservationIgnored var onCompare: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onRemove: (Worktree) -> Void = { _ in }
+    @ObservationIgnored var onLeaveRemoval: () -> Void = {}
     let onRetry: () -> Void
     let onClose: () -> Void
 
@@ -101,11 +128,31 @@ final class WorktreePanelModel {
         WorktreePresentation.isEnabled(worktree, onCanvas: onCanvasFolders)
     }
 
+    func hasUniqueTitle(_ worktree: Worktree) -> Bool {
+        let title = WorktreePresentation.title(of: worktree)
+        return worktrees.count(where: { WorktreePresentation.title(of: $0) == title }) == 1
+    }
+
     var enabledWorktrees: [Worktree] { worktrees.filter(isEnabled) }
     /// The rows the person can go to, in order.
     private var rows: [String] { enabledWorktrees.map(\.path) + (showsCreate ? [Self.createRow] : []) }
     /// Without a list there is no repository to make it in.
     var showsCreate: Bool { canCreate && !worktrees.isEmpty }
+
+    /// The worktree targeted by the footer buttons. Keeps the last worktree row while Tab visits `Nova worktree`.
+    var comparedWorktree: Worktree? {
+        let candidate = (selectedPath == Self.createRow ? lastWorktreePath : selectedPath) ?? activePath
+        return candidate.flatMap { path in worktrees.first { $0.path == path } }
+    }
+
+    var canCompareSelected: Bool {
+        comparedWorktree.map(canCompareWorktree) ?? false
+    }
+
+    var canRemoveSelected: Bool {
+        removal != .underway && comparedWorktree.map(canRemoveWorktree) ?? false
+    }
+    var isChecking: Bool { if case .checking = removal { true } else { false } }
 
     var focusOrder: [Focus] {
         var stops: [Focus] = []
@@ -115,6 +162,9 @@ final class WorktreePanelModel {
             stops.append(.list)
         }
         if showsCreate { stops.append(.create) }
+        // Also while the service looks, or the keyboard would lose its place.
+        if case .list = content, canRemoveSelected { stops.append(.remove) }
+        if case .list = content, canCompareSelected { stops.append(.compare) }
         stops.append(.close)
         return stops
     }
@@ -135,7 +185,7 @@ final class WorktreePanelModel {
             isChosen = true
             selectedPath = Self.createRow
             scroll(to: Self.createRow)
-        case .list:
+        case .list, .remove, .compare:
             let enabled = enabledWorktrees.map(\.path)
             let restored = [lastWorktreePath, selectedPath, activePath].compactMap(\.self).first { enabled.contains($0) }
                 ?? enabled.first
@@ -149,6 +199,16 @@ final class WorktreePanelModel {
     func select(_ worktree: Worktree) {
         guard isEnabled(worktree) else { return }
         onSelect(worktree)
+    }
+
+    func compareSelected() {
+        guard let worktree = comparedWorktree, canCompareWorktree(worktree) else { return }
+        onCompare(worktree)
+    }
+
+    func removeSelected() {
+        guard let worktree = comparedWorktree, canRemoveSelected, !isChecking else { return }
+        onRemove(worktree)
     }
 
     func rowMoved(_ path: String, isInView: Bool) {
@@ -172,7 +232,11 @@ final class WorktreePanelModel {
         scroll(to: chosen)
         guard isAnother else { return }
         if let worktree = worktrees.first(where: { $0.path == chosen }) {
-            onAnnounce(WorktreePresentation.spokenName(of: worktree, isOnly: worktrees.count == 1))
+            let isOnly = worktrees.count == 1
+            onAnnounce(WorktreePresentation.spokenName(
+                of: worktree, isOnly: isOnly, summary: summaries[worktree.path],
+                isCleanOnly: isOnly && isOnlyWorktreeClean, hasUniqueTitle: hasUniqueTitle(worktree)
+            ))
         } else {
             onAnnounce(WorktreePresentation.createTitle)
         }
@@ -185,6 +249,10 @@ final class WorktreePanelModel {
             if content == .unreadable { onRetry() }
         case .close:
             if isFocusChosen { onClose() }
+        case .compare:
+            if isFocusChosen { compareSelected() }
+        case .remove:
+            if isFocusChosen { removeSelected() }
         case .create:
             guard showsCreate else { return }
             if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
@@ -213,6 +281,7 @@ final class WorktreePanelModel {
                 + CGFloat(max(0, items.count - 1)) * P.rowSpacing
                 + (truncated ? P.truncatedTop + P.truncatedHeight : 0)
                 + (showsCreate ? createTop(rows: items.count) + P.rowHeight : 0)
+                + P.footerHeight(single: items.count == 1)
         }
         return P.header + Metrics.border + body
     }
@@ -309,7 +378,7 @@ private struct WorktreePanelView: View {
         }
         .onChange(of: model.focus) { _, focus in
             switch focus {
-            case .close, .retry, .create: focusedControl = focus
+            case .close, .retry, .create, .remove, .compare: focusedControl = focus
             case .list: focusedControl = nil
             }
         }
@@ -373,47 +442,90 @@ private struct WorktreePanelView: View {
                 .padding(.top, P.retryTop - P.messageGap)
             }
         case .list(let items, let truncated):
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(alignment: .leading, spacing: P.rowSpacing) {
-                        ForEach(items, id: \.path) { worktree in
-                            WorktreeRowView(
-                                worktree: worktree,
-                                isSelected: model.selectedPath == worktree.path,
-                                isEnabled: model.isEnabled(worktree),
-                                isOnly: items.count == 1,
-                                selectedTitle: tokens.blue,
-                                tokens: tokens
-                            ) {
-                                model.select(worktree)
+            VStack(spacing: 0) {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: P.rowSpacing) {
+                            ForEach(items, id: \.path) { worktree in
+                                WorktreeRowView(
+                                    worktree: worktree,
+                                    isSelected: model.selectedPath == worktree.path,
+                                    isEnabled: model.isEnabled(worktree),
+                                    isOnly: items.count == 1,
+                                    summary: model.summaries[worktree.path],
+                                    isCleanOnly: items.count == 1 && model.isOnlyWorktreeClean,
+                                    hasUniqueTitle: model.hasUniqueTitle(worktree),
+                                    selectedTitle: tokens.blue,
+                                    tokens: tokens
+                                ) {
+                                    model.select(worktree)
+                                }
+                                .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
+                                .id(worktree.path)
                             }
-                            .onRowMoved { model.rowMoved(worktree.path, isInView: $0) }
-                            .id(worktree.path)
+                            if truncated {
+                                Text(WorktreePresentation.truncatedNotice(count: items.count))
+                                    .font(Fonts.rowSubtitle.swiftUI)
+                                    .foregroundStyle(tokens.secondary.swiftUI)
+                                    .lineLimit(1)
+                                    .padding(.leading, P.rowLeading)
+                                    .padding(.top, P.truncatedTop - P.rowSpacing)
+                            }
+                            if model.showsCreate { createRow(isDivided: items.count > 1) }
                         }
-                        if truncated {
-                            Text(WorktreePresentation.truncatedNotice(count: items.count))
-                                .font(Fonts.rowSubtitle.swiftUI)
-                                .foregroundStyle(tokens.secondary.swiftUI)
-                                .lineLimit(1)
-                                .padding(.leading, P.rowLeading)
-                                .padding(.top, P.truncatedTop - P.rowSpacing)
-                        }
-                        if model.showsCreate { createRow(isDivided: items.count > 1) }
+                        .padding(.leading, P.listLeading)
+                        .padding(.trailing, P.listTrailing)
+                        .padding(.top, P.listTop)
+                        .padding(.bottom, P.listBottom)
                     }
-                    .padding(.leading, P.listLeading)
-                    .padding(.trailing, P.listTrailing)
-                    .padding(.top, P.listTop)
-                    .padding(.bottom, P.listBottom)
+                    .scrollIndicators(.never)
+                    // The one in use may be far down, and the main one is always the last.
+                    .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
+                    .onChange(of: model.scroll) { _, scroll in
+                        if let path = scroll.path { proxy.scrollTo(path) }
+                    }
                 }
-                .scrollIndicators(.never)
-                // The one in use may be far down, and the main one is always the last.
-                .onAppear { if let path = model.selectedPath { proxy.scrollTo(path) } }
-                .onChange(of: model.scroll) { _, scroll in
-                    if let path = scroll.path { proxy.scrollTo(path) }
-                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                footer(isSingle: items.count == 1)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+    }
+
+    /// What can be done with the selected worktree.
+    private func footer(isSingle: Bool) -> some View {
+        let isEnabled = model.canCompareSelected
+        return HStack(spacing: P.footerSpacing) {
+            SwiftUIButton(
+                title: model.isChecking ? "Conferindo…" : "Remover…",
+                style: model.canRemoveSelected && !model.isChecking ? .normal : .unavailable,
+                tokens: tokens,
+                width: P.removeWidth
+            ) {
+                model.removeSelected()
+            }
+            .focused($focusedControl, equals: .remove)
+            .focusOutline(
+                model.canRemoveSelected && model.showsFocusRing && model.focus == .remove,
+                radius: Metrics.Dialog.buttonRadius, tokens: tokens
+            )
+            SwiftUIButton(
+                title: "Comparar",
+                style: isEnabled ? .primary : .unavailable,
+                tokens: tokens,
+                width: P.compareWidth
+            ) {
+                model.compareSelected()
+            }
+            .focused($focusedControl, equals: .compare)
+            .focusOutline(
+                isEnabled && model.showsFocusRing && model.focus == .compare,
+                radius: Metrics.Dialog.buttonRadius, tokens: tokens
+            )
+        }
+        .padding(.leading, P.footerLeading)
+        .padding(.trailing, P.footerTrailing)
+        .padding(.top, isSingle ? P.singleFooterTop : P.footerTop)
+        .padding(.bottom, P.footerBottom)
     }
 
     @ViewBuilder
@@ -461,14 +573,28 @@ struct WorktreeRowView: View {
     let isEnabled: Bool
     /// The project has no other worktree.
     let isOnly: Bool
+    /// Lightweight diff summary when available.
+    var summary: WorktreeDiffSummary? = nil
+    /// Whether the single main worktree's status was read and confirmed clean.
+    var isCleanOnly: Bool = false
+    /// Whether this worktree's title is unique in its list.
+    var hasUniqueTitle: Bool = false
     /// The two panels differ in it.
     let selectedTitle: ColorValue
     let tokens: Tokens
     let action: () -> Void
 
     private var title: String { WorktreePresentation.title(of: worktree) }
-    private var parts: (state: String?, folder: String) { WorktreePresentation.subtitleParts(of: worktree, isOnly: isOnly) }
-    private var spokenName: String { WorktreePresentation.spokenName(of: worktree, isOnly: isOnly) }
+    private var parts: (state: String?, folder: String) {
+        WorktreePresentation.subtitleParts(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
+    }
+    private var spokenName: String {
+        WorktreePresentation.spokenName(
+            of: worktree, isOnly: isOnly, summary: summary, isCleanOnly: isCleanOnly, hasUniqueTitle: hasUniqueTitle
+        )
+    }
 
     var body: some View {
         if isEnabled {

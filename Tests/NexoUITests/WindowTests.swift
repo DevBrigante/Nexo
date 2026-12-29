@@ -968,9 +968,12 @@ struct DrawingTests {
             let slack: CGFloat = kind.action == nil ? 2 : 1
             #expect(abs(frame.minX - minX) <= slack && abs(frame.maxX - maxX) <= slack, "\(kind): \(frame)")
         }
+        let integration = CanvasNotice.merged(WorktreeCompareRequest(
+            project: "/a", sourcePath: "/b", sourceBranch: "feat/filtros", targetBranch: "main"
+        ))
         for kind in [
             CanvasNotice.shellFailedToOpen, .layoutNotSaved, .alreadyOpen("a"), .folderLocated(path: "/a", restored: true),
-            .layout(.done(.move, count: 2)), .layout(.done(.align)), .layout(.undone(.align)), .layout(.redone(.move)),
+            .layout(.done(.move, count: 2)), .layout(.done(.align)), .layout(.undone(.align)), .layout(.redone(.move)), integration,
         ] { #expect(kind.isRounder, "\(kind)") }
         for kind in [
             CanvasNotice.destinationChanged, .damagedLayout, .newerLayout, .listFull, .serviceStopped, .textNotSaved,
@@ -984,6 +987,7 @@ struct DrawingTests {
             .destinationChanged, .noService, .reconnecting, .serviceStopped, .otherVersion, .layoutNotSaved, .textNotSaved,
             .otherLayoutNotSaved(Workspace(id: UUID(), folder: "/tmp/app-pedidos")), .listNotSaved, .newerList, .listFull,
             .textNotRemoved, .newerLayout, .damagedLayout, .placesLost(20), .newerSession, .unreadableSession, .terminalsLost(20),
+            integration,
         ] {
             scene.canvas.show(notice: kind)
             scene.window.layoutIfNeeded()

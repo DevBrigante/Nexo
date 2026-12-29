@@ -65,7 +65,11 @@ extension Disk {
     /// Everything in the repository, with what is in each file.
     func contents(_ folder: String) throws -> [String: Data] {
         try FileManager.default.subpathsOfDirectory(atPath: folder).reduce(into: [:]) {
-            $0[$1] = FileManager.default.contents(atPath: folder + "/" + $1) ?? Data()
+            let path = folder + "/" + $1
+            var info = stat()
+            // One of the tests has gigabytes, with nothing in them.
+            let isLarge = stat(path, &info) == 0 && info.st_size > 64 << 20
+            $0[$1] = isLarge ? Data("\(info.st_size)".utf8) : FileManager.default.contents(atPath: path) ?? Data()
         }
     }
 

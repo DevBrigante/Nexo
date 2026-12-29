@@ -43,7 +43,7 @@ struct WorktreeRecords {
         let file = folder + "/.git"
         var info = stat()
         if stat(file, &info) != 0 { return Self.refusal(errno) }
-        guard let target = LocalGit.gitFolder(folder, info.st_mode) else { return Self.reason(file) }
+        guard let target = LocalGit.gitFolder(folder, info.st_mode) else { return Self.reason(file, followingLinks: true) }
         guard let record = GitCommand.resolved(target) else { return Self.refusal(errno) }
         if record == common { return .main }
 
@@ -58,7 +58,7 @@ struct WorktreeRecords {
         let place = String(back.dropLast(ending.count))
         // The text has to be the same: behind a link there may be another worktree of this same repository. Git may also
         // write a path from the record, and then it tells the folder without links.
-        if place.hasPrefix("/") {
+        if FolderPlace.isAbsolute(place) {
             guard place == folder else { return .other }
         } else {
             guard let told = GitCommand.resolved(record + "/" + place), let here = GitCommand.resolved(folder)
@@ -84,23 +84,28 @@ struct WorktreeRecords {
             let record = records + "/" + $0
             // Without what is around it, as Git tells it in the list.
             guard let lock = LocalGit.content(of: record + "/locked")?.trimmingCharacters(in: .init(charactersIn: " \t\r\n")),
-                  reasons.contains(lock),
-                  let back = LocalGit.content(of: record + "/gitdir") else { return false }
-            return URL(filePath: Self.path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
+                  reasons.contains(lock) else { return false }
+            return Self.leads(record, to: folder)
         }
     }
 
+    /// Whether Git takes this record for the one of this folder, whatever is there now.
+    static func leads(_ record: String, to folder: String) -> Bool {
+        guard let back = LocalGit.content(of: record + "/gitdir") else { return false }
+        return URL(filePath: path(back, in: record)).standardized.path(percentEncoded: false) == folder + "/.git"
+    }
+
     private static func path(_ path: String, in folder: String) -> String {
-        path.hasPrefix("/") ? path : folder + "/" + path
+        FolderPlace.isAbsolute(path) ? path : folder + "/" + path
     }
 
     private static func refusal(_ reason: Int32) -> Owner {
         [ENOENT, ENOTDIR, ELOOP, ENAMETOOLONG].contains(reason) ? .other : .unreadable(reason)
     }
 
-    /// Why a file that is there gave nothing: the disk refuses it, or it is not one of Git.
-    private static func reason(_ file: String) -> Owner {
-        let descriptor = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
+    /// Why a file that is there gave nothing: the disk refuses it, or it is not one of Git. As it was read.
+    private static func reason(_ file: String, followingLinks: Bool = false) -> Owner {
+        let descriptor = open(file, O_RDONLY | O_NONBLOCK | O_CLOEXEC | (followingLinks ? 0 : O_NOFOLLOW_ANY))
         guard descriptor >= 0 else { return refusal(errno) }
         close(descriptor)
         return .other

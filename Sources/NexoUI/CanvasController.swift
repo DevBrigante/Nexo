@@ -22,6 +22,10 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
+    /// The person asked for the panel of the worktrees.
+    var onShowWorktrees: (() -> Void)?
+    /// The folders of all the projects of the window, which a worktree may not take along.
+    var projectFolders: () -> [String] = { [] }
     /// True while the person is locating a project folder, so automatic shell recovery waits.
     var isProjectLocating: (() -> Bool)?
     /// Whether what is in the folder of the project is still the project.
@@ -57,6 +61,21 @@ final class CanvasController {
         )
         creator.canvas = self
         return creator
+    }()
+    private(set) lazy var comparer: WorktreeCompareController = {
+        let comparer = WorktreeCompareController(
+            canvasView: canvasView, connection: connection, notices: notices, questions: questions, environment: environment
+        )
+        comparer.canvas = self
+        return comparer
+    }()
+
+    private(set) lazy var remover: WorktreeRemover = {
+        let remover = WorktreeRemover(
+            canvasView: canvasView, connection: connection, notices: notices, questions: questions, environment: environment
+        )
+        remover.canvas = self
+        return remover
     }()
 
     /// Whether this project is the one on the screen.
@@ -165,8 +184,28 @@ final class CanvasController {
 
     private var making: Making?
     private var isMakingInUse: Bool { making?.choice == areaChoice }
-    /// Where the branches of the areas made here started. Only in memory.
+    /// Where the branches of the areas made here started, when not a branch (e.g. a commit hash). Only in memory.
     private var origins: [UUID: String] = [:]
+    /// Identifies a cached worktree diff summary so stale results leave immediately when identity, branch, or target changes.
+    struct WorktreeSummaryKey: Hashable {
+        let path: String
+        let identity: String?
+        let branch: String
+        let target: String
+    }
+
+    /// Lightweight diff summaries keyed by worktree path for the current reported worktrees only.
+    private(set) var worktreeSummaries: [String: WorktreeDiffSummary] = [:]
+    private var summariesByKey: [WorktreeSummaryKey: WorktreeDiffSummary] = [:]
+    /// Cached clean status for a single-worktree repository (`treesSingle`), evicted on any mismatch.
+    private var singleCleanKey: WorktreeSummaryKey?
+    private var summaryTask: Task<Void, Never>?
+    private static let maxSummaryWorktrees = 20
+
+    var isOnlyWorktreeClean: Bool {
+        guard reported.count == 1, let only = reported.first, let key = singleStatusKey(for: only) else { return false }
+        return singleCleanKey == key
+    }
     /// The terminal that had the keyboard when the dialog opened. `nil` when the canvas had it.
     private weak var inUseBeforeDialog: TerminalFrameView?
     /// What was selected then.
@@ -367,6 +406,8 @@ final class CanvasController {
             self?.giveKeyboardBack()
             self?.tellFailureLater()
         }
+        canvasView.onWorktreePanelGone = { [weak self] in self?.remover.cancel() }
+        canvasView.onIdle = { [weak self] in self?.tellFailureLater() }
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
@@ -393,6 +434,7 @@ final class CanvasController {
             forgetFoldersGivenUp()
             lastKnownProjectBranch = nil
             lastWorktreeReadFailed = false
+            stopSummaries(clearing: true)
             worktrees.forget()
         }
         // Before the list of projects goes to the disk: with only one of the two there, showing the folder again works.
@@ -410,6 +452,7 @@ final class CanvasController {
     func deactivate() {
         keyboardChoice += 1
         questions.answer(nil)
+        comparer.leaveProject()
         finishLoading()
         restoreGrid()
         if isSettled { savePending() } else { cameraSave?.cancel() }
@@ -425,11 +468,14 @@ final class CanvasController {
         isActive = false
         pendingChoice = nil
         lastWorktreeReadFailed = false
+        stopSummaries(clearing: false)
         worktrees.leave()
-        // The ones about the terminals and the layout of this project come back with it.
+        // The ones about the terminals and the layout of this project come back with it, and so does the one of a removal that
+        // goes on. The one of a result does not.
         notices.dismiss {
             switch $0 {
-            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged: true
+            case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
+                 .removing, .areaRemoved, .merged: true
             default: false
             }
         }
@@ -488,6 +534,7 @@ final class CanvasController {
             inUseBeforeDialog = inUse.flatMap(canvasView.frameView)
             outlinedUnderDialog = inUseBeforeDialog
         }
+        remover.showProgress()
         if let layoutNotice, !alive.isEmpty {
             self.layoutNotice = nil
             notices.notify(layoutNotice)
@@ -533,6 +580,7 @@ final class CanvasController {
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
         stopCheckingFolders()
+        stopSummaries(clearing: false)
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
         canvasView.show(enlarged: nil)
         if let focused = canvasView.frameViews.first(where: \.isFocused) {
@@ -672,6 +720,8 @@ final class CanvasController {
         lastWorktreeReadFailed = report == .unreadable
         if case .noRepository = report {
             lastKnownProjectBranch = nil
+            stopSummaries(clearing: true)
+            onWorktreesChange?()
         } else if case .repository(let worktrees, _) = report, let current = worktrees.first(where: \.isCurrent) {
             lastKnownProjectBranch = current.title
         }
@@ -686,6 +736,140 @@ final class CanvasController {
             worktree(around: folder).map { !$0.isCurrent && $0.folder == .ready } ?? false
         }))
         reopenMissingShells()
+        refreshSummaries(for: worktrees)
+    }
+
+    /// Default comparison target for `worktree`: saved `CanvasArea.origin`, falling back to the main worktree's branch.
+    func compareTarget(for worktree: Worktree) -> String? {
+        let area = model.area(of: worktree.path, identity: worktree.identity)
+        let target = area?.origin ?? reported.first(where: \.isMain)?.branch
+        return WorktreePresentation.canCompare(worktree, targetBranch: target) ? target : nil
+    }
+
+    func canCompare(_ worktree: Worktree) -> Bool {
+        compareTarget(for: worktree) != nil && remover.leaving?.path != worktree.path
+    }
+
+    func summaryKey(for worktree: Worktree) -> WorktreeSummaryKey? {
+        guard worktree.folder == .ready, let branch = worktree.branch, let target = compareTarget(for: worktree) else {
+            return nil
+        }
+        return WorktreeSummaryKey(path: worktree.path, identity: worktree.identity, branch: branch, target: target)
+    }
+
+    private func singleStatusKey(for worktree: Worktree) -> WorktreeSummaryKey? {
+        guard worktree.isMain, worktree.folder == .ready, worktree.creation == .done, let branch = worktree.branch else {
+            return nil
+        }
+        return WorktreeSummaryKey(path: worktree.path, identity: worktree.identity, branch: branch, target: branch)
+    }
+
+    private func worktreeSummary(for worktree: Worktree) -> WorktreeDiffSummary? {
+        summaryKey(for: worktree).flatMap { summariesByKey[$0] }
+    }
+
+    /// Rebuilds the path-indexed dictionary strictly from entries matching the current reported worktrees.
+    private func syncVisibleSummaries(for worktrees: [Worktree]) -> Bool {
+        var visible: [String: WorktreeDiffSummary] = [:]
+        for worktree in worktrees {
+            if let key = summaryKey(for: worktree), let summary = summariesByKey[key] {
+                visible[worktree.path] = summary
+            }
+        }
+        guard visible != worktreeSummaries else { return false }
+        worktreeSummaries = visible
+        return true
+    }
+
+    /// Fetches lightweight diff summaries one worktree at a time after a worktree list read, with no repeating timer.
+    /// Evicts any cached entry whose path, identity, branch, or target no longer matches the current worktree list.
+    private func refreshSummaries(for worktrees: [Worktree]) {
+        stopSummaries(clearing: false)
+        let validKeys = Set(worktrees.compactMap(summaryKey(for:)))
+        let pruned = summariesByKey.filter { validKeys.contains($0.key) }
+        summariesByKey = pruned
+        let expectedSingleKey: WorktreeSummaryKey? = worktrees.count == 1 ? singleStatusKey(for: worktrees[0]) : nil
+        let singleChanged = singleCleanKey != nil && singleCleanKey != expectedSingleKey
+        if singleChanged { singleCleanKey = nil }
+        let visibleChanged = syncVisibleSummaries(for: worktrees)
+        if visibleChanged || singleChanged {
+            showAreas()
+            onWorktreesChange?()
+        }
+        guard isOnScreen, let client = connection.client else { return }
+
+        // Single-worktree repository: check clean status once with the summary timeout so `treesSingle` can show
+        // "Principal · sem alterações" when confirmed clean.
+        if worktrees.count == 1, let key = expectedSingleKey {
+            let request = WorktreeCompareRequest(
+                project: workspace.folder, sourcePath: key.path,
+                sourceBranch: key.branch, targetBranch: key.target
+            )
+            summaryTask = Task { [weak self] in
+                guard !Task.isCancelled, let self, self.isOnScreen, self.connection.client === client else { return }
+                let report = try? await client.request(
+                    .worktreeDiffSummary(request), as: WorktreeDiffSummaryReport.self, isCancellable: true
+                )
+                guard !Task.isCancelled, self.isOnScreen, self.connection.client === client else { return }
+                guard self.reported.count == 1, let only = self.reported.first,
+                      self.singleStatusKey(for: only) == key else { return }
+                let nextKey: WorktreeSummaryKey? = if case .summary(let s)? = report,
+                    s.files == 0, s.addedLines == 0, s.removedLines == 0 { key } else { nil }
+                if self.singleCleanKey != nextKey {
+                    self.singleCleanKey = nextKey
+                    self.onWorktreesChange?()
+                }
+            }
+            return
+        }
+
+        let onCanvas = onCanvasAreaFolders
+        let eligible = worktrees
+            .filter { summaryKey(for: $0) != nil }
+            .sorted { lhs, rhs in
+                let leftOn = onCanvas.contains(lhs.path), rightOn = onCanvas.contains(rhs.path)
+                return leftOn && !rightOn
+            }
+            .prefix(Self.maxSummaryWorktrees)
+        let requests: [(key: WorktreeSummaryKey, request: WorktreeCompareRequest)] = eligible.compactMap { worktree in
+            guard let key = summaryKey(for: worktree) else { return nil }
+            return (
+                key,
+                WorktreeCompareRequest(
+                    project: workspace.folder, sourcePath: key.path,
+                    sourceBranch: key.branch, targetBranch: key.target
+                )
+            )
+        }
+        guard !requests.isEmpty else { return }
+        summaryTask = Task { [weak self] in
+            for item in requests {
+                guard !Task.isCancelled, let self, self.isOnScreen, self.connection.client === client else { return }
+                let report = try? await client.request(
+                    .worktreeDiffSummary(item.request), as: WorktreeDiffSummaryReport.self, isCancellable: true
+                )
+                guard !Task.isCancelled, self.isOnScreen, self.connection.client === client else { return }
+                guard self.reported.contains(where: { self.summaryKey(for: $0) == item.key }) else { continue }
+                let updated: WorktreeDiffSummary? = if case .summary(let summary)? = report { summary } else { nil }
+                if self.summariesByKey[item.key] != updated {
+                    self.summariesByKey[item.key] = updated
+                    if self.syncVisibleSummaries(for: self.reported) {
+                        self.showAreas()
+                        self.onWorktreesChange?()
+                    }
+                }
+            }
+        }
+    }
+
+    private func stopSummaries(clearing: Bool) {
+        summaryTask?.cancel()
+        summaryTask = nil
+        if clearing {
+            summariesByKey = [:]
+            worktreeSummaries = [:]
+            singleCleanKey = nil
+        }
     }
 
     private func listed(_ worktree: Worktree) -> ListedWorktree {
@@ -753,9 +937,12 @@ final class CanvasController {
         self.making = nil
         model.reserved = nil
         if let worktree,
-           let area = model.addArea(for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place) {
+           let area = model.addArea(
+               for: listed(worktree), visibleArea: canvasView.visibleArea, at: making.place,
+               origin: making.plan.originBranch
+           ) {
             ready = area
-            origins[area] = making.plan.origin
+            if making.plan.originBranch == nil, let origin = making.plan.origin { origins[area] = origin }
             if isInUse { model.activate(area) }
             save()
         }
@@ -768,9 +955,79 @@ final class CanvasController {
         if let label = area?.accessibilityLabel() { environment().announce(label) }
     }
 
+    // MARK: Removing a worktree
+
+    /// Whether there is anything to ask the service about. It says why one cannot leave. While one is being integrated, there
+    /// may still be conflicts to resolve in it.
+    func canRemove(_ worktree: Worktree) -> Bool {
+        isOnScreen && connection.client != nil && !worktree.isMain && worktree.creation == .done && !remover.isRemoving
+            && comparer.unansweredSource != worktree.path
+    }
+
+    /// Its folder is not there anymore, and its area leaves. The camera stays, and so does whatever is being done on the canvas.
+    func worktreeRemoved(_ worktree: Worktree) {
+        // Its button leads to a comparison of what is not there anymore.
+        if isActive { notices.dismiss { if case .merged(let request) = $0 { request.sourcePath == worktree.path } else { false } } }
+        guard let area = model.area(of: worktree.path, identity: worktree.identity)?.id else { return }
+        model.removeArea(area)
+        origins[area] = nil
+        save()
+        guard isActive else { return }
+        showAreas()
+        showDestination()
+        onWorktreesChange?()
+    }
+
+    // MARK: What the person has to hear
+
+    /// Of the last result that came. Each waits with whoever asked for it, and they are told in this order.
+    private var lastTurn = 0
+
+    func newTurn() -> Int {
+        lastTurn += 1
+        return lastTurn
+    }
+
+    /// With the project on the screen, nothing over it and nothing being done in it.
+    private var canTell: Bool {
+        questions.canAsk && isOnScreen && !canvasView.isCovered && !canvasView.isBusy
+    }
+
+    /// One result at a time. Whoever takes away what is over the canvas, ends what the person was doing, or brings the project
+    /// to the screen, calls this. `expected` is what the person has just asked for, and with nothing before it, it does not wait
+    /// for a notice that leaves by itself.
+    func tellFailure(expecting expected: Int? = nil) {
+        guard canTell else { return }
+        // The person was going to leave, and stayed.
+        if comparer.returnToConflicts() { return }
+        let isExpected = expected != nil && nextTurn == expected
+        guard isExpected || notices.temporary == nil else { return }
+        // It was already on the canvas, and came before the ones that wait.
+        if !isExpected, notices.showInterrupted() { return }
+        guard let turn = nextTurn else { return }
+        if turn == creator.turn {
+            creator.tellFailure()
+        } else if turn == remover.turn {
+            remover.tellOutcome()
+        } else {
+            comparer.tellOutcome()
+        }
+        // One that shows nothing leaves its place to the next.
+        if canTell, nextTurn != nil { tellFailureLater() }
+    }
+
+    var nextTurn: Int? { [creator.turn, remover.turn, comparer.turn].compactMap(\.self).min() }
+
+    /// The next look at what waits, when something asked for one.
+    private(set) var telling: Task<Void, Never>?
+
     /// Not now: whatever was over the canvas is still leaving.
-    private func tellFailureLater() {
-        Task { [weak self] in self?.creator.tellFailure() }
+    func tellFailureLater() {
+        guard telling == nil else { return }
+        telling = Task { [weak self] in
+            self?.telling = nil
+            self?.tellFailure()
+        }
     }
 
     // MARK: Areas
@@ -809,19 +1066,26 @@ final class CanvasController {
         }
         var displays: [AreaDisplay] = []
         if let frame = liveBounds(of: nil), let label = projectAreaLabel {
+            let current = reported.first(where: \.isCurrent)
+            let projectSummary = current.flatMap(worktreeSummary(for:))
             displays.append(AreaDisplay(
                 id: nil, title: label, isDetached: reported.contains { $0.isCurrent && $0.branch == nil }, folder: "",
-                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil)
+                areaFrame: frame, isEmpty: false, isHighlighted: isHighlighted(nil), isActive: isActiveArea(nil),
+                diffSummary: projectSummary
             ))
         }
         for area in model.document.areas {
             let title = area.branch.map(WorktreePresentation.cleanBranch)
                 ?? ProgramList.name(ofFolder: area.folder, home: "")
+            let areaWorktree = reported.first { model.area(of: $0.path, identity: $0.identity)?.id == area.id }
+            let areaSummary = areaWorktree.flatMap(worktreeSummary(for:))
             displays.append(AreaDisplay(
                 id: area.id, title: title, isDetached: isDetached(area),
                 folder: CleanName.withoutControls(TerminalFrameView.abbreviate(area.folder, home: home)),
                 areaFrame: liveBounds(of: area.id) ?? area.frame, isEmpty: model.isEmpty(area.id),
-                isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id), origin: origins[area.id]
+                isHighlighted: isHighlighted(area.id), isActive: isActiveArea(area.id),
+                origin: area.origin.map(WorktreePresentation.cleanBranch) ?? origins[area.id],
+                diffSummary: areaSummary
             ))
         }
         if let making {
@@ -1128,7 +1392,11 @@ final class CanvasController {
         case nil: break
         }
         // After a failure the reason is still on the canvas, and drawing an area must not create anything.
-        guard let client = await connection.connect(), isStillThere(destination) else { return }
+        guard let client = await connection.connect() else { return }
+        guard isStillThere(destination) else {
+            if isActive { notices.notify(.destinationChanged) }
+            return
+        }
 
         let request = Request.open(
             id: id, project: workspace.id, folder: destination.folder, expectedBranch: expectedBranch,
@@ -1392,6 +1660,7 @@ final class CanvasController {
             await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
         }
         isChoosingFolder = false
+        tellFailureLater()
         if chosen == nil { await reopenShells(backIn: folder) }
         resumeMissingReopen()
     }

@@ -34,7 +34,13 @@ struct Tokens: Sendable {
     let progressTrack: ColorValue
     /// Background of the toolbar icon while its tool is active, with the blue icon on top.
     let activeIconBackground, selectedRowBackground: ColorValue
+    /// Backgrounds for the comparison modal: active file row and diff lines.
+    let diffActiveRow, diffContextBackground, diffRemovedBackground, diffAddedBackground: ColorValue
+    /// The same for what a choice gives in a file in conflict.
+    let previewKeptBackground, previewChosenBackground: ColorValue
     let fieldBackground, fieldBorder: ColorValue
+    /// Of a box to check that stands alone in a form. In a list it has the one of the fields.
+    let checkBoxBorder: ColorValue
     let brandBackground, brandStroke, brandDot: ColorValue
     let tipBackground, tipText: ColorValue
     let cursorOutline, cursorLines, cursorMiddle: ColorValue
@@ -84,8 +90,15 @@ struct Tokens: Sendable {
             progressTrack: color(0xDADCE0, 0x3A3B40),
             activeIconBackground: color(0xE6F1FF, 0x2A3B52),
             selectedRowBackground: color(0xE6F1FF, 0x2A3B52),
+            diffActiveRow: color(0xE4EEFD, 0x2A3B52),
+            diffContextBackground: color(0xF4F5F6, 0x1C1D20),
+            diffRemovedBackground: color(0xFFE7E5, 0x3D2225),
+            diffAddedBackground: color(0xDEF3E7, 0x1B3529),
+            previewKeptBackground: color(0xF0F1F3, 0x1C1D20),
+            previewChosenBackground: color(0xDDF2E5, 0x1B3529),
             fieldBackground: color(0xFFFFFF, 0x1C1D20),
             fieldBorder: color(0xDADCE0, 0x3E3F44),
+            checkBoxBorder: color(0xA2A6A9, 0x76797F),
             brandBackground: color(0x1C1D20, 0x1C1D20),
             brandStroke: color(0xFFFFFF, 0xFFFFFF),
             brandDot: color(0x6FAFFF, 0x6FAFFF),

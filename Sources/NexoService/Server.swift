@@ -2,6 +2,7 @@ import Dispatch
 import Foundation
 import MachO
 import NexoProtocol
+import NexoStorage
 
 /// The `nexo-service` program: makes sure there is only one per user and hands each connection to `Reception`.
 public enum Server {
@@ -24,7 +25,9 @@ public enum Server {
     static func listen(expecting window: CodeHash?) -> Int32 {
         let address = ServiceAddress.standard()
         if let failure = takeLock(address) { return failure }
-        let core = ServiceCore(store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower())
+        let core = ServiceCore(
+            store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder)
+        )
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
         // Before the socket: whoever finds the service may already ask it to end.
         answerSignals(core, reception)
@@ -45,6 +48,10 @@ public enum Server {
         source.activate()
         Task { await core.start() }
         dispatchMain()
+    }
+
+    static func maker(in folder: URL) -> WorktreeMaker {
+        WorktreeMaker(git: GitCommand(), journal: PrivateFolder(folder).subfolder("removals"))
     }
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.

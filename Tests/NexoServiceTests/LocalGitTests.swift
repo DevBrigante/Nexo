@@ -58,6 +58,16 @@ final class TestRepositories {
 @Suite(.timeLimit(.minutes(2))) struct LocalGitTests {
     private let git = LocalGit(timeout: .seconds(30))
 
+    /// For Swift, a mark after a bar makes one character with it. For the disk it is the start of a name.
+    @Test func `a name that starts with a mark changes nothing in where the branch comes from`() async throws {
+        let repositories = try TestRepositories(), worktree = repositories.folder + "/\u{301}fix"
+        let nexo = try repositories.repository("\u{301}nexo"), inside = try repositories.create("\u{301}nexo/\u{301}src/\u{301}deep")
+        try repositories.git(nexo, "worktree", "add", "--quiet", "-b", "fix/timeout", worktree)
+        for (folder, branch) in [(nexo, "main"), (inside, "main"), (worktree, "fix/timeout")] {
+            #expect(await git.head(of: folder) == branch)
+        }
+    }
+
     @Test func `the branch of a repository, of a folder in it, of a worktree and of a loose commit`() async throws {
         let repositories = try TestRepositories()
         let nexo = try repositories.repository("nexo")

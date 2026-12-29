@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/// 1 only when the volume reports both atomic swap and exclusive rename.
+int nexo_supports_copy_renames(const char *folder);
+
 // On error, the functions return -1 and leave the reason in errno.
 
 /// Opens a PTY and runs `path` in it, inside `folder`. Succeeds only after the exec has worked.
@@ -48,6 +51,7 @@ pid_t nexo_foreground_group(int master);
 int nexo_group_members(pid_t group, pid_t *members, int capacity);
 /// Works for the processes of any user. Only with ESRCH has the process exited, even if nobody has noticed it yet.
 pid_t nexo_parent(pid_t pid);
+/// With ESRCH the process has exited.
 int nexo_process_folder(pid_t pid, char *folder, size_t size);
 int nexo_system_name(pid_t pid, char *name, size_t size);
 /// Copies argc (int) followed by the executable path and the arguments, the way the system stores them.
@@ -62,6 +66,15 @@ int nexo_shell_has_programs(pid_t shell);
 /// its own. A helper is not one: it lost its parent, opened another session, or works for the prompt in the group of the shell.
 /// Fails when the system does not tell or when the shell has more than `capacity` children.
 int nexo_shell_jobs(pid_t shell, pid_t *groups, int capacity);
+
+/// Fills `programs` with everything alive that the shell started: what is in its session, and the children of all of it. One
+/// that opened another session and lost its parent is not found. Fails when the system does not tell or with more than
+/// `capacity`.
+int nexo_shell_programs(pid_t shell, pid_t *programs, int capacity);
+
+/// Fills `programs` with everything alive of this user, whoever started it, but for this process and what descends from it.
+/// Fails when the system does not tell or with more than `capacity`.
+int nexo_other_programs(pid_t *programs, int capacity);
 
 /// Sends the signal to every process of the session. Also works after the leader has exited.
 void nexo_signal_session(pid_t session, int number);

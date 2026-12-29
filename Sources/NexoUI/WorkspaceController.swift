@@ -14,7 +14,7 @@ final class WorkspaceController {
     private let shared: Shared
     /// For those that may still be waiting for something when the window is gone.
     private lazy var settings: () -> WindowEnvironment = { [shared] in shared.environment }
-    private lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
+    private(set) lazy var notices = NoticeBoard(canvasView: canvasView, environment: settings)
     private lazy var questions = QuestionBoard(canvasView: canvasView)
     private lazy var secureInput = SecureInput(system: environment.secureInput)
     private(set) lazy var connection = ServiceConnection(
@@ -109,6 +109,7 @@ final class WorkspaceController {
         }
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
+        notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
         active.takeCanvas()
     }
 
@@ -239,6 +240,8 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        // Whoever waits for the service hears that it is gone, and has nobody to tell.
+        questions.isClosed = true
         startChoice()
         closePanel()
         closeWorktreePanel()
@@ -512,10 +515,24 @@ final class WorkspaceController {
             }
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
+        model.summaries = active.worktreeSummaries
+        model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
         model.canCreate = active.canCreateWorktree
+        model.canCompareWorktree = { [weak self] worktree in
+            self?.active.canCompare(worktree) ?? false
+        }
+        model.removal = active.remover.state
+        model.canRemoveWorktree = { [weak self] in self?.active.canRemove($0) ?? false }
+        model.onRemove = { [weak self] in self?.active.remover.inspect($0) }
+        model.onLeaveRemoval = { [weak self] in self?.active.remover.cancel() }
         model.onCreate = { [weak self] in
             self?.closeWorktreePanel()
             self?.active.creator.open()
+        }
+        model.onCompare = { [weak self] worktree in
+            guard let self, let target = self.active.compareTarget(for: worktree) else { return }
+            self.closeWorktreePanel()
+            self.active.comparer.open(for: worktree, targetBranch: target)
         }
         canvasView.show(worktreePanel: WorktreePanelHostView(model: model))
         active.worktrees.refresh()
@@ -726,7 +743,10 @@ final class WorkspaceController {
                 panel.model.isReading = active.isReadingWorktrees
                 panel.model.activeFolder = active.activeAreaFolder
                 panel.model.onCanvasFolders = active.onCanvasAreaFolders
+                panel.model.summaries = active.worktreeSummaries
+                panel.model.isOnlyWorktreeClean = active.isOnlyWorktreeClean
                 panel.model.canCreate = active.canCreateWorktree
+                panel.model.removal = active.remover.state
                 // It is as tall as its list.
                 canvasView.placePanelAndNotice()
             }
@@ -917,6 +937,7 @@ final class WorkspaceController {
         defer {
             isPicking = false
             isPickingLocation = false
+            active.tellFailureLater()
         }
         return await environment.folderPicker.pick(message: message, prompt: prompt)
     }
@@ -1173,6 +1194,8 @@ final class WorkspaceController {
             syncMapPanel()
             syncSearchPanel()
         }
+        canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
+        canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
         canvas.isProjectInPlace = { [weak self] in
             guard let self, let current = list.workspace(workspace.id) else { return false }
@@ -1191,8 +1214,12 @@ final class WorkspaceController {
     func quit(systemExit: Bool = false) async -> Bool {
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
-        if connection.isOfOtherVersion || isChoosingLayout { return true }
+        if connection.isOfOtherVersion || isChoosingLayout {
+            questions.isClosed = true
+            return true
+        }
         if systemExit {
+            questions.isClosed = true
             questions.answer(nil)
             _ = saveEverything()
             // Nobody can give up on this one, so it may also arrive late.
@@ -1223,9 +1250,11 @@ final class WorkspaceController {
         guard await flow.run() else {
             questions.isLeaving = false
             // What went wrong meanwhile was waiting for this.
-            active.creator.tellFailure()
+            active.tellFailure()
             return false
         }
+        // The app is going, and whatever still arrives has nobody to be told to.
+        questions.isClosed = true
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
@@ -1268,6 +1297,7 @@ final class WorkspaceController {
             // On the way in `showTerminals` asks.
             if isBack { active.worktrees.refresh() }
         }
+        canvases.values.forEach { $0.remover.serviceIsBack() }
         syncWorkspaceUI(syncPanels: !showedTerminals)
     }
 
@@ -1371,14 +1401,23 @@ final class WorkspaceController {
         case .folderLocated(let path, _):
             notices.dismiss(notice)
             environment.revealFolder(path)
+        case .areaRemoved(let branch):
+            notices.dismiss(notice)
+            active.creator.openList(selecting: branch)
+        case .removalStopped(let stranded):
+            connection.dismiss(stranded)
+            if stranded.state == .waiting, let place = stranded.place { environment.revealFolder(place) }
+        case .merged(let request):
+            notices.dismiss(notice)
+            active.comparer.open(request)
         default: notices.dismiss(notice)
         }
     }
 }
 
 extension TerminalState {
-    /// In the folder of this project, or below it.
+    /// In the folder of this project, or below it. By bytes: an accent after the slash joins it in one character.
     func isInFolder(of workspace: Workspace) -> Bool {
-        folder == workspace.folder || folder.hasPrefix(workspace.folder + "/")
+        folder == workspace.folder || folder.utf8.starts(with: (workspace.folder + "/").utf8)
     }
 }

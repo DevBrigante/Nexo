@@ -2627,13 +2627,17 @@ struct WorkspaceScreensTests {
             theme: theme, report: .repository(Self.worktrees, .complete), isReading: false, activeFolder: "/tmp/feat/filtros",
             onCanvasFolders: [], onSelect: { _ in }, onRetry: {}, onClose: {}
         ))
+        panel.model.canCreate = true
+        panel.model.canCompareWorktree = { _ in true }
         scene.canvas.show(worktreePanel: panel)
         scene.window.layoutIfNeeded()
-        // The bottom is the one of the design. Without what is not in this version, the top comes down to the rows.
-        #expect(panel.frame == CGRect(x: 20, y: 433, width: 396, height: 276))
+        #expect(panel.frame == CGRect(x: 20, y: 273, width: 396, height: 436))
         let image = try scene.screenshot(pixelsPerPoint: 2)
-        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 507, 363, 57))
-        for (row, isActive) in [(507, true), (571, false), (635, false)] as [(CGFloat, Bool)] {
+        #expect(isAt(try place(of: tokens.selectedRowBackground, in: panel.frame, image), 36, 347, 363, 57))
+        // Both buttons and what is between them take the whole width.
+        let footer = CGRect(x: 20, y: 640, width: 396, height: 60)
+        #expect(isAt(try place(of: tokens.primaryButtonBackground, in: footer, image), 225, 651, 166, 32))
+        for (row, isActive) in [(347, true), (411, false), (475, false)] as [(CGFloat, Bool)] {
             // The icon, the title and nothing else of the row.
             let icon = CGRect(x: 44, y: row, width: 30, height: 50), title = CGRect(x: 80, y: row + 8, width: 280, height: 20)
             #expect((find(in: icon, image) { $0.isClose(tokens.blue) } != nil) == isActive)

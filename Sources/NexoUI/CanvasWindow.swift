@@ -46,11 +46,17 @@ class CanvasWindow: NSWindow {
         ))
         center()
         keepMacButtonsInPlace()
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(sheetEnded), name: NSWindow.didEndSheetNotification, object: self
+        )
         for (name, action) in [
             (NSApplication.didBecomeActiveNotification, #selector(appBecameActive)),
             (NSApplication.didResignActiveNotification, #selector(appResignedActive)),
         ] { notifications.addObserver(self, selector: action, name: name, object: nil) }
     }
+
+    /// Whoever asked for the sheet may have its answer before the sheet leaves.
+    @objc private func sheetEnded() { canvasView.onIdle?() }
 
     // MARK: Keyboard
 
@@ -180,6 +186,7 @@ class CanvasWindow: NSWindow {
 
     override func sendEvent(_ event: NSEvent) {
         if !keeps(event) { super.sendEvent(event) }
+        if event.type == .keyDown { canvasView.keyIsOver() }
         // After everyone else: the views also set the cursor, and the canvas has the last word. During a drag it stays.
         if event.type == .mouseMoved || event.type == .leftMouseUp { canvasView.pointerMoved(event) }
     }

@@ -19,6 +19,8 @@ struct WorktreeDraft: Equatable {
     private var lastName = ""
     /// The suggested folders that did not serve.
     private var refused: Set<String> = []
+    /// What goes with the new branch without a commit. `nil` when nothing does.
+    var files: LocalFilesChoice?
 
     init(project: String, home: String, base: WorktreePlan.Base) {
         self.project = project
@@ -91,8 +93,41 @@ struct WorktreeDraft: Equatable {
         return WorktreePlan(project: project, start: .new(branch: name, from: base), folder: folder(for: name))
     }
 
+    /// What was chosen is for another plan, or can no longer be asked for.
+    var needsFilesReview: Bool {
+        guard let files else { return false }
+        return files.list == nil || files.list?.plan != newPlan
+    }
+
     var existingPlan: WorktreePlan? {
         existing.map { WorktreePlan(project: project, start: .existing(branch: $0), folder: folder(for: $0)) }
+    }
+}
+
+/// The files the person chose to take to a new worktree.
+struct LocalFilesChoice: Equatable {
+    /// What the service had to offer, and for which plan.
+    struct List: Equatable {
+        let plan: WorktreePlan
+        let preview: LocalFilesPreview
+    }
+
+    /// `nil` once the service no longer takes anything of it.
+    private(set) var list: List?
+    private(set) var picked: Set<UUID>
+
+    init(_ list: List, picked: Set<UUID>) {
+        self.list = list
+        self.picked = picked
+    }
+
+    /// As they were listed.
+    var ids: [UUID] { list?.preview.files.map(\.id).filter(picked.contains) ?? [] }
+
+    /// The service takes each list once.
+    mutating func forget() {
+        list = nil
+        picked = []
     }
 }
 
@@ -106,6 +141,11 @@ extension WorktreePlan {
     /// What the area says of where it came from. A branch that existed came from nowhere.
     var origin: String? {
         if case .new(_, let base) = start { base.title } else { nil }
+    }
+
+    /// The branch this worktree started from, persisted on the area as default comparison target.
+    var originBranch: String? {
+        if case .new(_, .branch(let name)) = start { name } else { nil }
     }
 
     var isNew: Bool {

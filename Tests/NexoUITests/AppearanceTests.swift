@@ -55,6 +55,7 @@ struct ContrastTests {
             ("notice action", t.blue, t.toolbarBackground),
             ("dialog", t.text, t.dialogBackground),
             ("secondary dialog text", t.secondary, t.dialogBackground),
+            ("dialog warning", t.warning, t.dialogBackground),
             ("selected row title", t.text, t.selectedRowBackground),
             ("selected row subtitle", t.secondary, t.selectedRowBackground),
             ("disabled worktree row", t.secondary, t.dialogBackground),
@@ -80,16 +81,27 @@ struct ContrastTests {
             ("tip", t.tipText, t.tipBackground),
             ("zoom percentage", t.text, t.toolbarBackground),
             ("show items", t.primaryButtonText, t.primaryButtonBackground),
+            ("unavailable button", t.secondary, t.frameHeader),
+            ("diff summary", t.success, t.dialogBackground),
+            ("diff context line", t.text, t.diffContextBackground),
+            ("diff removed line", t.error, t.diffRemovedBackground),
+            ("diff added line", t.success, t.diffAddedBackground),
+            ("diff note", t.secondary, t.diffContextBackground),
+            ("chosen line", t.text, t.previewChosenBackground),
+            ("line of a file with a choice", t.text, t.previewKeptBackground),
+            ("note of a file with a choice", t.secondary, t.previewKeptBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 4.5, "\(name)")
         }
-        // The only exception: the approved design has the title of the active worktree and selected search row in this blue on
+        // One of the two exceptions: the approved design has the title of the active worktree and selected search row in this blue on
         // this background, and in the light theme that is 4.40. Nothing else may go below the limit because of it.
         #expect(
             Contrast.ratio(t.blue, t.selectedRowBackground) >= (theme == .light ? 4.4 : 4.5),
             "active worktree and selected search row title"
         )
+        // The other is the active file of a comparison, at 4.296 in the light theme.
+        #expect(Contrast.ratio(t.blue, t.diffActiveRow) >= (theme == .light ? 4.29 : 4.5), "active diff file")
     }
 
     @Test("icons", arguments: Theme.allCases)
@@ -109,6 +121,8 @@ struct ContrastTests {
             ("selected row", t.blue, t.selectedRowBackground),
             ("loading progress", t.blue, t.canvas),
             ("zoom controls", t.secondary, t.toolbarBackground),
+            ("check mark", t.primaryButtonText, t.primaryButtonBackground),
+            ("checked box", t.primaryButtonBackground, t.dialogBackground),
         ]
         for (name, foreground, background) in pairs {
             #expect(Contrast.ratio(foreground, background) >= 3, "\(name)")

@@ -45,13 +45,16 @@ class CardModalView: ModalView {
     let closeButton: IconButton
     private let onBack: () -> Void
 
-    init(title text: String, back: String, confirm: String, theme: Theme, onBack: @escaping () -> Void) {
+    init(
+        title text: String, back: String, confirm: String, style: ActionButton.Style = .primary, theme: Theme,
+        onBack: @escaping () -> Void
+    ) {
         let tokens = Tokens.of(theme)
         self.onBack = onBack
         card = DialogCard(theme: theme)
         title = TextLabel(text, font: Fonts.formTitle, color: tokens.text.ns)
         backButton = ActionButton(back, style: .normal, theme: theme)
-        confirmButton = ActionButton(confirm, style: .primary, theme: theme)
+        confirmButton = ActionButton(confirm, style: style, theme: theme)
         closeButton = IconButton(.close, size: Metrics.Dialog.close, label: back, theme: theme)
         super.init(theme: theme)
         setAccessibilityLabel(text)
@@ -86,7 +89,11 @@ class CardModalView: ModalView {
             x: center.x - highlight.width / 2, y: center.y - highlight.height / 2,
             width: highlight.width, height: highlight.height
         )
-        title.frame = CGRect(x: titleX, y: D.titleY, width: closeButton.frame.minX - titleX, height: title.lineHeight)
+        // In a small window the card gets to the buttons of the window, and starts beside them where the bar of the project does.
+        typealias B = Metrics.WorkspaceBar
+        let isBesideButtons = card.frame.minY + D.titleY < B.y + B.size.height
+        let x = isBesideButtons ? max(titleX, B.x - card.frame.minX) : titleX
+        title.frame = CGRect(x: x, y: D.titleY, width: closeButton.frame.minX - x, height: title.lineHeight)
     }
 
     // MARK: Keyboard

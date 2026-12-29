@@ -24,7 +24,15 @@ import Foundation
 /// 16: a terminal opened in a worktree gets no new shell while another one is in its folder, unless `reopen` says that the
 /// person chose it.
 /// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
-public let protocolVersion = 17
+/// 18: `compareWorktree` and `worktreeDiffSummary`, read-only commit comparison between a worktree and its target branch.
+/// 19: `inspectRemoval`, `removeWorktree` and `dismissStranded`, and `list` tells of a worktree whose folder could not go back to
+/// its place.
+/// 21: `startIntegration`, which takes the branch of a worktree into another one when there is no conflict.
+/// 22: `startIntegration` tells which files are in conflict, `readConflict` what is in each one, and `finishIntegration` ends it
+/// with what the person chose.
+/// 23: `inspectLocalFiles`, `cancelLocalFiles` and `createWorktreeWithFiles`, to inspect and select local changes for a new worktree.
+/// 24: a worktree whose folder could not go back to its place tells when it may be in the Trash.
+public let protocolVersion = 24
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -184,11 +192,14 @@ public struct Session: Codable, Equatable, Sendable {
     public var previous: Previous
     /// How many did not come back because their record was damaged.
     public var lost: Int
+    /// Told in every list, until each one is back in its place or the person dismisses it.
+    public var stranded: [StrandedFolder]
 
-    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0) {
+    public init(terminals: [TerminalState], previous: Previous = .ok, lost: Int = 0, stranded: [StrandedFolder] = []) {
         self.terminals = terminals
         self.previous = previous
         self.lost = lost
+        self.stranded = stranded
     }
 }
 

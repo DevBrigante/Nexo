@@ -23,6 +23,9 @@ public actor ServiceCore {
     private let checkWorktree: WorktreeChecking
     private let findPlace: FolderPlacing
     private let maker: WorktreeMaker
+    private let comparer: WorktreeComparer
+    private let integrator: WorktreeIntegrator
+    private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -40,6 +43,8 @@ public actor ServiceCore {
     private var exited: [TerminalID: LiveTerminal] = [:]
     /// Asked to exit, and maybe still alive. Only this process kills those that ignore it, so it cannot exit before them.
     private var terminating: [any TerminalProcess] = []
+    /// Out of the area, and what the shell started may still be alive, for as long as it wants. No worktree goes before it.
+    private var lingering: [(process: any TerminalProcess, claim: WorktreeClaim?)] = []
     private var windows: [ObjectIdentifier: Window] = [:]
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
@@ -47,6 +52,14 @@ public actor ServiceCore {
     /// Shells on their way, whose folder or branch is still being read, and worktrees being made. The window may leave
     /// meanwhile, and they still come.
     private var pendingOpens = 0
+    /// Of the worktrees being made or removed, the ones whose window has no answer yet.
+    private var pendingChanges = 0
+    /// The shells among these. A worktree on its way out waits for the ones that were first, and the others wait for nothing:
+    /// they find that it is leaving.
+    private var openings: Set<Int> = []
+    private var lastOpening = 0
+    /// How many times one waited. For the tests, which have to know when.
+    private(set) var waitsForOpenings = 0
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
 
@@ -75,6 +88,12 @@ public actor ServiceCore {
         var quietCheck = Duration.seconds(60)
         /// How long the list waits for the folders of the terminals without a shell. The window gives the service 5 s in all.
         var listLimit = Duration.seconds(2)
+        /// How long what a window saw of a worktree is good to remove it.
+        var ticketLimit = Duration.seconds(60)
+        /// How long a list of local files is good to create a worktree. The person reads it and chooses.
+        var localFilesLimit = Duration.seconds(10 * 60)
+        /// How long a removal waits for the shells on their way. macOS may be asking the person about a folder.
+        var openingLimit = Duration.seconds(45)
     }
 
     /// Without a `store`, everything stays in memory.
@@ -97,7 +116,9 @@ public actor ServiceCore {
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
         checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
-        maker: WorktreeMaker = WorktreeMaker(git: GitCommand())
+        maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
+        comparer: WorktreeComparer = WorktreeComparer(git: GitCommand()),
+        integrator: WorktreeIntegrator? = nil
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -111,6 +132,8 @@ public actor ServiceCore {
         self.checkWorktree = checkWorktree
         self.findPlace = findPlace
         self.maker = maker
+        self.comparer = comparer
+        self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -123,6 +146,7 @@ public actor ServiceCore {
     /// Starts counting idle time. Without this, a service no window ever reaches would stay forever.
     public func start() {
         checkIdle()
+        Task { await maker.recover() }
     }
 
     // MARK: Windows
@@ -134,6 +158,20 @@ public actor ServiceCore {
         /// Attached, but without output until their snapshot goes out. One at a time and in this order, so that none waits
         /// forever, no matter how many there are or how much they print.
         var awaitingSnapshot: [TerminalID] = []
+        /// The worktree the person may confirm to remove. The next question, the answer to it and the end of the window all
+        /// take it away.
+        var removal: Removal?
+        /// Of these questions. Only the answer to the last one counts.
+        var lastInspection = 0
+
+        struct Removal {
+            let ticket: UUID
+            let request: RemovalRequest
+            let found: WorktreeRemoval.Found
+            let end: ContinuousClock.Instant
+        }
+        /// The window cancels these when it leaves, unless they are already writing.
+        var integrations: [GitCommand.Stop] = []
 
         init(channel: Channel) {
             self.channel = channel
@@ -176,7 +214,10 @@ public actor ServiceCore {
         }
 
         channel.close()
+        window.integrations.forEach { $0.ask() }
+        localFiles.cancel(channel)
         windows[key] = nil
+        comparer.cancel(connection: key)
         checkIdle()
     }
 
@@ -212,12 +253,15 @@ public actor ServiceCore {
             send(end(saving: true, keepingExited: true), call.n, window)
         case .list:
             restoreSession()
-            pendingOpens += 1
+            let opening = startOpening()
             let (folders, answered) = AsyncStream.makeStream(of: Void.self)
+            let recovery = Task { await maker.recover() }
             Task {
+                // A worktree may be on its way back to where a terminal waits for it.
+                _ = await recovery.value
                 await startWaitingShells()
                 answered.finish()
-                didFinishOpening()
+                didFinishOpening(opening)
             }
             Task {
                 let limit = Task {
@@ -226,7 +270,7 @@ public actor ServiceCore {
                 }
                 for await _ in folders {}
                 limit.cancel()
-                sendList(call.n, window)
+                sendList(call.n, window, stranded: await recovery.value)
             }
         case .appearance(let updated):
             send(apply(updated), call.n, window)
@@ -234,11 +278,11 @@ public actor ServiceCore {
             // Reading the branch may take its time, and what the person types meanwhile must go on.
             Task { send(await inspect(folder), call.n, window) }
         case .open(let id, let project, let folder, let expectedBranch, let worktree, let grid):
-            pendingOpens += 1
+            let opening = startOpening()
             Task {
                 let answer = await open(id, project, folder, expecting: expectedBranch, worktree, grid)
                 send(answer, call.n, window)
-                didFinishOpening()
+                didFinishOpening(opening)
             }
         case .attach(let id):
             guard let terminal = terminals[id] else {
@@ -269,36 +313,165 @@ public actor ServiceCore {
         case .checkWorktree(let plan):
             Task { send(.success(await maker.check(plan)), call.n, window) }
         case .createWorktree(let plan):
-            // The window may leave, and the service stays until this is done.
-            pendingOpens += 1
+            startChange()
             Task {
                 let outcome = await maker.create(plan)
                 send(.success(outcome), call.n, window)
-                didFinishOpening()
+                didFinishChange()
+            }
+        case .compareWorktree(let request):
+            let n = call.n, channel = window.channel
+            comparer.startCompare(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = Self.encodeCompareFrame(report, n: n) { channel.send(frame) }
+            }
+        case .worktreeDiffSummary(let request):
+            let n = call.n, channel = window.channel
+            comparer.startSummary(request, for: ObjectIdentifier(channel)) { report in
+                if let frame = try? Message.encode(Result<WorktreeDiffSummaryReport, NexoError>.success(report), n: n) {
+                    channel.send(frame)
+                }
+            }
+        case .inspectLocalFiles(let plan):
+            guard let stop = localFiles.start(window.channel, number: call.n) else {
+                return send(.success(LocalFilesReport.git(.gitBusy)), call.n, window)
+            }
+            Task {
+                let answer = await maker.inspectLocalFiles(plan, call.n, stop)
+                guard localFiles.finish(window.channel, stop, answer.survey, lifetime: timing.localFilesLimit) else {
+                    return send(.success(LocalFilesReport.git(.interrupted)), call.n, window)
+                }
+                if let frame = answer.frame { window.channel.send(frame) }
+                if answer.survey != nil {
+                    Task { [weak self, weak channel = window.channel, lifetime = timing.localFilesLimit] in
+                        try? await Task.sleep(for: lifetime)
+                        if let channel { await self?.expireLocalFiles(channel, stop) }
+                    }
+                }
+            }
+        case .cancelLocalFiles(let number):
+            localFiles.cancel(window.channel, number: number)
+            send(.success(Done()), call.n, window)
+        case .createWorktreeWithFiles(let plan, let ticket, let ids):
+            guard let survey = localFiles.take(window.channel, ticket: ticket) else {
+                return send(.success(LocalFilesOutcome.refused(.reviewRequired)), call.n, window)
+            }
+            startChange()
+            Task {
+                let result = await maker.createWithFiles(plan, survey, ids)
+                send(.success(result), call.n, window)
+                didFinishChange()
+            }
+        case .inspectRemoval(let folder, let claim, let projects):
+            let request = RemovalRequest(folder: folder, claim: claim, projects: projects), number = startInspection(window)
+            Task {
+                let look = await maker.inspect(folder, claim, occupation(for: request))
+                send(.success(report(look, request, number, window)), call.n, window)
+            }
+        case .startIntegration(let plan):
+            answerIntegration(call.n, window) { [integrator, busy = whereBusy] stop in
+                await integrator.integrate(plan, stop: stop, busyFolders: busy)
+            }
+        case .readConflict(let query):
+            answerIntegration(call.n, window) { [integrator] stop in await integrator.readConflict(query, stop: stop) }
+        case .finishIntegration(let resolved):
+            answerIntegration(call.n, window) { [integrator, busy = whereBusy] stop in
+                await integrator.integrate(resolved.plan, choosing: resolved.choices, stop: stop, busyFolders: busy)
+            }
+        case .removeWorktree(let ticket):
+            let confirmed = window.removal, number = startInspection(window)
+            guard let confirmed, confirmed.ticket == ticket, ContinuousClock.now < confirmed.end else {
+                return send(.success(RemovalOutcome.expired), call.n, window)
+            }
+            startChange()
+            Task {
+                let request = confirmed.request
+                let removal = await maker.remove(confirmed.found, request.folder, request.claim, occupation(for: request))
+                let outcome: RemovalOutcome = switch removal {
+                case .ended(.stranded(let folder)): .stranded(Self.shown(folder))
+                case .ended(let outcome): outcome
+                case .changed(let look): .changed(report(look, request, number, window))
+                }
+                send(.success(outcome), call.n, window)
+                didFinishChange()
+            }
+        case .dismissStranded(let id):
+            startChange()
+            Task {
+                let isOver = await maker.dismiss(id)
+                send(isOver ? .success(Done()) : Result<Done, NexoError>.failure(.storageFailed), call.n, window)
+                didFinishChange()
             }
         case .reopen(let id, let folder, let isChosen):
-            pendingOpens += 1
+            let opening = startOpening()
             Task {
                 let answer = await reopen(id, folder, isChosen)
                 send(answer, call.n, window)
-                didFinishOpening()
+                didFinishOpening(opening)
             }
         }
     }
 
+    /// Before anything is waited for, so that a removal never misses it.
+    private func startOpening() -> Int {
+        pendingOpens += 1
+        lastOpening += 1
+        openings.insert(lastOpening)
+        return lastOpening
+    }
+
+    /// The window may leave, and the service stays until this is done.
+    private func startChange() {
+        pendingOpens += 1
+        pendingChanges += 1
+    }
+
+    private func didFinishChange() {
+        pendingChanges -= 1
+        didFinishOpening()
+    }
+
+    private var whereBusy: @Sendable () -> [String] { { [weak self] in self?.busyFolders() ?? [] } }
+
+    /// As with a worktree being made, the service stays until this is done. The window that leaves asks it to stop.
+    private func answerIntegration<Value: Encodable & Sendable>(
+        _ n: Int, _ window: Window, _ work: @escaping @Sendable (GitCommand.Stop) async -> Value
+    ) {
+        pendingOpens += 1
+        let stop = GitCommand.Stop()
+        window.integrations.append(stop)
+        Task {
+            let frame = await Self.frame(n) { await work(stop) }
+            window.integrations.removeAll { $0 === stop }
+            if let frame { window.channel.send(frame) }
+            didFinishOpening()
+        }
+    }
+
+    /// Away from the terminals: what is in a file takes a while to write in a frame.
+    private nonisolated static func frame<Value: Encodable & Sendable>(_ n: Int, _ work: @Sendable () async -> Value) async -> Frame? {
+        try? Message.encode(Result<Value, NexoError>.success(await work()), n: n)
+    }
+
+    private func expireLocalFiles(_ channel: Channel, _ stop: GitCommand.Stop) {
+        localFiles.expire(channel, stop)
+    }
+
     /// The last window may have left during the wait. Half an hour with nothing running starts now.
-    private func didFinishOpening() {
+    private func didFinishOpening(_ opening: Int? = nil) {
+        if let opening { openings.remove(opening) }
         pendingOpens -= 1
         quietSince = nil
         checkIdle()
         pollProcesses()
     }
 
-    private func sendList(_ n: Int, _ window: Window) {
+    private func sendList(_ n: Int, _ window: Window, stranded: [StrandedFolder]) {
         // Everything may have been saved and closed meanwhile, and an empty list would say that the terminals are gone.
         guard phase != .ending else { return send(Result<Session, NexoError>.failure(.serviceUnavailable), n, window) }
         check(terminals.keys)
-        send(.success(Session(terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost)), n, window)
+        send(.success(Session(
+            terminals: inOrder.map(\.state), previous: loaded.previous, lost: loaded.lost, stranded: stranded.map(Self.shown)
+        )), n, window)
         // Of terminals that are still not here, every window hears: it must not take their places away.
         if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
@@ -308,6 +481,15 @@ public actor ServiceCore {
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
         guard let frame = try? Message.encode(result, n: n) else { return }
         window.channel.send(frame)
+    }
+
+    /// Encodes a comparison response off the terminal actor, ensuring it never exceeds the wire frame limit.
+    private nonisolated static func encodeCompareFrame(_ report: WorktreeCompareReport, n: Int) -> Frame? {
+        if let frame = try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(report), n: n),
+           frame.body.count <= Frame.serviceToWindowLimit {
+            return frame
+        }
+        return try? Message.encode(Result<WorktreeCompareReport, NexoError>.success(.problem(.failed)), n: n)
     }
 
     private func send(_ event: Event, _ window: Window) {
@@ -414,8 +596,14 @@ public actor ServiceCore {
     }
 
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
-    private func isPresent(_ folder: String) async -> Bool {
-        if case .ready = await inspectFolder(folder, .presence) { true } else { false }
+    /// A worktree on its way to the Trash is as good as gone.
+    private func isPresent(_ folder: String) async -> Bool { await presence(of: folder) != nil }
+
+    /// `nil` when it is not there. A shell only starts after `isStillFree`, with nothing to wait for in between.
+    private func presence(of folder: String) async -> WorktreeMaker.FreePlace? {
+        guard let place = await maker.freePlace(of: folder), await !maker.isUnfinished(folder),
+              case .ready = await inspectFolder(folder, .presence) else { return nil }
+        return place
     }
 
     /// What is in the folder of a terminal that was opened in a worktree.
@@ -471,7 +659,7 @@ public actor ServiceCore {
         restoreSession()
         if let existing = terminals[id] { return .success(existing.state) }
         guard grid.isValid else { return .failure(.invalidGrid) }
-        guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         // Another repository may have come to the place of the worktree, on a branch with the same name.
         var isSame = true
         if let worktree { isSame = await checkWorktree(folder, worktree) }
@@ -481,6 +669,7 @@ public actor ServiceCore {
         // The same id may have opened meanwhile, and then there is nothing left to check.
         if let existing = terminals[id] { return .success(existing.state) }
         guard isSame, current == branch else { return .failure(.destinationChanged) }
+        guard maker.isStillFree(place) else { return .failure(.invalidFolder) }
         // Without its identity, nothing would tell it from the next one in the same folder.
         let origin = worktree.flatMap { $0.identity == nil ? nil : TerminalStore.Origin(folder: folder, claim: $0) }
         return open(TerminalStore.Entry(id: id, project: project, folder: folder, grid: grid, origin: origin))
@@ -555,9 +744,9 @@ public actor ServiceCore {
     }
 
     /// `nil` without the folder.
-    private func occupant(of place: Place) async -> Occupant? {
-        guard await isPresent(place.folder) else { return nil }
-        return await occupant(of: place.folder, place.origin)
+    private func occupant(of place: Place) async -> (Occupant, WorktreeMaker.FreePlace)? {
+        guard let free = await presence(of: place.folder) else { return nil }
+        return (await occupant(of: place.folder, place.origin), free)
     }
 
     /// The text stays alone, and the window hears why.
@@ -571,12 +760,12 @@ public actor ServiceCore {
     /// that answers late still gets its shells.
     private func startWaitingShells() async {
         let waiting = inOrder.filter { $0.state.situation == .folderMissing }
-        await withTaskGroup(of: (Place, Occupant?).self) { group in
+        await withTaskGroup(of: (Place, (Occupant, WorktreeMaker.FreePlace)?).self) { group in
             for place in Set(waiting.map { Place(folder: $0.state.folder, origin: $0.origin) }) {
                 group.addTask { (place, await self.occupant(of: place)) }
             }
-            for await (place, occupant) in group where phase != .ending {
-                guard let occupant, occupant != .other else { continue }
+            for await (place, found) in group where phase != .ending {
+                guard let (occupant, free) = found, occupant != .other, maker.isStillFree(free) else { continue }
                 // Meanwhile one may have been closed, or got its shell in another way.
                 for terminal in inOrder where terminal.state.situation == .folderMissing
                     && terminal.state.folder == place.folder && terminal.origin == place.origin {
@@ -627,6 +816,7 @@ public actor ServiceCore {
     private func shellExited(_ id: TerminalID) {
         guard let terminal = terminals[id] else { return }
         guard terminal.isUntouched else { return remove(id, terminating: false) }
+        linger(terminal)
         terminal.isUntouched = false
         terminal.process = nil
         terminal.state.pid = 0
@@ -667,7 +857,7 @@ public actor ServiceCore {
         guard let known = terminals[id] else { return .failure(.unknownTerminal) }
         // The panel of macOS may leave a slash at the end.
         let folder = FolderPlace.normal(folder), before = known.state.folder, previous = known.origin
-        guard await isPresent(folder) else { return .failure(.invalidFolder) }
+        guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         let origin = await moved(previous, from: before, to: folder)
         let occupant = await self.occupant(of: folder, origin)
         guard phase != .ending else { return .failure(.serviceUnavailable) }
@@ -675,6 +865,7 @@ public actor ServiceCore {
         guard terminal.process == nil else { return .success(terminal.state) }
         // Another request took it somewhere else meanwhile, and what was found is not of that place.
         guard terminal.state.folder == before, terminal.origin == previous else { return .failure(.shellFailedToOpen) }
+        guard maker.isStillFree(place) else { return .failure(.invalidFolder) }
         switch occupant {
         case .same: startShell(terminal, at: Place(folder: folder, origin: origin))
         // From here on the terminal is of the folder the person chose, whatever that is.
@@ -691,6 +882,117 @@ public actor ServiceCore {
         readBranch(terminal)
         saveList()
         return terminal.process == nil ? .failure(.shellFailedToOpen) : .success(terminal.state)
+    }
+
+    // MARK: Worktrees on their way out
+
+    private struct RemovalRequest {
+        let folder: String
+        let claim: WorktreeClaim
+        let projects: [String]
+    }
+
+    private func startInspection(_ window: Window) -> Int {
+        window.removal = nil
+        window.lastInspection += 1
+        return window.lastInspection
+    }
+
+    /// What the window gets to see. A clean one is also good to remove, once and for a while, unless there was another
+    /// question meanwhile.
+    private func report(
+        _ look: WorktreeRemoval.Look, _ request: RemovalRequest, _ number: Int, _ window: Window
+    ) -> RemovalReport {
+        switch look {
+        case .blocked(let problem, let branch): return .blocked(problem, branch: branch)
+        case .found(let found):
+            let ticket = UUID()
+            if number == window.lastInspection {
+                window.removal = Window.Removal(ticket: ticket, request: request, found: found, end: .now + timing.ticketLimit)
+            }
+            return .clean(RemovalPreview(ticket: ticket, branch: found.branch, ignored: found.ignored.map(Self.shown)))
+        }
+    }
+
+    /// A name with something that hides or turns the letters around could pass for another.
+    private static func shown(_ name: String) -> String {
+        let clean = CleanName.withoutControls(name)
+        return clean.isEmpty ? "\u{FFFD}" : clean
+    }
+
+    private static func shown(_ folder: StrandedFolder) -> StrandedFolder {
+        StrandedFolder(id: folder.id, folder: shown(folder.folder), place: folder.place.map(shown), mayBeInTrash: folder.mayBeInTrash)
+    }
+
+    private func occupation(for request: RemovalRequest) -> WorktreeMaker.Occupation {
+        { [weak self] folder in
+            guard let self else { return .terminalsUnknown }
+            return await occupation(of: folder, request)
+        }
+    }
+
+    /// Why the other projects and the terminals of every window do not let this worktree go. A terminal belongs to it when it
+    /// was opened there, wherever its shell went, and when anything it runs is there now.
+    private func occupation(of folder: String, _ request: RemovalRequest) async -> RemovalProblem? {
+        for project in request.projects {
+            guard let isInside = await maker.isInside(project, folder) else { return .git(.tooSlow) }
+            if isInside { return .projectWorktree }
+        }
+        restoreSession()
+        let identity = request.claim.identity
+        let first = openings, limit = SuspendingClock.now + timing.openingLimit
+        if !first.isEmpty { waitsForOpenings += 1 }
+        while !openings.isDisjoint(with: first) {
+            guard SuspendingClock.now < limit else { return .terminalsUnknown }
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        // There may be others in a session that could not be read.
+        guard phase == .loaded, !loaded.isUnread else { return .terminalsUnknown }
+        var count = 0, others: [Set<String>?] = []
+        for terminal in terminals.values {
+            if terminal.origin?.claim.identity == identity {
+                count += 1
+            } else {
+                others.append(terminal.process.map { $0.folders() } ?? [terminal.state.folder])
+            }
+        }
+        // Their terminals are over, and something may still be writing. Nobody would find them in the area, so they are not
+        // counted.
+        forgetGone()
+        let left = lingering.map { ($0.claim?.identity == identity, $0.process.folders()) }
+        var isUnknown = false
+        for other in others {
+            switch await isAnywhere(other, in: folder) {
+            case true?: count += 1
+            case nil: isUnknown = true
+            case false?: break
+            }
+        }
+        for (isOfWorktree, folders) in left where !isUnknown {
+            isUnknown = isOfWorktree ? true : await isAnywhere(folders, in: folder) != false
+        }
+        if count > 0 { return .terminals(count) }
+        if isUnknown { return .terminalsUnknown }
+        // One that lost its terminal, also in an earlier service, or that never had one.
+        return switch await maker.isInUse(folder) {
+        case true?: .inUse
+        case false?: nil
+        case nil: .terminalsUnknown
+        }
+    }
+
+    /// Whether any of the paths is in the folder. `nil` when nobody can tell.
+    private func isAnywhere(_ paths: Set<String>?, in folder: String) async -> Bool? {
+        guard let paths else { return nil }
+        var isUnknown = false
+        for path in paths {
+            guard let isInside = await maker.isInside(path, folder) else {
+                isUnknown = true
+                continue
+            }
+            if isInside { return true }
+        }
+        return isUnknown ? nil : false
     }
 
     // MARK: Changes in a terminal
@@ -759,9 +1061,23 @@ public actor ServiceCore {
         return name ?? ""
     }
 
+    /// Where a program is running now: the folder it is in, and the one of the worktree its terminal was opened in. Never from
+    /// the queue of the terminals, which it waits for.
+    private nonisolated func busyFolders() -> [String] {
+        queue.sync {
+            assumeIsolated { core in
+                core.check(core.terminals.keys)
+                return core.terminals.values.filter { core.programToEnd(in: $0) != nil }.flatMap {
+                    [$0.state.folder] + ($0.origin.map { [$0.folder] } ?? [])
+                }
+            }
+        }
+    }
+
     private func remove(_ id: TerminalID, terminating: Bool) {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
+        linger(terminal)
         if terminating {
             terminate(terminal)
             forget([id])
@@ -780,6 +1096,14 @@ public actor ServiceCore {
         }
         checkIdle()
     }
+
+    /// The number of a session may belong to another one some time after it ends, so the ones that ended are not kept.
+    private func linger(_ terminal: LiveTerminal) {
+        forgetGone()
+        if let process = terminal.process { lingering.append((process, terminal.origin?.claim)) }
+    }
+
+    private func forgetGone() { lingering.removeAll { $0.process.isGone } }
 
     private func terminate(_ terminal: LiveTerminal) {
         guard let process = terminal.process else { return }
@@ -830,6 +1154,7 @@ public actor ServiceCore {
         polling = Task {
             while !windows.isEmpty || (power.isPluggedIn && hasShell) {
                 check(terminals.keys)
+                forgetGone()
                 try? await Task.sleep(for: .seconds(2))
             }
             polling = nil
@@ -1205,6 +1530,9 @@ public actor ServiceCore {
     private func closeShells() {
         phase = .ending
         maker.stop()
+        comparer.stop()
+        integrator.stop()
+        for window in windows.values { localFiles.cancel(window.channel) }
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()
@@ -1215,12 +1543,21 @@ public actor ServiceCore {
     }
 
     /// Until no process is left, also of the terminals closed just before and of a worktree, and the windows got their
-    /// responses.
+    /// responses. What is already writing in a repository gets to its end, however long it takes: an integration does all of
+    /// it, and a worktree being made or removed stops where it can be told of or put back.
     private func waitToExit() async {
-        let deadline = ContinuousClock.now + timing.endLimit
-        while ContinuousClock.now < deadline,
-              !terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
-            try? await Task.sleep(for: .milliseconds(50))
+        // The clock of the changes too: with the Mac asleep, no time passes for either.
+        var deadline = SuspendingClock.now + timing.endLimit
+        while true {
+            if maker.isWriting {
+                // What comes after it, such as its answer, gets the whole time again.
+                deadline = .now + timing.endLimit
+            } else {
+                let isWaiting = !terminating.allSatisfy(\.isGone) || maker.isWorking || pendingChanges > 0 || comparer.isWorking
+                    || windows.values.contains { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }
+                guard isWaiting, SuspendingClock.now < deadline else { return }
+            }
+            try? await Task.sleep(for: .milliseconds(50), clock: .suspending)
         }
     }
 

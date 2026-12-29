@@ -96,6 +96,20 @@ import Testing
 
     private func move(_ old: String, to new: String) throws { try FileManager.default.moveItem(atPath: old, toPath: new) }
 
+    @Test(arguments: [WorktreeCreation.lockReason, WorktreeCreation.copyLockReason])
+    func openingWithoutAClaimAfterInterruptedCreation(reason: String) async throws {
+        let (folder, place, _) = try await project()
+        try await disk.run(folder, "worktree", "lock", "--reason", reason, place)
+        let life = try start()
+        defer { life.client.close() }
+        if reason == WorktreeCreation.copyLockReason {
+            await #expect(throws: NexoError.invalidFolder) { _ = try await life.open(place) }
+        } else {
+            _ = try await life.open(place)
+            #expect(life.shells.created.count == 1)
+        }
+    }
+
     enum Change: CaseIterable { case another, nothing, plainFolder, otherRepository }
 
     @Test(arguments: Change.allCases)
