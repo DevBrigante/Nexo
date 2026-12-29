@@ -129,13 +129,13 @@ struct WorktreeCreation {
             (branch, commit, isNew) = (name, try start(from: base, branches, repository, deadline), true)
         }
 
-        let folder = try place(plan.folder, for: isNew ? branch : nil, repository, until: deadline)
         let listed = try demand(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
         let worktrees = GitCommand.parseWorktrees(listed.data).worktrees
         // One without any commit is not in the list of the branches, and Git only finds out after it wrote something.
         if isNew, let other = worktrees.first(where: { $0.branch?.lowercased() == branch.lowercased() }) {
             throw .branchInUse(folder: GitCommand.hasControls(other.path) ? nil : other.path)
         }
+        let folder = try place(plan.folder, for: isNew ? branch : nil, repository, until: deadline)
         // Git may still have a worktree in a folder that is gone.
         guard !worktrees.contains(where: { $0.path.lowercased() == folder.lowercased() }) else { throw .folderOccupied }
 
@@ -217,8 +217,25 @@ struct WorktreeCreation {
             ).code == 1 else { throw .branchExists }
             // What Git writes there would also go to every other name of the same file.
             guard Self.links(ofFile: common + "/" + log) <= 1 else { throw .other }
+            try confirmFree(branch, repository, until: deadline)
         }
         return folder
+    }
+
+    /// The list of the worktrees does not have the branch of a repository that says it has no files. Without a commit, no list
+    /// has it, and Git would also write in what it keeps of `HEAD`.
+    private func confirmFree(
+        _ branch: String, _ repository: Repository, until deadline: GitCommand.Deadline
+    ) throws(WorktreeProblem) {
+        let records = repository.records
+        for (record, folder) in [(records.own, repository.top), (records.common, nil)] as [(String, String?)] {
+            let head = try ask(["--git-dir", record, "symbolic-ref", "--quiet", "HEAD"], in: repository.top, until: deadline)
+            // One is of a commit, without a branch.
+            guard [0, 1].contains(head.code) else { throw .other }
+            if head.text.trimmingCharacters(in: .newlines).lowercased() == "refs/heads/\(branch)".lowercased() {
+                throw .branchInUse(folder: folder.flatMap { GitCommand.hasControls($0) ? nil : $0 })
+            }
+        }
     }
 
     /// That Git writes to the repository that is looked at here. A `.git` that Git does not take for one makes it go on to the

@@ -246,6 +246,24 @@ func isPresent(_ path: String) -> Bool {
         #expect(try disk.contents(project) == before && !isPresent(disk.base + "/new"))
     }
 
+    /// Such a repository is in the list without its branch.
+    @Test func `a branch without a commit is in use also when the repository says it has no files`() async throws {
+        let disk = try Disk(), project = try await disk.project(), other = disk.base + "/other"
+        try await disk.run(project, "worktree", "add", "--detach", other)
+        try await disk.run(project, "symbolic-ref", "HEAD", "refs/heads/nova")
+        for (isBare, from, folder) in [(false, other, project), (true, project, project), (true, other, nil)] {
+            try await disk.run(project, "config", "core.bare", String(isBare))
+            let before = try disk.contents(project)
+            for name in ["nova", "Nova"] {
+                #expect(await disk.make(from, .new(branch: name, from: .branch("main")), at: disk.base + "/new")
+                    == .failed(.branchInUse(folder: folder), leavesWorktree: false))
+            }
+            #expect(try disk.contents(project) == before && !isPresent(disk.base + "/new"))
+        }
+        guard case .created = await disk.make(project, .new(branch: "livre", from: .branch("main")), at: disk.base + "/new")
+        else { throw NexoError.invalidResponse }
+    }
+
     /// The two ways of writing the same letter, each one the name of another branch for Git.
     @Test(arguments: ["feat/n\u{E3}o", "feat/na\u{303}o"])
     func `a name with an accent is the branch it says, or is refused with nothing changed`(name: String) async throws {
