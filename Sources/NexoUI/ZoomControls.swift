@@ -1,19 +1,22 @@
 import AppKit
 
-/// The bar at the bottom right: smaller, the scale, larger, and everything in view.
+/// The bar at the bottom right: project map, smaller, the scale, larger, and everything in view.
 /// `CanvasView` hands it the clicks, as with the toolbar.
 final class ZoomControls: NSView {
-    let zoomOut, percentage, zoomIn, fitAll: ZoomButton
+    let mapButton, zoomOut, percentage, zoomIn, fitAll: ZoomButton
     private var tokens: Tokens
 
-    init(theme: Theme, onChange: @escaping (CameraChange) -> Void) {
+    init(theme: Theme, onChange: @escaping (CameraChange) -> Void, onToggleMap: @escaping () -> Void = {}) {
         tokens = .of(theme)
+        mapButton = ZoomButton(.icon(.map), label: "Mapa do projeto", theme: theme)
         zoomOut = ZoomButton(.icon(.minus), label: "Afastar", theme: theme)
         percentage = ZoomButton(.text, label: "Tamanho real", theme: theme)
         zoomIn = ZoomButton(.icon(.plus), label: "Aproximar", theme: theme)
         fitAll = ZoomButton(.icon(.expand), label: "Enquadrar tudo", theme: theme)
         super.init(frame: .zero)
         applyShadow(tokens, Metrics.Toolbar.shadow)
+        mapButton.onClick = onToggleMap
+        addSubview(mapButton)
         for (button, change) in [
             (zoomOut, .zoomOut), (percentage, .actualSize), (zoomIn, .zoomIn), (fitAll, .fitAll),
         ] as [(ZoomButton, CameraChange)] {
@@ -49,7 +52,9 @@ final class ZoomControls: NSView {
     override func layout() {
         super.layout()
         typealias Z = Metrics.ZoomControls
-        for (button, columns) in [(zoomOut, Z.zoomOut), (percentage, Z.percentage), (zoomIn, Z.zoomIn), (fitAll, Z.fitAll)] {
+        for (button, columns) in [
+            (mapButton, Z.map), (zoomOut, Z.zoomOut), (percentage, Z.percentage), (zoomIn, Z.zoomIn), (fitAll, Z.fitAll),
+        ] {
             button.frame = CGRect(
                 x: columns.lowerBound, y: 0, width: columns.upperBound - columns.lowerBound, height: bounds.height
             )
