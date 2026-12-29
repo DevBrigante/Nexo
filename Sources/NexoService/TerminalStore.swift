@@ -14,17 +14,42 @@ final class TerminalStore: Sendable {
     /// How many times, in all, it asks again for what the system refused to read.
     static let maxRetries = 10
 
+    /// The worktree a terminal was opened in. The path alone does not tell: another one may come to the same folder.
+    struct Origin: Codable, Hashable, Sendable {
+        /// Of the worktree, as Git writes it: that is how its record is found. The shell may have gone to one inside it.
+        var folder: String
+        var claim: WorktreeClaim
+
+        /// After what was at `rest` in the worktree, as `FolderPlace` tells it, went to `new`, out of it.
+        func moved(_ rest: String, to new: String) -> Origin {
+            let top = new.hasSuffix(rest) ? String(new.dropLast(rest.count)) : new
+            var moved = self
+            moved.folder = top.isEmpty ? "/" : top
+            return moved
+        }
+
+        /// The file may have been changed by someone else. Without a worktree that can be told from the others, or with a
+        /// folder Git would never write, there is nothing to check.
+        var isValid: Bool {
+            GitCommand.isPath(folder) && FolderPlace.normal(folder) == folder && GitCommand.isPath(claim.project)
+                && claim.identity?.isEmpty == false
+        }
+    }
+
     struct Entry: Codable, Equatable, Sendable {
         var id: TerminalID
         var project: UUID
         var folder: String
         var grid: Grid
+        /// `nil` for one opened out of an area, or before the version 16 of the protocol, and then its folder is enough.
+        var origin: Origin?
 
-        init(id: TerminalID, project: UUID, folder: String, grid: Grid) {
+        init(id: TerminalID, project: UUID, folder: String, grid: Grid, origin: Origin? = nil) {
             self.id = id
             self.project = project
             self.folder = folder
             self.grid = grid
+            self.origin = origin
         }
 
         /// Until the version 7 of the protocol there was only one project, and its records do not name it. One without a
@@ -35,6 +60,7 @@ final class TerminalStore: Sendable {
             project = (try? container.decode(UUID.self, forKey: .project)) ?? firstProject
             folder = try container.decode(String.self, forKey: .folder)
             grid = try container.decode(Grid.self, forKey: .grid)
+            origin = (try? container.decode(Origin.self, forKey: .origin)).flatMap { $0.isValid ? $0 : nil }
         }
 
         var isValid: Bool {

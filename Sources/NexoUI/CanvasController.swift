@@ -972,13 +972,13 @@ final class CanvasController {
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
-        await reopenShells { $0.situation != .live && $0.folder == folder ? chosen : nil }
+        await reopenShells(chosen: chosen) { $0.situation != .live && $0.folder == folder ? chosen : nil }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
     /// tries its own folder, which may be back.
     func reopenShells(movedFrom old: String, to new: String) async {
-        await reopenShells { state in
+        await reopenShells(chosen: new) { state in
             guard state.situation != .live else { return nil }
             let wasInside = state.folder == old || state.folder.hasPrefix(old + "/")
             return wasInside ? new + state.folder.dropFirst(old.count) : state.folder
@@ -991,11 +991,11 @@ final class CanvasController {
     }
 
     /// In the folder each one gets. The notice stays while one of them fails.
-    private func reopenShells(in folder: (TerminalState) -> String?) async {
+    private func reopenShells(chosen: String? = nil, in folder: (TerminalState) -> String?) async {
         await connection.reopen(connection.terminals.compactMap { state in
             guard state.project == workspace.id, let folder = folder(state) else { return nil }
             return (state.id, folder)
-        })
+        }, chosen: chosen)
     }
 
     // MARK: Focus and order

@@ -21,7 +21,9 @@ import Foundation
 /// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
 /// 15: `close`, `quit` and the `hello` of another version also tell of a program in the background or suspended. The state of
 /// a terminal still has only the one in the foreground.
-public let protocolVersion = 15
+/// 16: a terminal opened in a worktree gets no new shell while another one is in its folder, unless `reopen` says that the
+/// person chose it.
+public let protocolVersion = 16
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9

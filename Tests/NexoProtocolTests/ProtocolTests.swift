@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 15 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 16 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -47,7 +47,8 @@ import Testing
             ),
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
-            .reopen(id, folder: "/tmp/naïve folder"), .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
+            .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),
+            .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .inspectFolder("/tmp/-loja \"2\";\naçaí", .presence), .inspectFolder("/tmp/a", .git(knownCommit: nil)),
             .inspectFolder("/tmp/a", .git(knownCommit: String(repeating: "0a", count: 20))),
             .inspectFolder("/tmp/a", .git(knownCommit: nil, waitsForGit: true)),

@@ -144,8 +144,9 @@ final class ServiceConnection {
     }
 
     /// A new shell for each of these terminals, in this folder or not at all. The ones that fail stay as they are. The new
-    /// state comes as an event, in order: the response may be read after the shell has exited again.
-    func reopen(_ shells: [(id: TerminalID, folder: String)]) async {
+    /// state comes as an event, in order: the response may be read after the shell has exited again. `chosen` is the folder
+    /// the person has just shown.
+    func reopen(_ shells: [(id: TerminalID, folder: String)], chosen: String? = nil) async {
         guard let client else { return }
         reopenings += 1
         defer {
@@ -156,7 +157,10 @@ final class ServiceConnection {
                 waiting.values.forEach { $0.resume() }
             }
         }
-        for shell in shells { _ = try? await client.request(.reopen(shell.id, folder: shell.folder), as: TerminalState.self) }
+        for shell in shells {
+            let request = Request.reopen(shell.id, folder: shell.folder, isChosen: shell.folder == chosen)
+            _ = try? await client.request(request, as: TerminalState.self)
+        }
     }
 
     /// Goes out in the same turn as the change: a key typed next may make a program ask for the colors, and the

@@ -312,7 +312,7 @@ struct ManyProjectsTests {
 
         #expect(lists(asked()) == 0)
         #expect(shells(service) == (old == .itself ? ["app-pedidos", "app-pedidos/sub"] : ["pedidos", "pedidos/sub", "avulsa"]))
-        let reopened = asked().compactMap { if case .reopen(let id, _) = $0 { id } else { nil } }
+        let reopened = asked().compactMap { if case .reopen(let id, _, _) = $0 { id } else { nil } }
         #expect(reopened == moved.ids)
         #expect(await waitUntil {
             scene.canvas.frameViews.map(\.state.situation) == [.live, .live, old == .itself ? .folderMissing : .live]
@@ -409,7 +409,7 @@ struct ManyProjectsTests {
         await current.value
         let requests = service.requests.dropFirst(before)
         #expect(lists(requests) == 1)
-        guard case .reopen(let id, let folder)? = requests.first else {
+        guard case .reopen(let id, let folder, _)? = requests.first else {
             Issue.record("the shell did not reopen before the list request")
             return
         }
