@@ -122,6 +122,54 @@ import Testing
         return String(decoding: screen.savedText(), as: UTF8.self).components(separatedBy: "\n")
     }
 
+    @Test func `a project set aside keeps its entries and text while other shells come and go`() async throws {
+        let service = Service(folder), project = UUID(), id = TerminalID()
+        let entry = TerminalStore.Entry(id: id, project: project, folder: api, grid: defaultGrid)
+        let text = Data("previous session\n".utf8)
+        try service.store.saveAll([entry], texts: [id: text])
+        let (client, _) = try service.window()
+        let held = Request.listKeeping(projects: [project], terminals: [:])
+        #expect(try await client.request(held, as: Session.self).terminals.map(\.id) == [id])
+        #expect(service.shells.created.isEmpty)
+        let other = try await open(client)
+        let only = Request.listKeeping(projects: [], terminals: [project: [id]])
+        #expect(try await client.request(only, as: Session.self).terminals.map(\.id) == [id, other])
+        #expect(service.shells.created.count == 1)
+        await #expect(throws: NexoError.unknownTerminal) {
+            try await client.request(.reopen(id, folder: self.api), as: TerminalState.self)
+        }
+        #expect(try await client.request(.close(other, evenIfRunning: true), as: CloseResult.self) == .closed)
+        #expect(try await quit(client) == .ended)
+        await service.hasEnded()
+        let next = Service(folder)
+        #expect(next.store.load().entries == [entry])
+        #expect(try Data(contentsOf: folder.textFile(id)) == text)
+        let (again, inbox) = try next.window()
+        _ = try await again.request(only, as: Session.self)
+        #expect(next.shells.created.isEmpty)
+        #expect(try await list(again).terminals.map(\.situation) == [.live])
+        try await attach(again, [id])
+        #expect(await waitUntil { await inbox.text[id]?.contains("previous session") == true })
+        #expect(next.shells.created.count == 1 && next.shells.created[0].typed.isEmpty)
+    }
+
+    @Test func `setting a live terminal aside keeps its program in the quit question and never stops it`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let id = try await open(client)
+        let project = try #require(try await list(client).terminals.first?.project)
+        let shell = service.shells.created[0]
+        shell.job = .program(name: "build", agent: nil)
+        let held = Request.listKeeping(projects: [project], terminals: [:])
+        #expect(try await client.request(held, as: Session.self).terminals.first?.program == "build")
+        #expect(try await quit(client) == .busy([RunningProgram(id: id, program: "build", folder: api)]))
+        #expect(!shell.terminated)
+        shell.job = .shell
+        #expect(try await client.request(held, as: Session.self).terminals.first?.program == nil)
+        #expect(try await list(client).terminals.first?.pid == shell.pid)
+        #expect(!shell.terminated && service.shells.created.count == 1)
+    }
+
     // MARK: Quit and come back
 
     @Test func `after quitting, each terminal comes back with its folder, its text in gray, the mark and a new shell`() async throws {

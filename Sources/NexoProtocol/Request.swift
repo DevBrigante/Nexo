@@ -5,6 +5,8 @@ public enum Request: Equatable, Sendable {
     case hello(version: Int)
     case shutdownService
     case list
+    /// As with `list`, including the states of terminals set aside. Replaces the previous exclusions.
+    case listKeeping(projects: Set<UUID>, terminals: [UUID: Set<TerminalID>])
     case appearance(Palette)
     /// Answers `FolderInfo`.
     case inspect(folder: String)
@@ -138,6 +140,12 @@ extension Request: Codable {
             self = .shutdownService
         case "list":
             self = .list
+        case "listKeeping":
+            let payload = try payload()
+            self = .listKeeping(
+                projects: try payload.decode(Set<UUID>.self, forKey: Key("projects")),
+                terminals: try payload.decode([UUID: Set<TerminalID>].self, forKey: Key("terminals"))
+            )
         case "appearance":
             self = .appearance(try payload().decode(Palette.self, forKey: Key("palette")))
         case "inspect":
@@ -256,6 +264,10 @@ extension Request: Codable {
             _ = payload("shutdownService")
         case .list:
             _ = payload("list")
+        case .listKeeping(let projects, let terminals):
+            var payload = payload("listKeeping")
+            try payload.encode(projects, forKey: Key("projects"))
+            try payload.encode(terminals, forKey: Key("terminals"))
         case .appearance(let palette):
             var payload = payload("appearance")
             try payload.encode(palette, forKey: Key("palette"))

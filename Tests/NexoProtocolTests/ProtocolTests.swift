@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 26 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 27 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -42,6 +42,7 @@ import Testing
         )
         let requests: [Request] = [
             .hello(version: 1), .shutdownService, .list, .appearance(Self.palette),
+            .listKeeping(projects: [UUID()], terminals: [UUID(): [id]]),
             .inspect(folder: "/tmp/naïve folder"),
             .open(id: id, project: UUID(), folder: "/tmp/naïve folder", expectedBranch: nil, grid: Grid(columns: 62, rows: 13)),
             .open(id: id, project: UUID(), folder: "/tmp", expectedBranch: "fix/\"a b\"", grid: Grid(columns: 2, rows: 1)),

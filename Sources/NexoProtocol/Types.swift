@@ -34,7 +34,8 @@ import Foundation
 /// 24: a worktree whose folder could not go back to its place tells when it may be in the Trash.
 /// 25: `countLocalFiles` reads only the source branch, and the list also tells which folder it read.
 /// 26: the service locks and checks the version of the data before opening them, and does not start on data of a newer version.
-public let protocolVersion = 26
+/// 27: `listKeeping` lists saved terminals without restoring their text or starting their shells. Live jobs keep running.
+public let protocolVersion = 27
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
