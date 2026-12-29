@@ -203,7 +203,7 @@ struct WorktreeCompareViewTests {
         panel.model.compareSelected()
         #expect(scene.canvas.worktreePanel == nil)
 
-        // Loading state: "Fechar" sits at x = 639 on the 1120x780 canvas, leaving the future right slot empty.
+        // Loading state: "Fechar" sits at x = 639 on the 1120x780 canvas.
         let modal = try #require(scene.compareModal)
         scene.window.layoutIfNeeded()
         #expect(modal.state.content == .loading)
@@ -226,12 +226,14 @@ struct WorktreeCompareViewTests {
         scene.downArrow()
         #expect(modal.state.selectedIndex == 1)
         #expect(modal.state.showsFileList && modal.state.selectedFile?.kind == .binary)
-        #expect(modal.focusOrder == [.files, .inlineReveal, .back])
+        #expect(modal.focusOrder == [.files, .inlineReveal, .back, .integrate])
         #expect(scene.announcements.last == "assets/logo.png, arquivo binário, 32 KB para 41 KB")
         scene.key("\t", code: 48)
         #expect(modal.model.showsFocusRing && modal.model.isInlineRevealFocused)
         scene.key("\t", code: 48)
         #expect(modal.hasKeyboard(modal.backButton) && !modal.model.isInlineRevealFocused)
+        scene.key("\t", code: 48)
+        #expect(modal.hasKeyboard(modal.integrateButton))
         scene.key("\t", code: 48)
         #expect(modal.model.isFilesFocused && !modal.model.isInlineRevealFocused)
         scene.upArrow()

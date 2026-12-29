@@ -185,6 +185,14 @@ struct TextPositionTests {
             let source = try position("feat/filtros", expected: line(177, 15))
             let destination = try position("main", expected: line(177, 15))
             #expect(source.x == 145 && abs(destination.x - 296) <= 2)
+            let action = state.isSingleBinary ? modal.revealButton : modal.integrateButton
+            for (button, title, place) in [
+                (modal.backButton, "Fechar", CGRect(x: 639, y: 607, width: 140, height: 32)),
+                (action, state.isSingleBinary ? "Ver arquivo" : "Integrar em main", CGRect(x: 792, y: 607, width: 183, height: 32)),
+            ] {
+                #expect(button.label.text == title && modal.convert(button.bounds, from: button) == place, "\(title)")
+                #expect(isClose(modal.convert(CGPoint(x: 0, y: button.label.baseline), from: button).y, line(middle: 623, 13)))
+            }
             if state.showsFileList {
                 let summary = try position("+24  −8   em 2 arquivos", expected: line(178, 13))
                 let message = try position(note, expected: line(523, 14))
