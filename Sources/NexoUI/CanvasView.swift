@@ -1257,6 +1257,7 @@ final class CanvasView: NSView {
             return true
         }
         if workspacePanel != nil {
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
             onDismissPanel?()
             return true
         }

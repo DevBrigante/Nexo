@@ -670,6 +670,122 @@ struct KeyboardAccessibilityTests {
         #expect(selected.isEmpty && scene.canvas.workspacePanel === panel)
     }
 
+    enum Panel: CaseIterable { case search, projects }
+
+    /// One of the panels with a field, open on the canvas with two rows, `alfa` and `beta`.
+    @MainActor private struct OpenPanel {
+        let host: NSView
+        let field: @MainActor () -> NSTextField?
+        let query: @MainActor () -> String
+        let write: @MainActor (String) -> Void
+        let apply: @MainActor (Theme) -> Void
+        let refresh: @MainActor () -> Void
+        let isOpen: @MainActor () -> Bool
+        let opened: @MainActor () -> Int
+        let isOnField: @MainActor () -> Bool
+        let isOnList: @MainActor () -> Bool
+        let isOnClose: @MainActor () -> Bool
+        let hasRing: @MainActor () -> Bool
+
+        var editor: NSTextView? { field()?.currentEditor() as? NSTextView }
+        var hasKeyboard: Bool { editor.map { $0 === host.window?.firstResponder } ?? false }
+    }
+
+    private func open(_ kind: Panel, in scene: Scene, spoken: @escaping (String) -> Void = { _ in }) async throws -> OpenPanel {
+        let canvas = scene.canvas, names = ["alfa", "beta"]
+        let count = Count()
+        let panel: OpenPanel
+        switch kind {
+        case .search:
+            let items = names.map { name in
+                SearchItem(
+                    target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .branch, title: name,
+                    subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: name, path: "~/" + name,
+                    action: .area(UUID())
+                )
+            }
+            let model = SearchPanelModel(
+                theme: .light, projectName: "app", items: items, recentItems: items,
+                onOpen: { _ in count.value += 1 }, onClose: { canvas.show(searchPanel: nil) }
+            )
+            model.onAnnounce = spoken
+            canvas.onDismissSearch = { canvas.show(searchPanel: nil) }
+            let host = SearchPanelHostView(model: model)
+            canvas.show(searchPanel: host)
+            panel = OpenPanel(
+                host: host, field: { host.searchField }, query: { model.query }, write: { model.query = $0 },
+                apply: { host.apply($0) }, refresh: { model.items = model.items.reversed() }, isOpen: { canvas.searchPanel === host },
+                opened: { count.value }, isOnField: { model.focus == .field }, isOnList: { model.focus == .list },
+                isOnClose: { model.focus == .close }, hasRing: { model.showsFocusRing }
+            )
+        case .projects:
+            let projects = names.map { Workspace(id: UUID(), folder: "/private/tmp/" + $0) }
+            let model = WorkspacePanelModel(
+                theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/private/tmp",
+                onSelect: { _ in count.value += 1 }, onOpenFolder: {}, onClose: { canvas.show(panel: nil) }
+            )
+            model.onAnnounce = spoken
+            canvas.onDismissPanel = { canvas.show(panel: nil) }
+            let host = WorkspacePanelHostView(model: model)
+            canvas.show(panel: host)
+            panel = OpenPanel(
+                host: host, field: { host.filterField }, query: { model.query }, write: { model.query = $0 },
+                apply: { host.apply($0) }, refresh: { model.terminalCounts = [projects[1].id: 2] },
+                isOpen: { canvas.workspacePanel === host },
+                opened: { count.value }, isOnField: { model.focus == .filter }, isOnList: { model.focus == .list },
+                isOnClose: { model.focus == .close }, hasRing: { model.showsFocusRing }
+            )
+        }
+        try #require(await waitUntil { panel.hasKeyboard })
+        await settle(scene)
+        return panel
+    }
+
+    @MainActor private final class Count { var value = 0 }
+
+    @Test(arguments: Panel.allCases)
+    func `an accent that waits for its letter keeps the keys, and Esc takes only the accent away`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("a")
+        await settle(scene)
+        let editor = try #require(panel.editor), field = try #require(panel.field())
+        func compose() throws {
+            editor.setMarkedText(
+                "´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            try #require(editor.hasMarkedText())
+        }
+        try compose()
+
+        // What arrives meanwhile leaves it there.
+        panel.refresh()
+        panel.apply(.dark)
+        await settle(scene)
+        #expect(editor.hasMarkedText() && panel.hasKeyboard && editor.string == "a´")
+        panel.write("alf")
+        await settle(scene)
+        #expect(editor.hasMarkedText() && editor.string == "a´")
+
+        // Every command is for whoever composes, and one of them ends it.
+        func isTaken(_ command: Selector) -> Bool? { field.delegate?.control?(field, textView: editor, doCommandBy: command) }
+        for command in [
+            #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)),
+        ] {
+            #expect(isTaken(command) == false)
+        }
+        #expect(panel.isOpen() && panel.opened() == 0 && panel.isOnField() && editor.hasMarkedText())
+        #expect(isTaken(#selector(NSResponder.cancelOperation(_:))) == true)
+        #expect(panel.isOpen() && !editor.hasMarkedText() && editor.string == "a")
+
+        try compose()
+        scene.esc()
+        #expect(panel.isOpen() && !editor.hasMarkedText())
+        // Without an accent it closes the panel.
+        scene.esc()
+        #expect(!panel.isOpen())
+    }
+
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {
         let scene = Scene()
         await scene.controller.start()

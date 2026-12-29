@@ -203,6 +203,14 @@ final class ChoiceField: Clickable {
 }
 
 extension NSTextView {
+    /// Esc with an accent pending, when the input method leaves it to the text: only the accent goes.
+    func cancelComposition() {
+        let nowhere = NSRange(location: NSNotFound, length: 0)
+        setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: nowhere)
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
     /// The menu does not have these for a text, and its ⌘Z is of the layout. Returns whether the event was one of them.
     func edit(_ event: NSEvent, clipboard: any Clipboard) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -222,6 +230,9 @@ extension NSTextView {
 }
 
 extension NSTextField {
+    /// Whether an accent, or a word being composed, waits for its next key. Another text in the field would end it.
+    var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
+
     /// The field has the keyboard since just before this key, which goes on with its text instead of replacing it.
     func typeAtEnd(_ event: NSEvent) {
         guard let editor = currentEditor() as? NSTextView else { return }

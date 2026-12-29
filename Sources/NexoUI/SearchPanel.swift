@@ -734,7 +734,7 @@ private struct SearchField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusTrackingSearchField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
+        if !field.isComposing, field.stringValue != text { field.stringValue = text }
         applyTheme(to: field)
         onReady(field)
     }
@@ -759,7 +759,11 @@ private struct SearchField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-            guard !textView.hasMarkedText() else { return false }
+            guard !textView.hasMarkedText() else {
+                guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+                textView.cancelComposition()
+                return true
+            }
             switch commandSelector {
             case #selector(NSResponder.moveDown(_:)):
                 parent.onMove(1)
