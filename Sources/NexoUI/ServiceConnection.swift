@@ -148,16 +148,18 @@ final class ServiceConnection {
         let request = openings.list
         // A partial reply cannot authorize removing any of the places that were just set aside.
         let expected = openings.restoring.intersection(terminals.filter { $0.project == project }.map(\.id))
+        let complete: @Sendable (Session) -> Bool = { session in
+            session.previous == .ok && expected.isSubset(of: session.terminals.filter { $0.project == project }.map(\.id))
+        }
         let restored = await Self.race(environment().timeout) {
             let session = try? await client.request(request, as: Session.self, isCancellable: true) {
                 @MainActor [weak self] session in
-                guard let self, self.client === client, session.previous == .ok else { return }
+                guard let self, self.client === client, complete(session) else { return }
                 self.terminals = session.terminals
                 self.tell(session.stranded)
                 self.onTerminalsChange?()
             }
-            guard let session, session.previous == .ok else { return false }
-            return expected.isSubset(of: session.terminals.filter { $0.project == project }.map(\.id))
+            return session.map(complete) == true
         }
         guard self.client === client else { return false }
         guard restored == true else {

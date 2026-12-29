@@ -29,8 +29,10 @@ struct RepeatedCrashTests {
         await scene.controller.start()
     }
 
-    private func repeated(running: Bool = false, updates: UpdateFlow? = nil) async throws -> (Scene, CanvasNode) {
-        let first = Scene(projects: [Workspace(id: Scene.project, folder: Scene.home), other])
+    private func repeated(
+        service: TestService = TestService(), running: Bool = false, updates: UpdateFlow? = nil
+    ) async throws -> (Scene, CanvasNode) {
+        let first = Scene(service: service, projects: [Workspace(id: Scene.project, folder: Scene.home), other])
         await start(first)
         let frame = try await first.open(at: 45, 100)
         let node = try #require(first.controller.document.nodes.first)
@@ -293,6 +295,98 @@ struct RepeatedCrashTests {
         history.read()
         #expect(history.question(Scene.project) == nil)
         #expect(history.kept(Scene.project) == [TerminalID(old.id)])
+    }
+
+    @Test func restartingTheServiceRestoresOnlyNewTerminalsUntilRetry() async throws {
+        let service = RestartingService()
+        let (scene, old) = try await repeated(service: service.current)
+        defer { scene.controller.shutDown() }
+        scene.esc()
+        _ = try await scene.notice(warning)
+        let fresh = try await scene.open(at: 550, 400)
+        let saved = scene.layoutFile.read()
+        scene.controller.environment.connect = service.connect
+        service.isDown = true
+        defer { service.isDown = false }
+        let client = NexoClient(channel: try service.current.connect()) { _ in }
+        try #require(try await client.request(.quit(confirmed: []), as: QuitResult.self) == .ended)
+        service.crash()
+        service.isDown = false
+        let stopped = try await scene.notice(CanvasNotice.serviceStopped.text)
+        scene.click(try #require(stopped.button))
+        _ = try await scene.notice(warning)
+        #expect(service.current.shells.count == 1)
+        #expect(scene.canvas.frameViews.map(\.id) == [fresh.id])
+        #expect(scene.layoutFile.read() == saved)
+        scene.window.performNoticeAction(nil)
+        try #require(await waitUntil { scene.canvas.frameView(TerminalID(old.id))?.isAttached == true })
+        #expect(scene.controller.document.nodes.first == old)
+        #expect(service.current.shells.count == 2 && service.current.shells.allSatisfy { $0.typed.isEmpty })
+    }
+
+    @Test func aPartialListCannotReplaceTheKeptSessionOrItsLayout() async throws {
+        let (scene, old) = try await repeated()
+        scene.esc()
+        _ = try await scene.notice(warning)
+        let state = try #require(scene.controller.connection.terminals.first)
+        var unrelated = state
+        unrelated.id = TerminalID()
+        unrelated.project = other.id
+        let states = [state, unrelated]
+        scene.controller.shutDown()
+        let service = ScriptedService()
+        service.script.withLock { $0.terminals = states }
+        let next = Scene(base: scene.base, connect: service.connect)
+        defer { next.controller.shutDown() }
+        await start(next)
+        _ = try await next.notice(warning)
+        let saved = next.layoutFile.read()
+        let connection = next.controller.connection, changed = connection.onTerminalsChange
+        connection.onTerminalsChange = { [weak connection] in
+            if let connection, connection.client != nil {
+                #expect(connection.terminals == states)
+            }
+            changed?()
+        }
+        service.script.withLock { $0.terminals.removeFirst() }
+        next.window.performNoticeAction(nil)
+        _ = try await next.notice(CanvasNotice.noService.text)
+        #expect(next.canvas.frameViews.isEmpty && next.layoutFile.read() == saved)
+        #expect(connection.openings.kept(Scene.project) == [TerminalID(old.id)])
+        service.script.withLock { $0.terminals = states }
+        next.window.performNoticeAction(nil)
+        _ = try await next.notice(warning)
+        #expect(next.canvas.frameViews.isEmpty && next.layoutFile.read() == saved)
+    }
+
+    @Test func losingTheServiceAfterPlacingFramesPutsThemBackAside() async throws {
+        let (scene, old) = try await repeated()
+        scene.esc()
+        _ = try await scene.notice(warning)
+        scene.controller.shutDown()
+        let holder = SnapshotHolder()
+        let next = Scene(service: scene.service, base: scene.base, loadingLimit: .seconds(60)) { [service = scene.service] in
+            try await holder.connect(to: service)
+        }
+        defer { next.controller.shutDown() }
+        await start(next)
+        _ = try await next.notice(warning)
+        let saved = next.layoutFile.read()
+        next.window.performNoticeAction(nil)
+        try #require(await waitUntil { await holder.isHolding })
+        try #require(await waitUntil { next.canvas.frameView(TerminalID(old.id))?.isAttached == true })
+        #expect(next.canvas.loading != nil)
+        next.controller.connection.lost()
+        await holder.release()
+        _ = try await next.notice(CanvasNotice.noService.text)
+        #expect(next.canvas.loading == nil && next.canvas.frameViews.isEmpty)
+        #expect(next.controller.document.nodes.isEmpty && next.layoutFile.read() == saved)
+        next.window.performNoticeAction(nil)
+        _ = try await next.notice(warning)
+        #expect(next.canvas.frameViews.isEmpty && !next.service.shells[0].terminated)
+        next.window.performNoticeAction(nil)
+        try #require(await waitUntil { next.canvas.loading == nil && next.canvas.frameViews.count == 1 })
+        #expect(next.controller.document.nodes == [old])
     }
 
     @Test func aLostServiceDuringRetryKeepsTheTerminalsForAnotherAttempt() async throws {

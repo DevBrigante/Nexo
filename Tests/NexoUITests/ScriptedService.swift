@@ -35,7 +35,7 @@ final class ScriptedService: Sendable {
         switch call.request {
         case .hello: send(HelloResponse(version: protocolVersion, terminals: []), call.n, channel)
         case .appearance, .detach: send(Done(), call.n, channel)
-        case .list:
+        case .list, .listKeeping:
             let script = script.withLock { $0 }
             guard !script.closesBehindList else {
                 // Both reach the window before its main thread goes on, as on a busy Mac. Which one it takes first is up to
