@@ -16,7 +16,7 @@ enum LocalFilePolicy {
         ".git-credentials", ".vault-token", "kubeconfig", "google-services.json", "googleservice-info.plist",
         ".git", ".gitattributes", ".gitmodules",
     ]
-    private static let prefixes = [".env", ".yarnrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"]
+    private static let prefixes = [".env", ".yarnrc", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "service_account"]
     private static let caches: Set<String> = [
         "node_modules", "__pycache__", ".build", "deriveddata", ".cache", ".gradle", ".next", ".turbo", ".ds_store",
     ]
@@ -36,16 +36,12 @@ enum LocalFilePolicy {
         guard let last = parts.last, parts.count <= 64, parts.joined(separator: "/").utf8.elementsEqual(path.utf8),
               !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control || $0.properties.isBidiControl })
         else { return false }
-        var name = key(last)
-        // A backup of a data file still contains data.
-        while let suffix = [".bak", ".old", ".backup", ".orig", "~"].first(where: { name.hasSuffix($0) }) {
-            name.removeLast(suffix.count)
-        }
+        let name = originalName(last)
         let ext = (name as NSString).pathExtension
         let data = ext.isEmpty || dataTypes.contains(ext)
         for part in parts {
-            let name = key(part)
-            guard !name.isEmpty, !name.utf8.contains(47), !privateNames.contains(name),
+            let name = originalName(part)
+            guard !name.isEmpty, !name.utf8.contains(47), !privateNames.contains(name), !name.hasSuffix(".env"),
                   !prefixes.contains(where: { name.hasPrefix($0) }), !caches.contains(name),
                   tracked || !outputs.contains(name) else { return false }
             let range = NSRange(location: 0, length: name.utf16.count)
@@ -55,9 +51,23 @@ enum LocalFilePolicy {
         return true
     }
 
+    /// Treat stacked backup suffixes the same way on files and their ancestors.
+    private static func originalName(_ component: String) -> String {
+        var name = key(component)
+        while !name.isEmpty {
+            if name.last == "~" { name.removeLast(); continue }
+            guard let dot = name.lastIndex(of: "."), dot != name.startIndex else { break }
+            let suffix = name[name.index(after: dot)...]
+            guard ["bak", "old", "backup", "orig", "swp", "swo", "tmp"].contains(suffix)
+                || (!suffix.isEmpty && suffix.utf8.allSatisfy({ (48...57).contains($0) })) else { break }
+            name.removeSubrange(dot...)
+        }
+        return name
+    }
+
     /// Look for ASCII markers even in a file with a BOM, bad UTF-8 or a binary prefix.
     private static let markers = try! NSRegularExpression(
-        pattern: #"-----BEGIN [A-Za-z0-9 -]{0,64}PRIVATE KEY-----|AKIA[A-Z0-9]{16}|gh[pos]_[a-zA-Z0-9]{36}|github_pat_|xox[abprs]-|sk-[a-zA-Z0-9_-]{20}"#
+        pattern: #"-----BEGIN [A-Za-z0-9 -]{0,64}PRIVATE KEY-----|github_pat_|(?<![A-Za-z0-9])(?:AKIA[A-Z0-9]{16}|gh[pos]_[a-zA-Z0-9]{36}|xox[abprs]-|sk-[a-zA-Z0-9_-]{20})"#
     )
 
     static func containsSecret(_ bytes: Data) -> Bool {

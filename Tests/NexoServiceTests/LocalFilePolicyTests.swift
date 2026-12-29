@@ -12,6 +12,11 @@ import Testing
             "node_modules", "__pycache__", ".build", "DerivedData", ".cache", ".gradle", ".next", ".turbo", ".DS_Store",
         ]
         for name in denied { #expect(!LocalFilePolicy.allows("a/\(name)/b.swift", tracked: true)) }
+        for name in ["service_account-prod.swift", "prod.ENV", ".npmrc", "GoogleService-Info.plist", "tokens.json"] {
+            for suffix in ["", ".swp", ".swo", ".orig", ".old", ".tmp", ".0123", ".bak.1~"] {
+                #expect(!LocalFilePolicy.allows(name + suffix, tracked: true))
+            }
+        }
         for ext in ["pem", "key", "p8", "p12", "pfx", "ppk", "jks", "keystore", "keychain-db", "kdbx", "gpg", "mobileprovision"] {
             for end in ["", ".bak", "~", ".txt"] {
                 #expect(!LocalFilePolicy.allows("x.\(ext)\(end)", tracked: true))
@@ -39,10 +44,15 @@ import Testing
         for (start, length) in [("AK" + "IA", 16), ("ghp_", 36), ("gho_", 36), ("ghs_", 36), ("sk-", 20)] {
             let marker = start + String(repeating: "A", count: length)
             #expect(LocalFilePolicy.containsSecret(Data(marker.utf8)))
+            #expect(!LocalFilePolicy.containsSecret(Data(("a" + marker).utf8)))
+            #expect(LocalFilePolicy.containsSecret(Data((":" + marker).utf8)))
             #expect(!LocalFilePolicy.containsSecret(Data(marker.dropLast().utf8)))
         }
         for marker in ["-----BEGIN " + "RSA PRIVATE KEY-----", "github_pat_", "xoxa-", "xoxb-", "xoxp-", "xoxr-", "xoxs-"] {
             #expect(LocalFilePolicy.containsSecret(Data(marker.utf8)))
+        }
+        for text in ["task-list-item-checkbox-container", "2xoxp-", "Axoxs-"] {
+            #expect(!LocalFilePolicy.containsSecret(Data(text.utf8)))
         }
         #expect(!LocalFilePolicy.containsSecret(Data("senha = sample".utf8)))
     }
