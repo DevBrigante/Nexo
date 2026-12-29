@@ -1,0 +1,98 @@
+import Foundation
+
+/// Only eligible files have names on the wire. A selection carries just the opaque IDs.
+public struct LocalFile: Codable, Equatable, Sendable {
+    public let id: UUID
+    public let path: String
+    public let size: Int
+
+    public init(id: UUID, path: String, size: Int) {
+        self.id = id
+        self.path = path
+        self.size = size
+    }
+}
+
+public struct LocalFilesPreview: Codable, Equatable, Sendable {
+    public static let fileLimit = 50 << 20
+    public static let selectionLimit = 500
+    public static let totalLimit = 500 << 20
+    public static let listLimit = 1_000
+
+    public let ticket: UUID
+    public let sourceBranch: String
+    public let targetBranch: String
+    public let files: [LocalFile]
+    public let hasProtected: Bool
+    public let hasIgnored: Bool
+
+    public init(
+        ticket: UUID, sourceBranch: String, targetBranch: String, files: [LocalFile], hasProtected: Bool, hasIgnored: Bool
+    ) {
+        self.ticket = ticket
+        self.sourceBranch = sourceBranch
+        self.targetBranch = targetBranch
+        self.files = files
+        self.hasProtected = hasProtected
+        self.hasIgnored = hasIgnored
+    }
+}
+
+public enum LocalFilesProblem: String, Codable, Error, Sendable {
+    case unavailable, operationUnderway, unsafeIndex, tooManyFiles, fileTooLarge, selectionTooLarge, reviewRequired
+}
+
+/// Response to inspection. Repository and form failures keep the same reasons as plain creation.
+public enum LocalFilesReport: Equatable, Sendable, Codable {
+    case ready(LocalFilesPreview)
+    case blocked(LocalFilesProblem)
+    case git(WorktreeProblem)
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: Key.self)
+        let name = try container.onlyName()
+        switch name {
+        case "ready": self = .ready(try container.decode(LocalFilesPreview.self, forKey: Key(name)))
+        case "blocked": self = .blocked(try container.decode(LocalFilesProblem.self, forKey: Key(name)))
+        case "git": self = .git(try container.decode(WorktreeProblem.self, forKey: Key(name)))
+        default: throw NexoError.invalidResponse
+        }
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.container(keyedBy: Key.self)
+        switch self {
+        case .ready(let preview): try container.encode(preview, forKey: Key("ready"))
+        case .blocked(let problem): try container.encode(problem, forKey: Key("blocked"))
+        case .git(let problem): try container.encode(problem, forKey: Key("git"))
+        }
+    }
+}
+
+/// The phase distinguishes a rejected selection from an interrupted write, even without a surviving Git record.
+public struct LocalFilesOutcome: Codable, Equatable, Sendable {
+    public enum Phase: String, Codable, Sendable { case checking, creating, copying, unlocking }
+    public let outcome: WorktreeOutcome
+    public let phase: Phase
+    public let problem: LocalFilesProblem?
+
+    public init(_ outcome: WorktreeOutcome, phase: Phase, problem: LocalFilesProblem? = nil) {
+        self.outcome = outcome
+        self.phase = phase
+        self.problem = problem
+    }
+
+    public static func refused(_ problem: LocalFilesProblem) -> Self {
+        Self(.failed(.other, leavesWorktree: false), phase: .checking, problem: problem)
+    }
+}
+
+extension NexoClient {
+    public func inspectLocalFiles(_ plan: WorktreePlan) async throws -> LocalFilesReport {
+        try await request(.inspectLocalFiles(plan), as: LocalFilesReport.self, isCancellable: true)
+    }
+
+    public func createWorktreeWithFiles(_ plan: WorktreePlan, ticket: UUID, fileIDs: [UUID]) async throws -> LocalFilesOutcome {
+        try await request(.createWorktreeWithFiles(plan, ticket: ticket, fileIDs: fileIDs), as: LocalFilesOutcome.self)
+    }
+}

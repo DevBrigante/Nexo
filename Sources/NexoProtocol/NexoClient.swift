@@ -37,7 +37,7 @@ public actor NexoClient {
     /// may take the place of something newer. Like `receive`, it must not wait for a `request`.
     ///
     /// With `isCancellable`, cancelling the task ends the wait, and an answer that comes later is ignored. Only for what
-    /// changes nothing: the service does it all the same.
+    /// changes nothing: only a local file inspection also stops its work.
     public func request<R: Decodable & Sendable>(
         _ request: Request, as type: R.Type, isCancellable: Bool = false, onAnswer: (@Sendable (R) async -> Void)? = nil
     ) async throws -> R {
@@ -61,14 +61,16 @@ public actor NexoClient {
             }
         } onCancel: {
             // It gets its turn only after the waiter is there.
-            if isCancellable { Task { await self.stopWaiting(for: n) } }
+            if isCancellable { Task { await self.stopWaiting(for: n, request) } }
         }
         return try Message.readResponse(body, as: type)
     }
 
     /// The answer takes the waiter away too, and whoever does it first is the one that goes on with it.
-    private func stopWaiting(for n: Int) {
-        waiters.removeValue(forKey: n)?.continuation.resume(throwing: CancellationError())
+    private func stopWaiting(for n: Int, _ request: Request) {
+        guard let waiter = waiters.removeValue(forKey: n) else { return }
+        if case .inspectLocalFiles = request { post(.cancelLocalFiles(request: n)) }
+        waiter.continuation.resume(throwing: CancellationError())
     }
 
     /// Who the service is, when it was not confirmed to be of the same build.

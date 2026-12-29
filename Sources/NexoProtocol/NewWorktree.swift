@@ -35,6 +35,14 @@ public struct WorktreePlan: Codable, Hashable, Sendable {
         case existing(branch: String)
     }
 
+    public init(from decoder: any Decoder) throws {
+        let payload = try decoder.container(keyedBy: Key.self)
+        guard payload.allKeys.count == 3 else { throw NexoError.unknownRequest }
+        project = try payload.decode(String.self, forKey: Key("project"))
+        folder = try payload.decode(String.self, forKey: Key("folder"))
+        start = try payload.decode(Start.self, forKey: Key("start"))
+    }
+
     /// The folder of the project.
     public var project: String
     public var start: Start
@@ -158,6 +166,7 @@ extension WorktreePlan.Start: Codable {
         let container = try decoder.container(keyedBy: Key.self)
         let name = try container.onlyName()
         let payload = try container.nestedContainer(keyedBy: Key.self, forKey: Key(name))
+        guard payload.allKeys.count == (name == "new" ? 2 : 1) else { throw NexoError.unknownRequest }
         let branch = try payload.decode(String.self, forKey: Key("branch"))
         switch name {
         case "new": self = .new(branch: branch, from: try payload.decode(WorktreePlan.Base.self, forKey: Key("from")))

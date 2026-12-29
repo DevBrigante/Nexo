@@ -31,6 +31,9 @@ public enum Request: Equatable, Sendable {
     /// Checks everything again, and makes it. The answer is a `WorktreeOutcome`, and may take minutes. Everything else goes on
     /// meanwhile, also without the window, and one repository makes one at a time.
     case createWorktree(WorktreePlan)
+    case inspectLocalFiles(WorktreePlan)
+    case cancelLocalFiles(request: Int)
+    case createWorktreeWithFiles(WorktreePlan, ticket: UUID, fileIDs: [UUID])
     /// Whether this worktree can be removed, and what would go with it. Changes nothing. The answer is a `RemovalReport`, and
     /// may take as long as looking at every file does.
     case inspectRemoval(folder: String, worktree: WorktreeClaim)
@@ -156,8 +159,21 @@ extension Request: Codable {
             self = .branches(folder: try payload().decode(String.self, forKey: Key("folder")))
         case "checkWorktree":
             self = .checkWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
-        case "createWorktree":
-            self = .createWorktree(try payload().decode(WorktreePlan.self, forKey: Key("plan")))
+        case "createWorktree", "inspectLocalFiles", "createWorktreeWithFiles":
+            let payload = try payload()
+            let plan = try payload.decode(WorktreePlan.self, forKey: Key("plan"))
+            if name == "createWorktreeWithFiles" {
+                guard payload.allKeys.count == 3 else { throw NexoError.unknownRequest }
+                self = .createWorktreeWithFiles(
+                    plan, ticket: try payload.decode(UUID.self, forKey: Key("ticket")),
+                    fileIDs: try payload.decode([UUID].self, forKey: Key("fileIDs"))
+                )
+            } else {
+                guard payload.allKeys.count == 1 else { throw NexoError.unknownRequest }
+                self = name == "createWorktree" ? .createWorktree(plan) : .inspectLocalFiles(plan)
+            }
+        case "cancelLocalFiles":
+            self = .cancelLocalFiles(request: try payload().decode(Int.self, forKey: Key("request")))
         case "inspectRemoval":
             let payload = try payload()
             self = .inspectRemoval(
@@ -246,6 +262,17 @@ extension Request: Codable {
         case .createWorktree(let plan):
             var payload = payload("createWorktree")
             try payload.encode(plan, forKey: Key("plan"))
+        case .inspectLocalFiles(let plan):
+            var payload = payload("inspectLocalFiles")
+            try payload.encode(plan, forKey: Key("plan"))
+        case .cancelLocalFiles(let number):
+            var payload = payload("cancelLocalFiles")
+            try payload.encode(number, forKey: Key("request"))
+        case .createWorktreeWithFiles(let plan, let ticket, let fileIDs):
+            var payload = payload("createWorktreeWithFiles")
+            try payload.encode(plan, forKey: Key("plan"))
+            try payload.encode(ticket, forKey: Key("ticket"))
+            try payload.encode(fileIDs, forKey: Key("fileIDs"))
         case .inspectRemoval(let folder, let worktree):
             var payload = payload("inspectRemoval")
             try payload.encode(folder, forKey: Key("folder"))

@@ -25,7 +25,8 @@ import Foundation
 /// person chose it.
 /// 17: `branches`, `checkWorktree` and `createWorktree`. A list of worktrees tells the ones that are not whole yet.
 /// 19: `inspectRemoval` and `removeWorktree`, and `list` tells of a worktree whose folder could not go back to its place.
-public let protocolVersion = 19
+/// 20: inspect and select local changes for a new worktree.
+public let protocolVersion = 20
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
