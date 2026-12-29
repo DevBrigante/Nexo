@@ -42,7 +42,7 @@ final class WorkspacePanelModel {
     var terminalCounts: [UUID: Int] = [:] { didSet { syncSelection() } }
     var runningProjects: Set<UUID> = []
     var folderBadges: [UUID: FolderBadge] = [:]
-    /// Projects whose folder may be closed to Nexo. What the list says of their Git waits for the reading.
+    /// Projects whose folder may be closed to Nexo. What the list says of their Git waits until Git says it again.
     var unconfirmed: Set<UUID> = []
     var query = "" {
         didSet {

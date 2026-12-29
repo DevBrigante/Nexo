@@ -700,6 +700,64 @@ struct WorkspaceScreensTests {
         #expect(model.subtitle(of: api) == "Sem Git  ·  1 terminal" && scene.canvas.dialog == nil)
     }
 
+    /// The last session left a terminal in each of these. Nobody has typed in their new shells, and one that exits counts as
+    /// a shell that failed.
+    private func leaveTerminals(in projects: [Workspace], _ store: URL) async throws {
+        let last = TestService(folder: store, inspectFolder: disk.inspect)
+        let client = NexoClient(channel: try last.connect()) { _ in }
+        for project in projects {
+            _ = try await client.request(
+                .open(
+                    id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
+                    grid: Grid(columns: 63, rows: 13)
+                ), as: TerminalState.self
+            )
+        }
+        client.close()
+        last.crash()
+    }
+
+    @Test func `a folder that opens without a word from Git does not bring Sem Git back`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        try await leaveTerminals(in: [site], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+
+        func openPanel() async throws -> WorkspacePanelModel {
+            let asked = disk.checks(of: site.folder).count
+            scene.window.switchProject(nil)
+            try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+            try await scene.wait(for: answers)
+            return try #require(scene.canvas.workspacePanel).model
+        }
+        var model = try await openPanel()
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+        disk.answer(site.folder, .ready(path: site.folder, git: .notChecked))
+        let asked = disk.checks(of: site.folder).count
+        service.shells[0].exit()
+        try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+        try await scene.wait(for: answers)
+        #expect(model.subtitle(of: site) == "1 terminal")
+        scene.esc()
+        // Nor for a panel that opens later.
+        model = try await openPanel()
+        #expect(model.subtitle(of: site) == "1 terminal")
+        scene.esc()
+
+        disk.answer(site.folder, .ready(path: site.folder, git: .none))
+        model = try await openPanel()
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+    }
+
     /// With `isVisited`, a complete reading from before the failure said that the folder was good.
     @Test(arguments: [true, false])
     func `a shell that fails with the panel open makes its row wait for a single complete reading`(isVisited: Bool) async throws {
@@ -711,15 +769,7 @@ struct WorkspaceScreensTests {
         let app = makeProject(try disk.folder("app-pedidos"))
         var site = makeProject(try disk.folder("site"))
         site.usesGit = false
-        let last = TestService(folder: store, inspectFolder: disk.inspect)
-        let client = NexoClient(channel: try last.connect()) { _ in }
-        _ = try await client.request(
-            .open(
-                id: TerminalID(), project: site.id, folder: site.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)
-            ), as: TerminalState.self
-        )
-        client.close()
-        last.crash()
+        try await leaveTerminals(in: [site], store)
 
         let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
         let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))

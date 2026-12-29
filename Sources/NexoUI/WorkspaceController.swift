@@ -59,6 +59,8 @@ final class WorkspaceController {
     private var lastReading = 0
     /// Of each project, the last reading that told whether macOS lets Nexo in: any that was denied, or a complete one.
     private var newestReadings: [UUID: (number: Int, report: FolderReport)] = [:]
+    /// Of each project, the last reading in which Git answered.
+    private var newestGitReadings: [UUID: Int] = [:]
     /// The terminals whose shell did not open, and the last reading asked for before one of a project failed.
     private var failedShells: Set<TerminalID> = []
     private var lastFailures: [UUID: Int] = [:]
@@ -351,7 +353,7 @@ final class WorkspaceController {
         )
         model.onAnnounce = { [weak self] in self?.environment.announce($0) }
         for id in deniedProjects { model.folderBadges[id] = .denied }
-        model.unconfirmed = projectsWithoutShell().filter { !isKnownToOpen($0) }
+        model.unconfirmed = projectsWithoutShell().filter { !isGitConfirmed($0) }
         let reading = PanelReading(model)
         panelReading = reading
         syncPanelState()
@@ -367,7 +369,7 @@ final class WorkspaceController {
             if !self.isLocating { await self.connection.refreshTerminals { !self.isLocating } }
             guard !Task.isCancelled else { return }
             let suspects = self.projectsWithoutShell()
-            model.unconfirmed = suspects.filter { !self.isKnownToOpen($0) }
+            model.unconfirmed = suspects.filter { !self.isGitConfirmed($0) }
             let complete = self.deniedProjects.union(suspects).union(activeID.map { [$0] } ?? [])
             reading.hasAsked = true
             await withTaskGroup(of: Void.self) { group in
@@ -395,16 +397,18 @@ final class WorkspaceController {
     private func confirm(_ id: UUID, for reading: PanelReading) async {
         guard reading.confirming.insert(id).inserted else { return }
         defer { reading.confirming.remove(id) }
-        while let report = await readGit(of: id), panelReading === reading {
+        while true {
+            let before = lastReading
+            guard let report = await readGit(of: id), panelReading === reading else { return }
             show(report, of: id, in: reading.model)
-            guard case .ready = report, !isKnownToOpen(id) else { return }
+            guard case .ready = report, lastFailures[id, default: 0] > before else { return }
         }
     }
 
     private func show(_ report: FolderReport, of id: UUID, in model: WorkspacePanelModel) {
         model.folderBadges[id] = badge(report, of: id)
         // A quick look does not tell why a shell did not open.
-        if isKnownToOpen(id) || !projectsWithoutShell().contains(id) { model.unconfirmed.remove(id) }
+        if isGitConfirmed(id) || !projectsWithoutShell().contains(id) { model.unconfirmed.remove(id) }
     }
 
     /// A folder that opened before says nothing about a shell that failed later. With the panel open, the row of the project
@@ -429,10 +433,9 @@ final class WorkspaceController {
         return Set(list.workspaces.filter { workspace in failed.contains { $0.isInFolder(of: workspace) } }.map(\.id))
     }
 
-    /// Since the last time a shell of the project failed.
-    private func isKnownToOpen(_ id: UUID) -> Bool {
-        guard let newest = newestReadings[id], case .ready = newest.report else { return false }
-        return newest.number > lastFailures[id, default: 0]
+    /// Since the last time a shell of the project failed. A folder may open without a word from Git.
+    private func isGitConfirmed(_ id: UUID) -> Bool {
+        newestGitReadings[id, default: 0] > lastFailures[id, default: 0]
     }
 
     /// What is wrong now or, when nothing seems to be, that macOS did not let Nexo in.
@@ -596,6 +599,7 @@ final class WorkspaceController {
             // What was known is of the other folder.
             deniedProjects.remove(id)
             newestReadings[id] = nil
+            newestGitReadings[id] = nil
         }
         know(report, from: reading, of: id)
         if isShowing(id) {
@@ -719,7 +723,15 @@ final class WorkspaceController {
     /// one known is already old.
     @discardableResult
     private func know(_ report: FolderReport, from reading: Int, of id: UUID) -> FolderReport {
-        if let newest = newestReadings[id], newest.number > reading { return newest.report }
+        let hasGit = if case .ready(_, let git) = report { git != .notChecked } else { false }
+        if let newest = newestReadings[id], newest.number > reading {
+            // The newer one may have only opened the folder, and then this is the last that Git said.
+            guard hasGit, case .ready(_, git: .notChecked) = newest.report, reading > newestGitReadings[id, default: 0]
+            else { return newest.report }
+            newestGitReadings[id] = reading
+            return report
+        }
+        if hasGit { newestGitReadings[id] = reading }
         newestReadings[id] = (reading, report)
         switch report {
         case .denied: deniedProjects.insert(id)
