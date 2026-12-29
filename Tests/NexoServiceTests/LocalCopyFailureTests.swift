@@ -80,6 +80,49 @@ import Testing
         #expect(try FileManager.default.contentsOfDirectory(atPath: site.plan.folder).contains { $0.hasPrefix(".nexo-copy-") })
     }
 
+    enum Conversion: CaseIterable { case stuck, cancelled, missingObject }
+
+    @Test(arguments: Conversion.allCases)
+    func aConversionThatDoesNotEndWellLeavesTheCheckoutAlone(_ conversion: Conversion) async throws {
+        let site = try await LocalSite(), project = site.project, target = site.plan.folder
+        let started = site.disk.base + "/started"
+        let object = try await site.disk.run(project, "rev-parse", "HEAD:a.txt")
+        try site.put("a.txt")
+        try site.put("later")
+        let survey = try await site.survey()
+        try #require(survey.preview.files.map(\.path) == ["a.txt", "later"])
+        let lost = "\(project)/.git/objects/\(object.prefix(2))/\(object.dropFirst(2))"
+        let git = try site.disk.git(at: "cat-file --batch", conversion == .missingObject
+            ? "rm -f '\(lost)'; echo $$ > '\(started)'" : "echo $$ > '\(started)'; exec /bin/sleep 120")
+        var limits = patient
+        if conversion == .stuck { limits.files = .seconds(10) }
+        let maker = WorktreeMaker(git: git, limits: limits)
+        let copying = Task { await site.copy(survey, with: maker) }
+        func pid() -> Int32? {
+            (try? String(contentsOfFile: started, encoding: .utf8)).flatMap { Int32($0.trimmingCharacters(in: .newlines)) }
+        }
+        let isStarted = await waitUntil { pid() != nil }
+        if conversion == .cancelled || !isStarted { maker.stop() }
+        let result = await copying.value, process = try #require(pid())
+        #expect(await waitUntil { kill(process, 0) != 0 && errno == ESRCH })
+
+        #expect(result.phase == .copying)
+        #expect(result.problem == (conversion == .missingObject ? .reviewRequired : nil))
+        let problem: WorktreeProblem = switch conversion {
+        case .stuck: .tooSlow
+        case .cancelled: .interrupted
+        case .missingObject: .other
+        }
+        #expect(result.outcome == .failed(problem, leavesWorktree: true))
+        #expect(try String(contentsOfFile: target + "/a.txt", encoding: .utf8) == "a\n")
+        #expect(!isPresent(target + "/later"))
+        #expect(try !FileManager.default.contentsOfDirectory(atPath: target).contains { $0.hasPrefix(".nexo-copy-") })
+        #expect(LocalGit.content(of: project + "/.git/worktrees/new/locked") == WorktreeCreation.copyLockReason)
+        #expect(await site.disk.worktrees(project).last?.creation == .unfinished)
+        #expect(try String(contentsOfFile: project + "/a.txt", encoding: .utf8) == "change")
+        #expect(try String(contentsOfFile: project + "/later", encoding: .utf8) == "change")
+    }
+
     @Test func aChangedSelectedCheckoutCannotBecomeTheBaseline() async throws {
         let site = try await LocalSite(), target = site.plan.folder
         try site.put("a.txt")
