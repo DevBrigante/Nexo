@@ -40,8 +40,10 @@ final class CanvasController {
     private let layoutFile: LayoutFile
     private let environment: () -> WindowEnvironment
     private let model: CanvasModel
-    private(set) lazy var worktrees = WorktreeController(connection: connection) { [weak self] in
-        self.flatMap { $0.isActive && $0.isSettled ? $0.workspace.folder : nil }
+    private(set) lazy var worktrees = WorktreeController(
+        connection: connection, interval: { [environment] in environment().creationCheck }
+    ) { [weak self] in
+        self.flatMap { $0.isOnScreen ? $0.workspace.folder : nil }
     }
 
     /// Whether this project is the one on the screen.
@@ -49,6 +51,8 @@ final class CanvasController {
     /// The layout was put together with the terminals of the service. Until then the file stays as it is: the folder may
     /// have a problem, and the places in it are all there is to come back to.
     private(set) var isSettled = false
+    /// On the screen, with its terminals.
+    var isOnScreen: Bool { isActive && isSettled }
     /// Chosen before that, it waits.
     private var pendingChoice: Worktree?
     private var isLayoutRead = false
@@ -574,7 +578,8 @@ final class CanvasController {
     /// The person chose this one: its area is the active one from here on, and comes into view. This is the only way for a
     /// worktree to get an area: a repository may have many, and they would fill the canvas. Nothing is asked of Git.
     func choose(_ worktree: Worktree) {
-        guard isActive else { return }
+        // One that is not whole gets no area.
+        guard isActive, worktree.creation == .done else { return }
         guard isSettled else {
             pendingChoice = worktree
             return

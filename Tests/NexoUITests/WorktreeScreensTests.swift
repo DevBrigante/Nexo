@@ -216,6 +216,15 @@ struct WorktreeScreensTests {
         #expect(model.selectedPath == homePath)
     }
 
+    @Test(arguments: [(.underway, "Preparando…"), (.unfinished, "Criação interrompida")] as [(Worktree.Creation, String)])
+    func `a worktree that is not whole says so, and leads nowhere`(creation: Worktree.Creation, text: String) {
+        let worktree = Worktree(
+            path: "/wt/exportar", branch: nil, commit: detachedCommit, folder: .missing, creation: creation
+        )
+        #expect(WorktreePresentation.subtitle(of: worktree, isOnly: false) == text + "  ·  exportar")
+        #expect(!WorktreePresentation.isEnabled(worktree, onCanvas: ["/wt/exportar"]))
+    }
+
     @Test(arguments: [
         (.missing, "Pasta movida"), (.volumeMissing, "Disco desconectado"), (.denied, "Sem acesso"),
         (.notResponding, "Pasta indisponível"),
