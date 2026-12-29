@@ -2,6 +2,7 @@ import AppKit
 import NexoCanvas
 @testable import NexoProtocol
 @testable import NexoUI
+import SwiftUI
 import Testing
 
 @MainActor
@@ -332,5 +333,28 @@ struct KeyboardAccessibilityTests {
         #expect(scene.window.firstResponder === dialog.buttons[1])
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.buttons[2])
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct ReduceMotionTests {
+    @Test func `indeterminate bar stays still when reduce motion is enabled`() throws {
+        let width = Metrics.Opening.barWidth
+        let segment = width * Metrics.Opening.barSegmentRatio
+        #expect(IndeterminateBar.segmentOffset(width: width, segment: segment, phase: 1, reduceMotion: true) == 0)
+        #expect(IndeterminateBar.segmentOffset(width: width, segment: segment, phase: 1, reduceMotion: false) == width - segment)
+
+        let scene = Scene(), tokens = Tokens.of(.light)
+        let host = NSHostingView(
+            rootView: IndeterminateBar(tokens: tokens).environment(\.accessibilityReduceMotion, true)
+        )
+        host.frame = CGRect(x: 0, y: 0, width: width, height: Metrics.Opening.barHeight)
+        scene.canvas.addSubview(host)
+        scene.window.layoutIfNeeded()
+
+        let shot = try scene.screenshot(host)
+        #expect(shot.has(tokens.blue, in: CGRect(x: 0, y: 0, width: segment, height: Metrics.Opening.barHeight)))
+        #expect(!shot.has(tokens.blue, in: CGRect(x: width - segment, y: 0, width: segment, height: Metrics.Opening.barHeight)))
     }
 }

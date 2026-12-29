@@ -136,7 +136,12 @@ struct SwiftUIButton: View {
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var phase: CGFloat = 0
+
+    static func segmentOffset(width: CGFloat, segment: CGFloat, phase: CGFloat, reduceMotion: Bool) -> CGFloat {
+        reduceMotion ? 0 : phase * (width - segment)
+    }
 
     var body: some View {
         GeometryReader { proxy in
@@ -148,16 +153,29 @@ struct IndeterminateBar: View {
                 Capsule()
                     .fill(tokens.blue.swiftUI)
                     .frame(width: segment)
-                    .offset(x: phase * (width - segment))
+                    .offset(x: Self.segmentOffset(width: width, segment: segment, phase: phase, reduceMotion: reduceMotion))
             }
         }
         .frame(maxWidth: Metrics.Opening.barWidth, minHeight: Metrics.Opening.barHeight, maxHeight: Metrics.Opening.barHeight)
         .onAppear {
+            updateAnimation()
+        }
+        .onChange(of: reduceMotion) { _, _ in
+            updateAnimation()
+        }
+        .accessibilityLabel("Carregando")
+    }
+
+    private func updateAnimation() {
+        if reduceMotion {
+            var transaction = Transaction()
+            transaction.disablesAnimations = true
+            withTransaction(transaction) { phase = 0 }
+        } else {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
                 phase = 1
             }
         }
-        .accessibilityLabel("Carregando")
     }
 }
 
