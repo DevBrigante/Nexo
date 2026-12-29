@@ -16,6 +16,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _terminated = false
     private var _inForeground = Foreground.shell
     private var _foregroundGroup: pid_t?
+    private var _nextGroups: [pid_t] = []
     private var _inBackground = false
     private var _ignoresHangUp = false
     private var _hidesInput = false
@@ -49,6 +50,8 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
         get { lock.withLock { _foregroundGroup } }
         set { lock.withLock { _foregroundGroup = newValue } }
     }
+    /// The next answers about the group, one each, before `group` again.
+    func answerGroups(_ groups: [pid_t]) { lock.withLock { _nextGroups = groups } }
     /// Something alive that is not in the foreground, as with `&` or Ctrl+Z.
     var inBackground: Bool {
         get { lock.withLock { _inBackground } }
@@ -97,7 +100,12 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
             return _inForeground
         }
     }
-    func foregroundGroup() -> pid_t? { group }
+    func foregroundGroup() -> pid_t? {
+        lock.withLock {
+            if _nextGroups.isEmpty { return _foregroundGroup }
+            return _nextGroups.removeFirst()
+        }
+    }
     func currentFolder() -> String? { folder }
     func hidesInput() -> Bool { hidingInput }
     func hasPrograms() -> Bool { lock.withLock { _inBackground || _inForeground != .shell } }

@@ -220,15 +220,19 @@ public final class Channel: @unchecked Sendable {
 
     // MARK: Close
 
-    /// Asks the system now, because the end of the other side may still be waiting to be read.
+    /// Asks the system now, because the end of the other side may still be waiting to be read. A signal in the middle is no
+    /// answer: taken for the end, it would leave out who is still there.
     package var peerIsConnected: Bool {
         lock.withLock {
             guard !closed else { return false }
             // With something still to read, the end of the other side shows only here.
             var status = pollfd(fd: descriptor, events: Int16(POLLIN), revents: 0)
-            guard poll(&status, 1, 0) >= 0, status.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0 else { return false }
+            var found: Int32
+            repeat { found = poll(&status, 1, 0) } while found < 0 && errno == EINTR
+            guard found >= 0, status.revents & Int16(POLLHUP | POLLERR | POLLNVAL) == 0 else { return false }
             var byte: UInt8 = 0
-            let count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+            var count: Int
+            repeat { count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) } while count < 0 && errno == EINTR
             return count > 0 || (count < 0 && errno == EAGAIN)
         }
     }

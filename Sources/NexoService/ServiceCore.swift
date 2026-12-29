@@ -909,7 +909,9 @@ public actor ServiceCore {
             enum Occupant: Equatable, Sendable {
                 /// Only the shell, or not even that.
                 case idle
+                /// Also one whose name the system does not tell, such as `sudo`: the group tells it apart.
                 case program(Foreground, group: pid_t)
+                /// The system did not tell the group, or it changed during the look.
                 case unknown
             }
 
@@ -938,21 +940,17 @@ public actor ServiceCore {
     /// Only looks: nobody hears of it, and the idle time goes on.
     func replacementSnapshot() -> ReplacementSnapshot {
         ReplacementSnapshot(terminals: terminals.mapValues { terminal in
-            let occupant: ReplacementSnapshot.Terminal.Occupant
-            if let process = terminal.process {
-                let group = process.foregroundGroup()
-                let foreground = process.foreground()
-                // With another group by now, the name may be of either one.
-                if let group, group == process.foregroundGroup(), foreground != .unknown {
-                    occupant = foreground == .shell ? .idle : .program(foreground, group: group)
-                } else {
-                    occupant = .unknown
-                }
-            } else {
-                occupant = .idle
-            }
-            return ReplacementSnapshot.Terminal(order: terminal.order, occupant: occupant)
+            ReplacementSnapshot.Terminal(order: terminal.order, occupant: occupant(of: terminal.process))
         })
+    }
+
+    private func occupant(of process: (any TerminalProcess)?) -> ReplacementSnapshot.Terminal.Occupant {
+        guard let process else { return .idle }
+        guard let group = process.foregroundGroup() else { return .unknown }
+        let foreground = process.foreground()
+        // With another group by now, what was read may be of either one.
+        guard group == process.foregroundGroup() else { return .unknown }
+        return foreground == .shell ? .idle : .program(foreground, group: group)
     }
 
     /// For a window of another build. `snapshots` are asked for twice, because saving may take a while: a program may start

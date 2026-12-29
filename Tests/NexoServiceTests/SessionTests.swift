@@ -492,21 +492,23 @@ import Testing
     // MARK: Ending for a window of another build
 
     enum ReplacementChange: CaseIterable {
-        case newProgram, changedGroup, newTerminal, unknownBefore, unknownAfter, unchanged, programEnded
+        case newProgram, changedGroup, changedWhileReading, newTerminal, unknownBefore, unknownAfter, unchanged, programEnded
     }
 
-    @Test(arguments: ReplacementChange.allCases)
-    func `another build ends only what was open at its hello`(change: ReplacementChange) async throws {
+    /// The system does not tell the name of some programs, such as `sudo`.
+    @Test(arguments: ReplacementChange.allCases, [Foreground.program(name: "sleep", agent: nil), .unknown])
+    func `another build ends only what was open at its hello`(change: ReplacementChange, program: Foreground) async throws {
         let service = Service(folder)
         let (client, inbox) = try service.window()
         let id = try await open(client)
         let shell = service.shells.created[0]
         try await emit("important", shell, inbox, id)
-        let program = Foreground.program(name: "sleep", agent: nil)
         if change != .newProgram {
             shell.inForeground = program
             shell.group = change == .unknownBefore ? nil : 600
         }
+        // One group before the look at the program, and another after it.
+        if change == .changedWhileReading { shell.answerGroups([600, 601]) }
         let snapshot = await service.core.replacementSnapshot()
 
         switch change {
@@ -517,7 +519,7 @@ import Testing
         case .newTerminal: _ = try await open(client, docs)
         case .unknownBefore: shell.group = 600
         case .unknownAfter: shell.group = nil
-        case .unchanged: break
+        case .changedWhileReading, .unchanged: break
         case .programEnded:
             shell.inForeground = .shell
             shell.group = shell.pid
@@ -557,10 +559,19 @@ import Testing
 
         let disk = DispatchSemaphore(value: 0)
         service.store.save(text: Data(), of: id) { _ in disk.wait() }
-        let checks = shell.checks
-        let ending = Task { await core.endForReplacement(authorizedBy: { gate.snapshots() }) }
-        // One to compare with the hello, and one right before saving.
-        let isSaving = await waitUntil { shell.checks >= checks + 2 }
+        // The service has compared with the hello by the first time it asks. From there to the disk nothing else runs in it, so
+        // the next look at the program is the one right before saving.
+        let checksAtFirst = Mutex<Int?>(nil)
+        let ending = Task {
+            await core.endForReplacement(authorizedBy: {
+                checksAtFirst.withLock { $0 = $0 ?? shell.checks }
+                return gate.snapshots()
+            })
+        }
+        let isSaving = await waitUntil {
+            guard let checks = checksAtFirst.withLock({ $0 }) else { return false }
+            return shell.checks > checks
+        }
         switch change {
         case .newProgram:
             shell.inForeground = .program(name: "sleep", agent: nil)
@@ -577,6 +588,48 @@ import Testing
         #expect(try await list(client).terminals.map(\.id) == [id])
         #expect(folder.text(id) == "important")
         #expect(await !inbox.events.contains(.storage(saved: false)))
+    }
+
+    /// It has no process yet, and is in no snapshot.
+    @Test func `a terminal on its way stops the end for another build`() async throws {
+        let disk = StuckDisk()
+        defer { disk.isStuck = false }
+        let service = Service(folder, inspectFolder: disk.inspecting(docs))
+        let (client, _) = try service.window()
+        _ = try await open(client, api)
+        let snapshot = await service.core.replacementSnapshot()
+
+        disk.isStuck = true
+        let late = TerminalID()
+        let request = Request.open(id: late, project: UUID(), folder: docs, expectedBranch: nil, grid: defaultGrid)
+        let opening = Task { try await client.request(request, as: TerminalState.self) }
+        try #require(await waitUntil { disk.asked == 1 })
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notAuthorized)
+        #expect(!service.shells.created[0].terminated)
+
+        disk.isStuck = false
+        #expect(try await opening.value.id == late)
+        let updated = await service.core.replacementSnapshot()
+        #expect(await service.core.endForReplacement(authorizedBy: { [updated] }) == .ended)
+        #expect(service.shells.created.count == 2 && service.shells.created.allSatisfy { $0.terminated })
+    }
+
+    @Test func `another terminal with the same id is not the one from the hello`() async throws {
+        let service = Service(folder)
+        let (client, _) = try service.window()
+        let id = TerminalID()
+        let request = Request.open(id: id, project: UUID(), folder: api, expectedBranch: nil, grid: defaultGrid)
+        _ = try await client.request(request, as: TerminalState.self)
+        let snapshot = await service.core.replacementSnapshot()
+        #expect(try await client.request(.close(id, evenIfRunning: true), as: CloseResult.self) == .closed)
+        _ = try await client.request(request, as: TerminalState.self)
+        try #require(service.shells.created.count == 2)
+
+        #expect(await service.core.endForReplacement(authorizedBy: { [snapshot] }) == .notAuthorized)
+        #expect(!service.shells.created[1].terminated)
+        let updated = await service.core.replacementSnapshot()
+        #expect(await service.core.endForReplacement(authorizedBy: { [updated] }) == .ended)
+        #expect(service.shells.created[1].terminated)
     }
 
     @Test func `for another build, a refusal saves nothing, and a failure to save is another answer`() async throws {

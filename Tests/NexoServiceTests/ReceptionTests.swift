@@ -212,33 +212,66 @@ import Testing
             .open(id: TerminalID(), project: UUID(), folder: "/private/tmp", expectedBranch: nil, grid: defaultGrid),
             as: TerminalState.self
         )
-        let shell = factory.created[0], hello = try Message.encode(.hello(version: 8), n: 1)
+        let shell = factory.created[0]
+        // What was sent before comes first, so this also tells that a refusal sent nothing: it is not a failure to save.
+        let version = #"{"body":{"ok":{"terminals":[],"version":\#(protocolVersion)}},"n":1}"#
+        func sayHello(_ channel: Channel) async throws -> String {
+            channel.send(try Message.encode(.hello(version: 8), n: 1))
+            return String(decoding: try await channel.next()?.body ?? Data(), as: UTF8.self)
+        }
 
         let (first, servingFirst) = try connect(gate, to: core)
         // A connection that says nothing counts for nothing.
         #expect(await reception.endForReplacement() == .notAuthorized)
-        first.send(hello)
-        try #require(try await first.next() != nil)
+        #expect(try await sayHello(first) == version)
         shell.inForeground = .program(name: "sleep", agent: nil)
         shell.group = 600
         #expect(await reception.endForReplacement() == .notAuthorized)
         // Saying it again does not take in what started meanwhile.
-        first.send(hello)
-        try #require(try await first.next() != nil)
+        #expect(try await sayHello(first) == version)
         #expect(await reception.endForReplacement() == .notAuthorized)
 
         // The signal does not say which of the two sent it.
         let (second, _) = try connect(gate, to: core)
         defer { second.close() }
-        second.send(hello)
-        try #require(try await second.next() != nil)
+        #expect(try await sayHello(second) == version)
         #expect(await reception.endForReplacement() == .notAuthorized)
         #expect(!shell.terminated)
+        for channel in [first, second] { #expect(try await sayHello(channel) == version) }
 
         first.close()
         await servingFirst.value
         #expect(await reception.endForReplacement() == .ended)
         #expect(shell.terminated)
+    }
+
+    /// The channel reads ahead only so much. What comes after that waits in the system, with the end behind it.
+    @Test func `who sent more than was read and closed is not there anymore`() async throws {
+        let (far, near) = try socketPair()
+        // The channel owns `near`, and this one tells what it has not read.
+        let unread = dup(near)
+        defer { close(unread) }
+        let channel = Channel(descriptor: near, inputLimit: Frame.windowToServiceLimit)
+        defer { channel.close() }
+        try #require(fcntl(far, F_SETFL, fcntl(far, F_GETFL) | O_NONBLOCK) == 0)
+        let ahead = [UInt8](repeating: 0, count: 1 << 20)
+        var sent = 0, byte: UInt8 = 0
+        // Once it has read all of this, it reads no more until someone asks for a frame.
+        try #require(await waitUntil {
+            while sent < ahead.count {
+                let count = ahead.withUnsafeBytes { send(far, $0.baseAddress! + sent, $0.count - sent, Int32(MSG_NOSIGNAL)) }
+                guard count > 0 else { return false }
+                sent += count
+            }
+            return recv(unread, &byte, 1, MSG_PEEK | MSG_DONTWAIT) < 0 && errno == EAGAIN
+        })
+        let last = send(far, &byte, 1, Int32(MSG_NOSIGNAL))
+        try #require(last == 1)
+        #expect(channel.peerIsConnected)
+        close(far)
+        #expect(!channel.peerIsConnected)
+        // It was still there to be read, so it is not by reading that the end was found.
+        #expect(recv(unread, &byte, 1, MSG_PEEK | MSG_DONTWAIT) == 1)
     }
 
     /// Past the check. `serving` ends when the service has let go of the connection.
