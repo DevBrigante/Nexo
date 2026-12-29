@@ -585,9 +585,9 @@ func isPresent(_ path: String) -> Bool {
         #expect(await maker.check(plan).problem == .interrupted)
     }
 
-    /// The first one ends by itself with the work done, and the others when they are told.
+    /// After an answer nothing gets a signal: by then the number may be of something else.
     @Test(arguments: ["git \"$@\"; exit $?", "exec /bin/sleep 600", "exec >&- 2>&-; exec /bin/sleep 600"])
-    func `what Git started ends with it, also when it does not listen`(text: String) async throws {
+    func `what Git started ends with it when it is stopped, and is left alone when it is done`(text: String) async throws {
         let disk = try Disk(), project = try await disk.project(), started = disk.base + "/child"
         let child = try disk.script("child.sh", """
         trap '' INT TERM
@@ -607,6 +607,8 @@ func isPresent(_ path: String) -> Bool {
             #expect(await making.value == .failed(.interrupted, leavesWorktree: true))
         } else {
             guard case .created = await making.value else { throw NexoError.invalidResponse }
+            #expect(await !waitUntil(.milliseconds(300)) { kill(left, 0) != 0 })
+            try FileManager.default.removeItem(atPath: started)
         }
         #expect(await waitUntil { kill(left, 0) != 0 })
     }

@@ -173,8 +173,6 @@ struct GitCommand: Sendable {
         func signal(_ signal: Int32) {
             if hasGroup { kill(-pid, signal) } else if !hasEnded { kill(pid, signal) }
         }
-        // Nothing goes on after the answer. One stuck in the disk only ends when the disk lets go, and nobody waits for it.
-        defer { signal(SIGKILL) }
 
         let said: (output: Data, errors: Data)
         do throws(Failure) {
@@ -200,9 +198,15 @@ struct GitCommand: Sendable {
                     wait(0)
                 }
             }
+            // One stuck in the disk only ends when the disk lets go, and nobody waits for it.
+            signal(SIGKILL)
             throw error
         }
-        guard process.terminationReason == .exit else { throw .killed }
+        guard process.terminationReason == .exit else {
+            signal(SIGKILL)
+            throw .killed
+        }
+        // No signal from here on: Git ended by itself, and the number may already be of another group.
         let code = process.terminationStatus
         return Answer(code: code, data: said.output, complaint: code == 0 ? nil : Self.complaint(said.errors))
     }
