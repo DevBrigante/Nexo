@@ -147,6 +147,18 @@ import Testing
         #expect(try await pair.disk.run(project, "status", "--porcelain").isEmpty)
     }
 
+    /// The new files are already part of what they did.
+    @Test func `a commit that the person makes with the new files in the middle keeps them`() async throws {
+        let pair = try await Pair(), project = pair.project
+        try await pair.commit("echo f > a.txt; echo f > new.txt", in: pair.source)
+        let git = try pair.disk.git(at: "update-ref -m Nexo", "git -C '\(project)' -c user.name=Ana -c user.email=ana commit -qm theirs")
+        let outcome = try await pair.integrate(git: git), now = try await pair.commit(of: "main")
+        #expect(outcome == .headChanged(branch: "main", currentCommit: now))
+        #expect(try await pair.disk.run(project, "log", "-1", "--format=%s", "main") == "theirs")
+        #expect(pair.text(project + "/a.txt") == "f\n" && pair.text(project + "/new.txt") == "f\n")
+        #expect(try await pair.disk.run(project, "status", "--porcelain").isEmpty)
+    }
+
     @Test(arguments: [
         ("echo mine > a.txt", "a.txt"), ("echo mine > mine.txt", "mine.txt"), ("echo mine > added.txt; git add added.txt", "added.txt"),
         ("echo mine > run.sh", "run.sh"),

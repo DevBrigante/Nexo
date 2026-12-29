@@ -34,7 +34,7 @@ struct Pair {
 
     func shell(_ script: String, in folder: String) async throws {
         let (code, output) = try await runToEnd(
-            "/bin/sh", ["-e", "-c", "cd \"$0\"\n" + script, folder],
+            "/bin/sh", ["-e", "-c", "git() { '\(disk.git.executable)' \"$@\"; }\ncd \"$0\"\n" + script, folder],
             environment: ["HOME": disk.base, "GIT_CONFIG_NOSYSTEM": "1", "PATH": "/usr/bin:/bin"]
         )
         try #require(code == 0, "\(output)")

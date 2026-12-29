@@ -1274,10 +1274,11 @@ public actor ServiceCore {
     /// Until no process is left, also of the terminals closed just before and of a worktree, and the windows got their
     /// responses. An integration that is already writing goes to its end, however long it takes.
     private func waitToExit() async {
-        let deadline = ContinuousClock.now + timing.endLimit
-        while integrator.isWriting || ContinuousClock.now < deadline
-              && (!terminating.allSatisfy(\.isGone) || maker.isWorking || comparer.isWorking
-                  || windows.values.contains(where: { $0.channel.queuedBytes > 0 })) {
+        var deadline = ContinuousClock.now + timing.endLimit
+        while ContinuousClock.now < deadline,
+              !terminating.allSatisfy(\.isGone) || maker.isWorking || comparer.isWorking || integrator.isWriting
+              || windows.values.contains(where: { $0.channel.queuedBytes > 0 || !$0.integrations.isEmpty }) {
+            if integrator.isWriting { deadline = .now + timing.endLimit }
             try? await Task.sleep(for: .milliseconds(50))
         }
     }
