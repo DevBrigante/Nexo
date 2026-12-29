@@ -21,6 +21,13 @@ final class EmptyCanvasView: NSView {
     let path: TextLabel
     let hint: TextLabel
     let footnote: TextLabel
+    /// Top of the visible canvas notice, when there is one.
+    var noticeTop: CGFloat? {
+        didSet {
+            guard noticeTop != oldValue else { return }
+            needsLayout = true
+        }
+    }
     private var gitHint = GitHint.none
     private var tokens: Tokens
     private var folderIconRect = CGRect.zero
@@ -91,9 +98,14 @@ final class EmptyCanvasView: NSView {
 
         if !footnote.isHidden {
             let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
-            let bottomLimit = bounds.height - Metrics.WorktreeBar.margin - Metrics.WorktreeBar.size.height - E.aboveBottomBar
-            let maxMidY = bottomLimit - footnote.lineHeight / 2
-            let midY = max(hintMidY + E.minFootnoteGap, min(hintMidY + gap, maxMidY))
+            let barTop = bounds.height - Metrics.WorktreeBar.margin - Metrics.WorktreeBar.size.height
+            let bottom = min(barTop, noticeTop ?? bounds.height)
+            let maxMidY = bottom - E.aboveBottomBar - footnote.lineHeight / 2
+            let midY = if maxMidY >= hintMidY + E.minFootnoteGap {
+                min(hintMidY + gap, maxMidY)
+            } else {
+                ((hint.frame.maxY + bottom) / 2).rounded()
+            }
             footnote.place(x: contentX, midY: midY, width: contentWidth)
         }
         needsDisplay = true

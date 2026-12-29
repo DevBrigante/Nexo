@@ -390,6 +390,8 @@ struct KeyboardAccessibilityTests {
         #expect(visited.contains(.openFolder) && visited.contains(.close))
         #expect(panel.model.focus == .filter && panel.model.isFilterFocused && panel.model.showsFocusRing)
         #expect(try scene.screenshot(panel).has(tokens.blue, in: filterLeftRing))
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
         #expect(shell.typed.isEmpty)
 
         // Typing hides the focus ring; Shift+Tab brings it back; clicking inside the panel hides it again.
@@ -402,8 +404,17 @@ struct KeyboardAccessibilityTests {
         scene.click(at: CGPoint(x: panel.frame.minX + 40, y: panel.frame.minY + 115))
         #expect(!panel.model.showsFocusRing)
 
+        func tab(to target: WorkspacePanelModel.Focus, in host: WorkspacePanelHostView) throws {
+            var steps = 0
+            while host.model.focus != target && steps < host.model.focusOrder.count {
+                scene.key("\t", code: 48)
+                steps += 1
+            }
+            try #require(host.model.focus == target)
+        }
+
         // Return while focused on Close closes the panel instead of opening a project.
-        while panel.model.focus != .close { scene.key("\t", code: 48) }
+        try tab(to: .close, in: panel)
         #expect(!panel.model.isFilterFocused)
         scene.key("\r", code: 36)
         #expect(scene.canvas.workspacePanel == nil)
@@ -413,14 +424,14 @@ struct KeyboardAccessibilityTests {
         let panel2 = try #require(scene.canvas.workspacePanel)
         try #require(await waitUntil { panel2.filterField != nil })
         panel2.model.query = "zzz-sem-resultado"
-        while panel2.model.focus != .clearFilter { scene.key("\t", code: 48) }
+        try tab(to: .clearFilter, in: panel2)
         scene.key("\r", code: 36)
         #expect(panel2.model.query.isEmpty)
         #expect(panel2.model.focus == .filter)
         #expect(scene.canvas.workspacePanel != nil)
 
         // Return while focused on Open folder opens the folder picker instead of confirming a row.
-        while panel2.model.focus != .openFolder { scene.key("\t", code: 48) }
+        try tab(to: .openFolder, in: panel2)
         scene.key("\r", code: 36)
         #expect(await waitUntil { !scene.picker.questions.isEmpty })
         #expect(scene.canvas.workspacePanel == nil)
@@ -655,7 +666,7 @@ struct KeyboardAccessibilityTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct ReduceMotionTests {
-    @Test func `indeterminate bar stays still when reduce motion is enabled`() throws {
+    @Test func `indeterminate bar stays still when reduce motion is enabled`() async throws {
         let width = Metrics.Opening.barWidth
         let segment = width * Metrics.Opening.barSegmentRatio
         #expect(IndeterminateBar.segmentOffset(width: width, segment: segment, phase: 1, reduceMotion: true) == 0)
@@ -669,35 +680,78 @@ struct ReduceMotionTests {
         scene.canvas.addSubview(host)
         scene.window.layoutIfNeeded()
 
-        let shot = try scene.screenshot(host)
-        #expect(shot.has(tokens.blue, in: CGRect(x: 0, y: 0, width: segment, height: Metrics.Opening.barHeight)))
-        #expect(!shot.has(tokens.blue, in: CGRect(x: width - segment, y: 0, width: segment, height: Metrics.Opening.barHeight)))
+        let left = CGRect(x: 0, y: 0, width: segment, height: Metrics.Opening.barHeight)
+        let right = CGRect(x: width - segment, y: 0, width: segment, height: Metrics.Opening.barHeight)
+        func blueColumns(in shot: NSBitmapImageRep) -> [Int] {
+            let midY = Int(Metrics.Opening.barHeight / 2)
+            return (0..<Int(width)).filter { shot.color($0, midY).isClose(tokens.blue) }
+        }
+
+        let first = try scene.screenshot(host)
+        let firstBlue = blueColumns(in: first)
+        #expect(!firstBlue.isEmpty)
+        #expect(first.has(tokens.blue, in: left))
+        #expect(!first.has(tokens.blue, in: right))
+
+        try await Task.sleep(for: .milliseconds(300))
+        let second = try scene.screenshot(host)
+        #expect(blueColumns(in: second) == firstBlue)
+        #expect(second.has(tokens.blue, in: left))
+        #expect(!second.has(tokens.blue, in: right))
     }
 }
 
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct NarrowWindowLayoutTests {
-    @Test func `empty canvas no-git footnote clears worktree bar at 640x480 and stays put at 1120x780`() {
-        let scene = Scene()
-        scene.canvas.emptyCanvasView.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/Users/none", gitHint: .noGit)
+    @Test func `empty canvas footnote clears worktree bar and visible notice in short windows and stays put at 1120x780`() throws {
+        for gitHint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
+            let scene = Scene()
+            scene.canvas.emptyCanvasView.show(name: "biblioteca", folder: "/private/tmp/biblioteca", home: "/private/tmp", gitHint: gitHint)
+            let expectedGap = gitHint == .noCommits ? Metrics.EmptyCanvas.noCommitsGap : Metrics.EmptyCanvas.noGitGap
 
-        // At 1120×780, footnote stays at its exact design offset from the hint.
-        scene.window.setContentSize(Metrics.window)
-        scene.window.layoutIfNeeded()
-        let regularHintMidY = scene.canvas.emptyCanvasView.hint.frame.midY
-        let regularFootnoteMidY = scene.canvas.emptyCanvasView.footnote.frame.midY
-        #expect(abs((regularFootnoteMidY - regularHintMidY) - Metrics.EmptyCanvas.noGitGap) <= 1)
+            // At 1120×780, footnote stays at its exact design offset from the hint, with or without a notice.
+            scene.window.setContentSize(Metrics.window)
+            scene.window.layoutIfNeeded()
+            let regularHintMidY = scene.canvas.emptyCanvasView.hint.frame.midY
+            let regularFootnote = scene.canvas.emptyCanvasView.footnote.frame
+            #expect(abs((regularFootnote.midY - regularHintMidY) - expectedGap) <= 1)
 
-        // At 640×480, footnote stays clearly above the worktree bar and below the hint.
-        scene.window.setContentSize(Metrics.minWindow)
-        scene.window.layoutIfNeeded()
-        let footnote = scene.canvas.emptyCanvasView.footnote.frame
-        let hint = scene.canvas.emptyCanvasView.hint.frame
-        let worktreeBar = scene.canvas.worktreeBar.frame
-        #expect(footnote.maxY < worktreeBar.minY)
-        #expect(footnote.minY > hint.maxY)
-        #expect(!footnote.intersects(worktreeBar))
+            scene.canvas.show(notice: .layoutNotSaved)
+            scene.window.layoutIfNeeded()
+            let regularNotice = try #require(scene.canvas.notice)
+            #expect(scene.canvas.emptyCanvasView.footnote.frame == regularFootnote)
+            #expect(!regularFootnote.intersects(regularNotice.frame))
+            scene.canvas.show(notice: nil)
+            scene.window.layoutIfNeeded()
+            #expect(scene.canvas.emptyCanvasView.footnote.frame == regularFootnote)
+
+            // At 640×580 and 640×480, footnote clears the worktree bar and repositions when a notice appears or leaves.
+            for size in [CGSize(width: 640, height: 580), Metrics.minWindow] {
+                scene.window.setContentSize(size)
+                scene.window.layoutIfNeeded()
+                let withoutNotice = scene.canvas.emptyCanvasView.footnote.frame
+                let hint = scene.canvas.emptyCanvasView.hint.frame
+                let worktreeBar = scene.canvas.worktreeBar.frame
+                #expect(withoutNotice.maxY < worktreeBar.minY)
+                #expect(withoutNotice.minY > hint.maxY)
+                #expect(!withoutNotice.intersects(worktreeBar))
+
+                scene.canvas.show(notice: .layoutNotSaved)
+                scene.window.layoutIfNeeded()
+                let notice = try #require(scene.canvas.notice)
+                let withNotice = scene.canvas.emptyCanvasView.footnote.frame
+                #expect(withNotice.maxY < notice.frame.minY)
+                #expect(withNotice.minY > hint.maxY)
+                #expect(!withNotice.intersects(notice.frame))
+                #expect(!withNotice.intersects(hint))
+                #expect(withNotice.minY < withoutNotice.minY)
+
+                scene.canvas.show(notice: nil)
+                scene.window.layoutIfNeeded()
+                #expect(scene.canvas.emptyCanvasView.footnote.frame == withoutNotice)
+            }
+        }
     }
 
     @Test func `dialog with long list stays inside 640x480 window without pushing title or buttons`() {

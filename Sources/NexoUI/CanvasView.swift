@@ -674,6 +674,7 @@ final class CanvasView: NSView {
             welcomeView?.place(in: welcomeArea)
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
+            emptyCanvasView.noticeTop = notice?.frame.minY
         }
         guard let notice else { return }
         notice.place(in: bounds)
