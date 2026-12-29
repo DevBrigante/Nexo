@@ -536,6 +536,10 @@ struct WorktreeIntegration {
             // Of another merge, that waits for its commit.
             guard !Self.isThere(target.record + "/SQUASH_MSG") else { throw .problem(.targetBusy) }
             try confirmFree(folder, merge.changes, until: deadline.within(limits.contents))
+        } else {
+            // Git does not hold the worktrees that have another branch, and one of them may go to this one until the end.
+            let short = deadline.within(limits.check)
+            guard try targetFolder(try branches(repository, until: short), repository, short) == nil else { throw .problem(.failed) }
         }
         guard mayWrite() else { throw .problem(.cancelled) }
         // From here on it is one that nobody can ask: halfway is worse than late.
@@ -680,11 +684,9 @@ struct WorktreeIntegration {
             let branches = try branches(repository, until: deadline)
             guard let current = Self.commit(of: plan.targetBranch, branches), try hasMoved(to: merge.commit, current, target)
             else { throw .problem(.unconfirmed) }
-            guard target.folder != nil else {
-                // One that opened it right before would have the files of the old commit.
-                guard try targetFolder(branches, repository, deadline) == nil else { throw .problem(.unconfirmed) }
-                return
-            }
+            // Another worktree that went to the branch right before would have the files of the old commit.
+            guard try targetFolder(branches, repository, deadline) == target.folder else { throw .problem(.unconfirmed) }
+            guard target.folder != nil else { return }
             try confirmHead(target, is: plan.targetBranch, or: .unconfirmed, until: deadline)
             guard let changed = try changedFiles(of: target, untracked: "no", until: deadline), Set(changed).isSubset(of: merge.left)
             else { throw .problem(.unconfirmed) }
