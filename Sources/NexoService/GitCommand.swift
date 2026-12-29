@@ -244,6 +244,8 @@ struct GitCommand: Sendable {
         "core.splitIndex=false",
         // Never run pagers, editors, external diff tools, submodule diffs, or GPG signers from repository settings.
         "core.pager=cat", "core.editor=false", "diff.external=", "diff.submodule=short",
+        // Even an empty context line needs its leading space for the patch reader.
+        "diff.suppressBlankEmpty=false",
         "commit.gpgSign=false", "gpg.program=false", "gpg.ssh.program=false", "gpg.x509.program=false",
     ]
 

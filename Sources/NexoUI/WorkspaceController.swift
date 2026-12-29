@@ -1217,7 +1217,7 @@ final class WorkspaceController {
         guard await flow.run() else {
             questions.isLeaving = false
             // What went wrong meanwhile was waiting for this.
-            active.creator.tellFailure()
+            active.tellWhatWaited()
             return false
         }
         // Saved, or left as it was because the person said so.
@@ -1365,6 +1365,9 @@ final class WorkspaceController {
         case .folderLocated(let path, _):
             notices.dismiss(notice)
             environment.revealFolder(path)
+        case .merged(let request):
+            notices.dismiss(notice)
+            active.comparer.open(request)
         default: notices.dismiss(notice)
         }
     }

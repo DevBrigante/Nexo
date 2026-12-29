@@ -7,7 +7,7 @@ enum WorktreePresentation {
     static let subtitleSeparator = "  ·  "
 
     static func cleanBranch(_ text: String) -> String {
-        String(CleanName.withoutControls(text).prefix(maxBranchLength))
+        truncateMiddle(CleanName.withoutControls(text), to: maxBranchLength)
     }
 
     static func title(of worktree: Worktree) -> String {
@@ -108,7 +108,7 @@ enum WorktreePresentation {
     static let minusSign = "\u{2212}"
 
     static func canCompare(_ worktree: Worktree, targetBranch: String?) -> Bool {
-        guard !worktree.isMain, worktree.creation == .done, let source = worktree.branch,
+        guard !worktree.isMain, worktree.creation == .done, worktree.folder == .ready, let source = worktree.branch,
               let targetBranch, !targetBranch.isEmpty else { return false }
         return source != targetBranch
     }

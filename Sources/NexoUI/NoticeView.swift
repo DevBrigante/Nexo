@@ -73,12 +73,14 @@ enum CanvasNotice: Equatable, Sendable {
     case unreadableSession
     case terminalsLost(Int)
     case layout(LayoutMessage)
+    case merged(WorktreeCompareRequest)
 
     var text: String { text(nameLetters: .max) }
 
     /// With no more than this many letters of the name of the project, which may be long and has words after it.
     func text(nameLetters: Int) -> String {
         func short(_ name: String) -> String { truncateMiddle(CleanName.clean(name), to: nameLetters) }
+        func branch(_ name: String) -> String { truncateMiddle(WorktreePresentation.cleanBranch(name), to: nameLetters) }
         return switch self {
         case .shellFailedToOpen, .shellFailedToReopen: "O Mac não conseguiu abrir o shell configurado."
         case .destinationChanged: "A pasta de destino mudou. Desenhe a área novamente."
@@ -107,6 +109,8 @@ enum CanvasNotice: Equatable, Sendable {
         case .terminalsLost(1): "Não foi possível recuperar 1 terminal anterior."
         case .terminalsLost(let count): "Não foi possível recuperar \(count) terminais anteriores."
         case .layout(let message): message.text
+        case .merged(let request):
+            "\(branch(request.sourceBranch)) integrada em \(branch(request.targetBranch))."
         }
     }
 
@@ -116,7 +120,7 @@ enum CanvasNotice: Equatable, Sendable {
         switch self {
         case .folderMissing, .destinationChanged: .warning
         case .reconnecting, .layout, .alreadyOpen: .neutral
-        case .folderLocated: .success
+        case .folderLocated, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
              .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
@@ -126,17 +130,17 @@ enum CanvasNotice: Equatable, Sendable {
     /// The design draws these with larger corners.
     var isRounder: Bool {
         switch self {
-        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true),
+        case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .merged,
              .layout(.undone), .layout(.redone), .layout(.done(.align, _)), .layout(.done(.distribute, _)): true
         case .layout(.done(_, let count)): count > 1
         default: false
         }
     }
 
-    /// About the folder of a project. The design gives these a stronger outline and no minimum width.
-    var isAboutFolder: Bool {
+    /// Notices with a stronger outline and no minimum width.
+    var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated: true
+        case .alreadyOpen, .folderLocated, .merged: true
         default: false
         }
     }
@@ -152,6 +156,7 @@ enum CanvasNotice: Equatable, Sendable {
              .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
+        case .merged: "Comparar"
         case .layout(let message): message.action
         }
     }
@@ -321,7 +326,7 @@ final class NoticeView: NSView {
         // Without an action there is nothing to keep apart from the text.
         let wanted = button == nil
             ? text.naturalWidth + A.margin * 2
-            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.isAboutFolder ? 0 : A.minWidth)
+            : max(CGFloat(notice.text.count) * A.textLetter + actionWidth + A.slack, notice.hasStrongOutline ? 0 : A.minWidth)
         let width = min(wanted, A.maxWidth, area.width - A.margin * 2)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
@@ -351,7 +356,7 @@ final class NoticeView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         drawCard(
             bounds, radius: notice.isRounder ? Metrics.Notice.largeRadius : Metrics.Notice.radius,
-            background: tokens.toolbarBackground.ns, border: (notice.isAboutFolder ? tokens.frameBorder : tokens.toolbarBorder).ns
+            background: tokens.toolbarBackground.ns, border: (notice.hasStrongOutline ? tokens.frameBorder : tokens.toolbarBorder).ns
         )
     }
 }

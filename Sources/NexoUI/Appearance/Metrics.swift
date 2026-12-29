@@ -251,7 +251,7 @@ enum Metrics {
         static let bottomInset: CGFloat = 80
         /// Between the two, when the panel takes the usual place of the notice.
         static let aboveZoomControls: CGFloat = 8
-        /// With an action, and not about the folder of a project.
+        /// With an action. See `CanvasNotice.hasStrongOutline`.
         static let minWidth: CGFloat = 310
         static let maxWidth: CGFloat = 800
         static let margin: CGFloat = 17
@@ -812,8 +812,12 @@ enum Metrics {
         static let branchX: CGFloat = 27
         static let branchMidY: CGFloat = 89
         static let branchArrow: CGFloat = 18
-        static let branchArrowGap: CGFloat = 16
+        /// From the end of the source name to the arrow, then from the arrow to the target.
+        static let branchArrowGap: CGFloat = 37
+        static let targetGap: CGFloat = 18
         static let summaryRight: CGFloat = 27
+        /// From the start of the counts to the right inset.
+        static let summaryWidth: CGFloat = 216
         static let summaryGap: CGFloat = 16
         static let sectionLineX: CGFloat = 26
         static let sectionLineRight: CGFloat = 25
@@ -834,21 +838,30 @@ enum Metrics {
         static let fileRowSpacing: CGFloat = 10
         static let filesBottomPadding: CGFloat = 14
         static let truncationTop: CGFloat = 10
-        static let contentLeading: CGFloat = 12
+        /// From the right edge of the sidebar divider to the code background.
+        static let contentLeading: CGFloat = 11
         static let contentTrailing: CGFloat = 14
         static let contentHeaderLeading: CGFloat = 13
         static let contentHeaderTop: CGFloat = 22
         static let contentHeaderBottom: CGFloat = 18
         static let codeLineHeight: CGFloat = 30
         static let codeTextInset: CGFloat = 14
-        static let noteHeight: CGFloat = 48
+        /// From the middle of the destination note to the footer divider.
+        static let noteToDivider: CGFloat = 54
+        static let noteHeight: CGFloat = 18
+        /// From the lower edge of the branch divider to the top of the state icon.
+        static let stateTop: CGFloat = 84
         static let stateIcon: CGFloat = 39
+        /// From the center of the state text boxes to the icon and progress bar centers.
+        static let stateIconOffset: CGFloat = -4
+        static let progressOffset: CGFloat = -1
         static let stateIconToTitle: CGFloat = 27
+        static let stateTitleHeight: CGFloat = 27
         static let stateTitleToSubtitle: CGFloat = 20
+        static let stateSubtitleHeight: CGFloat = 21
         static let stateSubtitleToNote: CGFloat = 14
         static let stateSubtitleToBar: CGFloat = 50
         static let stateSubtitleToAction: CGFloat = 24
-        static let stateHorizontalPadding: CGFloat = 26
         static let progressWidth: CGFloat = 355
         static let progressHeight: CGFloat = 4
         static let closeWidth: CGFloat = 140

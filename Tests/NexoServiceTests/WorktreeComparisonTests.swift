@@ -373,6 +373,30 @@ struct WorktreeComparisonTests {
         #expect(quoted.hunks.flatMap(\.lines).map(\.text) == ["+quoted-only"])
     }
 
+    @Test func `blank context survives repository settings and a missing individual patch is truncated`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+        let path = project + "/a.txt"
+        try "a\n\nb\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await disk.run(project, "commit", "-am", "blank context")
+        try await disk.run(project, "switch", "-c", "feature")
+        try "a\n\nc\n".write(toFile: path, atomically: true, encoding: .utf8)
+        try await disk.run(project, "commit", "-am", "change last line")
+        try await disk.run(project, "config", "diff.suppressBlankEmpty", "true")
+
+        let report = await compare(disk, project: project, sourcePath: project, sourceBranch: "feature", targetBranch: "main")
+        guard case .diff(let diff) = report else { Issue.record("Expected a patch"); return }
+        #expect(diff.files.first?.hunks.first?.lines.map(\.text) == [" a", " ", "-b", "+c"])
+
+        // Neither the bulk nor the individual read returns a section, despite the raw change.
+        let emptyGit = try disk.git(at: "diff -U3", "exit 0")
+        let missing = await compare(
+            disk, project: project, sourcePath: project, sourceBranch: "feature", targetBranch: "main", git: emptyGit
+        )
+        guard case .diff(let partial) = missing else { Issue.record("Expected an incomplete patch"); return }
+        #expect(partial.isTruncated && partial.files.first?.isTruncated == true)
+    }
+
     @Test func `literal pathspecs isolate glob-named files in per-file diff reads`() async throws {
         let disk = try Disk()
         let project = try await disk.project()
@@ -401,6 +425,43 @@ struct WorktreeComparisonTests {
         let lines = star.hunks.flatMap(\.lines).map(\.text)
         #expect(lines == ["+star-content"])
         #expect(!lines.contains("+other-content"))
+    }
+
+    @Test func `a stuck disk times out without holding the lane or renewing the next deadline`() async throws {
+        let lane = WorktreeComparer.Lane<WorktreeCompareReport>(
+            label: "test.compare", maxQueued: 2, timeout: .seconds(1),
+            timedOutValue: .problem(.timedOut), cancelledValue: .problem(.failed)
+        )
+        let gate = DispatchSemaphore(value: 0), started = Flag(), returned = Flag()
+        defer { gate.signal() }
+        let (answers, sender) = AsyncStream.makeStream(of: WorktreeCompareReport.self)
+        var iterator = answers.makeAsyncIterator()
+        let finish: @Sendable (WorktreeCompareReport) -> Void = { sender.yield($0) }
+        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in
+            started.set()
+            _ = gate.wait(timeout: .now() + 30)
+            returned.set()
+            return .problem(.failed)
+        }, finish: finish)
+        lane.submit(connection: nil, folder: "/queued", work: { _, deadline in
+            // It can already have expired by the time the lane advances.
+            #expect(deadline.remaining() < 0.5)
+            return .problem(.branchMissing)
+        }, finish: finish)
+
+        #expect(await iterator.next() == .problem(.timedOut))
+        let queued = await iterator.next()
+        #expect(queued == .problem(.timedOut) || queued == .problem(.branchMissing))
+        try #require(started.isSet && !returned.isSet)
+
+        // Another click cannot strand a second worker on the same folder.
+        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in .problem(.failed) }, finish: finish)
+        #expect(await iterator.next() == .problem(.timedOut))
+        lane.submit(connection: nil, folder: "/ready", work: { _, _ in .problem(.sameBranch) }, finish: finish)
+        #expect(await iterator.next() == .problem(.sameBranch))
+        #expect(!returned.isSet)
+        gate.signal()
+        try #require(await waitUntil { returned.isSet })
     }
 
     @Test func `comparer caps concurrency, replaces same-connection requests and kills git on disconnect`() async throws {
@@ -471,6 +532,33 @@ struct WorktreeComparisonTests {
         ephemeral.close()
         #expect(await waitUntil(.seconds(5)) { kill(disconnectPID, 0) != 0 })
         _ = await hanging.value
+    }
+
+    @Test func `recreating the same worktree on the same branch invalidates the read without retrying`() async throws {
+        let disk = try Disk()
+        let project = try await disk.project()
+        let worktree = disk.base + "/recreated"
+        try await disk.run(project, "worktree", "add", "-b", "feature", worktree)
+        let marker = disk.base + "/replaced"
+        let replaceOnce = try disk.git(at: "status --porcelain", """
+        if [ ! -f '\(marker)' ]; then
+            git -C '\(project)' worktree remove '\(worktree)' || exit 1
+            git -C '\(project)' worktree add -q '\(worktree)' feature || exit 1
+            touch '\(marker)'
+        fi
+        """)
+        let report = await compare(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "main", git: replaceOnce
+        )
+        try #require(FileManager.default.fileExists(atPath: marker))
+        #expect(report == .problem(.failed))
+
+        try FileManager.default.removeItem(atPath: marker)
+        let single = await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feature", targetBranch: "feature", git: replaceOnce
+        )
+        try #require(FileManager.default.fileExists(atPath: marker))
+        #expect(single == .unavailable)
     }
 
     @Test func `snapshot recheck retries once when a branch moves mid-read and fails if it keeps moving`() async throws {
@@ -557,6 +645,7 @@ struct WorktreeComparisonTests {
             Issue.record("Expected .diff, got \(report)")
             return
         }
+        #expect(diff.header.sourceStatus == .clean)
         let subFile = try #require(diff.files.first(where: { $0.path == "vendor/sub" }))
         #expect(subFile.kind == .submodule && subFile.change == .modified)
 
@@ -571,6 +660,17 @@ struct WorktreeComparisonTests {
             disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "main"
         )
         #expect(sum == .summary(WorktreeDiffSummary(files: 2, addedLines: 2, removedLines: 2)))
+
+        // The nested repository has a different HEAD than the recorded gitlink.
+        _ = try await disk.repository("wt-sub-t/vendor/sub")
+        let changed = await compare(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "main"
+        )
+        guard case .diff(let dirty) = changed else { Issue.record("Expected a submodule diff"); return }
+        #expect(dirty.header.sourceStatus == .dirty)
+        #expect(await summary(
+            disk, project: project, sourcePath: worktree, sourceBranch: "feat/sub-t", targetBranch: "feat/sub-t"
+        ) == .unavailable)
     }
 
     @Test func `single worktree summary checks clean status while full compare still rejects same branch`() async throws {
