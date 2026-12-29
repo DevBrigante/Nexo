@@ -52,6 +52,8 @@ final class ServiceConnection {
     var onNotice: ((ServiceNotice) -> Void)?
     /// The service is gone. The terminals come back with the next one.
     var onLost: (() -> Void)?
+    /// After `onLost`, there is another one.
+    var onRecover: (() -> Void)?
     /// True when the terminals are on their way again, and false when they are not coming for now.
     var onWaiting: ((Bool) -> Void)?
 
@@ -239,6 +241,11 @@ final class ServiceConnection {
         tellWhatWasLost(session)
         onTerminalsChange?()
         onConnect?()
+        // It may have stopped right behind the list, and nobody was there yet to hear of it.
+        Task { [weak self] in
+            await client.waitUntilClosed()
+            if let self, self.client === client { self.lost() }
+        }
     }
 
     private func tellWhatWasLost(_ session: Session) {
@@ -429,7 +436,7 @@ final class ServiceConnection {
             return notices.notify(.noService)
         }
         notices.notify(.reconnecting)
-        Task { await connect() }
+        Task { if await connect() != nil { onRecover?() } }
     }
 
     // MARK: Ending the service

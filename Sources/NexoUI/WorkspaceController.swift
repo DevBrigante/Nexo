@@ -75,6 +75,11 @@ final class WorkspaceController {
             self?.stopOpeningIndicator()
             self?.active.serviceLost()
         }
+        connection.onRecover = { [weak self] in
+            // It stopped before the folder of the first project was read.
+            guard let self, isShowingProject, !active.isSettled else { return }
+            Task { await self.settle() }
+        }
         connection.onWaiting = { [weak self] isWaiting in
             guard let self, isShowingProject else { return }
             if isWaiting { active.beginLoading() } else { active.finishLoading() }
@@ -168,7 +173,8 @@ final class WorkspaceController {
     private func settle() async {
         let canvas = active, workspace = canvas.workspace
         if !canvas.isSettled {
-            guard let report = await inspect(workspace, .presence), canvas === active, !canvas.isSettled else { return }
+            guard let report = await inspect(workspace, .presence), isShowingProject, canvas === active, !canvas.isSettled
+            else { return }
             if let problem = FolderProblem(report), !hasLiveTerminals(workspace.id) {
                 showRecentOnly()
                 return tell(problem, about: workspace)

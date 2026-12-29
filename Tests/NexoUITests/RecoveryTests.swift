@@ -5,6 +5,7 @@ import NexoCanvas
 @testable import NexoService
 import NexoTestSupport
 @testable import NexoUI
+import Synchronization
 import Testing
 
 /// Opens the terminals side by side, each one in the folder given.
@@ -177,6 +178,92 @@ struct ServiceStopTests {
         // There is nothing to end, and nothing to ask.
         #expect(await scene.controller.quit())
         #expect(service.current.connections == 0)
+    }
+
+    /// Each time the service is killed, with only what it had saved by then.
+    @Test func `after many stops in a row the terminals still have all their text, and nothing runs again`() async throws {
+        let service = RestartingService(timing: .init(firstSave: .milliseconds(10), saveInterval: .milliseconds(10)))
+        let scene = try await open(["/tmp", "/tmp"], in: service)
+        scene.controller.environment.relapse = .seconds(600)
+        let ids = scene.canvas.frameViews.map(\.id), places = scene.controller.document
+        for round in 1...5 {
+            for (index, id) in ids.enumerated() {
+                service.current.shells[index].emit("round \(round) of \(index)\r\n")
+                try #require(await waitUntil { service.text(id)?.contains("round \(round) of \(index)") == true })
+            }
+            service.crash()
+            if round > 1 {
+                let notice = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
+                #expect(service.current.connections == 0)
+                #expect(scene.canvas.frameViews.map(\.id) == ids)
+                scene.key("x")
+                scene.click(try #require(notice.button))
+            }
+            _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
+            try #require(await waitUntil { service.current.shells.count == 2 })
+            #expect(service.current.connections == 1)
+            #expect(scene.canvas.frameViews.map(\.id) == ids && scene.controller.document == places)
+        }
+        #expect(service.services.count == 6)
+        for (index, id) in ids.enumerated() {
+            let text = try #require(service.text(id))
+            let found = text.matches(of: /round (\d) of (\d)/).map { "\($0.1) \($0.2)" }
+            #expect(found == (1...5).map { "\($0) \(index)" })
+        }
+        #expect(service.services.flatMap(\.shells).allSatisfy { $0.typed.isEmpty })
+    }
+
+    /// As one that fails as soon as it starts.
+    @Test func `a service that never gets to answer is given up, and tried again only by the person`() async throws {
+        let service = service, dies = Mutex(false), attempts = Mutex(0)
+        let scene = Scene(service: service.current) {
+            guard dies.withLock({ $0 }) else { return try await service.connect() }
+            attempts.withLock { $0 += 1 }
+            let (windowSide, serviceSide) = try TestService.pair()
+            serviceSide.close()
+            return windowSide
+        }
+        await scene.controller.start()
+        let id = try await scene.open().id
+        scene.controller.environment.timeout = .milliseconds(300)
+        dies.withLock { $0 = true }
+        service.crash()
+        let notice = try await scene.notice("Não foi possível iniciar o serviço do Nexo.")
+        #expect(scene.canvas.frameViews.map(\.id) == [id])
+        // One that was on its way when the time was over may still have counted.
+        try await Task.sleep(for: .milliseconds(200))
+        let tried = attempts.withLock { $0 }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(attempts.withLock { $0 } == tried)
+
+        dies.withLock { $0 = false }
+        scene.controller.environment.timeout = .seconds(60)
+        scene.click(try #require(notice.button))
+        _ = try await scene.notice("O serviço parou. Os terminais voltaram com um shell novo.")
+        #expect(scene.canvas.frameViews.map(\.id) == [id])
+    }
+
+    /// The end of the connection comes before the window counts on it. Without a folder, the project is not shown.
+    @Test(arguments: [true, false])
+    func `a service that stops right behind the list is not taken for one that is there`(hasFolder: Bool) async throws {
+        let stopped = ScriptedService(), next = service.current, hasStopped = Mutex(false)
+        stopped.script.withLock { $0.closesBehindList = true }
+        let scene = Scene(service: next, home: hasFolder ? Scene.home : TestFolder.new().path) {
+            let isNext = hasStopped.withLock { hasStopped in
+                defer { hasStopped = true }
+                return hasStopped
+            }
+            return try isNext ? next.connect() : stopped.connect()
+        }
+        await scene.controller.start()
+        try #require(await waitUntil { next.connections == 1 })
+        if hasFolder {
+            #expect(await waitUntil { scene.canvas.notice == nil })
+            try await scene.open()
+        } else {
+            #expect(await waitUntil { scene.canvas.dialog != nil && scene.canvas.welcomeView != nil })
+        }
+        #expect(next.connections == 1)
     }
 
     @Test func `a stop long after the last one is recovered again`() async throws {
