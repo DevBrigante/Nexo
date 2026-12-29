@@ -1,6 +1,7 @@
 import AppKit
 import NexoCanvas
 @testable import NexoProtocol
+@testable import NexoService
 @testable import NexoUI
 import Synchronization
 import Testing
