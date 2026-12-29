@@ -569,6 +569,54 @@ struct KeyboardAccessibilityTests {
         #expect(retryModel.focus == .retry)
         scene.key(" ", code: 49)
         #expect(retried == 3)
+
+        // While loading (and in .noRepository), Return/Space do not close until Tab/Shift+Tab chooses Close.
+        var loadingSelected: [String] = [], loadingClosed = 0
+        let loadingModel = WorktreePanelModel(
+            theme: .light, report: nil, isReading: true, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { loadingSelected.append($0.path) }, onRetry: {}, onClose: { loadingClosed += 1 }
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: loadingModel))
+        #expect(loadingModel.content == .loading && loadingModel.focusOrder == [.close] && loadingModel.focus == .close)
+        scene.key("\r", code: 36)
+        scene.key(" ", code: 49)
+        #expect(loadingClosed == 0 && loadingSelected.isEmpty)
+
+        // Once the list arrives without Tab having chosen Close, focus moves to the list and Return selects the row.
+        loadingModel.report = .repository([main, other], .complete)
+        loadingModel.isReading = false
+        #expect(loadingModel.focus == .list && loadingModel.selectedPath == main.path)
+        scene.key("\r", code: 36)
+        #expect(loadingSelected == [main.path] && loadingClosed == 0)
+
+        // If the user Tabs to Close during loading and the list arrives afterwards, focus stays on Close and Return closes.
+        var tabbedSelected: [String] = [], tabbedClosed = 0
+        let tabbedLoading = WorktreePanelModel(
+            theme: .light, report: nil, isReading: true, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { tabbedSelected.append($0.path) }, onRetry: {}, onClose: { tabbedClosed += 1 }
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: tabbedLoading))
+        scene.key("\t", code: 48)
+        #expect(tabbedLoading.focus == .close && tabbedLoading.showsFocusRing)
+        tabbedLoading.report = .repository([main, other], .complete)
+        tabbedLoading.isReading = false
+        #expect(tabbedLoading.focus == .close)
+        scene.key("\r", code: 36)
+        #expect(tabbedClosed == 1 && tabbedSelected.isEmpty)
+
+        // Same guard in .noRepository: Return/Space ignore Close until Tab chooses it.
+        var noRepoClosed = 0
+        let noRepoModel = WorktreePanelModel(
+            theme: .light, report: .noRepository, isReading: false, activeFolder: nil, onCanvasFolders: [],
+            onSelect: { _ in }, onRetry: {}, onClose: { noRepoClosed += 1 }
+        )
+        scene.canvas.show(worktreePanel: WorktreePanelHostView(model: noRepoModel))
+        scene.key("\r", code: 36)
+        scene.key(" ", code: 49)
+        #expect(noRepoClosed == 0)
+        scene.key("\t", code: 48)
+        scene.key("\r", code: 36)
+        #expect(noRepoClosed == 1)
     }
 
     @Test func `welcome card ignores keys while covered by workspace panel with marked text or worktree panel`() async throws {

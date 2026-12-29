@@ -184,7 +184,7 @@ final class WorktreePanelModel {
         case .retry:
             if content == .unreadable { onRetry() }
         case .close:
-            onClose()
+            if isFocusChosen { onClose() }
         case .create:
             guard showsCreate else { return }
             if rowsOutOfView.contains(Self.createRow) { scroll(to: Self.createRow) } else { onCreate() }
@@ -312,6 +312,9 @@ private struct WorktreePanelView: View {
             case .close, .retry, .create: focusedControl = focus
             case .list: focusedControl = nil
             }
+        }
+        .onChange(of: model.showsFocusRing) { _, shows in
+            if shows, model.focus != .list { focusedControl = model.focus }
         }
     }
 
