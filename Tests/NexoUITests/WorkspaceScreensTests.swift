@@ -2775,6 +2775,8 @@ struct WorkspaceScreensTests {
         #expect(shot.color(Int(bar.frame.minX) + 6, Int(bar.frame.minY) + 6).isClose(tokens.toolbarBackground))
         let dotRect = scene.canvas.convert(bar.runningDot.bounds, from: bar.runningDot)
         #expect(shot.has(tokens.blue, in: dotRect))
+        // The arrow starts at 230.
+        #expect(dotRect == CGRect(x: 220, y: 28, width: 6, height: 6))
 
         // Hovering the workspace bar shows the pointing hand cursor, and the panel, the arrow.
         scene.window.sendEvent(scene.pointer(.mouseMoved, scene.center(bar)))

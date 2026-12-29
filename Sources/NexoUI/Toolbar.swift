@@ -223,6 +223,7 @@ final class TipView: NSView {
         tokens = .of(theme)
         text = TextLabel("Fechar terminal", font: Fonts.tip, color: tokens.tipText.ns, centered: true)
         super.init(frame: CGRect(origin: .zero, size: Metrics.TerminalFrame.tip))
+        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
         addSubview(text)
     }
 
@@ -232,6 +233,7 @@ final class TipView: NSView {
     func apply(_ theme: Theme) {
         tokens = .of(theme)
         text.color = tokens.tipText.ns
+        applyShadow(tokens, Metrics.TerminalFrame.tipShadow)
         needsDisplay = true
     }
 

@@ -88,6 +88,7 @@ enum Metrics {
         static let highlightRadius: CGFloat = 6
         static let tip = CGSize(width: 128, height: 29)
         static let tipRadius: CGFloat = 6
+        static let tipShadow: CGFloat = 8
         /// From the middle of the X to the bottom of the tip.
         static let tipAboveClose: CGFloat = 20
         static let shadow: CGFloat = 19
@@ -336,7 +337,7 @@ enum Metrics {
         /// From the left edge of the arrow to the right edge of the bar.
         static let arrowInset: CGFloat = 30
         static let dot: CGFloat = 6
-        static let dotGap: CGFloat = 8
+        static let dotGap: CGFloat = 4
         static let nameTrailingGap: CGFloat = 8
     }
 
@@ -463,6 +464,8 @@ enum Metrics {
         static let verticalPadding: CGFloat = 33
         static let icon: CGFloat = 25
         static let titleGap: CGFloat = 13
+        /// The title is this much above the middle of the icon.
+        static let titleLift: CGFloat = 0.5
         static let statusTop: CGFloat = 33
         static let barTop: CGFloat = 19
         static let barWidth: CGFloat = 428
@@ -548,7 +551,7 @@ enum Metrics {
         static let noGitHeight: CGFloat = 102
         static let noGitHorizontal: CGFloat = 23
         static let noGitVertical: CGFloat = 19
-        static let noGitGap: CGFloat = 13
+        static let noGitGap: CGFloat = 12
         static let errorHeight: CGFloat = 132
         static let shadow: CGFloat = 30
     }
