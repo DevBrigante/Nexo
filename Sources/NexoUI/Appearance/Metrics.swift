@@ -193,7 +193,7 @@ enum Metrics {
         /// At the least.
         static let textToButtons: CGFloat = 24
         /// From the end of a title that takes the whole line to the right edge.
-        static let titleToEdge: CGFloat = 48
+        static let titleToEdge: CGFloat = 54
         static let shadow: CGFloat = 30
         static let buttonHeight: CGFloat = 32
         static let buttonRadius: CGFloat = 8
@@ -497,9 +497,10 @@ enum Metrics {
         static let icon: CGFloat = 46
         /// From its top to the middle of the canvas.
         static let aboveMiddle: CGFloat = 118
-        static let titleGap: CGFloat = 28
-        static let pathGap: CGFloat = 15
-        static let hintGap: CGFloat = 47
+        /// From the middle of each line to the middle of the canvas.
+        static let titleAboveMiddle: CGFloat = 27.5
+        static let pathBelowMiddle: CGFloat = 13.5
+        static let hintBelowMiddle: CGFloat = 79.5
         static let hintIcon: CGFloat = 19
         static let hintIconGap: CGFloat = 10
         /// From the left edge of the icon of the hint to the middle of the canvas. The two together are not centered.
@@ -568,7 +569,7 @@ enum Metrics {
         static let noGitHeight: CGFloat = 102
         static let noGitHorizontal: CGFloat = 23
         static let noGitVertical: CGFloat = 19
-        static let noGitGap: CGFloat = 12
+        static let noGitGap: CGFloat = 14
         static let errorHeight: CGFloat = 132
         static let shadow: CGFloat = 30
     }
