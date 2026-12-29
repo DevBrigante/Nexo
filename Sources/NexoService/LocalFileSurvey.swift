@@ -7,12 +7,12 @@ struct LocalChoice: Equatable, Sendable {
     let file: LocalFile
     let parents: [LocalIdentity]
     let reading: LocalReading
-    let base: LocalBlob?
+    let replacesFile: Bool
     let tracked: Bool
 
     func matches(_ other: Self) -> Bool {
         file.path.utf8.elementsEqual(other.file.path.utf8) && parents == other.parents && reading == other.reading
-            && base == other.base && tracked == other.tracked
+            && replacesFile == other.replacesFile && tracked == other.tracked
     }
 }
 
@@ -138,11 +138,11 @@ struct LocalFileSurvey: GitWorker {
                   let stamp = try parent.stamp(name) else { continue }
             let file = LocalFile(id: UUID(), path: path, size: stamp.size)
             if file.isAvailable {
-                guard let result = try parent.read(name, sha256: source.commit.count == 64, budget: &budget),
+                guard let result = try parent.read(name, for: .inspect, budget: &budget),
                       result.reading.stamp == stamp else { throw LocalFilesProblem.reviewRequired }
                 if result.reading.sensitive { hasProtected = true; continue }
                 choices.append(LocalChoice(
-                    file: file, parents: parent.chain, reading: result.reading, base: inventory.tree[raw], tracked: tracked
+                    file: file, parents: parent.chain, reading: result.reading, replacesFile: inventory.tree.contains(raw), tracked: tracked
                 ))
             }
             names += raw.count
@@ -163,11 +163,15 @@ struct LocalFileSurvey: GitWorker {
     }
 
     func commands(for source: LocalSource) throws -> LocalQueries {
-        let place = ["--git-dir", source.record, "--work-tree", source.folder]
+        try commands(in: source.folder, record: source.record)
+    }
+
+    func commands(in folder: String, record: String) throws -> LocalQueries {
+        let place = ["--git-dir", record, "--work-tree", folder]
         let project = try programs(in: repository.top, until: deadline)
-        let local = try programs(in: source.folder, of: place, until: deadline)
+        let local = try programs(in: folder, of: place, until: deadline)
         guard !project.isPartial, !local.isPartial else { throw WorktreeProblem.filesMissing }
-        let queries = LocalQueries(worker: self, folder: source.folder, place: place, settings: project.off + local.off)
+        let queries = LocalQueries(worker: self, folder: folder, place: place, settings: project.off + local.off)
         try queries.checkSettings()
         return queries
     }

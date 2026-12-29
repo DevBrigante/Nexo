@@ -61,7 +61,6 @@ final class LocalFileCopy {
             let source = survey.source, folder = survey.destination
             let deadline = GitCommand.Deadline(awakeFor: creation.limits.files)
             var budget = LocalBudget(stop: creation.stop, deadline: deadline)
-            var savedBudget = LocalBudget(stop: creation.stop, deadline: deadline)
             let worker = LocalFileSurvey(git: creation.git, stop: creation.stop, deadline: deadline, repository: repository)
             func verifyRegistration() throws {
                 guard !WorktreeCreation.hasLink(in: folder, to: ".git"),
@@ -89,6 +88,20 @@ final class LocalFileCopy {
             try commands.checkFilters(paths)
             let root = try LocalDirectory.root(folder)
             guard root.identity == destination else { throw LocalFilesProblem.reviewRequired }
+            let target = try worker.commands(in: folder, record: record)
+            try target.checkFilters(paths)
+            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
+            var originals: [UUID: LocalReading] = [:]
+            for choice in selected where choice.replacesFile {
+                let path = choice.file.path
+                guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
+                      let original = try parent.read(name, for: .checkout, budget: &budget)
+                else { throw LocalFilesProblem.reviewRequired }
+                originals[choice.file.id] = original.reading
+            }
+            // Bracket the readings so edits during a long scan cannot become the accepted checkout.
+            try verifyTarget()
+            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
             var published: [(String, LocalStamp, [LocalIdentity])] = []
             for choice in selected {
                 let path = choice.file.path
@@ -96,7 +109,7 @@ final class LocalFileCopy {
                 guard let name = GitCommand.parts(path).last, LocalFilePolicy.allows(path, tracked: choice.tracked),
                       try commands.ignored([path]).isEmpty,
                       let input = try LocalDirectory.root(source.folder).parent(of: path), input.chain == choice.parents,
-                      let file = try input.read(name, sha256: source.commit.count == 64, budget: &budget, collecting: true),
+                      let file = try input.read(name, for: .copy, budget: &budget),
                       file.reading == choice.reading, !file.reading.sensitive else { throw LocalFilesProblem.reviewRequired }
                 try verifyTarget()
                 guard try commands.ignored([path]).isEmpty,
@@ -106,7 +119,7 @@ final class LocalFileCopy {
                 guard let parent = try root.parent(of: path, create: true) else { throw WorktreeProblem.folderInvalid }
                 let temporary = ".nexo-copy-" + UUID().uuidString
                 let saved = try writes.save(file.bytes, in: parent, as: temporary, executable: file.reading.stamp.executable, budget)
-                guard let written = try parent.read(temporary, sha256: source.commit.count == 64, budget: &savedBudget),
+                guard let written = try parent.read(temporary, for: .checkout, budget: &budget),
                       written.reading.stamp == saved, written.reading.digest == choice.reading.digest
                 else { throw LocalFilesProblem.reviewRequired }
                 try worker.verify(source)
@@ -118,7 +131,9 @@ final class LocalFileCopy {
                       try parent.stamp(temporary) == saved else { throw LocalFilesProblem.reviewRequired }
                 try verifyRegistration()
                 try budget.check()
-                try parent.publish(temporary, saved, as: name, over: choice.base, budget: &budget)
+                try parent.publish(
+                    temporary, saved, as: name, over: originals[choice.file.id], budget: &budget, afterSwap: writes.afterSwap
+                )
                 guard let stamp = try parent.stamp(name), stamp.identity == saved.identity else { throw WorktreeProblem.other }
                 published.append((path, stamp, parent.chain))
             }
@@ -141,6 +156,7 @@ final class LocalFileCopy {
 struct LocalWrites: Sendable {
     var write: @Sendable (Int32, UnsafeRawPointer, Int) -> Int = { Darwin.write($0, $1, $2) }
     var finish: @Sendable (Int32) -> Int32 = { close($0) }
+    var afterSwap: @Sendable (String) -> Void = { _ in }
 
     func save(
         _ bytes: Data, in parent: LocalDirectory, as name: String, executable: Bool, _ budget: LocalBudget
@@ -173,26 +189,31 @@ struct LocalWrites: Sendable {
 }
 
 extension LocalDirectory {
-    /// The outgoing entry stays beside the incoming one until it has been proved to be the checkout of this blob.
+    /// Keep the outgoing entry until its identity and bytes match the clean checkout.
     func publish(
-        _ temporary: String, _ saved: LocalStamp, as name: String, over base: LocalBlob?, budget: inout LocalBudget
+        _ temporary: String, _ saved: LocalStamp, as name: String, over base: LocalReading?, budget: inout LocalBudget,
+        afterSwap: (String) -> Void
     ) throws {
         guard let base else {
             guard renameatx_np(fd, temporary, fd, name, UInt32(RENAME_EXCL)) == 0 else { throw Self.failure }
             return
         }
-        guard let original = try stamp(name) else { throw LocalFilesProblem.reviewRequired }
+        guard try stamp(name) == base.stamp else { throw LocalFilesProblem.reviewRequired }
         guard renameatx_np(fd, temporary, fd, name, UInt32(RENAME_SWAP)) == 0 else { throw Self.failure }
         do {
-            guard let outgoing = try read(temporary, sha256: base.oid.count == 64, budget: &budget),
-                  outgoing.reading.stamp.identity == original.identity, outgoing.reading.blob == base,
-                  try stamp(name)?.identity == saved.identity, try stamp(temporary) == outgoing.reading.stamp
+            guard let installed = try stamp(name), installed.matchesAfterRename(saved)
+            else { throw LocalFilesProblem.reviewRequired }
+            afterSwap(temporary)
+            guard let outgoing = try read(temporary, for: .checkout, budget: &budget),
+                  outgoing.reading.stamp.matchesAfterRename(base.stamp), outgoing.reading.digest == base.digest,
+                  try stamp(name) == installed, try stamp(temporary) == outgoing.reading.stamp
             else { throw LocalFilesProblem.reviewRequired }
             try budget.check()
             guard unlinkat(fd, temporary, 0) == 0 else { throw Self.failure }
         } catch {
             // Restore a late edit, but never displace a third file installed after the swap.
-            if (try? stamp(name))?.identity == saved.identity {
+            if (try? stamp(name))?.matchesAfterRename(saved) == true,
+               (try? stamp(temporary))?.identity == base.stamp.identity {
                 _ = renameatx_np(fd, temporary, fd, name, UInt32(RENAME_SWAP))
             }
             throw error

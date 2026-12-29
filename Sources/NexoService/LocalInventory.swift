@@ -6,7 +6,7 @@ import NexoProtocol
 struct LocalInventory {
     let digest: Data
     let hasIgnored: Bool
-    private(set) var tree: [Data: LocalBlob] = [:]
+    private(set) var tree = Set<Data>()
     private(set) var index = Set<Data>()
     private var changed = Set<Data>()
     private var excluded = Set<Data>()
@@ -34,7 +34,7 @@ struct LocalInventory {
             let (fields, path) = try Self.parse(entry)
             guard fields.count == 3, GitCommand.isCommit(fields[2]) else { throw LocalFilesProblem.unsafeIndex }
             if ["100644", "100755"].contains(fields[0]), fields[1] == "blob" {
-                tree[path] = LocalBlob(oid: fields[2], executable: fields[0] == "100755")
+                tree.insert(path)
             } else {
                 excluded.insert(path)
             }
@@ -46,7 +46,7 @@ struct LocalInventory {
             switch String(decoding: entry.prefix(3), as: UTF8.self) {
             case "?? ":
                 // Skip nested repositories and removed index entries recreated on disk.
-                if path.last == 47 || tree[path] != nil { continue }
+                if path.last == 47 || tree.contains(path) { continue }
                 try register(path)
             case " D ", "D  ", "MD ", "AD ", "TD ": continue
             case " M ", "M  ", "MM ", "A  ", "AM ", " A ", " T ", "T  ", "TM ", "MT ", "AT ", "TT ":

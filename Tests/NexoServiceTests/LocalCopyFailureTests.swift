@@ -77,6 +77,21 @@ import Testing
         #expect(try String(contentsOfFile: site.project + "/" + path, encoding: .utf8) == "change")
     }
 
+    @Test(arguments: [true, false])
+    func editsAfterSwapArePreserved(outgoing: Bool) async throws {
+        let site = try await LocalSite(), target = site.plan.folder
+        try site.put("a.txt")
+        let writes = LocalWrites(afterSwap: { temporary in
+            let path = target + "/" + (outgoing ? temporary : "a.txt")
+            try? Data("external edit".utf8).write(to: URL(filePath: path))
+        })
+        let result = await site.copy(try await site.survey(), with: site.maker(writes: writes))
+        #expect(result.problem == .reviewRequired && result.phase == .copying)
+        #expect(result.outcome == .failed(.other, leavesWorktree: true))
+        #expect(try String(contentsOfFile: target + "/a.txt", encoding: .utf8) == "external edit")
+        #expect(await site.disk.worktrees(site.project).last?.creation == .unfinished)
+    }
+
     @Test(arguments: ["ignore", "leaf", "parent", "lock", "head"])
     func replacementAfterReadingStopsPublication(change: String) async throws {
         let site = try await LocalSite(), project = site.project, target = site.plan.folder

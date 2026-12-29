@@ -32,7 +32,7 @@ import Testing
         var copies: [LocalChoice] = []
         for i in 0...10 {
             let item = LocalFile(id: UUID(), path: "item-\(i)", size: i == 10 ? 1 : choice.file.size)
-            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, base: nil, tracked: false))
+            copies.append(LocalChoice(file: item, parents: choice.parents, reading: choice.reading, replacesFile: false, tracked: false))
         }
         let full = LocalSurvey(
             plan: survey.plan, source: survey.source, destination: survey.destination, ancestor: survey.ancestor,
