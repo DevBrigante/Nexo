@@ -22,6 +22,7 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     private var _hidesInput = false
     private var _readsKeys = true
     private var _unread = ""
+    private var _keyChecks = 0
     private var _folder: String
     private var changedAt = ContinuousClock.now
     private var _noticedAfter: Duration?
@@ -120,7 +121,14 @@ final class FakeProcess: TerminalProcess, @unchecked Sendable {
     }
     func currentFolder() -> String? { folder }
     func hidesInput() -> Bool { hidingInput }
-    func readsKeys() -> Bool { readingKeys }
+    /// How many times the service asked who reads the keys.
+    var keyChecks: Int { lock.withLock { _keyChecks } }
+    func readsKeys() -> Bool {
+        lock.withLock {
+            _keyChecks += 1
+            return _readsKeys
+        }
+    }
     func drain() {
         let text = unread
         unread = ""

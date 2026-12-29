@@ -146,7 +146,7 @@ public actor ServiceCore {
                     if !Self.isFocusReport(bytes) {
                         terminal.isUntouched = false
                         // What is typed before the prompt waits for it, and the shell is still opening.
-                        if process.readsKeys() {
+                        if terminal.emulator.isKeepingRestored, process.readsKeys() {
                             // The shell may have cleared the screen right before the prompt, with nobody reading it yet.
                             process.drain()
                             terminal.emulator.stopKeepingRestored()

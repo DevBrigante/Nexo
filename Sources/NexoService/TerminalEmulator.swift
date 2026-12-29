@@ -669,6 +669,7 @@ final class TerminalEmulator {
 
     /// The new shell is in use. From here on it erases what it asks to, as in any other terminal.
     func stopKeepingRestored() { restoredEnd = nil }
+    var isKeepingRestored: Bool { restoredEnd != nil }
 
     /// 0 for what is below the cursor, 1 above it, 2 for the screen and 3 for the history. `nil` when it is not `CSI J`.
     private static func erasedPart(_ csi: ArraySlice<UInt8>) -> Int? {

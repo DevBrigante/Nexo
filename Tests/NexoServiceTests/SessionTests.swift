@@ -1062,6 +1062,8 @@ import Testing
         let first = Service(folder)
         let (client, inbox) = try first.window()
         let id = try await open(client)
+        client.sendInput(id, Data("x".utf8))
+        try #require(await waitUntil { first.shells.created[0].typed == "x" })
         try await emit("one\r\ntwo", first.shells.created[0], inbox, id)
         #expect(try await quit(client) == .ended)
 
@@ -1084,6 +1086,11 @@ import Testing
         shell.readingKeys = true
         try await press("b", thenPrint: "in use")
         #expect(await lines(shown, id) == ["in use"])
+        // From then on, and in a terminal that was not restored, a key costs nothing more.
+        #expect(shell.keyChecks == 2)
+        try await press("c", thenPrint: "again")
+        #expect(shell.keyChecks == 2)
+        #expect(first.shells.created[0].keyChecks == 0)
     }
 
     /// The shell clears the screen and goes to the prompt, and the first key gets to the service before that output.
