@@ -437,13 +437,13 @@ struct WorktreeComparisonTests {
         let (answers, sender) = AsyncStream.makeStream(of: WorktreeCompareReport.self)
         var iterator = answers.makeAsyncIterator()
         let finish: @Sendable (WorktreeCompareReport) -> Void = { sender.yield($0) }
-        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in
+        lane.submit(connection: nil, project: "/stuck", work: { _, _ in
             started.set()
             _ = gate.wait(timeout: .now() + 30)
             returned.set()
             return .problem(.failed)
         }, finish: finish)
-        lane.submit(connection: nil, folder: "/queued", work: { _, deadline in
+        lane.submit(connection: nil, project: "/queued", work: { _, deadline in
             // It can already have expired by the time the lane advances.
             #expect(deadline.remaining() < 0.5)
             return .problem(.branchMissing)
@@ -454,10 +454,7 @@ struct WorktreeComparisonTests {
         #expect(queued == .problem(.timedOut) || queued == .problem(.branchMissing))
         try #require(started.isSet && !returned.isSet)
 
-        // Another click cannot strand a second worker on the same folder.
-        lane.submit(connection: nil, folder: "/stuck", work: { _, _ in .problem(.failed) }, finish: finish)
-        #expect(await iterator.next() == .problem(.timedOut))
-        lane.submit(connection: nil, folder: "/ready", work: { _, _ in .problem(.sameBranch) }, finish: finish)
+        lane.submit(connection: nil, project: "/ready", work: { _, _ in .problem(.sameBranch) }, finish: finish)
         #expect(await iterator.next() == .problem(.sameBranch))
         #expect(!returned.isSet)
         gate.signal()
@@ -478,7 +475,7 @@ struct WorktreeComparisonTests {
         let finish: @Sendable (WorktreeDiffSummaryReport) -> Void = { sender.yield($0) }
         let ready = WorktreeDiffSummaryReport.summary(WorktreeDiffSummary(files: 1, addedLines: 1, removedLines: 0))
 
-        lane.submit(connection: ObjectIdentifier(first), folder: "/stuck", work: { _, _ in
+        lane.submit(connection: ObjectIdentifier(first), project: "/stuck", work: { _, _ in
             started.set()
             gate.wait()
             returned.set()
@@ -486,7 +483,7 @@ struct WorktreeComparisonTests {
         }, finish: finish)
         try #require(await waitUntil { started.isSet })
         // The same window asks for another one.
-        lane.submit(connection: ObjectIdentifier(first), folder: "/ready", work: { stop, deadline in
+        lane.submit(connection: ObjectIdentifier(first), project: "/ready", work: { stop, deadline in
             !stop.isAsked && deadline.remaining() > 5 ? ready : .unavailable
         }, finish: finish)
         #expect(await iterator.next() == .unavailable)
@@ -495,7 +492,7 @@ struct WorktreeComparisonTests {
 
         // The late answer of the stuck one reaches nobody, and does not end the read of another window.
         let release = DispatchSemaphore(value: 0), running = Flag()
-        lane.submit(connection: ObjectIdentifier(second), folder: "/other", work: { _, _ in
+        lane.submit(connection: ObjectIdentifier(second), project: "/other", work: { _, _ in
             running.set()
             release.wait()
             return ready
@@ -507,6 +504,56 @@ struct WorktreeComparisonTests {
         release.signal()
         #expect(await iterator.next() == ready)
         try #require(await waitUntil { !lane.isWorking })
+    }
+
+    @Test func `stuck reads are limited by project and in total, and a disk that answers gives its place back`() async throws {
+        let lane = WorktreeComparer.Lane<WorktreeCompareReport>(
+            label: "test.readers", maxQueued: 2, timeout: .seconds(20),
+            timedOutValue: .problem(.timedOut), cancelledValue: .problem(.failed)
+        )
+        let firstDisk = DispatchSemaphore(value: 0), otherDisks = DispatchSemaphore(value: 0), window = NSObject()
+        defer {
+            for _ in 0..<2 { firstDisk.signal() }
+            for _ in 0..<6 { otherDisks.signal() }
+        }
+        func strand(_ project: String, on disk: DispatchSemaphore) async throws {
+            let started = Flag(), answered = Flag()
+            lane.submit(connection: ObjectIdentifier(window), project: project, work: { _, _ in
+                started.set()
+                disk.wait()
+                return .problem(.noAccess)
+            }, finish: {
+                #expect($0 == .problem(.failed))
+                answered.set()
+            })
+            try #require(await waitUntil { started.isSet })
+            lane.cancel(connection: ObjectIdentifier(window))
+            try #require(await waitUntil { answered.isSet })
+        }
+        func ask(_ project: String) async -> WorktreeCompareReport {
+            await withCheckedContinuation { continuation in
+                lane.submit(connection: nil, project: project, work: { _, _ in .problem(.sameBranch) }, finish: {
+                    continuation.resume(returning: $0)
+                })
+            }
+        }
+        let works = WorktreeCompareReport.problem(.sameBranch), refused = WorktreeCompareReport.problem(.timedOut)
+
+        // One stuck read leaves the project a second try, and two leave it none.
+        try await strand("/a", on: firstDisk)
+        #expect(await ask("/a") == works)
+        try await strand("/a", on: firstDisk)
+        #expect(await ask("/a") == refused)
+        #expect(await ask("/b") == works)
+
+        for project in ["/b", "/b", "/c", "/c", "/d", "/d"] { try await strand(project, on: otherDisks) }
+        #expect(await ask("/e") == refused)
+
+        // The first disk answers one of the two reads.
+        firstDisk.signal()
+        #expect(await waitUntil { await ask("/e") == works })
+        #expect(await ask("/a") == works)
+        #expect(await ask("/b") == refused)
     }
 
     @Test func `comparer caps concurrency, replaces same-connection requests and kills git on disconnect`() async throws {

@@ -900,7 +900,7 @@ final class WorktreeComparer: Sendable {
         private struct Job: Sendable {
             let connection: ObjectIdentifier?
             let stop: GitCommand.Stop
-            let folder: String
+            let project: String
             let deadline: GitCommand.Deadline
             let work: @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output
             let finish: @Sendable (Output) -> Void
@@ -918,8 +918,9 @@ final class WorktreeComparer: Sendable {
         private let timedOutValue: Output
         private let cancelledValue: Output
         // A timed-out disk call still owns its thread until the disk answers.
-        private let reading = Mutex<Set<String>>([])
-        private let maxReaders = 4
+        private let readers = Mutex<[String: Int]>([:])
+        private let maxReadersPerProject = 2
+        private let maxReaders = 8
         /// How long a cancelled read has to end by itself before the lane goes on without it.
         private let cancelGrace = 0.5
         private let state = Mutex(State())
@@ -942,12 +943,12 @@ final class WorktreeComparer: Sendable {
         }
 
         func submit(
-            connection: ObjectIdentifier?, folder: String,
+            connection: ObjectIdentifier?, project: String,
             work: @escaping @Sendable (GitCommand.Stop, GitCommand.Deadline) -> Output,
             finish: @escaping @Sendable (Output) -> Void
         ) {
             let job = Job(
-                connection: connection, stop: GitCommand.Stop(), folder: folder,
+                connection: connection, stop: GitCommand.Stop(), project: project,
                 deadline: GitCommand.Deadline(awakeFor: timeout), work: work, finish: finish
             )
             let action: SubmitAction = state.withLock { state in
@@ -1035,11 +1036,9 @@ final class WorktreeComparer: Sendable {
 
         /// Only the serial queue advances the lane. Disk access, including realpath and stat, stays on a worker.
         private func start(_ job: Job) {
-            let stop = job.stop, deadline = job.deadline, folder = job.folder
+            let stop = job.stop, deadline = job.deadline, project = job.project
             guard !stop.isAsked else { return finish(stop, cancelledValue) }
-            guard deadline.remaining() > 0, reading.withLock({ folders in
-                folders.count < maxReaders && folders.insert(folder).inserted
-            }) else { return finish(stop, timedOutValue) }
+            guard deadline.remaining() > 0, takeReader(for: project) else { return finish(stop, timedOutValue) }
 
             queue.asyncAfter(deadline: .now() + deadline.remaining()) { [weak self, weak stop] in
                 guard let self, let stop else { return }
@@ -1047,8 +1046,25 @@ final class WorktreeComparer: Sendable {
             }
             DispatchQueue.global().async { [self, work = job.work] in
                 let output = stop.isAsked ? cancelledValue : work(stop, deadline)
-                reading.withLock { _ = $0.remove(folder) }
+                returnReader(of: project)
                 queue.async { [self] in finish(stop, output) }
+            }
+        }
+
+        /// With one job at a time, whatever is still reading here belongs to a disk that did not answer in time.
+        private func takeReader(for project: String) -> Bool {
+            readers.withLock { readers in
+                let count = readers[project, default: 0]
+                guard count < maxReadersPerProject, readers.values.reduce(0, +) < maxReaders else { return false }
+                readers[project] = count + 1
+                return true
+            }
+        }
+
+        private func returnReader(of project: String) {
+            readers.withLock { readers in
+                let left = readers[project, default: 1] - 1
+                readers[project] = left > 0 ? left : nil
             }
         }
 
@@ -1169,7 +1185,7 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, let compares, _):
-            compares.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
+            compares.submit(connection: connection, project: request.project, work: { stop, deadline in
                 guard let git else { return .problem(.failed) }
                 return WorktreeComparison(git: git, limits: limits, stop: stop).compare(request, until: deadline)
             }, finish: finish)
@@ -1195,7 +1211,7 @@ final class WorktreeComparer: Sendable {
     ) {
         switch backend {
         case .real(let git, let limits, _, let summaries):
-            summaries.submit(connection: connection, folder: request.sourcePath, work: { stop, deadline in
+            summaries.submit(connection: connection, project: request.project, work: { stop, deadline in
                 guard let git else { return .unavailable }
                 return WorktreeComparison(git: git, limits: limits, stop: stop).summary(request, until: deadline)
             }, finish: finish)
