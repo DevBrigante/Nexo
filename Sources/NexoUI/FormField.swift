@@ -282,6 +282,14 @@ final class CheckBox: Clickable {
 }
 
 extension NSTextView {
+    /// Esc with an accent pending, when the input method leaves it to the text: only the accent goes.
+    func cancelComposition() {
+        let nowhere = NSRange(location: NSNotFound, length: 0)
+        setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: nowhere)
+        unmarkText()
+        inputContext?.discardMarkedText()
+    }
+
     /// The menu does not have these for a text, and its ⌘Z is of the layout. Returns whether the event was one of them.
     func edit(_ event: NSEvent, clipboard: any Clipboard) -> Bool {
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
@@ -301,24 +309,34 @@ extension NSTextView {
 }
 
 extension NSTextField {
+    /// Whether an accent, or a word being composed, waits for its next key. Another text in the field would end it.
+    var isComposing: Bool { (currentEditor() as? NSTextView)?.hasMarkedText() == true }
+
     /// The field has the keyboard since just before this key, which goes on with its text instead of replacing it.
     func typeAtEnd(_ event: NSEvent) {
+        goToEnd()
+        currentEditor()?.keyDown(with: event)
+    }
+
+    func goToEnd() {
         guard let editor = currentEditor() as? NSTextView else { return }
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
-        editor.keyDown(with: event)
     }
+
+    /// Whether what is typed goes to this field.
+    var hasKeyboard: Bool { currentEditor().map { $0 === window?.firstResponder } ?? false }
 }
 
 extension NSEvent {
     /// Whether this key writes in a text or deletes from it. One that waits for the next, as an accent, has no characters.
     var isOfText: Bool {
         guard modifierFlags.isDisjoint(with: [.command, .control]), let characters else { return false }
-        return characters == "\u{7F}" || characters.unicodeScalars.allSatisfy { scalar in
-            switch scalar.properties.generalCategory {
-            case .control, .format, .lineSeparator, .paragraphSeparator, .privateUse: false
-            default: true
-            }
-        }
+        guard characters != "\u{7F}" else { return true }
+        let categories = characters.unicodeScalars.map(\.properties.generalCategory)
+        guard categories.allSatisfy({ ![.control, .lineSeparator, .paragraphSeparator, .privateUse].contains($0) })
+        else { return false }
+        // A format one joins the parts of an emoji, and alone it writes nothing.
+        return categories.isEmpty || categories.contains { $0 != .format }
     }
 }
 

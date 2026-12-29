@@ -41,6 +41,9 @@ private final class FakeGit: @unchecked Sendable {
     private var _checkedFolders: [String] = []
     private var _heldCheckFolders: Set<String> = []
     private var _heldChecks: [(String, CheckedContinuation<Void, Never>)] = []
+    private var _slowFolder: String?
+    private var _startedInspections = 0
+    private var _answeredInspections = 0
 
     /// What the next reading says, of the folder of the project.
     var report: WorktreeReport {
@@ -60,6 +63,15 @@ private final class FakeGit: @unchecked Sendable {
         }
         for continuation in waiting { continuation.resume() }
     }
+    /// Git is slow in this folder: only the quick look at it ends, until this is `nil` again.
+    var slowFolder: String? {
+        get { lock.withLock { _slowFolder } }
+        set { lock.withLock { _slowFolder = newValue } }
+    }
+    /// How many of the slow ones were asked for.
+    var startedInspections: Int { lock.withLock { _startedInspections } }
+    /// The first `count` of them end, and the ones after go on waiting.
+    func answerInspections(_ count: Int) { lock.withLock { _answeredInspections = count } }
     /// A reading that starts now has its answer, but only gives it at `releaseReadings`. The ones after `false` do not wait.
     var holdsReadings: Bool {
         get { lock.withLock { _holdsReadings } }
@@ -102,6 +114,15 @@ private final class FakeGit: @unchecked Sendable {
         TestService(
             folder: folder, firstPID: firstPID, git: LocalGit(timeout: .seconds(30)) { [self] in look($0) },
             inspectFolder: { [self] folder, check in
+                if check != .presence, slowFolder == folder {
+                    let number = lock.withLock {
+                        _startedInspections += 1
+                        return _startedInspections
+                    }
+                    while lock.withLock({ _slowFolder == folder && number > _answeredInspections }) {
+                        try? await Task.sleep(for: .milliseconds(10))
+                    }
+                }
                 if lock.withLock({ _missing.contains(folder) }) { return .missing }
                 if check != .presence, lock.withLock({ _denied.contains(folder) }) { return .denied }
                 return .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
@@ -955,6 +976,88 @@ struct WorktreeAreaTests {
             git.report = repository("exportar")
         }
         #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] && scene.canvas.notice == nil })
+        #expect(service.shells.map(\.folder) == [folder])
+    }
+
+    enum Meanwhile: CaseIterable {
+        /// Another folder is being shown, or was: given up on again, by the folder or by the project, or found.
+        case anotherFolder, givenUpAgain, projectGivenUp, chosen
+        case anotherProject
+    }
+
+    @Test(arguments: Meanwhile.allCases)
+    func `a late answer about the project opens nothing after another folder was shown or out of view`(
+        meanwhile: Meanwhile
+    ) async throws {
+        let store = TestFolder.new(), id = TerminalID(), folder = home + "/api", frame = rect(100, 100, 540, 342)
+        defer { try? FileManager.default.removeItem(at: store) }
+        let last = git.service(folder: store), client = NexoClient(channel: try last.connect()) { _ in }
+        _ = try await client.request(.open(
+            id: id, project: Scene.project, folder: folder, expectedBranch: nil, worktree: nil,
+            grid: TerminalFrameView.grid(for: frame.size)
+        ), as: TerminalState.self)
+        try #require(try await client.request(.quit(confirmed: [], saving: true), as: QuitResult.self) == .ended)
+        last.crash()
+
+        git.remove(folder)
+        git.remove("/wt/gone")
+        // Or a reading of the worktrees would open the shell by itself.
+        git.report = .noRepository
+        let service = git.service(folder: store, firstPID: 2000), other = Workspace(id: UUID(), folder: "/wt/busca")
+        let scene = Scene(service: service, projects: [Workspace(id: Scene.project, folder: home), other])
+        let picker = HeldPicker()
+        scene.controller.environment.folderPicker = picker
+        try scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: [CanvasNode(terminal: id.value, frame: frame)]))
+        await scene.controller.start()
+        try await scene.settleReadings()
+        #expect(scene.canvas.notice?.text.text == "A pasta api não foi encontrada.")
+
+        scene.click(try #require(scene.canvas.notice?.button))
+        try #require(await waitUntil { picker.isOpen })
+        git.putBack(folder)
+        git.slowFolder = home
+        picker.finish(with: nil)
+        try #require(await waitUntil { git.startedInspections > 0 })
+        let late = git.startedInspections
+        var locating: Task<Void, Never>?
+        func locate(_ work: @escaping @MainActor () async -> Void) async throws {
+            locating = Task { await work() }
+            try #require(await waitUntil { picker.isOpen })
+        }
+        switch meanwhile {
+        case .anotherFolder:
+            try await locate { await scene.project.locate("/wt/exportar") }
+        case .givenUpAgain, .projectGivenUp:
+            try await locate {
+                guard meanwhile == .givenUpAgain else { return await scene.controller.locate(Scene.project) }
+                await scene.project.locate(folder)
+            }
+            picker.finish(with: nil)
+            try #require(await waitUntil { git.startedInspections > late })
+        case .chosen:
+            // Nothing opens there, and the terminal goes on waiting.
+            try await locate { await scene.project.locate(folder) }
+            picker.finish(with: "/wt/gone")
+            await locating?.value
+        case .anotherProject:
+            await scene.controller.enter(other.id)
+            try #require(scene.controller.document.id == other.id)
+        }
+        git.answerInspections(late)
+        #expect(await !waitUntil(.seconds(1)) { !service.shells.isEmpty })
+
+        git.slowFolder = nil
+        switch meanwhile {
+        case .anotherFolder: picker.finish(with: nil)
+        case .givenUpAgain, .projectGivenUp: break
+        case .chosen:
+            #expect(await !waitUntil(.seconds(1)) { !service.shells.isEmpty })
+            #expect(scene.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+            return
+        case .anotherProject: await scene.controller.enter(Scene.project)
+        }
+        await locating?.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
         #expect(service.shells.map(\.folder) == [folder])
     }
 

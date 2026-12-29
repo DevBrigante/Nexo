@@ -280,12 +280,14 @@ final class WorkspacePanelModel {
         let current = stops.firstIndex(of: focus) ?? 0
         focus = stops[(current + step + stops.count) % stops.count]
         showsFocusRing = true
-        // The keyboard is with the panel, and VoiceOver would not say which button has the ring.
+        // The keyboard is with the panel, and VoiceOver would not say which button has the ring, or which row is selected.
         switch focus {
-        case .clearFilter: onAnnounce(Self.clearTitle)
-        case .openFolder: onAnnounce(Self.openFolderTitle)
-        case .close: onAnnounce(Self.closeTitle)
-        case .filter, .list: break
+        case .clearFilter: onAnnounce(SwiftUIButton.spokenName(Self.clearTitle))
+        case .openFolder: onAnnounce(SwiftUIButton.spokenName(Self.openFolderTitle))
+        case .close: onAnnounce(SwiftUIButton.spokenName(Self.closeTitle))
+        case .list:
+            if let name = selection.flatMap(spokenName) { onAnnounce(name) }
+        case .filter: break
         }
     }
 
@@ -377,6 +379,8 @@ final class WorkspacePanelHostView: NSView {
         if model.focus == .filter {
             focusFilter()
         } else {
+            // The person went on before the field came.
+            pendingFocus = false
             model.isFilterFocused = false
             window?.makeFirstResponder(self)
         }
@@ -394,6 +398,27 @@ final class WorkspacePanelHostView: NSView {
         case .close:
             model.onClose()
         }
+    }
+
+    /// A press in the card, in points of the window. The ring goes away, and then no button may keep the keyboard: Return would
+    /// press one that nothing shows. The box around the field is for its text, as in `FormField`. Returns whether the press
+    /// ends here.
+    func takesPress(at point: CGPoint) -> Bool {
+        model.hideFocusRing()
+        guard let filterField, !filterField.bounds.contains(filterField.convert(point, from: nil)) else { return false }
+        let isInBox = box(of: filterField).contains(convert(point, from: nil))
+        guard isInBox || ![.filter, .list].contains(model.focus) else { return false }
+        if !filterField.hasKeyboard {
+            focusFilter()
+            filterField.goToEnd()
+        }
+        // A button under the pointer still gets it.
+        return !ClickArea.isShown(at: point, in: self)
+    }
+
+    private func box(of field: NSTextField) -> CGRect {
+        let text = convert(field.bounds, from: field), height = Metrics.WorkspacePanel.fieldHeight
+        return text.insetBy(dx: -Metrics.WorkspacePanel.fieldHorizontalPadding, dy: (text.height - height) / 2)
     }
 
     /// What is typed on the list or on a button goes on with the text of the field.
@@ -739,7 +764,7 @@ private struct FilterField: NSViewRepresentable {
 
     func updateNSView(_ field: FocusTrackingTextField, context: Context) {
         context.coordinator.parent = self
-        if field.stringValue != text { field.stringValue = text }
+        if !field.isComposing, field.stringValue != text { field.stringValue = text }
         applyTheme(to: field)
         onReady(field)
     }
@@ -764,6 +789,11 @@ private struct FilterField: NSViewRepresentable {
         }
 
         func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+            guard !textView.hasMarkedText() else {
+                guard commandSelector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+                textView.cancelComposition()
+                return true
+            }
             switch commandSelector {
             case #selector(NSResponder.moveDown(_:)):
                 parent.onMove(1)

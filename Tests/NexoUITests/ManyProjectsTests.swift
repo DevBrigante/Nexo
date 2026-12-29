@@ -279,6 +279,62 @@ struct ManyProjectsTests {
         #expect(scene.controller.list.workspaces.map(\.folder) == [a.folder])
     }
 
+    /// The project may be the main worktree of its repository or a linked one.
+    @Test(arguments: [true, false], [true, false])
+    func `giving up on showing a folder inside the project brings its shell back only if the project is the same`(
+        isSame: Bool, isLinked: Bool
+    ) async throws {
+        defer { cleanUp() }
+        var a = try project("app-pedidos")
+        let repository = isLinked ? try project("principal").folder : a.folder
+        let another = try project("outro").folder, inside = a.folder + "/api", away = place.appending(path: "away").path
+        let service = RestartingService(), git = try #require(GitCommand(home: place.path))
+        for folder in [repository, another] {
+            for arguments in [["init", "-b", "main"], ["commit", "--allow-empty", "-m", folder]] {
+                _ = try await runGit(git, home: place.path, in: folder, arguments)
+            }
+        }
+        if isLinked {
+            _ = try await runGit(git, home: place.path, in: repository, ["worktree", "add", "-b", "feat/linked", a.folder])
+        }
+        a.firstCommit = try await runGit(git, home: place.path, in: a.folder, ["rev-parse", "HEAD"])
+        let scene = Scene(projects: [a], connect: service.connect)
+        await scene.controller.start()
+        try await scene.openAny(CGRect(x: 100, y: 100, width: 540, height: 342))
+        service.current.shells[0].folder = inside
+        try #require(await waitUntil { scene.controller.connection.terminals.last?.folder == inside })
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+        service.crash()
+
+        let again = Scene(base: scene.base, connect: service.connect)
+        await again.controller.start()
+        let notice = try await again.notice("A pasta api não foi encontrada.")
+        let canvas = try #require(again.window.controller)
+        try #require(await waitUntil { !canvas.isReadingWorktrees })
+        // What that reading asked for by itself also ends first.
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        try #require(await waitUntil { !again.controller.connection.isReopening })
+        #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing])
+        again.picker.whilePicking = {
+            if !isSame {
+                try FileManager.default.moveItem(atPath: a.folder, toPath: away)
+                try FileManager.default.moveItem(atPath: another, toPath: a.folder)
+            }
+            try create(inside)
+        }
+        // Only comes back when there is nothing else to try.
+        await canvas.locate(inside)
+        #expect(again.picker.questions == ["Localize a pasta api."])
+        if isSame {
+            #expect(await waitUntil { again.canvas.frameViews.map(\.state.situation) == [.live] })
+            #expect(shells(service) == ["app-pedidos/api"])
+        } else {
+            #expect(again.canvas.frameViews.map(\.state.situation) == [.folderMissing] && service.current.shells.isEmpty)
+            #expect(again.canvas.notice === notice)
+        }
+    }
+
     // MARK: Another folder in the old place
 
     /// `app-pedidos` after its folder went to `pedidos`, with the question about it already dismissed. It has a terminal in its

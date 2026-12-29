@@ -1161,6 +1161,39 @@ struct WorktreeFormTests {
         #expect(scene.form === form && form.state.files.choice == .on(count: 1) && repository.made.isEmpty)
     }
 
+    /// From the list, from the question about what went wrong, and after a key that is let go of.
+    @Test func `Space held on a button that gives the keyboard to a field writes nothing there`() async throws {
+        repository.change { $0.failure = .noSpace }
+        let scene = try await start(), form = try await scene.openForm()
+        try scene.write("feat/nova", in: form.branch)
+        try await scene.settle()
+        func expectNothing() throws {
+            let form = try #require(scene.form), field = form.branch.field
+            try #require(form.hasKeyboard(field))
+            for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+            #expect(field.stringValue == "feat/nova" && scene.form === form)
+        }
+        scene.window.makeFirstResponder(form.existingButton)
+        scene.key(" ", code: 49)
+        let list = try #require(scene.list)
+        scene.window.makeFirstResponder(list.backButton)
+        scene.key(" ", code: 49)
+        try expectNothing()
+
+        let again = try #require(scene.form)
+        try #require(await waitUntil { again.confirmButton.isEnabled })
+        scene.window.makeFirstResponder(again.confirmButton)
+        scene.key(" ", code: 49)
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        scene.window.makeFirstResponder(scene.canvas.dialog?.cancelButton)
+        scene.key(" ", code: 49)
+        try expectNothing()
+        // It is the held one that does not count.
+        let field = try #require(scene.form).branch.field
+        scene.key("x")
+        #expect(field.stringValue != "feat/nova")
+    }
+
     @Test func `only a branch that a worktree has gives files`() async throws {
         let scene = try await start(), files = try await scene.openFiles()
         let form = try await scene.choose(["README.md"], in: files)

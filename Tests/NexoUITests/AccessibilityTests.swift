@@ -658,7 +658,7 @@ struct KeyboardAccessibilityTests {
             await settle(scene)
             #expect(openedFolder == (button == openFolder ? 2 : 0) && closed == (button == close ? 2 : 0))
         }
-        #expect(spoken == ["Abrir outra pasta…", "Fechar"])
+        #expect(spoken == ["alfa", "Abrir outra pasta…, botão", "Fechar, botão"])
 
         // On the list, on "Abrir outra pasta…" and on "Fechar", a letter goes on with the text.
         scene.key("\t", code: 48)
@@ -672,6 +672,307 @@ struct KeyboardAccessibilityTests {
         }
         #expect(model.query == "bet" && panel.filterField?.stringValue == "bet")
         #expect(selected.isEmpty && scene.canvas.workspacePanel === panel)
+    }
+
+    enum Panel: CaseIterable { case search, projects }
+
+    /// One of the panels with a field, open on the canvas with two rows, `alfa` and `beta`.
+    @MainActor private struct OpenPanel {
+        let host: NSView
+        let field: @MainActor () -> NSTextField?
+        let query: @MainActor () -> String
+        let write: @MainActor (String) -> Void
+        let apply: @MainActor (Theme) -> Void
+        let refresh: @MainActor () -> Void
+        let isOpen: @MainActor () -> Bool
+        let opened: @MainActor () -> Int
+        let isOnField: @MainActor () -> Bool
+        let isOnList: @MainActor () -> Bool
+        let isOnClose: @MainActor () -> Bool
+        let hasRing: @MainActor () -> Bool
+
+        var editor: NSTextView? { field()?.currentEditor() as? NSTextView }
+        var hasKeyboard: Bool { editor.map { $0 === host.window?.firstResponder } ?? false }
+    }
+
+    private func open(_ kind: Panel, in scene: Scene, spoken: @escaping (String) -> Void = { _ in }) async throws -> OpenPanel {
+        let canvas = scene.canvas, names = ["alfa", "beta"]
+        let count = Count()
+        let panel: OpenPanel
+        switch kind {
+        case .search:
+            let items = names.map { name in
+                SearchItem(
+                    target: .worktree("path:/private/tmp/" + name), kind: .worktree, icon: .branch, title: name,
+                    subtitleLeading: "Worktree", subtitleTrailing: "Vazia", searchableContext: name, path: "~/" + name,
+                    action: .area(UUID())
+                )
+            }
+            let model = SearchPanelModel(
+                theme: .light, projectName: "app", items: items, recentItems: items,
+                onOpen: { _ in count.value += 1 }, onClose: { canvas.show(searchPanel: nil) }
+            )
+            model.onAnnounce = spoken
+            canvas.onDismissSearch = { canvas.show(searchPanel: nil) }
+            let host = SearchPanelHostView(model: model)
+            canvas.show(searchPanel: host)
+            panel = OpenPanel(
+                host: host, field: { host.searchField }, query: { model.query }, write: { model.query = $0 },
+                apply: { host.apply($0) }, refresh: { model.items = model.items.reversed() }, isOpen: { canvas.searchPanel === host },
+                opened: { count.value }, isOnField: { model.focus == .field }, isOnList: { model.focus == .list },
+                isOnClose: { model.focus == .close }, hasRing: { model.showsFocusRing }
+            )
+        case .projects:
+            let projects = names.map { Workspace(id: UUID(), folder: "/private/tmp/" + $0) }
+            let model = WorkspacePanelModel(
+                theme: .light, list: WorkspaceList(projects), activeID: projects[0].id, home: "/private/tmp",
+                onSelect: { _ in count.value += 1 }, onOpenFolder: {}, onClose: { canvas.show(panel: nil) }
+            )
+            model.onAnnounce = spoken
+            canvas.onDismissPanel = { canvas.show(panel: nil) }
+            let host = WorkspacePanelHostView(model: model)
+            canvas.show(panel: host)
+            panel = OpenPanel(
+                host: host, field: { host.filterField }, query: { model.query }, write: { model.query = $0 },
+                apply: { host.apply($0) }, refresh: { model.terminalCounts = [projects[1].id: 2] },
+                isOpen: { canvas.workspacePanel === host },
+                opened: { count.value }, isOnField: { model.focus == .filter }, isOnList: { model.focus == .list },
+                isOnClose: { model.focus == .close }, hasRing: { model.showsFocusRing }
+            )
+        }
+        try #require(await waitUntil { panel.hasKeyboard })
+        await settle(scene)
+        return panel
+    }
+
+    @MainActor private final class Count { var value = 0 }
+
+    @Test(arguments: Panel.allCases)
+    func `an accent that waits for its letter keeps the keys, and Esc takes only the accent away`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("a")
+        await settle(scene)
+        let editor = try #require(panel.editor), field = try #require(panel.field())
+        func compose() throws {
+            editor.setMarkedText(
+                "´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            try #require(editor.hasMarkedText())
+        }
+        try compose()
+
+        // What arrives meanwhile leaves it there.
+        panel.refresh()
+        panel.apply(.dark)
+        await settle(scene)
+        #expect(editor.hasMarkedText() && panel.hasKeyboard && editor.string == "a´")
+        panel.write("alf")
+        await settle(scene)
+        #expect(editor.hasMarkedText() && editor.string == "a´")
+
+        // Every command is for whoever composes, and one of them ends it.
+        func isTaken(_ command: Selector) -> Bool? { field.delegate?.control?(field, textView: editor, doCommandBy: command) }
+        for command in [
+            #selector(NSResponder.moveDown(_:)), #selector(NSResponder.moveUp(_:)), #selector(NSResponder.insertNewline(_:)),
+            #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)),
+        ] {
+            #expect(isTaken(command) == false)
+        }
+        #expect(panel.isOpen() && panel.opened() == 0 && panel.isOnField() && editor.hasMarkedText())
+        #expect(isTaken(#selector(NSResponder.cancelOperation(_:))) == true)
+        #expect(panel.isOpen() && !editor.hasMarkedText() && editor.string == "a")
+
+        try compose()
+        scene.esc()
+        #expect(panel.isOpen() && !editor.hasMarkedText())
+        // Without an accent it closes the panel.
+        scene.esc()
+        #expect(!panel.isOpen())
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `Space opens the selected row, and held on a button that gives the field back it writes nothing`(
+        kind: Panel
+    ) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("\t", code: 48)
+        try #require(panel.isOnList())
+        scene.key(" ", code: 49)
+        for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+        #expect(panel.opened() == 1 && panel.query().isEmpty)
+
+        // The button that shows without results.
+        panel.write("zzz")
+        await settle(scene)
+        try #require(panel.isOnField())
+        scene.key("\t", code: 48)
+        await settle(scene)
+        scene.key(" ", code: 49)
+        #expect(panel.query().isEmpty && panel.hasKeyboard)
+        for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+        await settle(scene)
+        #expect(panel.query().isEmpty && panel.field()?.stringValue == "")
+
+        // Pressed again it is of the field, held or not.
+        scene.key(" ", code: 49)
+        scene.key(" ", code: 49, isRepeat: true)
+        #expect(panel.field()?.stringValue == "  " && panel.opened() == 1)
+    }
+
+    /// A family, the flag of the rainbow and the one of England: parts joined by characters that alone write nothing.
+    private static let joinedEmoji = [
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}", "\u{1F3F3}\u{FE0F}\u{200D}\u{1F308}",
+        "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+    ]
+
+    @Test(arguments: Panel.allCases)
+    func `an emoji of many parts typed out of the field arrives whole`(kind: Panel) async throws {
+        for emoji in Self.joinedEmoji {
+            let scene = Scene(), panel = try await open(kind, in: scene)
+            scene.key("\t", code: 48)
+            await settle(scene)
+            // Alone they write nothing.
+            for scalar in ["\u{200D}", "\u{E0067}", "\u{FEFF}"] { scene.key(scalar) }
+            await settle(scene)
+            #expect(panel.isOnList() && panel.query().isEmpty)
+            scene.key(emoji)
+            await settle(scene)
+            #expect(panel.isOnField() && panel.hasKeyboard)
+            #expect(Array(panel.query().unicodeScalars) == Array(emoji.unicodeScalars))
+        }
+    }
+
+    @Test func `an emoji of many parts typed before the field of the search exists arrives whole`() throws {
+        let key = try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: Self.joinedEmoji[0], charactersIgnoringModifiers: Self.joinedEmoji[0], isARepeat: false, keyCode: 0
+        ))
+        let model = SearchPanelModel(
+            theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+        )
+        let isTaken = SearchPanelHostView(model: model).takeEarlyText(key)
+        #expect(isTaken && Array(model.query.unicodeScalars) == Array(Self.joinedEmoji[0].unicodeScalars))
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `an arrow to the side leaves the ring on the button, which is what Return presses`(kind: Panel) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        scene.key("\t", .shift, code: 48)
+        await settle(scene)
+        try #require(panel.isOnClose() && panel.hasRing())
+        for (arrow, code) in [(NSLeftArrowFunctionKey, 123), (NSRightArrowFunctionKey, 124)] as [(Int, UInt16)] {
+            scene.key(String(UnicodeScalar(arrow)!), [.function, .numericPad], code: code)
+            #expect(panel.isOnClose() && panel.hasRing())
+        }
+        scene.key("\r", code: 36)
+        #expect(!panel.isOpen() && panel.opened() == 0)
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `a press in the box of the field or in an empty part of the card gives the keyboard back to the field`(
+        kind: Panel
+    ) async throws {
+        let scene = Scene(), panel = try await open(kind, in: scene)
+        let field = try #require(panel.field())
+        let text = scene.canvas.convert(field.bounds, from: field)
+        let margin = CGPoint(x: text.minX - 5, y: text.midY), empty = CGPoint(x: text.minX, y: text.midY - 40)
+        scene.key("a")
+        for (count, point) in [margin, empty].enumerated() {
+            await settle(scene)
+            scene.key("\t", .shift, code: 48)
+            await settle(scene)
+            try #require(panel.isOnClose() && panel.hasRing() && !panel.hasKeyboard)
+            scene.click(at: point)
+            #expect(panel.isOnField() && panel.hasKeyboard && !panel.hasRing())
+            scene.key("\r", code: 36)
+            #expect(panel.isOpen() && panel.opened() == count + 1)
+            // It goes on with the text.
+            scene.key(count == 0 ? "l" : "f")
+            #expect(panel.query() == (count == 0 ? "al" : "alf"))
+        }
+
+        // The box alone takes the keyboard from the list, where what is selected shows.
+        await settle(scene)
+        scene.key("\t", code: 48)
+        try #require(panel.isOnList())
+        scene.click(at: empty)
+        #expect(panel.isOnList())
+        scene.click(at: margin)
+        #expect(panel.isOnField() && panel.hasKeyboard)
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `Tab before the field exists is not undone when it comes`(kind: Panel) async throws {
+        let scene = Scene(), workspace = Workspace(id: UUID(), folder: "/private/tmp/alfa")
+        let host: NSView, field: @MainActor () -> NSTextField?, isOnClose: @MainActor () -> Bool
+        let focusField: @MainActor () -> Void, goBack: @MainActor () -> Void
+        switch kind {
+        case .search:
+            let panel = SearchPanelHostView(model: SearchPanelModel(
+                theme: .light, projectName: "app", items: [], recentItems: [], onOpen: { _ in }, onClose: {}
+            ))
+            (host, field, isOnClose) = (panel, { panel.searchField }, { panel.model.focus == .close })
+            (focusField, goBack) = ({ panel.focusSearch() }, { panel.moveFocus(step: -1) })
+        case .projects:
+            let panel = WorkspacePanelHostView(model: WorkspacePanelModel(
+                theme: .light, list: WorkspaceList([workspace]), activeID: workspace.id, home: "/private/tmp",
+                onSelect: { _ in }, onOpenFolder: {}, onClose: {}
+            ))
+            (host, field, isOnClose) = (panel, { panel.filterField }, { panel.model.focus == .close })
+            (focusField, goBack) = ({ panel.focusFilter() }, { panel.moveFocus(step: -1) })
+        }
+        // Without its content the panel has no field yet, however fast SwiftUI is.
+        let content = try #require(host.subviews.first)
+        content.removeFromSuperview()
+        scene.canvas.addSubview(host)
+        host.frame = scene.canvas.bounds
+        focusField()
+        try #require(field() == nil)
+        goBack()
+        try #require(isOnClose() && scene.window.firstResponder === host)
+
+        host.addSubview(content)
+        content.frame = host.bounds
+        try #require(await waitUntil {
+            scene.window.layoutIfNeeded()
+            return field() != nil
+        })
+        await settle(scene)
+        #expect(isOnClose() && scene.window.firstResponder === host)
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `each button Tab gets to is told once, with what it is, and the keyboard stays with the panel`(kind: Panel) async throws {
+        var spoken: [String] = []
+        let scene = Scene(), panel = try await open(kind, in: scene, spoken: { spoken.append($0) })
+        panel.write("zzz")
+        await settle(scene)
+        spoken = []
+        repeat {
+            scene.key("\t", code: 48)
+            await settle(scene)
+            #expect(panel.isOnField() == panel.hasKeyboard)
+        } while !panel.isOnField() && spoken.count < 5
+        #expect(spoken == (kind == .search
+            ? ["Limpar busca, botão", "Fechar, botão"]
+            : ["Limpar filtro, botão", "Abrir outra pasta…, botão", "Fechar, botão"]))
+    }
+
+    @Test(arguments: Panel.allCases)
+    func `getting to the list with Tab tells the selected row, as the arrows do`(kind: Panel) async throws {
+        var spoken: [String] = []
+        let scene = Scene(), panel = try await open(kind, in: scene, spoken: { spoken.append($0) })
+        scene.key(String(UnicodeScalar(NSDownArrowFunctionKey)!), [.function, .numericPad], code: 125)
+        let selected = try #require(spoken.last)
+        #expect(selected.contains("beta"))
+        spoken = []
+        scene.key("\t", code: 48)
+        #expect(panel.isOnList() && spoken == [selected])
+        // Coming back to it from the button after it too.
+        scene.key("\t", code: 48)
+        spoken = []
+        scene.key("\t", .shift, code: 48)
+        #expect(panel.isOnList() && spoken == [selected])
     }
 
     @Test func `Esc closes the search and the panel of the projects from a button`() async throws {

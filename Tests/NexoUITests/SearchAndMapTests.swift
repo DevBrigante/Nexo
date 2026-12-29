@@ -976,6 +976,29 @@ struct SearchAndMapTests {
         try #require(scene.canvas.modal == nil)
     }
 
+    @Test func `Space held on the button that makes a worktree writes nothing in its form`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+        let scene = Scene(service: git.service())
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+        scene.click(scene.canvas.worktreeBar)
+        let panel = try #require(scene.canvas.worktreePanel)
+        for _ in 0..<3 where panel.model.focus != .create { scene.key("\t", code: 48) }
+        try #require(panel.model.focus == .create)
+
+        scene.key(" ", code: 49)
+        let form = try #require(scene.canvas.modal as? WorktreeFormView), field = form.branch.field
+        try #require(field.currentEditor() != nil)
+        let before = field.stringValue
+        for _ in 0..<3 { scene.key(" ", code: 49, isRepeat: true) }
+        #expect(field.stringValue == before && scene.canvas.modal === form)
+        // It is the held one that does not count.
+        scene.key("x")
+        #expect(field.stringValue != before)
+    }
+
     @Test("search card grows with results until they do not fit and click-outside uses current height", arguments: [Metrics.window, Metrics.minWindow])
     func searchCardHeightGrowsWithResults(windowSize: CGSize) async throws {
         let git = MapSearchGit()

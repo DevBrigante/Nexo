@@ -935,8 +935,9 @@ final class CanvasView: NSView {
             }
             if let searchPanel {
                 if searchPanel.cardFrame.contains(point) {
-                    searchPanel.model.hideFocusRing()
-                    return false
+                    guard searchPanel.takesPress(at: event.locationInWindow) else { return false }
+                    press = .cancelled
+                    return true
                 }
                 press = .cancelled
                 onDismissSearch?()
@@ -944,8 +945,9 @@ final class CanvasView: NSView {
             }
             if let workspacePanel {
                 if workspacePanel.frame.contains(point) {
-                    workspacePanel.model.hideFocusRing()
-                    return false
+                    guard workspacePanel.takesPress(at: event.locationInWindow) else { return false }
+                    press = .cancelled
+                    return true
                 }
                 if !worktreeBar.isHidden, worktreeBar.frame.contains(point) {
                     forward(event, to: worktreeBar)
@@ -1080,10 +1082,16 @@ final class CanvasView: NSView {
             // Return, Enter, or Esc outside a terminal never acts twice or crosses into the layer behind.
             if event.isARepeat {
                 if tookKey, isForTerminal { return true }
+                // A button may have given the keyboard to a field, where the same Space would write.
+                if tookSpace, event.charactersIgnoringModifiers == " " { return true }
                 if isAnswer, !isForTerminal, modal != nil || !isComposing {
                     tookKey = true
                     return true
                 }
+            } else {
+                // A panel says it by itself: what is typed before its field comes is a text too.
+                let isInPanel = modal == nil && (searchPanel != nil || workspacePanel != nil)
+                tookSpace = event.charactersIgnoringModifiers == " " && !isInPanel && !(window?.firstResponder is NSTextInputClient)
             }
             if let panel = searchPanel, modal == nil, openingView == nil, loading == nil, takesSearchPanelKey(event, in: panel) {
                 tookKey = true
@@ -1125,6 +1133,8 @@ final class CanvasView: NSView {
     private var ignoresSecondClick = false
     /// Whether the last key was not for a terminal.
     private var tookKey = false
+    /// Whether the last key was a Space that a list or a button took.
+    private var tookSpace = false
 
     private func takesPanelKey(_ event: NSEvent, in panel: WorkspacePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
@@ -1150,10 +1160,12 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         case " " where panel.model.focus != .filter && !panel.model.isFilterFocused:
-            if !event.isARepeat, panel.model.focus != .list { panel.activateFocused() }
+            tookSpace = true
+            if !event.isARepeat { panel.activateFocused() }
             return true
         default:
-            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
+            // On a button the ring says what Return does. It only goes with the keyboard, when the panel gets a text.
+            if event.charactersIgnoringModifiers != "\u{1B}", panel.model.focus == .filter { panel.model.hideFocusRing() }
             return false
         }
     }
@@ -1174,6 +1186,7 @@ final class CanvasView: NSView {
             panel.model.moveFocus(step: -1)
             return true
         case "\r", "\u{03}", " ":
+            tookSpace = event.charactersIgnoringModifiers == " "
             if !event.isARepeat { panel.model.confirmSelection() }
             return true
         default:
@@ -1224,10 +1237,11 @@ final class CanvasView: NSView {
             if !event.isARepeat { panel.activateFocused() }
             return true
         case " " where panel.model.focus != .field && !panel.model.isFieldFocused:
+            tookSpace = true
             if !event.isARepeat { panel.activateFocused() }
             return true
         default:
-            if event.charactersIgnoringModifiers != "\u{1B}" { panel.model.hideFocusRing() }
+            if event.charactersIgnoringModifiers != "\u{1B}", panel.model.focus == .field { panel.model.hideFocusRing() }
             return panel.takeEarlyText(event)
         }
     }
@@ -1279,6 +1293,7 @@ final class CanvasView: NSView {
             return true
         }
         if workspacePanel != nil {
+            if (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() == true { return false }
             onDismissPanel?()
             return true
         }
