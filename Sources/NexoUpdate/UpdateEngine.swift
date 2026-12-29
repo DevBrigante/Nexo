@@ -46,8 +46,8 @@ public enum UpdateFailure: String, Error, Sendable {
 /// Cancellation of the calling task cancels the operation, including a search in another process.
 /// Download, verification and preflight MUST leave the package inert, even on normal or unexpected app exit.
 /// Only an explicit install after successful shutdown authorizes replacement. Ordinary quit never installs.
-/// The engine owns all files. It cleans up unused packages on exit and sweeps leftovers on the next launch,
-/// preserving anything already handed off to an installer until that installer finishes.
+/// The engine owns all files. It cleans up unused packages on exit and sweeps leftovers on the next launch
+/// once no earlier installer is still running.
 @MainActor
 public protocol UpdateEngine: AnyObject {
     /// Return only releases for which isNewer(than:) is true for the installed version.
@@ -62,5 +62,9 @@ public protocol UpdateEngine: AnyObject {
     /// The window will not use this ID again. Stop work and discard even partial or late results. Idempotent.
     func discard(_ package: UUID)
     /// Hand off to the installer. The window exits on return, failure, timeout or system shutdown.
+    /// Cancellation before return prevents replacement; if it can no longer be stopped, the installer replaces
+    /// only while Nexo is closed and gives up if Nexo opens again.
+    /// Replacement MUST be atomic, leaving either the old or the new app intact even across system shutdown.
+    /// Only one installer may exist at a time; a new attempt waits for or stops the previous one.
     func install(_ package: UUID) async throws(UpdateFailure)
 }
