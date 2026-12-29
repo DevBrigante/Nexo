@@ -1549,8 +1549,9 @@ struct PointerTests {
         #expect(applied.isEmpty && NSCursor.current == .iBeam)
         #expect(screen.pointerCursor(modifiers: []) == .iBeam)
         mouse(scene, .leftMouseUp, outside)
-        #expect(applied.isEmpty && NSCursor.current == .iBeam)
+        #expect(applied == [.arrow] && NSCursor.current == .arrow)
         NSCursor.pointingHand.set()
+        applied.removeAll()
         scene.window.sendEvent(scene.pointer(.mouseMoved, Scene.icon))
         #expect(applied == [.pointingHand])
         scene.canvas.show(notice: nil)
@@ -1571,6 +1572,51 @@ struct PointerTests {
         #expect(screen.pointerCursor(modifiers: []) == .arrow)
         mouse(scene, .leftMouseUp, Scene.icon)
         #expect(applied == [.pointingHand] && NSCursor.current == .pointingHand)
+    }
+
+    @Test func `back over the text the I-beam shows, also when macOS puts its arrow after it`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 200, 150), text = scene.center(frameView.surface)
+        // What the person sees. macOS changes it without a word to the app, which goes on with the cursor it had set.
+        var seen = NSCursor.arrow, changes = 0
+        scene.canvas.applyCursor = {
+            seen = $0
+            changes += 1
+            $0.set()
+        }
+        func move(_ x: CGFloat) { scene.window.sendEvent(scene.pointer(.mouseMoved, CGPoint(x: text.x + x, y: text.y))) }
+
+        for outside in [CGPoint(x: 1300, y: 400), CGPoint(x: 500, y: -80), CGPoint(x: 500, y: 900)] {
+            move(0)
+            #expect(seen == .iBeam)
+            mouse(scene, .leftMouseDown, text)
+            mouse(scene, .leftMouseDragged, outside)
+            scene.canvas.mouseExited(with: scene.pointer(.mouseExited, outside))
+            mouse(scene, .leftMouseUp, outside)
+            #expect(NSCursor.current == .arrow, "released at \(outside)")
+            seen = .arrow
+            scene.canvas.mouseEntered(with: scene.pointer(.mouseEntered, text))
+            #expect(seen == .iBeam)
+            seen = .arrow
+            move(1)
+            #expect(seen == .iBeam, "back from \(outside)")
+        }
+
+        // The same from the edge that resizes the window.
+        scene.window.sendEvent(scene.pointer(.mouseMoved, CGPoint(x: 2, y: 400)))
+        seen = .arrow
+        move(0)
+        #expect(seen == .iBeam)
+        seen = .arrow
+        move(1)
+        #expect(seen == .iBeam)
+
+        // After that the cursor is left alone.
+        for x in 0..<20 { move(CGFloat(x)) }
+        changes = 0
+        move(0)
+        #expect(changes == 0 && seen == .iBeam)
     }
 
     @Test func `the cursor of a drawing is the one of the design, with its point in the middle`() throws {
