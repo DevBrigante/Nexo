@@ -67,6 +67,13 @@ struct WorktreeRecords {
         return .linked(identity: "\(name)@\(birth.tv_sec).\(birth.tv_nsec)")
     }
 
+    /// The record that the folder says is its own. It proves nothing before `owner` says so.
+    static func record(of folder: String) -> String? {
+        var info = stat()
+        guard stat(folder + "/.git", &info) == 0 else { return nil }
+        return LocalGit.gitFolder(folder, info.st_mode).flatMap(GitCommand.resolved)
+    }
+
     private static func path(_ path: String, in folder: String) -> String {
         path.hasPrefix("/") ? path : folder + "/" + path
     }

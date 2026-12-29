@@ -173,7 +173,11 @@ extension GitCommand {
               let commit = value("HEAD").map({ String(decoding: $0, as: UTF8.self) }), isCommit(commit)
         else { return nil }
         let branch = value("branch").flatMap { LocalGit.branchName(ofReference: String(decoding: $0, as: UTF8.self)) }
-        return Worktree(path: path, branch: branch, commit: commit, isMain: isMain)
+        // The second is what Git itself writes while it makes one.
+        let isWhole = !["locked " + WorktreeCreation.lockReason, "locked initializing"].contains {
+            values.contains(Data($0.utf8))
+        }
+        return Worktree(path: path, branch: branch, commit: commit, isMain: isMain, creation: isWhole ? .done : .unfinished)
     }
 
     /// Whether a shell can go in, and which worktree it finds there.

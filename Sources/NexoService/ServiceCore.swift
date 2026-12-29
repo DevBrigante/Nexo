@@ -20,6 +20,7 @@ public actor ServiceCore {
     private let inspectFolder: FolderInspecting
     private let readWorktrees: WorktreeReading
     private let checkWorktree: WorktreeChecking
+    private let maker: WorktreeMaker
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -41,7 +42,8 @@ public actor ServiceCore {
     private var palette: Palette?
     private(set) var polling: Task<Void, Never>?
     private var idleCountdown: Task<Void, Never>?
-    /// Shells on their way, whose folder or branch is still being read. The window may leave meanwhile, and they still open.
+    /// Shells on their way, whose folder or branch is still being read, and worktrees being made. The window may leave
+    /// meanwhile, and they still come.
     private var pendingOpens = 0
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
@@ -90,7 +92,8 @@ public actor ServiceCore {
         opener: sending @escaping ProcessOpener = PTYProcess.init,
         inspectFolder: @escaping FolderInspecting = FolderInspector.local(),
         readWorktrees: @escaping WorktreeReading = WorktreeReader.local(),
-        checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck()
+        checkWorktree: @escaping WorktreeChecking = WorktreeReader.localCheck(),
+        maker: WorktreeMaker = WorktreeMaker(git: GitCommand())
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -101,6 +104,7 @@ public actor ServiceCore {
         self.inspectFolder = inspectFolder
         self.readWorktrees = readWorktrees
         self.checkWorktree = checkWorktree
+        self.maker = maker
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -244,7 +248,24 @@ public actor ServiceCore {
         case .inspectFolder(let folder, let check):
             Task { send(.success(await inspectFolder(folder, check)), call.n, window) }
         case .worktrees(let folder):
-            Task { send(.success(await readWorktrees(folder)), call.n, window) }
+            Task {
+                // One that is done by the end of the reading is not one that stopped halfway.
+                let before = maker.folders
+                let report = await readWorktrees(folder)
+                send(.success(report.marking(before.union(maker.folders))), call.n, window)
+            }
+        case .branches(let folder):
+            Task { send(.success(await maker.branches(of: folder)), call.n, window) }
+        case .checkWorktree(let plan):
+            Task { send(.success(await maker.check(plan)), call.n, window) }
+        case .createWorktree(let plan):
+            // The window may leave, and the service stays until this is done.
+            pendingOpens += 1
+            Task {
+                let outcome = await maker.create(plan)
+                send(.success(outcome), call.n, window)
+                didFinishOpening()
+            }
         case .reopen(let id, let folder):
             pendingOpens += 1
             Task {
@@ -1049,6 +1070,7 @@ public actor ServiceCore {
     /// back.
     private func closeShells() {
         phase = .ending
+        maker.stop()
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()
@@ -1058,11 +1080,12 @@ public actor ServiceCore {
         updatePower()
     }
 
-    /// Until no process is left, also of the terminals closed just before, and the windows got their responses.
+    /// Until no process is left, also of the terminals closed just before and of a worktree, and the windows got their
+    /// responses.
     private func waitToExit() async {
         let deadline = ContinuousClock.now + timing.endLimit
         while ContinuousClock.now < deadline,
-              !terminating.allSatisfy(\.isGone) || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
+              !terminating.allSatisfy(\.isGone) || maker.isWorking || windows.values.contains(where: { $0.channel.queuedBytes > 0 }) {
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

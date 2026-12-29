@@ -1,0 +1,319 @@
+import Foundation
+import NexoProtocol
+
+/// Makes one worktree. The repository may come from anyone: none of its programs runs, and nothing is written outside the
+/// folder that was asked for and the record of Git.
+///
+/// So it goes in steps. First Git only makes the worktree, without files. Then this looks at what is really there, and only
+/// then come the files. After a failure nothing is taken away, because somebody may already have put something there.
+///
+/// Blocks its thread until it is done.
+struct WorktreeCreation {
+    /// Git keeps a worktree locked with this until it is whole, also if the service ends or the Mac does.
+    static let lockReason = "Nexo: creating"
+
+    struct Limits {
+        /// For everything that is looked at while the person waits with the form open.
+        var check = Duration.seconds(10)
+        /// For looking at every file of the commit, still without writing.
+        var contents = Duration.seconds(60)
+        var adding = Duration.seconds(30)
+        var files = Duration.seconds(600)
+    }
+
+    struct Repository {
+        /// The folder of the worktree that has the project.
+        let top: String
+        let records: WorktreeRecords
+
+        init?(project: String) {
+            guard GitCommand.isPath(project), let project = GitCommand.resolved(project),
+                  case .folder(let top) = GitCommand.repository(around: project), let records = WorktreeRecords(top: top)
+            else { return nil }
+            self.top = top
+            self.records = records
+        }
+    }
+
+    let git: GitCommand
+    let plan: WorktreePlan
+    var limits = Limits()
+    let stop: GitCommand.Stop
+
+    /// Everything that can be told quickly, and without changing anything.
+    func check(in repository: Repository) -> WorktreeProblem? {
+        do throws(WorktreeProblem) {
+            _ = try look(repository)
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    /// `willWrite` gets the folder as Git will have it, right before there is something in it.
+    func create(in repository: Repository, willWrite: (_ folder: String) -> Void) -> WorktreeOutcome {
+        var folder: String?
+        do throws(WorktreeProblem) {
+            let work = try look(repository)
+            try lookAtFiles(work, repository)
+            folder = work.folder
+            willWrite(work.folder)
+            return .created(try write(work, repository))
+        } catch {
+            var leavesWorktree = false
+            if let folder, case .linked = repository.records.owner(of: folder) { leavesWorktree = true }
+            return .failed(error, leavesWorktree: leavesWorktree)
+        }
+    }
+
+    // MARK: Before anything is written
+
+    /// The plan, with everything found.
+    private struct Work {
+        var branch: String
+        var isNew: Bool
+        var commit: String
+        /// Without links.
+        var folder: String
+        var programs: GitPrograms
+    }
+
+    private func look(_ repository: Repository) throws(WorktreeProblem) -> Work {
+        if case .new(let name, _) = plan.start {
+            guard !name.allSatisfy(\.isWhitespace) else { throw .blankName }
+            guard GitCommand.mayName(name) else { throw .invalidName }
+        }
+        let deadline = GitCommand.Deadline(awakeFor: limits.check)
+        let found: [BranchRecord]?
+        do throws(GitCommand.Failure) {
+            found = try git.branchRecords(of: repository.top, until: deadline, stop: stop)
+        } catch {
+            throw Self.problem(error)
+        }
+        guard let branches = found else { throw .other }
+
+        let branch: String, commit: String, isNew: Bool
+        switch plan.start {
+        case .existing(let name):
+            guard let found = branches.first(where: { $0.isUsable && $0.isNamed(name) }) else { throw .branchMissing }
+            if let folder = found.worktree { throw .branchInUse(folder: folder) }
+            (branch, commit, isNew) = (found.name, found.commit, false)
+        case .new(let name, let base):
+            guard try ask(["check-ref-format", "refs/heads/" + name], in: repository.top, until: deadline).code == 0
+            else { throw .invalidName }
+            if let problem = Self.conflict(of: name, with: branches) { throw problem }
+            (branch, commit, isNew) = (name, try start(from: base, branches, repository, deadline), true)
+        }
+
+        let folder = try Self.destination(plan.folder, outside: repository.records.common)
+        let listed = try demand(["worktree", "list", "--porcelain", "-z"], in: repository.top, until: deadline, limit: 1 << 20)
+        // Git may still have a worktree in a folder that is gone.
+        guard !GitCommand.parseWorktrees(listed.data).worktrees.contains(where: { $0.path.lowercased() == folder.lowercased() })
+        else { throw .folderOccupied }
+
+        let settings = try demand(GitPrograms.question, in: repository.top, until: deadline, limit: GitPrograms.limit)
+        guard let programs = GitPrograms(settings.data) else { throw .other }
+        guard !programs.isConditional else { throw .conditionalSettings }
+        return Work(branch: branch, isNew: isNew, commit: commit, folder: folder, programs: programs)
+    }
+
+    private func start(
+        from base: WorktreePlan.Base, _ branches: [BranchRecord], _ repository: Repository, _ deadline: GitCommand.Deadline
+    ) throws(WorktreeProblem) -> String {
+        switch base {
+        case .branch(let name):
+            guard let found = branches.first(where: { $0.isUsable && $0.isNamed(name) }) else { throw .branchMissing }
+            return found.commit
+        case .commit(let commit):
+            guard GitCommand.isCommit(commit), try ask(
+                ["rev-parse", "--verify", "--quiet", commit + "^{commit}"], in: repository.top, until: deadline
+            ).code == 0 else { throw .branchMissing }
+            return commit
+        }
+    }
+
+    /// A branch is also a file, and the disk of a Mac does not tell `Feat` from `feat`.
+    static func conflict(of name: String, with branches: [BranchRecord]) -> WorktreeProblem? {
+        let name = name.lowercased()
+        if branches.contains(where: { $0.name.lowercased() == name }) { return .branchExists }
+        let found = branches.first {
+            let other = $0.name.lowercased()
+            return other.hasPrefix(name + "/") || name.hasPrefix(other + "/")
+        }
+        return found.map { .nameConflict(branch: String(CleanName.withoutControls($0.name).prefix(255))) }
+    }
+
+    /// The folder without links, that is empty or does not exist, and where the person may write. `common` is where Git keeps
+    /// the repository.
+    static func destination(_ path: String, outside common: String) throws(WorktreeProblem) -> String {
+        var parts = path.split(separator: "/").map(String.init)
+        guard GitCommand.isPath(path), !parts.isEmpty, !parts.contains(where: { [".", ".."].contains($0) }),
+              !path.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+        else { throw .folderInvalid }
+
+        func join(_ parts: [String]) -> String { "/" + parts.joined(separator: "/") }
+        /// Of the file itself, and not of what a link leads to.
+        func kind(_ path: String) throws(WorktreeProblem) -> mode_t? {
+            var info = stat()
+            if lstat(path, &info) == 0 { return info.st_mode & S_IFMT }
+            switch errno {
+            case ENOENT: return nil
+            case EACCES, EPERM: throw .folderDenied
+            default: throw .folderInvalid
+            }
+        }
+        switch try kind(join(parts)) {
+        case nil: break
+        case S_IFLNK: throw .folderInvalid
+        case S_IFDIR:
+            guard let names = try? FileManager.default.contentsOfDirectory(atPath: join(parts)) else { throw .folderDenied }
+            guard names.isEmpty else { throw .folderOccupied }
+        default: throw .folderOccupied
+        }
+
+        // What Git still has to make goes below the nearest folder there is.
+        var below: [String] = []
+        while try kind(join(parts)) == nil { below.insert(parts.removeLast(), at: 0) }
+        var info = stat()
+        guard let above = GitCommand.resolved(join(parts)), stat(above, &info) == 0, info.st_mode & S_IFMT == S_IFDIR
+        else { throw .folderInvalid }
+        guard access(above, W_OK | X_OK) == 0 else { throw .folderDenied }
+        let folder = join(above.split(separator: "/").map(String.init) + below)
+        // Of any repository.
+        guard GitCommand.isPath(folder), !folder.lowercased().split(separator: "/").contains(".git"),
+              !isInside(above, common) else { throw .folderInvalid }
+        return folder
+    }
+
+    /// By what the folders are on the disk: the same one may be written in more than one way.
+    private static func isInside(_ folder: String, _ other: String) -> Bool {
+        var target = stat(), info = stat(), url = URL(filePath: folder, directoryHint: .isDirectory)
+        // What cannot be told is as good as inside.
+        guard stat(other, &target) == 0 else { return true }
+        while true {
+            guard stat(url.path(percentEncoded: false), &info) == 0 else { return true }
+            if info.st_dev == target.st_dev, info.st_ino == target.st_ino { return true }
+            guard url.pathComponents.count > 1 else { return false }
+            url.deleteLastPathComponent()
+        }
+    }
+
+    /// Whether every file of the commit is here, and is the same without the programs. Takes longer in a large repository.
+    private func lookAtFiles(_ work: Work, _ repository: Repository) throws(WorktreeProblem) {
+        let deadline = GitCommand.Deadline(awakeFor: limits.contents), off = work.programs.off
+        // Fails at the first one it does not have.
+        guard try ask(
+            ["rev-list", "--objects", "--quiet", "--no-walk", work.commit, "--"], in: repository.top, until: deadline
+        ).code == 0 else { throw .filesMissing }
+
+        let changed = work.programs.changedFiles
+        guard !changed.isEmpty else { return }
+        // Git tells the filter of a file by an index and a folder. Those of the person do not have this commit.
+        let scratch = FileManager.default.temporaryDirectory.appending(path: "nexo-\(UUID().uuidString)")
+        guard (try? FileManager.default.createDirectory(
+            at: scratch, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+        )) != nil else { throw .other }
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        let empty = scratch.appending(path: "files").path(percentEncoded: false)
+        guard mkdir(empty, 0o700) == 0 else { throw .other }
+
+        let index = scratch.appending(path: "index").path(percentEncoded: false)
+        let place = ["--git-dir", repository.records.common, "--work-tree", empty]
+        try demand(place + ["read-tree", work.commit], in: empty, until: deadline, settings: off, index: index)
+        let found = try demand(
+            place + ["ls-files", "-z", "--"] + changed, in: empty, until: deadline, limit: 64 << 20, settings: off, index: index
+        )
+        guard found.data.isEmpty else { throw .needsPrograms }
+    }
+
+    // MARK: Writing
+
+    private func write(_ work: Work, _ repository: Repository) throws(WorktreeProblem) -> Worktree {
+        let off = work.programs.off, top = repository.top, folder = work.folder
+        var arguments = ["worktree", "add", "--no-checkout", "--lock", "--reason", Self.lockReason]
+        // The name comes from the person: it never stands where Git looks for an option.
+        arguments += work.isNew
+            ? ["--no-track", "-b", work.branch, "--", folder, work.commit] : ["--", folder, work.branch]
+        try demand(arguments, in: top, until: .init(awakeFor: limits.adding), settings: off, isWriting: true)
+
+        let (record, identity) = try confirm(work, repository)
+        // With both folders written here, no setting takes the files anywhere else.
+        try demand(
+            ["--git-dir", record, "--work-tree", folder, "reset", "--hard", "--no-recurse-submodules", "--quiet"],
+            in: folder, until: .init(awakeFor: limits.files), settings: off, isWriting: true
+        )
+        try demand(
+            ["worktree", "unlock", "--", folder], in: top, until: .init(awakeFor: limits.adding), settings: off, isWriting: true
+        )
+        return Worktree(path: folder, branch: work.branch, commit: work.commit, identity: identity)
+    }
+
+    /// That Git made what was asked, where it was asked, and that no program is left there.
+    private func confirm(
+        _ work: Work, _ repository: Repository
+    ) throws(WorktreeProblem) -> (record: String, identity: String) {
+        let folder = work.folder, deadline = GitCommand.Deadline(awakeFor: limits.adding)
+        // A link may have come to the place of a folder above it.
+        guard GitCommand.resolved(folder) == folder, case .linked(let identity) = repository.records.owner(of: folder),
+              let record = WorktreeRecords.record(of: folder), LocalGit.content(of: record + "/locked") == Self.lockReason
+        else { throw .other }
+
+        let place = ["--git-dir", record, "--work-tree", folder]
+        func line(_ arguments: [String]) throws(WorktreeProblem) -> String {
+            try demand(place + arguments, in: folder, until: deadline).text.trimmingCharacters(in: .newlines)
+        }
+        guard try line(["symbolic-ref", "HEAD"]) == "refs/heads/" + work.branch,
+              try line(["rev-parse", "--verify", "HEAD^{commit}"]) == work.commit else { throw .other }
+
+        // The settings of the person may bring another one to this folder, and the ones before may not have turned off.
+        let settings = try demand(
+            place + GitPrograms.question, in: folder, until: deadline, limit: GitPrograms.limit, settings: work.programs.off
+        )
+        guard let programs = GitPrograms(settings.data), programs.isOff, !programs.isConditional else { throw .other }
+        return (record, identity)
+    }
+
+    // MARK: Git
+
+    private func ask(
+        _ arguments: [String], in folder: String, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
+        settings: [(name: String, value: String)] = [], index: String? = nil, isWriting: Bool = false
+    ) throws(WorktreeProblem) -> GitCommand.Answer {
+        do throws(GitCommand.Failure) {
+            return try git.run(
+                arguments, in: folder, until: deadline, limit: limit,
+                GitCommand.Options(settings: settings, index: index, stop: stop, isWriting: isWriting)
+            )
+        } catch {
+            throw Self.problem(error)
+        }
+    }
+
+    /// Of a command that has to go well.
+    @discardableResult
+    private func demand(
+        _ arguments: [String], in folder: String, until deadline: GitCommand.Deadline, limit: Int = 64 << 10,
+        settings: [(name: String, value: String)] = [], index: String? = nil, isWriting: Bool = false
+    ) throws(WorktreeProblem) -> GitCommand.Answer {
+        let answer = try ask(
+            arguments, in: folder, until: deadline, limit: limit, settings: settings, index: index, isWriting: isWriting
+        )
+        guard answer.code == 0 else {
+            switch answer.complaint {
+            case .noSpace: throw .noSpace
+            case .busy: throw .gitBusy
+            case .denied: throw .denied
+            case nil: throw .other
+            }
+        }
+        return answer
+    }
+
+    private static func problem(_ failure: GitCommand.Failure) -> WorktreeProblem {
+        switch failure {
+        case .late: .tooSlow
+        case .stopped: .interrupted
+        case .notStarted, .tooMuch, .killed: .other
+        }
+    }
+}
