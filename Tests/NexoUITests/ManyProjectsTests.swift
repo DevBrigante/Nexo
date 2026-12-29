@@ -323,7 +323,10 @@ struct ManyProjectsTests {
             Issue.record("no request to open the new terminal")
             return
         }
-        #expect(project == app.id && folder == (old == .itself ? app.folder : moved.folder))
+        let selectedFolder = old == .itself ? app.folder : moved.folder
+        let resolved = try #require(realpath(selectedFolder, nil))
+        defer { free(resolved) }
+        #expect(project == app.id && folder == String(cString: resolved))
         #expect(service.current.shells.last?.folder == folder)
 
         // From here on the panel asks for the list again.
