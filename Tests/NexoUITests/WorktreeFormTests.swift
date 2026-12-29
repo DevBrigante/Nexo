@@ -319,6 +319,18 @@ private extension Scene {
     }
 }
 
+@MainActor
+private extension WorktreeFormView {
+    /// The whole of it, where the fields scroll.
+    func isInSight(_ view: NSView) -> Bool {
+        layoutSubtreeIfNeeded()
+        let clip = scrollView.contentView
+        return clip.bounds.contains(clip.convert(view.bounds, from: view))
+    }
+
+    var showsWarning: Bool { state.warnsOfFiles && isInSight(filesBox) && isInSight(filesNote[0]) }
+}
+
 /// How each worktree is asked for, from the panel to the area on the canvas.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
@@ -1003,6 +1015,82 @@ struct WorktreeFormTests {
         scene.click(last.filesBox)
         try await scene.settle()
         #expect(last.state.files.choice == .off && last.confirmButton.isEnabled)
+    }
+
+    @Test(arguments: ["name", "folder", "base"])
+    func `in the smallest window the warning about the files comes into sight`(change: String) async throws {
+        repository.change { $0.worktrees.append(worktree("aberta")) }
+        let scene = try await start()
+        scene.window.setContentSize(Metrics.minWindow)
+        let form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        // Whoever has the box sees all that is said of it.
+        #expect(form.isInSight(form.filesBox) && form.filesNote.allSatisfy(form.isInSight))
+        form.scrollView.contentView.scroll(to: .zero)
+        #expect(!form.isInSight(form.filesNote[0]))
+        switch change {
+        case "name":
+            try scene.write("feat/outra", in: form.branch)
+            #expect(form.hasKeyboard(form.branch.field) && form.isInSight(form.branch))
+        case "folder":
+            try scene.write("/outra", in: form.folder)
+            #expect(form.hasKeyboard(form.folder.field) && form.isInSight(form.folder))
+        default:
+            form.openMenu = { menu, _ in menu.performActionForItem(at: 1) }
+            scene.click(form.base)
+        }
+        #expect(form.showsWarning && !form.confirmButton.isEnabled)
+        try await scene.settle()
+        #expect(form.showsWarning)
+    }
+
+    @Test(arguments: ["project", "failure"])
+    func `a form that opens with files to look at again starts at them`(way: String) async throws {
+        repository.change { $0.copyAnswer = LocalFilesOutcome(.failed(.other, leavesWorktree: true), phase: .copying) }
+        let other = Workspace(id: UUID(), folder: "/other")
+        let scene = try await start([Workspace(id: Scene.project, folder: home), other])
+        scene.window.setContentSize(Metrics.minWindow)
+        let before = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        if way == "project" {
+            await scene.controller.enter(other.id)
+            await scene.controller.enter(Scene.project)
+            try await scene.settle()
+            scene.project.creator.open()
+        } else {
+            scene.click(before.confirmButton)
+            try #require(await waitUntil { scene.canvas.dialog != nil })
+            scene.click(try #require(scene.canvas.dialog).cancelButton)
+        }
+        let form = try #require(scene.form)
+        #expect(form !== before && form.hasKeyboard(form.filesBox) && form.showsWarning)
+        try await scene.settle()
+        #expect(form.hasKeyboard(form.filesBox) && form.showsWarning)
+    }
+
+    /// Shorter than the window ever gets, where the branch and the warning do not fit together.
+    @Test(arguments: ["Tab", "click", "button"])
+    func `whoever types keeps the field in sight, and the warning waits for them to leave`(way: String) async throws {
+        let scene = try await start(), form = try await scene.choose(["README.md"], in: try await scene.openFiles())
+        form.frame = CGRect(x: 0, y: 0, width: Metrics.minWindow.width, height: 390)
+        form.needsLayout = true
+        form.layoutSubtreeIfNeeded()
+        form.scrollView.contentView.scroll(to: .zero)
+        for branch in ["feat/outra", "feat/mais"] {
+            try scene.write(branch, in: form.branch)
+            try await scene.settle()
+            #expect(form.state.warnsOfFiles && form.hasKeyboard(form.branch.field) && form.isInSight(form.branch))
+            #expect(!form.showsWarning)
+        }
+        switch way {
+        case "Tab":
+            try scene.editor(form.branch).doCommand(by: #selector(NSResponder.insertTab(_:)))
+            #expect(form.hasKeyboard(form.existingButton) && form.isInSight(form.existingButton))
+            scene.key("\t", code: 48)
+            #expect(form.showsWarning)
+        case "click": scene.window.makeFirstResponder(form.folder.field)
+        default: scene.window.makeFirstResponder(form.backButton)
+        }
+        #expect(await waitUntil { form.showsWarning })
+        #expect(way == "button" || (form.hasKeyboard(form.folder.field) && form.isInSight(form.folder)))
     }
 
     @Test func `only a branch that a worktree has gives files`() async throws {

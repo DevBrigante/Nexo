@@ -14,6 +14,9 @@ struct WorktreeFormState: Equatable {
     var files = LocalFilesOption()
     /// Whether the worktree may be asked for.
     var isReady = true
+
+    /// Only the files keep it from being made. What is wrong in a field comes first.
+    var warnsOfFiles: Bool { problem == nil && files.warning != nil }
 }
 
 /// What the form says of the files without a commit, which may go with the new worktree.
@@ -141,6 +144,8 @@ final class WorktreeFormView: CardModalView {
             field.onConfirm = { onAction(.create) }
             field.onCancel = { onAction(.back) }
             field.onTab = { [weak self] in self?.moveFocus(by: $0) }
+            // The other view only has the keyboard after this. A click goes there without passing by `moveFocus`.
+            field.onFocusChange = { [weak self] in self?.revealWarningLater() }
         }
         folder.button?.onClick = { onAction(.chooseFolder) }
         existingButton.onClick = { onAction(.useExisting) }
@@ -152,7 +157,7 @@ final class WorktreeFormView: CardModalView {
     }
 
     func show(_ state: WorktreeFormState) {
-        let before = self.state.problem
+        let before = self.state
         self.state = state
         base.text = state.base
         branch.text = state.name
@@ -167,7 +172,8 @@ final class WorktreeFormView: CardModalView {
         setConfirm(isEnabled: state.isReady)
         needsLayout = true
         // What is wrong may be out of sight in a short window.
-        if let problem = state.problem, problem != before { reveal(view(of: problem.field)) }
+        if let problem = state.problem, problem != before.problem { reveal(view(of: problem.field)) }
+        if !before.warnsOfFiles { revealWarning() }
     }
 
     private func show(_ files: LocalFilesOption) {
@@ -294,11 +300,41 @@ final class WorktreeFormView: CardModalView {
         }
     }
 
-    /// Brings it to where the person sees it, when the window is too short for everything.
+    /// The box of the files with all of its note.
+    private var filesArea: CGRect { filesNote.filter { !$0.isHidden }.reduce(filesBox.frame) { $0.union($1.frame) } }
+
+    /// Where it is in what scrolls. `nil` for what is always in sight.
+    private func area(of view: NSView) -> CGRect? {
+        switch view {
+        case filesBox, filesButton: filesArea
+        case branch.field: branch.frame
+        case folder.field: folder.frame
+        default: view.isDescendant(of: content) ? view.frame : nil
+        }
+    }
+
+    /// Brings it to where the person sees it, when the window is too short for everything. The warning about the files comes
+    /// along, unless there is no room for both.
     private func reveal(_ view: NSView) {
         guard window != nil else { return }
         layoutSubtreeIfNeeded()
-        view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -Metrics.WorktreeForm.reveal))
+        guard var area = area(of: view) ?? (state.warnsOfFiles ? filesArea : nil) else { return }
+        let height = scrollView.contentView.bounds.height
+        if state.warnsOfFiles {
+            let both = area.union(filesArea)
+            if both.height <= height { area = both }
+        }
+        let margin = min(Metrics.WorktreeForm.reveal, max(0, (height - area.height) / 2))
+        content.scrollToVisible(area.insetBy(dx: 0, dy: -margin))
+    }
+
+    /// The keyboard stays where it is, and so does what has it: without room for both, the warning waits for the person to leave.
+    private func revealWarning() {
+        if state.warnsOfFiles { reveal(stops.first(where: hasKeyboard) ?? filesBox) }
+    }
+
+    private func revealWarningLater() {
+        Task { [weak self] in self?.revealWarning() }
     }
 
     // MARK: Bases
@@ -336,7 +372,8 @@ final class WorktreeFormView: CardModalView {
         [base, branch.field, existingButton, folder.field, filesBox, filesButton, backButton, confirmButton]
     }
 
-    override func takeKeyboard() { takeKeyboard(in: firstField) }
+    /// Without another place to start, at what the person has to put right.
+    override func takeKeyboard() { takeKeyboard(in: firstField == .branch && state.warnsOfFiles ? .files : firstField) }
 
     func takeKeyboard(in field: WorktreeField) {
         let view: NSView = switch field {

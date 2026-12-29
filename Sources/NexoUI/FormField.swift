@@ -25,6 +25,8 @@ final class FormField: NSView, NSTextFieldDelegate {
     var onConfirm: (() -> Void)?
     var onCancel: (() -> Void)?
     var onTab: ((Int) -> Void)?
+    /// It took the keyboard, or lost it.
+    var onFocusChange: (() -> Void)?
     var isWrong = false {
         didSet { if isWrong != oldValue { face.needsDisplay = true } }
     }
@@ -49,7 +51,10 @@ final class FormField: NSView, NSTextFieldDelegate {
         field.font = Fonts.fieldText
         field.delegate = self
         field.setAccessibilityLabel(label)
-        field.onFocus = { [weak self] in self?.focusOutline.isHidden = !$0 }
+        field.onFocus = { [weak self] in
+            self?.focusOutline.isHidden = !$0
+            self?.onFocusChange?()
+        }
         focusOutline.isHidden = true
         for view in [focusOutline, face, field] + [button].compactMap(\.self) { addSubview(view) }
         showColors()
