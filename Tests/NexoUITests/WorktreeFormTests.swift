@@ -1578,14 +1578,17 @@ struct WorktreeFormTests {
         try await scene.ask(for: "feat/nova")
         try #require(await waitUntil { scene.canvas.dialog != nil })
         var dialog = try #require(scene.canvas.dialog)
-        #expect(dialog.title.text == "Espaço insuficiente" && dialog.titles == ["Voltar", "Rever arquivos"])
+        #expect(dialog.title.text == "Espaço insuficiente" && dialog.titles == ["Voltar", "Rever destino"])
+        #expect(dialog.text.text == "Confira a pasta de destino antes de tentar novamente." && dialog.secondary.text.isEmpty)
         #expect(scene.folders.isEmpty && scene.preparing == nil && scene.canvas.worktreeBar.label == "main")
         let readings = repository.readings
         scene.click(dialog.confirmButton)
-        #expect(scene.revealedFolders == [home + "/worktrees/tmp/nova"] && scene.canvas.modal == nil)
+        #expect(scene.revealedFolders.isEmpty)
 
         // The next one comes with everything in it.
-        var form = try await scene.openForm()
+        var form = try #require(scene.form)
+        try await scene.settle()
+        #expect(form.hasKeyboard(form.folder.field))
         #expect(form.branch.text == "feat/nova" && form.confirmButton.isEnabled)
         repository.change { $0.failure = .denied }
         scene.click(form.confirmButton)

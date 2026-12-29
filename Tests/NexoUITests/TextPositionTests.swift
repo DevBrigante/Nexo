@@ -529,7 +529,7 @@ struct TextPositionTests {
             (.noSpace, CGRect(x: 315, y: 251, width: 490, height: 258), 337, 367, [454, 576], 500),
             (.folderOccupied, CGRect(x: 341, y: 253, width: 438, height: 260), 330, 354, [483, 585], 400),
         ] as [(WorktreeProblem, CGRect, CGFloat, CGFloat, [CGFloat], CGFloat)] {
-            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa"), theme: .light) { _ in }
+            let dialog = DialogView(.notCreated(problem, folder: folder, home: "/casa", leavesWorktree: true), theme: .light) { _ in }
             dialog.frame = CGRect(origin: .zero, size: Metrics.window)
             dialog.layout()
             #expect(dialog.card.frame == card, "\(dialog.card.frame)")

@@ -44,6 +44,7 @@ final class WorktreeCreator {
         let problem: WorktreeProblem
         let plan: WorktreePlan
         let draft: WorktreeDraft
+        let leavesWorktree: Bool
         /// Of one that was to take files with it, where that makes a difference.
         var copy: CopyFailure?
     }
@@ -503,7 +504,9 @@ final class WorktreeCreator {
             canvas?.finishMaking(made)
             // Also after a failure: only the list says what it left.
             canvas?.worktrees.readAnew()
-            if case .failed(let problem, _) = outcome { fail(problem, plan, rest, copy: copy) }
+            if case .failed(let problem, let leavesWorktree) = outcome {
+                fail(problem, plan, rest, copy: copy, leavesWorktree: leavesWorktree)
+            }
         }
     }
 
@@ -517,13 +520,15 @@ final class WorktreeCreator {
     /// `isExpected` when the person is still where it was asked for.
     private func fail(
         _ problem: WorktreeProblem, _ plan: WorktreePlan, _ draft: WorktreeDraft, copy: CopyFailure? = nil,
-        isExpected: Bool = false
+        leavesWorktree: Bool = false, isExpected: Bool = false
     ) {
         guard let canvas else { return }
         // The person may be filling in another one by now.
         if self.draft == nil { self.draft = draft }
         let turn = canvas.newTurn()
-        failures.append(Failure(turn: turn, problem: problem, plan: plan, draft: draft, copy: copy))
+        failures.append(Failure(
+            turn: turn, problem: problem, plan: plan, draft: draft, leavesWorktree: leavesWorktree, copy: copy
+        ))
         canvas.tellFailure(expecting: isExpected ? turn : nil)
     }
 
@@ -534,7 +539,9 @@ final class WorktreeCreator {
         if let copy = failure.copy { return tell(copy, of: failure) }
         // What a field can put right goes there. An occupied folder has a question of its own.
         if FieldProblem(failure.problem) != nil, !needsQuestion(failure.problem, failure.plan) { return goBack(to: failure) }
-        let content = DialogContent.notCreated(failure.problem, folder: failure.plan.folder, home: environment().home)
+        let content = DialogContent.notCreated(
+            failure.problem, folder: failure.plan.folder, home: environment().home, leavesWorktree: failure.leavesWorktree
+        )
         questions.show(content) { [weak self] answer in
             guard let self else { return }
             guard let answer else {
@@ -542,7 +549,8 @@ final class WorktreeCreator {
                 if questions.isLeaving { failures.insert(failure, at: 0) } else { giveUpFiles() }
                 return
             }
-            guard answer == 1, let remedy = WorktreeRemedy(failure.problem) else { return goBack(to: failure) }
+            guard answer == 1, let remedy = WorktreeRemedy(failure.problem, leavesWorktree: failure.leavesWorktree)
+            else { return goBack(to: failure) }
             switch remedy {
             case .reveal:
                 giveUpFiles()
