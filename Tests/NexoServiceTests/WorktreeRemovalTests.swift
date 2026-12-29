@@ -1151,6 +1151,29 @@ func killRemoval(of site: RemovalSite, at step: RemovalSite.Step) async throws {
         try await site.expectUntouched()
     }
 
+    @Test func `one is only forgotten while nothing else changes its repository`() async throws {
+        let site = try await RemovalSite(), disk = site.disk, away = disk.base + "/away"
+        try site.leaveHalfway(isPacked: true)
+        try FileManager.default.moveItem(atPath: try #require(try site.waiting()), toPath: away)
+        let note = disk.base + "/note", release = disk.base + "/release", id = try site.journaled(), rooms = try site.rooms()
+        let maker = site.maker(git: try disk.git(at: "worktree add", """
+            /usr/bin/touch '\(note)'; while [ ! -e '\(release)' ]; do /bin/sleep 0.05; done; git "$@"; exit $?
+            """))
+        #expect(await maker.recover() == (try site.stranded(at: nil)))
+        let plan = WorktreePlan(project: site.project, start: .new(branch: "nova", from: .branch("main")), folder: disk.base + "/nova")
+        let making = Task { await maker.create(plan) }
+        try #require(await waitUntil { isPresent(note) })
+        #expect(await !maker.dismiss(id))
+        #expect(try site.journaled() == id && site.rooms() == rooms && rooms.count == 1)
+        // It is told again, and the person may try again.
+        #expect(await maker.recover() == (try site.stranded(at: nil)))
+        try Data().write(to: URL(filePath: release))
+        guard case .created = await making.value else { throw NexoError.invalidResponse }
+        #expect(await maker.dismiss(id))
+        #expect(try site.journal.names().isEmpty && site.rooms().isEmpty && !maker.isWorking)
+        #expect(await maker.recover().isEmpty)
+    }
+
     // MARK: Who changes the folders on the way
 
     /// Somebody puts a link to a folder of their own where the worktree waits.

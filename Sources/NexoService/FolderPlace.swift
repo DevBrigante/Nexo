@@ -46,6 +46,16 @@ enum FolderPlace {
         }
     }
 
+    /// Without links, as far as it is there. What is not goes by its name. May block.
+    static func resolved(_ path: String) -> String {
+        var place = path, rest = ""
+        while true {
+            if let found = GitCommand.resolved(place) { return found == "/" && !rest.isEmpty ? rest : found + rest }
+            guard let (parent, name) = split(place) else { return path }
+            (place, rest) = (parent, "/" + name + rest)
+        }
+    }
+
     private static func isSame(_ one: String, _ other: String) -> Bool {
         if one == other { return true }
         switch (file(one), file(other)) {

@@ -16,9 +16,9 @@ final class WorktreeMaker: Sendable {
         var copies: [String: String] = [:]
         /// Of the ones with something being written.
         var folders: Set<String> = []
-        /// Of the ones on their way out. Nothing opens there.
+        /// Of the ones on their way out, or back. Nothing opens there.
         var leaving: Set<String> = []
-        /// The ones in the journal that are of these.
+        /// The ones in the journal that somebody here has in hand.
         var departures: Set<UUID> = []
         /// The ones that nobody could put back, as last seen.
         var stranded: [UUID: StrandedFolder] = [:]
@@ -32,16 +32,34 @@ final class WorktreeMaker: Sendable {
             return true
         }
 
+        /// With where it waits, which is as closed as its place. Whoever gets it calls `letGo` in the end.
+        mutating func take(_ id: UUID, _ places: [String], of common: String) -> Bool {
+            guard !departures.contains(id), places.allSatisfy(mayReserve), hold(common) else { return false }
+            leaving.formUnion(places)
+            departures.insert(id)
+            return true
+        }
+
+        mutating func letGo(_ id: UUID, _ places: [String], of common: String) {
+            repositories[common] = nil
+            leaving.subtract(places)
+            departures.remove(id)
+        }
+
+        /// Only by how they are written.
+        func isLeaving(_ path: String) -> Bool { leaving.contains { Self.has($0, path) } }
+
         /// Not when another one has it, is inside it or has it inside, also of another repository.
         func mayReserve(_ folder: String) -> Bool {
             !folders.union(leaving).contains { Self.overlap($0, folder) }
         }
 
         /// The disk of a Mac does not tell `Feat` from `feat`.
-        private static func overlap(_ one: String, _ other: String) -> Bool {
-            let one = GitCommand.parts(one.lowercased()), other = GitCommand.parts(other.lowercased())
-            return one.starts(with: other) || other.starts(with: one)
+        private static func has(_ folder: String, _ path: String) -> Bool {
+            GitCommand.parts(path.lowercased()).starts(with: GitCommand.parts(folder.lowercased()))
         }
+
+        private static func overlap(_ one: String, _ other: String) -> Bool { has(one, other) || has(other, one) }
     }
 
     private let git: GitCommand?
@@ -54,6 +72,7 @@ final class WorktreeMaker: Sendable {
     private let lists: FreshReadings<String, BranchReport>
     private let checks: FreshReadings<WorktreePlan, WorktreeCheck>
     private let places: FreshReadings<Place, Bool>
+    private let resolutions: FreshReadings<String, String>
     private let recoveries: FreshReadings<Bool, Bool>
     private let dismissals: FreshReadings<UUID, Bool>
     private let uses: FreshReadings<String, Bool?>
@@ -88,6 +107,7 @@ final class WorktreeMaker: Sendable {
         self.writes = writes
         unfinished = FreshReadings(queue: queue)
         places = FreshReadings(queue: queue)
+        resolutions = FreshReadings(queue: queue)
         recoveries = FreshReadings(queue: queue)
         dismissals = FreshReadings(queue: queue)
         uses = FreshReadings(queue: queue)
@@ -210,21 +230,10 @@ final class WorktreeMaker: Sendable {
         return await perform(orElse: late) { [self] reply in
             let removal = removal(folder, claim, git, terminals)
             guard let key = WorktreeCreation.Repository(project: claim.project)?.records.common else { return .changed(removal.look()) }
-            // Where it waits is as closed as where it was.
-            let id = UUID(), places = [folder, Departure.room(of: folder, id)]
-            guard state.withLock({ state in
-                guard state.mayReserve(folder), state.hold(key) else { return false }
-                state.leaving.formUnion(places)
-                state.departures.insert(id)
-                return true
-            }) else { return .changed(.blocked(.git(.gitBusy), branch: confirmed.branch)) }
-            defer {
-                state.withLock {
-                    $0.repositories[key] = nil
-                    $0.leaving.subtract(places)
-                    $0.departures.remove(id)
-                }
-            }
+            let id = UUID(), places = Departure.places(of: folder, id)
+            guard state.withLock({ $0.take(id, places, of: key) })
+            else { return .changed(.blocked(.git(.gitBusy), branch: confirmed.branch)) }
+            defer { state.withLock { $0.letGo(id, places, of: key) } }
             let look = removal.look()
             guard case .found(let found) = look, found.isSame(as: confirmed) else { return .changed(look) }
             // From here on the answer is what happened, however long it takes.
@@ -262,13 +271,10 @@ final class WorktreeMaker: Sendable {
         // Somebody took these away from the journal.
         state.withLock { $0.stranded = $0.stranded.filter { left.contains($0.key) } }
         for departure in departures {
-            let id = departure.id, key = Self.repository(ofRecord: departure.record)
+            let id = departure.id, key = Self.repository(ofRecord: departure.record), places = departure.places
             // One that is of this service is not halfway, and a repository that is busy gets it back next time.
-            guard state.withLock({ state in
-                !state.departures.contains(id) && !state.dismissed.contains(id) && state.mayReserve(departure.folder)
-                    && state.hold(key)
-            }) else { continue }
-            defer { state.withLock { $0.repositories[key] = nil } }
+            guard state.withLock({ !$0.dismissed.contains(id) && $0.take(id, places, of: key) }) else { continue }
+            defer { state.withLock { $0.letGo(id, places, of: key) } }
             // The next service finds it where it is.
             guard startWriting(in: key) else { return }
             let recovery = departure.recover(answers)
@@ -311,13 +317,16 @@ final class WorktreeMaker: Sendable {
     }
 
     /// The person knows of this one, and there is nothing else to do about it. One that still waits where Nexo put it stays in
-    /// the journal: nobody else knows of it. False when the journal still has it, or may have.
+    /// the journal: nobody else knows of it. False when the journal still has it, or may have, as with a repository that is busy.
     func dismiss(_ id: UUID) async -> Bool {
         guard let journal else { return true }
         return await dismissals.read(id, within: WorktreeReader.limit) { [self] in
             guard state.withLock({ !$0.isEnding && !$0.departures.contains(id) }) else { return false }
             if let departure = journal.departures(moves)?.first(where: { $0.id == id }) {
-                guard departure.dismiss(), journal.remove(id) else { return false }
+                let key = Self.repository(ofRecord: departure.record), places = departure.places
+                guard state.withLock({ $0.take(id, places, of: key) }) else { return false }
+                defer { state.withLock { $0.letGo(id, places, of: key) } }
+                guard startWriting(in: key), departure.dismiss(), journal.remove(id) else { return false }
             } else if journal.has(id) {
                 return false
             }
@@ -349,10 +358,14 @@ final class WorktreeMaker: Sendable {
         } ?? true
     }
 
-    /// Also when nobody can tell.
+    /// Also when nobody can tell. Only the disk of `folder` is asked: the one of what leaves may be what holds it, and whoever
+    /// opens something else does not wait for that.
     func isLeaving(_ folder: String) async -> Bool {
-        for leaving in state.withLock({ $0.leaving }) where await isInside(folder, leaving) != false { return true }
-        return false
+        guard state.withLock({ !$0.leaving.isEmpty }) else { return false }
+        if state.withLock({ $0.isLeaving(folder) }) { return true }
+        guard let place = await resolutions.read(folder, within: WorktreeReader.limit, { FolderPlace.resolved(folder) })
+        else { return true }
+        return state.withLock { $0.isLeaving(place) }
     }
 
     /// Whether a path is in a folder. `nil` when the disk does not answer.

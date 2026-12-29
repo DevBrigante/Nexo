@@ -395,9 +395,11 @@ public actor ServiceCore {
                 didFinishChange()
             }
         case .dismissStranded(let id):
+            startChange()
             Task {
                 let isOver = await maker.dismiss(id)
                 send(isOver ? .success(Done()) : Result<Done, NexoError>.failure(.storageFailed), call.n, window)
+                didFinishChange()
             }
         case .reopen(let id, let folder, let isChosen):
             let opening = startOpening()

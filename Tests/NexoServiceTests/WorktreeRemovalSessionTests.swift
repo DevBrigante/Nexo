@@ -41,6 +41,8 @@ import Testing
         let site: RemovalSite
         /// Where the Trash waits, and where whoever asks for a folder does.
         let trash = Gate(), folders = Gate()
+        /// Right before the last thing that brings a worktree back.
+        let pointer = Gate()
 
         init(
             _ site: RemovalSite, store: URL? = nil, timing: ServiceCore.Timing = .init(listLimit: .seconds(60)), opens: Bool = true,
@@ -49,10 +51,12 @@ import Testing
             step: @escaping @Sendable (RemovalSite.Step, Factory) -> Void = { _, _ in }
         ) throws {
             let shells = Factory(), reader = WorktreeReader(git: nil, timeout: .seconds(30)), (trash, folders) = (trash, folders)
+            let pointer = pointer
             let inspector = FolderInspector(git: nil, presenceTimeout: .seconds(60))
             let moves = site.moves({
                 step($0, shells)
                 if $0 == .beforeTrash { trash.pass() }
+                if $0 == .beforePointerBack { pointer.pass() }
             }, refusesTrash: refusesTrash)
             core = ServiceCore(
                 shell: { UserShell(path: "/bin/zsh", environment: [:]) }, store: store.map { TerminalStore(folder: $0, pause: pause) },
@@ -520,6 +524,48 @@ import Testing
         let second = try Life(site, store: store.url, step: { step, _ in if step == .beforeLeaving { usleep(300_000) } })
         #expect(try await second.list().terminals.map(\.situation) == [.live])
         #expect(second.shells.created.map(\.folder) == [site.place])
+    }
+
+    /// The worktree is already in its place, and only the service knows that it is not ready.
+    @Test(arguments: [true, false])
+    func `while a worktree comes back nobody takes its place, and what is of other folders goes on`(isOfGit: Bool) async throws {
+        let site = try await RemovalSite(), outside = try site.disk.folder("fora"), link = site.disk.base + "/atalho"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: site.disk.base + "/trees")
+        let second = try await site.disk.project("second")
+        try site.leaveHalfway(isPacked: true)
+        let id = try site.journaled(), room = try #require(try site.rooms().first)
+        // In the end Git may not take it.
+        let life = try Life(site, git: isOfGit ? nil : try site.disk.git(at: "status --porcelain", "exit 1"))
+        life.pointer.close()
+        let first = Task { try await life.list() }
+        try #require(await waitUntil { life.pointer.arrivals == 1 })
+        #expect(isPresent(site.place + "/src"))
+        // The list does not wait for it to the end, and what is closed stays closed.
+        #expect(try await first.value.stranded.isEmpty)
+        for folder in [site.place, site.place + "/src", link + "/exportar/src", site.disk.base + "/trees/" + room] {
+            await #expect(throws: NexoError.invalidFolder) { try await life.open(folder) }
+        }
+        func make(_ folder: String) async throws -> WorktreeOutcome {
+            let plan = WorktreePlan(project: second, start: .new(branch: "nova", from: .branch("main")), folder: folder)
+            return try await life.client.request(.createWorktree(plan), as: WorktreeOutcome.self)
+        }
+        for folder in [site.place + "/nova", site.disk.base + "/trees/" + room + "/nova"] {
+            #expect(try await make(folder) == .failed(.folderOccupied, leavesWorktree: false))
+        }
+        await #expect(throws: NexoError.storageFailed) { try await life.client.request(.dismissStranded(id), as: Done.self) }
+        #expect(!site.journal.names().isEmpty)
+        let start = ContinuousClock.now
+        for folder in [outside, site.project] { _ = try await life.open(folder) }
+        #expect(ContinuousClock.now - start < .seconds(2))
+        guard case .created = try await make(site.disk.base + "/trees/nova") else { throw NexoError.invalidResponse }
+
+        life.pointer.open()
+        #expect(try await life.list().stranded == (isOfGit ? [] : site.stranded(at: site.place)))
+        _ = try await life.open(site.place)
+        if isOfGit { return try await site.expectUntouched() }
+        _ = try await life.client.request(.dismissStranded(id), as: Done.self)
+        #expect(try await life.list().stranded.isEmpty && site.journal.names().isEmpty)
+        #expect(try site.whole() == [.home])
     }
 
     @Test func `the service puts it back also without any window`() async throws {

@@ -1,3 +1,4 @@
+import Foundation
 @testable import NexoService
 import Testing
 
@@ -22,6 +23,16 @@ struct FolderPlaceTests {
         ] {
             let parts = FolderPlace.split(path)
             #expect(parts?.parent == parent && parts.map { Array($0.name.utf8) } == Array(name.utf8))
+        }
+    }
+
+    @Test func `a path loses its links also when its end is not there`() throws {
+        let disk = try Disk(), there = try disk.folder("trees/a"), link = disk.base + "/link"
+        try FileManager.default.createSymbolicLink(atPath: link, withDestinationPath: disk.base + "/trees")
+        for (path, resolved) in [
+            (link + "/a", there), (link + "/b/\u{301}c", disk.base + "/trees/b/\u{301}c"), (disk.base + "/x", disk.base + "/x"), ("/", "/"),
+        ] {
+            #expect(FolderPlace.resolved(path) == resolved)
         }
     }
 }

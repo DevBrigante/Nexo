@@ -55,6 +55,10 @@ final class Departure {
         "/" + (GitCommand.parts(folder).dropLast() + [roomName(id)]).joined(separator: "/")
     }
 
+    /// Its own and the one where it waits. Both are closed while somebody here has it in hand.
+    static func places(of folder: String, _ id: UUID) -> [String] { [folder, room(of: folder, id)] }
+    var places: [String] { Self.places(of: folder, id) }
+
     private static func roomName(_ id: UUID) -> String { ".nexo-removing-" + id.uuidString.lowercased() }
 
     /// Also when nobody can tell.
