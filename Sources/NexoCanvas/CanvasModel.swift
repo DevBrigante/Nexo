@@ -370,6 +370,19 @@ public final class CanvasModel {
     /// farther only when the area does not fit.
     public func cameraShowing(_ area: UUID?, in viewport: CGSize) -> Camera {
         guard let content = labelledBounds(of: area) else { return camera }
+        return cameraShowing(content, in: viewport)
+    }
+
+    /// The same camera while this terminal is whole in view. Otherwise it moves only as far as it takes, and gets farther
+    /// only when it does not fit.
+    public func cameraShowing(terminal id: UUID, in viewport: CGSize) -> Camera {
+        guard let frame = document.nodes.first(where: { $0.id == id && $0.isTerminal })?.frame else { return camera }
+        return cameraShowing(frame, in: viewport)
+    }
+
+    /// The same camera while `content` is whole in view. Otherwise it moves only as far as it takes, and gets farther
+    /// only when `content` does not fit.
+    public func cameraShowing(_ content: CGRect, in viewport: CGSize) -> Camera {
         let top = CanvasMetrics.topInset
         // Half a point is more than any rounding error, and too little for anyone to see.
         let visible = CGRect(x: 0, y: top, width: viewport.width, height: viewport.height - top).insetBy(dx: -0.5, dy: -0.5)
