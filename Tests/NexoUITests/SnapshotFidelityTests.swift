@@ -39,7 +39,7 @@ private final class WindowEngine: TerminalDelegate {
         options.cols = grid.columns
         options.rows = grid.rows
         options.scrollback = history
-        options.cursorStyle = .steadyBar
+        options.cursorStyle = TerminalScreenView.cursorStyle
         terminal = SwiftTerm.Terminal(delegate: self, options: options)
         terminal.feed(byteArray: TerminalScreenView.reset)
     }
@@ -128,6 +128,18 @@ private final class WindowEngine: TerminalDelegate {
             }
         }
         return found
+    }
+
+    @Test func `the cursor is a block until the program asks for another shape, also in a window that opens later`() {
+        for (request, style) in [
+            ("", .steadyBlock), ("\u{1B}[6 q", .steadyBar), ("\u{1B}[3 q", .blinkUnderline), ("\u{1B}[0 q", .steadyBlock),
+        ] as [(String, CursorStyle)] {
+            let service = service(Self.small), live = WindowEngine(Self.small), reopened = WindowEngine(Self.small)
+            // What the program had before asking must not stay.
+            live.feed(service.feed(Data("\u{1B}[4 q\u{1B}[0 q\(request)".utf8)))
+            reopened.show(snapshot: service.snapshot())
+            #expect(live.terminal.options.cursorStyle == style && reopened.terminal.options.cursorStyle == style, "\(style)")
+        }
     }
 
     @Test(arguments: 0..<4)

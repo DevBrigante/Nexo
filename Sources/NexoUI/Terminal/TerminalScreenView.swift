@@ -71,6 +71,9 @@ final class TerminalScreenView: TerminalView {
     /// modes on. The service does the same.
     nonisolated static let reset = Array("\u{1B}c\u{1B}[H\u{1B}[?25h\u{1B}[0 q\u{1B}[?45;1004;1045l".utf8)
 
+    /// As in the design. The program may ask for another one.
+    nonisolated static let cursorStyle = CursorStyle.steadyBlock
+
     private struct Engine: @unchecked Sendable {
         /// Used only while holding its own lock.
         let terminal: SwiftTerm.Terminal
@@ -83,8 +86,7 @@ final class TerminalScreenView: TerminalView {
         options.cols = grid.columns
         options.rows = grid.rows
         options.scrollback = historyLines
-        // As in the design. The program may change it.
-        options.cursorStyle = .steadyBar
+        options.cursorStyle = Self.cursorStyle
         options.enableOsc8Hyperlinks = false
         // By default, the library mixes the colors 16 to 255 from those of the theme. The service answers the xterm ones.
         options.ansi256PaletteStrategy = .xterm
