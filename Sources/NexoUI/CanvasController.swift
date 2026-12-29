@@ -83,6 +83,14 @@ final class CanvasController {
 
     /// Whether this project is the one on the screen.
     private var isActive = false
+    private(set) var awaitingRestoreChoice = false
+    private var openings: OpeningHistory { connection.openings }
+    private var kept: Set<TerminalID> { openings.kept(workspace.id) ?? [] }
+    private var retryPending: Set<TerminalID> = []
+    private var visibleTerminals: [TerminalState] {
+        let hidden = kept
+        return connection.terminals.filter { $0.project == workspace.id && !hidden.contains($0.id) }
+    }
     /// The layout was put together with the terminals of the service. Until then the file stays as it is: the folder may
     /// have a problem, and the places in it are all there is to come back to.
     private(set) var isSettled = false
@@ -470,6 +478,10 @@ final class CanvasController {
 
     /// Leaves the canvas to another project. The programs go on, and the service stops sending their text.
     func deactivate() {
+        if isActive { openings.leave() }
+        awaitingRestoreChoice = false
+        retryPending = []
+        notices.showRecovery(running: nil)
         keyboardChoice += 1
         questions.answer(nil)
         comparer.leaveProject()
@@ -512,24 +524,74 @@ final class CanvasController {
         fitGrid(of: frameView)
     }
 
+    // MARK: Repeated crashes
+
+    /// The question may have stepped aside for quitting or for the project picker.
+    func resumeRestoreChoice() {
+        guard awaitingRestoreChoice, questions.canAsk, isActive, connection.client != nil,
+              !canvasView.isCovered, !canvasView.isChangingWorkspace, let crashes = openings.question(workspace.id)
+        else { return }
+        let running = connection.terminals.contains { $0.project == workspace.id && $0.program != nil }
+        questions.show(.repeatedCrash(crashes, project: workspace.name, running: running)) { [weak self] answer in
+            guard let self, let answer, isActive, awaitingRestoreChoice else { return }
+            awaitingRestoreChoice = false
+            let saved = model.savedDocument.nodes.filter(\.isTerminal).map { TerminalID($0.id) }
+            let ids = Set(connection.terminals.filter { $0.project == workspace.id }.map(\.id) + saved)
+            if answer == 0 {
+                openings.keep(ids, in: workspace.id)
+                showTerminals()
+            } else {
+                retryRestore(ids)
+            }
+        }
+    }
+
+    func updateRecoveryNotice() {
+        guard isActive, isSettled, connection.client != nil, let ids = openings.kept(workspace.id) else { return }
+        notices.showRecovery(running: connection.terminals.contains {
+            $0.project == workspace.id && ids.contains($0.id) && $0.program != nil
+        })
+    }
+
+    func retryRestore(_ ids: Set<TerminalID>? = nil) {
+        guard isActive, questions.canAsk, connection.client != nil, let ids = ids ?? openings.kept(workspace.id) else { return }
+        openings.retry(workspace.id, including: ids)
+        notices.showRecovery(running: nil)
+        beginLoading(retrying: true)
+        Task { [weak self, connection] in
+            guard await connection.restoreKept(), let self, isActive, openings.retrying == workspace.id,
+                  !questions.isClosed else { return }
+            isVisitSettled = false
+            showTerminals()
+        }
+    }
+
     /// Shows again what was left open, where it was. Also after another service brought the terminals back.
     func showTerminals() {
-        guard let client = connection.client else { return }
+        guard let client = connection.client, !questions.isClosed else { return }
+        openings.begin(workspace.id)
+        if openings.question(workspace.id) != nil {
+            awaitingRestoreChoice = true
+            finishLoading()
+            resumeRestoreChoice()
+            return
+        }
         let isEntering = !isSettled
         isSettled = true
         canvasView.layoutSubtreeIfNeeded()
         // The ones of the terminals are about to be replaced, and the canvas shows them all again.
         if canvasView.enlarged is TerminalFrameView { canvasView.show(enlarged: nil) }
-        let alive = connection.terminals.filter { $0.project == workspace.id && opening[$0.id] == nil }
+        let alive = visibleTerminals.filter { opening[$0.id] == nil }
         let placed = Set(model.savedDocument.nodes.map(\.id))
         let changed = model.reconcile(
             alive: alive.map { ($0.id.value, TerminalFrameView.size(for: $0.grid)) }, visibleArea: canvasView.visibleArea,
             folders: Dictionary(uniqueKeysWithValues: alive.map { ($0.id.value, $0.folder) }), project: workspace.folder,
-            keepingPlaces: connection.keepsPlaces
+            keepingPlaces: connection.keepsPlaces, settingAside: Set(kept.map(\.value))
         )
         let hasNewElements = addPendingElements()
         let frames = Dictionary(uniqueKeysWithValues: model.document.nodes.map { ($0.id, $0.frame) })
         canvasView.frameViews = []
+        if openings.retrying == workspace.id { retryPending = Set(alive.map(\.id)) }
         loadingAfterList(alive.map(\.id))
         for state in alive {
             guard let frame = frames[state.id.value] else { continue }
@@ -562,6 +624,8 @@ final class CanvasController {
             notices.notify(layoutNotice)
         }
         showSituations(checkingAgain: true)
+        updateRecoveryNotice()
+        if retryPending.isEmpty { openings.shown(workspace.id) }
         updateSecureInput()
         tellFailureLater()
         guard isEntering else { return }
@@ -577,7 +641,10 @@ final class CanvasController {
     func receive(_ notice: ServiceNotice) {
         switch notice {
         case .snapshot(let id, let bytes):
-            attachedSurface(id)?.show(snapshot: bytes)
+            if let surface = attachedSurface(id) {
+                surface.show(snapshot: bytes)
+                if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
+            }
             snapshotArrived(id)
         case .output(let id, let bytes): attachedSurface(id)?.show(output: bytes)
         case .event(.changed(let state)):
@@ -602,6 +669,21 @@ final class CanvasController {
     /// The terminals stay where they are, without the keyboard, until the next service brings them back. The other elements
     /// do not need it.
     func serviceLost() {
+        awaitingRestoreChoice = false
+        if canvasView.dialog?.allowsProjectSwitch == true { questions.answer(nil) }
+        retryPending = []
+        let hidden = kept
+        if canvasView.frameViews.contains(where: { hidden.contains($0.id) }) {
+            // A retry can lose the service after placing frames but before receiving their text.
+            canvasView.frameViews = canvasView.frameViews.filter { !hidden.contains($0.id) }
+            let remaining = model.document.nodes.filter { $0.isTerminal && !hidden.contains(TerminalID($0.id)) }
+            model.reconcile(
+                alive: remaining.map { ($0.id, $0.frame.size) }, visibleArea: canvasView.visibleArea,
+                keepingPlaces: true, settingAside: Set(hidden.map(\.value))
+            )
+            showAreas()
+            showSelection()
+        }
         creator.serviceLost()
         stopCheckingFolders()
         stopSummaries(clearing: false)
@@ -1598,9 +1680,13 @@ final class CanvasController {
                 if fittingGrid { fitGrid(of: shown) }
             } catch NexoError.unknownTerminal {
                 guard connection.client === client else { return }
+                if retryPending.contains(id), openings.restoring.contains(id) { return connection.lost() }
                 connection.forget(id)
                 removeTerminal(id)
             } catch {
+                if connection.client === client, retryPending.contains(id), openings.restoring.contains(id) {
+                    return connection.lost()
+                }
                 snapshotArrived(id)
             }
         }
@@ -1609,9 +1695,12 @@ final class CanvasController {
     // MARK: Loading
 
     /// Only when there are places to fill.
-    func beginLoading() {
+    func beginLoading(retrying: Bool = false) {
         finishLoading()
-        let expected = model.document.nodes.count(where: \.isTerminal)
+        let hidden = kept
+        let count = model.savedDocument.nodes.count { $0.isTerminal && !hidden.contains(TerminalID($0.id)) }
+        let expected = retrying ? max(1, count) : count
+        if openings.question(workspace.id) != nil { return }
         guard expected > 0 else { return }
         let delay = environment().loadingDelay
         var state = LoadingState(expected: expected)
@@ -1621,6 +1710,7 @@ final class CanvasController {
             self?.showLoading()
         }
         loading = state
+        if retrying { showLoading() }
     }
 
     private func showLoading() {
@@ -1729,7 +1819,7 @@ final class CanvasController {
     /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
     /// when the project comes to the screen.
     func folderIsBack() {
-        for state in connection.terminals where state.situation == .shellFailed && state.isInFolder(of: workspace) {
+        for state in visibleTerminals where state.situation == .shellFailed && state.isInFolder(of: workspace) {
             badFolders[state.folder] = .denied
         }
         if isActive, isSettled { showSituations(checkingAgain: true) }
@@ -1804,7 +1894,7 @@ final class CanvasController {
             state.situation == .folderMissing && (state.folder == folder || state.folder.hasPrefix(folder + "/"))
         }
         func isWaiting() -> Bool {
-            isActive && isSettled && connection.terminals.contains { $0.project == workspace.id && waits($0) }
+            isActive && isSettled && visibleTerminals.contains { $0.project == workspace.id && waits($0) }
         }
         guard isWaiting() else { return }
         // Of another worktree the service knows the identity. In the one of the project, linked or not, any repository would do.
@@ -1834,7 +1924,7 @@ final class CanvasController {
     }
 
     private var hasReadyMissingShells: Bool {
-        connection.terminals.contains {
+        visibleTerminals.contains {
             $0.project == workspace.id && $0.situation == .folderMissing
                 && worktree(around: $0.folder)?.folder == .ready
         }
@@ -1879,7 +1969,7 @@ final class CanvasController {
                 return
             }
             guard isInPlace else { return }
-            let shells: [(id: TerminalID, folder: String)] = self.connection.terminals.compactMap { state in
+            let shells: [(id: TerminalID, folder: String)] = self.visibleTerminals.compactMap { state in
                 guard state.project == self.workspace.id, state.situation == .folderMissing,
                       self.worktree(around: state.folder)?.folder == .ready else { return nil }
                 return (state.id, state.folder)
@@ -1901,7 +1991,7 @@ final class CanvasController {
 
     /// In the folder each one gets. The notice stays while one of them fails.
     private func reopenShells(chosen: String? = nil, in folder: (TerminalState) -> String?) async {
-        let shells: [(id: TerminalID, folder: String)] = connection.terminals.compactMap { state in
+        let shells: [(id: TerminalID, folder: String)] = visibleTerminals.compactMap { state in
             guard state.project == workspace.id, let folder = folder(state) else { return nil }
             return (state.id, folder)
         }
@@ -2151,6 +2241,8 @@ final class CanvasController {
 
     /// It ended. Out of the screen only its place goes away.
     func removeTerminal(_ id: TerminalID) {
+        guard openings.question(workspace.id) == nil, !kept.contains(id) else { return }
+        if retryPending.remove(id) != nil, retryPending.isEmpty { openings.shown(workspace.id) }
         snapshotArrived(id)
         lastBranches[id] = nil
         removeElement(id.value)

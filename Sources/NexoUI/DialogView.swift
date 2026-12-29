@@ -10,6 +10,7 @@ final class DialogView: ModalView {
         var outline: CGRect
     }
 
+    let allowsProjectSwitch: Bool
     let terminal: TerminalID?
     let card: DialogCard
     let title: TextLabel
@@ -36,6 +37,7 @@ final class DialogView: ModalView {
     private let onAnswer: (Int) -> Void
 
     init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
+        allowsProjectSwitch = content.allowsProjectSwitch
         shape = content.layout.shape
         terminal = content.terminal
         secondaryLeadIn = content.secondaryLeadIn
