@@ -3,15 +3,49 @@ import AppKit
 /// Scrollable list of running programs shown inside quit and version-mismatch dialogs.
 /// Up to six rows, the list grows with the dialog; past six (or in a short window), it scrolls with a fade on any edge that
 /// still has more rows.
-final class ProgramListView: NSView {
-    let scrollView = NSScrollView(frame: .zero)
+final class ProgramListView: DialogListView {
     let rows: [ProgramRowView]
-    private let documentView = FlippedContainerView(frame: .zero)
-    private let topFade: FadeEdgeView
-    private let bottomFade: FadeEdgeView
+    var items: [ProgramList.Item] { rows.map(\.item) }
+    override var documentHeight: CGFloat { CGFloat(rows.count) * Metrics.Dialog.programRowHeight }
+    var naturalHeight: CGFloat {
+        typealias D = Metrics.Dialog
+        return rows.count <= D.programMaxUnscrolledRows ? documentHeight : D.programListHeight
+    }
 
     init(items: [ProgramList.Item], theme: Theme) {
         rows = items.map { ProgramRowView($0, theme: theme) }
+        super.init(theme: theme)
+        rows.forEach { documentView.addSubview($0) }
+    }
+
+    override func apply(_ theme: Theme) {
+        super.apply(theme)
+        rows.forEach { $0.apply(theme) }
+    }
+
+    override func layoutRows(width: CGFloat) {
+        typealias D = Metrics.Dialog
+        for (index, row) in rows.enumerated() {
+            row.frame = CGRect(x: 0, y: CGFloat(index) * D.programRowHeight, width: width, height: D.programRowHeight)
+            row.layoutSubtreeIfNeeded()
+        }
+    }
+}
+
+/// Shared scroll area inside a dialog. The scrollbar stays above both fades.
+class DialogListView: NSView {
+    let scrollView = NSScrollView(frame: .zero)
+    let documentView: NSView = FlippedContainerView(frame: .zero)
+    private let topFade: FadeEdgeView
+    private let bottomFade: FadeEdgeView
+    private let focus: FocusOutline
+    var documentHeight: CGFloat { 0 }
+    var fadeHeight: CGFloat { Metrics.Dialog.programListFade }
+    var step: CGFloat { Metrics.Dialog.programRowHeight }
+    func layoutRows(width: CGFloat) {}
+
+    init(theme: Theme) {
+        focus = FocusOutline(color: Tokens.of(theme).blue.ns, radius: Metrics.Dialog.buttonRadius, gap: Metrics.border)
         topFade = FadeEdgeView(edge: .top, theme: theme)
         bottomFade = FadeEdgeView(edge: .bottom, theme: theme)
         super.init(frame: .zero)
@@ -22,8 +56,9 @@ final class ProgramListView: NSView {
         scrollView.drawsBackground = false
         scrollView.contentView.postsBoundsChangedNotifications = true
         scrollView.documentView = documentView
-        rows.forEach { documentView.addSubview($0) }
         addSubview(scrollView)
+        focus.isHidden = true
+        addSubview(focus)
         // Above the scrolled rows and below the overlay scrollbar so the fade never dims the scroller.
         scrollView.addSubview(topFade, positioned: .above, relativeTo: scrollView.contentView)
         scrollView.addSubview(bottomFade, positioned: .above, relativeTo: scrollView.contentView)
@@ -35,9 +70,17 @@ final class ProgramListView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
 
-    var items: [ProgramList.Item] { rows.map(\.item) }
+    override var acceptsFirstResponder: Bool { canScroll }
+    override func becomeFirstResponder() -> Bool {
+        focus.isHidden = false
+        return true
+    }
+    override func resignFirstResponder() -> Bool {
+        focus.isHidden = true
+        return true
+    }
+
     var fadeViews: [NSView] { [topFade, bottomFade] }
-    var documentHeight: CGFloat { CGFloat(rows.count) * Metrics.Dialog.programRowHeight }
     var visibleHeight: CGFloat { scrollView.contentView.bounds.height }
     var scrollOffset: CGFloat { scrollView.contentView.bounds.minY }
     var maxScrollOffset: CGFloat { max(0, documentHeight - visibleHeight) }
@@ -45,13 +88,8 @@ final class ProgramListView: NSView {
     var showsTopFade: Bool { !topFade.isHidden }
     var showsBottomFade: Bool { !bottomFade.isHidden }
 
-    var naturalHeight: CGFloat {
-        typealias D = Metrics.Dialog
-        return rows.count <= D.programMaxUnscrolledRows ? documentHeight : D.programListHeight
-    }
-
     func apply(_ theme: Theme) {
-        rows.forEach { $0.apply(theme) }
+        focus.color = Tokens.of(theme).blue.ns
         topFade.apply(theme)
         bottomFade.apply(theme)
     }
@@ -60,17 +98,12 @@ final class ProgramListView: NSView {
 
     override func layout() {
         super.layout()
-        typealias D = Metrics.Dialog
         scrollView.frame = bounds
         scrollView.tile()
         let contentWidth = max(0, scrollView.contentSize.width)
         documentView.frame = CGRect(x: 0, y: 0, width: contentWidth, height: documentHeight)
-        for (index, row) in rows.enumerated() {
-            row.frame = CGRect(
-                x: 0, y: CGFloat(index) * D.programRowHeight, width: contentWidth, height: D.programRowHeight
-            )
-            row.layoutSubtreeIfNeeded()
-        }
+        focus.surround(bounds)
+        layoutRows(width: contentWidth)
         let clamped = min(max(0, scrollOffset), maxScrollOffset)
         if clamped != scrollOffset {
             scrollView.contentView.scroll(to: CGPoint(x: 0, y: clamped))
@@ -80,7 +113,7 @@ final class ProgramListView: NSView {
             updateFades()
         }
         let content = scrollView.contentView.frame
-        let fadeHeight = min(D.programListFade, content.height / 2)
+        let fadeHeight = min(self.fadeHeight, content.height / 2)
         let topY = scrollView.isFlipped ? content.minY : content.maxY - fadeHeight
         let bottomY = scrollView.isFlipped ? content.maxY - fadeHeight : content.minY
         topFade.frame = CGRect(x: content.minX, y: topY, width: content.width, height: fadeHeight)
@@ -96,8 +129,8 @@ final class ProgramListView: NSView {
     func scroll(by delta: CGFloat) { scroll(to: scrollOffset + delta) }
 
     func scrollPage(down: Bool) {
-        let step = max(Metrics.Dialog.programRowHeight, visibleHeight - Metrics.Dialog.programRowHeight)
-        scroll(by: down ? step : -step)
+        let page = max(step, visibleHeight - step)
+        scroll(by: down ? page : -page)
     }
 
     func scroll(to target: CGFloat) {

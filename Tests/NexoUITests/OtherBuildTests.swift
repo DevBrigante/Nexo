@@ -223,6 +223,25 @@ struct OtherBuildTests {
         #expect(await mac.current?.isRunning == true)
     }
 
+    @Test func `the worktrees are not behind the question, whose terminals are not there yet`() async throws {
+        let scene = Scene()
+        await scene.controller.start()
+        let area = AreaDisplay(
+            id: UUID(), title: "feat/copia", isDetached: false, folder: "~/loja-copia",
+            areaFrame: CGRect(x: 60, y: 160, width: 400, height: 200), isEmpty: false, isHighlighted: false
+        )
+        scene.canvas.show(areas: [area])
+        let view = try #require(scene.canvas.areaViews.first)
+        #expect(!view.isHiddenOrHasHiddenAncestor)
+        for content in [DialogContent.otherVersion(HelloResponse(version: 7, terminals: []), home: Scene.home), .otherVersionNotSaved] {
+            scene.canvas.show(dialog: DialogView(content, theme: .light) { _ in })
+            scene.canvas.show(areas: [area])
+            #expect(view.isHiddenOrHasHiddenAncestor)
+            scene.canvas.show(dialog: nil)
+            #expect(!view.isHiddenOrHasHiddenAncestor)
+        }
+    }
+
     @Test(arguments: Difference.allCases)
     func `leaving ends nothing, and going on ends the service`(difference: Difference) async throws {
         let home = try home()
@@ -235,7 +254,7 @@ struct OtherBuildTests {
         var dialog = try await leaving.dialog(Self.title)
         #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("sleep", "api")], by: ==))
-        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+        #expect(dialog.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
         leaving.click(dialog.buttons[0])
         await first.value
@@ -264,12 +283,12 @@ struct OtherBuildTests {
 
     /// The real service of the tests always has the number of the window.
     @Test(arguments: [
-        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (12, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (13, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (15, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (9, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (10, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (11, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (12, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (13, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (15, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (protocolVersion + 1, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `a service that checks its windows ends by the signal, whatever its number`(version: Int, ending: String) async throws {

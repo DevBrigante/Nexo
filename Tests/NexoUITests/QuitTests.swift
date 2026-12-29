@@ -18,6 +18,8 @@ final class RestartingService: @unchecked Sendable {
     private var _isMute = false
     private var _stall: Stall?
     private var _holdsLists = false
+    private var _holdsSave = false
+    private var _mutesSystemExit = false
     private var _requests: [Request] = []
 
     /// The service stops reading at this point, and goes on from there when it is `nil` again.
@@ -54,6 +56,18 @@ final class RestartingService: @unchecked Sendable {
         set { lock.withLock { _stall = newValue } }
     }
 
+    /// Let update probes through and hold the actual saved quit.
+    var holdsSave: Bool {
+        get { lock.withLock { _holdsSave } }
+        set { lock.withLock { _holdsSave = newValue } }
+    }
+
+    /// Drop `.systemExit` so a test can observe the remaining shutdown budget.
+    var mutesSystemExit: Bool {
+        get { lock.withLock { _mutesSystemExit } }
+        set { lock.withLock { _mutesSystemExit = newValue } }
+    }
+
     /// The list of terminals waits, and everything after it.
     var holdsLists: Bool {
         get { lock.withLock { _holdsLists } }
@@ -65,6 +79,7 @@ final class RestartingService: @unchecked Sendable {
     private func note(_ frame: Frame) async {
         guard frame.kind == .control, let request = try? Message.readCall(frame.body).request else { return }
         lock.withLock { _requests.append(request) }
+        if case .quit(_, true, _) = request { while holdsSave { try? await Task.sleep(for: .milliseconds(10)) } }
         if case .list = request { while holdsLists { try? await Task.sleep(for: .milliseconds(10)) } }
     }
 
@@ -95,7 +110,9 @@ final class RestartingService: @unchecked Sendable {
             while let frame = try? await near.next() {
                 await note(frame)
                 await waitForStall(frame)
-                if !isMute { far.send(frame) }
+                let drops = mutesSystemExit && frame.kind == .control
+                    && (try? Message.readCall(frame.body).request) == .systemExit
+                if !isMute && !drops { far.send(frame) }
             }
             far.close()
         }
@@ -273,16 +290,16 @@ struct QuitFlowTests {
         (4, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (5, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
         (6, "Essa versão não guardava o texto, e os terminais abertos não voltam."),
-        (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (12, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (13, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (15, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (7, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (8, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (9, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (10, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (11, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (12, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (13, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (15, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
         // Another build with the same number.
-        (16, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (16, "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (17, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {

@@ -250,6 +250,7 @@ final class WorktreeCompareController {
         unansweredSource = integration.request.sourcePath
         environment().announce("Integrando em \(WorktreePresentation.cleanBranch(integration.request.targetBranch))…")
         Task {
+            defer { questions.onAvailable?() }
             let client = await connection.connect()
             // Something else took the screen away, and nothing was asked yet.
             guard isOpen(screen) else { return answered() }

@@ -221,11 +221,13 @@ final class WorktreeCreator {
             countFiles()
             check()
         case .rename(let name):
+            questions.updates?.edited()
             draft?.rename(to: name)
             if draft?.isNameBlank == true { needsName = true } else if problem == .blankName { problem = nil }
             sync()
             check(after: environment().typingPause)
         case .writeFolder(let folder):
+            questions.updates?.edited()
             draft?.writeFolder(folder)
             sync()
             check(after: environment().typingPause)
@@ -541,6 +543,7 @@ final class WorktreeCreator {
                 outcome = .failed(.other, leavesWorktree: true)
             }
             isMaking = false
+            defer { questions.onAvailable?() }
             let made: Worktree? = if case .created(let worktree) = outcome { worktree } else { nil }
             canvas?.finishMaking(made)
             // Also after a failure: only the list says what it left.

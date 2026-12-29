@@ -1224,7 +1224,7 @@ struct OtherVersionSwitchTests {
             let dialog = try await scene.dialog("Os terminais abertos são de outra versão do Nexo")
             #expect(dialog.text.text == "Encerrar vai parar:")
             #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api")], by: ==))
-            #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+            #expect(dialog.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
             #expect([dialog.cancelButton, dialog.confirmButton].map(\.label.text) == ["Sair", "Encerrar e continuar"])
             #expect(await old.requests == [.hello(version: protocolVersion)])
             scene.click(confirms ? dialog.confirmButton : dialog.cancelButton)
@@ -1266,7 +1266,7 @@ struct OtherVersionSwitchTests {
         let dialog = try await start(scene)
         #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("npm", "api"), ("vim", "web")], by: ==))
-        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+        #expect(dialog.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.cancelButton.label.text == "Sair")
         #expect(dialog.confirmButton.label.text == "Encerrar e continuar")
 

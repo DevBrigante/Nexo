@@ -11,10 +11,19 @@ final class DialogView: ModalView {
     }
 
     let terminal: TerminalID?
+    let hidesAreas: Bool
     let card: DialogCard
     let title: TextLabel
     let text: TextLabel
     let programList: ProgramListView?
+    let releaseNotes: ReleaseNotesView?
+    var scrollArea: DialogListView? {
+        if let programList { return programList }
+        return releaseNotes
+    }
+    private let updateBody: DialogContent.UpdateBody?
+    let warning: TextLabel?
+    let busyHint: TextLabel?
     let secondary: TextLabel
     let note: TextLabel?
     let buttons: [ActionButton]
@@ -30,6 +39,7 @@ final class DialogView: ModalView {
     init(_ content: DialogContent, theme: Theme, onAnswer: @escaping (Int) -> Void) {
         shape = content.layout.shape
         terminal = content.terminal
+        hidesAreas = content.hidesAreas
         secondaryLeadIn = content.secondaryLeadIn
         noteLeadIn = content.noteLeadIn
         self.onAnswer = onAnswer
@@ -38,6 +48,26 @@ final class DialogView: ModalView {
         title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
         programList = content.programs.isEmpty ? nil : ProgramListView(items: content.programs, theme: theme)
+        updateBody = content.updateBody
+        switch content.updateBody {
+        case .found(let notes, let busy):
+            releaseNotes = notes.isEmpty ? nil : ReleaseNotesView(notes: notes, theme: theme)
+            busyHint = busy ? TextLabel(
+                "Há programas rodando. O Nexo pergunta antes de encerrar.",
+                font: Fonts.secondaryText, color: tokens.secondary.ns, lines: Metrics.Dialog.textLines
+            ) : nil
+            warning = nil
+        case .loss(let message):
+            warning = message.map {
+                TextLabel($0, font: Fonts.alertText, color: tokens.text.ns, lines: Metrics.Dialog.explanationLines)
+            }
+            releaseNotes = nil
+            busyHint = nil
+        case nil:
+            warning = nil
+            releaseNotes = nil
+            busyHint = nil
+        }
         let bodyLines = content.programs.isEmpty ? Metrics.Dialog.textLines : Metrics.Dialog.explanationLines
         func small(_ text: String) -> TextLabel {
             TextLabel(text, font: Fonts.secondaryText, color: tokens.secondary.ns, lines: bodyLines)
@@ -56,9 +86,10 @@ final class DialogView: ModalView {
         }
         closeButton = IconButton(.close, size: Metrics.Dialog.close, label: content.buttons[0].title, theme: theme)
         super.init(theme: theme)
-        let views: [NSView] = [title, text] + [programList].compactMap(\.self) + [secondary] + [note].compactMap(\.self)
-            + buttons + [closeButton]
-        for view in views { card.addSubview(view) }
+        let labels: [NSView?] = [title, text, scrollArea, warning, secondary, note, busyHint]
+        for case let view? in labels { card.addSubview(view) }
+        for button in buttons { card.addSubview(button) }
+        card.addSubview(closeButton)
         addSubview(card)
         for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
         closeButton.onClick = { onAnswer(0) }
@@ -76,7 +107,9 @@ final class DialogView: ModalView {
         card.apply(theme)
         title.color = tokens.text.ns
         text.color = tokens.text.ns
-        programList?.apply(theme)
+        scrollArea?.apply(theme)
+        warning?.color = tokens.text.ns
+        busyHint?.color = tokens.secondary.ns
         secondary.color = tokens.secondary.ns
         if let secondaryLeadIn { secondary.leadIn = (secondaryLeadIn, Fonts.alertText, tokens.text.ns) }
         note?.color = tokens.secondary.ns
@@ -102,7 +135,9 @@ final class DialogView: ModalView {
         let bottomChrome = shape.textToButtons + D.buttonHeight + shape.buttonsBottom
         let maxHeight = max(0, bounds.height - D.margin * 2)
 
-        if let programList {
+        if let updateBody {
+            size.height = layoutUpdate(updateBody, width: width, maxHeight: maxHeight)
+        } else if let programList {
             func pitchedHeight(_ label: TextLabel, width: CGFloat) -> CGFloat {
                 if let pitch = shape.secondaryPitch { return CGFloat(label.lineCount(forWidth: width)) * pitch }
                 return label.height(forWidth: width)
@@ -143,8 +178,10 @@ final class DialogView: ModalView {
                 x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         }
-        let textEnd = (note ?? secondary).frame.maxY
-        size.height = max(size.height, textEnd + bottomChrome)
+        if updateBody == nil {
+            let textEnd = (note ?? secondary).frame.maxY
+            size.height = max(size.height, textEnd + bottomChrome)
+        }
         let cardX = ((bounds.width - size.width) / 2).rounded()
         let minY = D.margin, maxY = max(D.margin, bounds.height - D.margin - size.height)
         let centeredY = min(max(minY, ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded()), maxY)
@@ -170,6 +207,54 @@ final class DialogView: ModalView {
             )
             x += width + (index == buttons.count - 2 ? lastSpacing : shape.buttonSpacing)
         }
+    }
+
+    /// Reserve the explanations and buttons first. Only the list can shrink in a short window.
+    private func layoutUpdate(_ body: DialogContent.UpdateBody, width: CGFloat, maxHeight: CGFloat) -> CGFloat {
+        typealias D = Metrics.Dialog
+        typealias U = Metrics.Update
+        func height(_ label: TextLabel?) -> CGFloat {
+            guard let label else { return 0 }
+            if label.linePitch != U.line { label.linePitch = U.line }
+            return CGFloat(label.lineCount(forWidth: width)) * U.line
+        }
+        func place(_ label: NSView?, y: CGFloat, height: CGFloat) {
+            label?.frame = CGRect(x: D.margin, y: y, width: width, height: height)
+        }
+        let secondaryHeight = height(secondary), noteHeight = height(note), hintHeight = height(busyHint)
+        let content = secondaryHeight + U.supportGap + noteHeight + (busyHint == nil ? 0 : U.busyGap + hintHeight)
+        let buttons = D.buttonHeight + shape.buttonsBottom
+        let heading = height(text)
+        place(text, y: programList == nil ? shape.textY : D.programHeadingY, height: heading)
+        let minimum: CGFloat, bottom: CGFloat
+        var y = max(shape.secondaryY, text.frame.maxY + U.warningGap)
+        switch body {
+        case .found:
+            minimum = U.plainHeight
+            bottom = content + U.notesToButtons + buttons
+            if let releaseNotes {
+                releaseNotes.measure(width: width)
+                let available = max(0, maxHeight - y - U.notesGap - bottom)
+                place(releaseNotes, y: y, height: min(available, releaseNotes.naturalHeight))
+                y = releaseNotes.frame.maxY + U.notesGap
+            }
+        case .loss:
+            minimum = U.unsavedHeight
+            bottom = content + U.lossToButtons + buttons
+            if let programList {
+                let extra = warning == nil ? 0 : height(warning) + U.warningGap
+                let available = max(0, maxHeight - D.programListY - U.programGap - extra - bottom)
+                place(programList, y: D.programListY, height: min(programList.naturalHeight, available))
+                y = programList.frame.maxY + U.programGap
+                place(warning, y: y, height: height(warning))
+                y += extra
+            }
+        }
+        scrollArea?.layoutSubtreeIfNeeded()
+        place(secondary, y: y, height: secondaryHeight)
+        place(note, y: secondary.frame.maxY + U.supportGap, height: noteHeight)
+        place(busyHint, y: y + content - hintHeight, height: hintHeight)
+        return max(minimum, (y + bottom).rounded())
     }
 
     /// Keeps the card centered unless it would cover the whole visible target terminal; then moves down or up just enough
@@ -218,10 +303,11 @@ final class DialogView: ModalView {
         case "\u{19}": return moveFocus(by: -1)
         default: break
         }
-        guard let programList, programList.canScroll else { return }
+        guard let programList = scrollArea, programList.canScroll,
+              updateBody == nil || window?.firstResponder === programList else { return }
         switch event.charactersIgnoringModifiers {
-        case Direction.down.key: programList.scroll(by: Metrics.Dialog.programRowHeight)
-        case Direction.up.key: programList.scroll(by: -Metrics.Dialog.programRowHeight)
+        case Direction.down.key: programList.scroll(by: programList.step)
+        case Direction.up.key: programList.scroll(by: -programList.step)
         case String(UnicodeScalar(NSPageDownFunctionKey)!): programList.scrollPage(down: true)
         case String(UnicodeScalar(NSPageUpFunctionKey)!): programList.scrollPage(down: false)
         case String(UnicodeScalar(NSHomeFunctionKey)!): programList.scroll(to: 0)
@@ -231,8 +317,10 @@ final class DialogView: ModalView {
     }
 
     private func moveFocus(by step: Int) {
-        let current = buttons.firstIndex { window?.firstResponder === $0 } ?? 0
-        window?.makeFirstResponder(buttons[(current + step + buttons.count) % buttons.count])
+        var stops: [NSView] = buttons
+        if updateBody != nil, let scrollArea, scrollArea.canScroll { stops.append(scrollArea) }
+        let current = stops.firstIndex { window?.firstResponder === $0 } ?? 0
+        window?.makeFirstResponder(stops[(current + step + stops.count) % stops.count])
     }
 }
 

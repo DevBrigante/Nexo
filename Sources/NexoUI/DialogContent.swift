@@ -50,6 +50,12 @@ struct DialogContent {
         var width: CGFloat?
     }
 
+    enum UpdateBody {
+        case found(notes: String, busy: Bool)
+        case loss(warning: String?)
+    }
+
+    var updateBody: UpdateBody?
     var layout = Layout.alert
     var title: String
     /// To VoiceOver, with the whole name, when `title` has it shortened. The same for the other texts.
@@ -65,6 +71,8 @@ struct DialogContent {
     /// One more line, below the secondary text.
     var note: String?
     var noteLeadIn: String?
+    /// Whether the worktrees leave the canvas behind it, as when their terminals are not there yet.
+    var hidesAreas = false
     /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.
     var buttons: [Button]
     /// The question goes away if this terminal ends.
@@ -162,7 +170,7 @@ extension DialogContent {
         let ending = if service.version < firstVersionKeepingText {
             "Essa versão não guardava o texto, e os terminais abertos não voltam."
         } else if service.version <= windowVersion {
-            "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."
+            "Eles voltam no mesmo lugar, com o texto anterior e um shell novo."
         } else {
             "Este Nexo é mais antigo, e os terminais podem não voltar."
         }
@@ -171,6 +179,7 @@ extension DialogContent {
             text: items.isEmpty ? "Nenhum programa está rodando." : "Encerrar vai parar:",
             programs: items,
             secondary: ending,
+            hidesAreas: true,
             buttons: [
                 Button(title: "Sair", width: Metrics.Dialog.alertBackWidth),
                 Button(title: "Encerrar e continuar", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
@@ -183,6 +192,7 @@ extension DialogContent {
         title: "Não foi possível salvar o texto dos terminais",
         text: "Os terminais continuam ativos no Mac.",
         secondary: "Libere espaço e tente de novo.",
+        hidesAreas: true,
         buttons: [
             Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
             Button(title: "Tentar de novo", style: .primary, width: Metrics.Dialog.alertPrimaryWidth),

@@ -147,7 +147,7 @@ final class IntegrationStage {
     let scene: Scene
     private(set) var modal: WorktreeCompareView!
 
-    init() async throws {
+    init(updates: UpdateFlow? = nil) async throws {
         let service = TestService(
             inspectFolder: { folder, _ in
                 .ready(path: folder, git: .repository(branch: "main", hasCommits: true, firstCommit: nil))
@@ -173,7 +173,7 @@ final class IntegrationStage {
         scene = Scene(
             service: service, noticeDuration: .seconds(60),
             projects: [Workspace(id: Scene.project, folder: home), other],
-            connect: { [relay] in try await relay.connect(to: service) }
+            updates: updates, connect: { [relay] in try await relay.connect(to: service) }
         )
         await scene.controller.start()
         try #require(await waitUntil { !self.scene.project.worktrees.isReading })

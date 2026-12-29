@@ -21,6 +21,8 @@ final class ServiceConnection {
         case noService
         /// It stays as it is until the person says so.
         case otherVersion
+        /// The service ended for this window, and nothing connects again.
+        case ended
     }
 
     private let environment: () -> WindowEnvironment
@@ -102,7 +104,7 @@ final class ServiceConnection {
     func connect() async -> NexoClient? {
         switch state {
         case .connected(let client): return client
-        case .noService, .otherVersion: return nil
+        case .noService, .otherVersion, .ended: return nil
         case .disconnected: break
         }
         if let attempt { return await attempt.value }
@@ -118,7 +120,7 @@ final class ServiceConnection {
     func retry() async {
         switch state {
         case .noService, .otherVersion: state = .disconnected
-        case .connected, .disconnected: break
+        case .connected, .disconnected, .ended: break
         }
         _ = await connect()
     }
@@ -128,7 +130,7 @@ final class ServiceConnection {
         generation += 1
         cancelAutomaticReopen()
         client?.close()
-        state = .disconnected
+        if case .ended = state {} else { state = .disconnected }
         terminals = []
         onTerminalsChange?()
     }
@@ -644,20 +646,33 @@ final class ServiceConnection {
     typealias EndRequest = @MainActor (NexoClient, _ deadline: ContinuousClock.Instant) async throws -> QuitResult
 
     /// The shells of every project, and the service with them.
-    func end(within limit: Duration, _ request: @escaping EndRequest) async -> QuitFlow.EndResult {
+    func end(
+        within limit: Duration, reconnecting: Bool = true, clock: any Clock<Duration> = ContinuousClock(),
+        _ request: @escaping EndRequest
+    ) async -> QuitFlow.EndResult {
         if case .noService = state { return .noService }
+        if case .ended = state { return .ended }
         isEnding = true
         // Taken before the race starts, so that the service gives up first.
         let deadline = ContinuousClock.now + limit
-        let result = await Self.race(limit) { await self.requestEnd(request, deadline) } ?? .silent
-        guard result != .ended else { return result }
+        let result = await Self.race(limit, clock) { await self.requestEnd(request, deadline, reconnecting: reconnecting) } ?? .silent
+        if result == .ended {
+            generation += 1
+            cancelAutomaticReopen()
+            client?.close()
+            state = .ended
+            terminals = []
+            onTerminalsChange?()
+            return .ended
+        }
         isEnding = false
         if case .disconnected = state, attempt == nil { recover() }
         return result
     }
 
-    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant) async -> QuitFlow.EndResult {
+    private func requestEnd(_ request: EndRequest, _ deadline: ContinuousClock.Instant, reconnecting: Bool) async -> QuitFlow.EndResult {
         while !Task.isCancelled {
+            if !reconnecting, client == nil { return .noService }
             guard let client = await connect() else { return isOfOtherVersion ? .noService : .silent }
             // Meanwhile the person may have been told that it did not answer, and stayed.
             if Task.isCancelled { break }
@@ -671,6 +686,7 @@ final class ServiceConnection {
             } catch NexoError.channelClosed, NexoError.serviceUnavailable {
                 // It stopped by itself. The next one brings the terminals back, and is the one to end.
                 if self.client === client { lost() }
+                if !reconnecting { return .silent }
             } catch {
                 return .silent
             }

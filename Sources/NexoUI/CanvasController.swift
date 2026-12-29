@@ -106,6 +106,7 @@ final class CanvasController {
     /// The camera in the layout file.
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
+    var hasPendingCameraSave: Bool { cameraSave != nil }
     private var isChoosingFolder = false
     /// The ones the person gave up showing, until their shells are tried again.
     private var foldersGivenUp: Set<String> = []
@@ -172,6 +173,7 @@ final class CanvasController {
     private var receivedChange: Set<TerminalID> = []
     /// Asked for, and not answered yet. The service may tell about one before that, and it still has no place.
     private var opening: [TerminalID: Destination] = [:]
+    var isOpeningTerminal: Bool { !opening.isEmpty }
     /// The last branch of each terminal, and in which folder.
     private var lastBranches: [TerminalID: (folder: String, branch: String)] = [:]
     /// The first terminals of each visit may ask for another camera, and the one in front gets the keyboard. Later ones find
@@ -1021,6 +1023,7 @@ final class CanvasController {
     /// to the screen, calls this. `expected` is what the person has just asked for, and with nothing before it, it does not wait
     /// for a notice that leaves by itself.
     func tellFailure(expecting expected: Int? = nil) {
+        defer { questions.onAvailable?() }
         guard canTell else { return }
         // The person was going to leave, and stayed.
         if comparer.returnToConflicts() { return }
@@ -1406,7 +1409,10 @@ final class CanvasController {
         _ id: TerminalID, at frame: CGRect, in destination: Destination, expecting branch: Task<StrokeBranch, Never>?,
         choice: Int
     ) async {
-        defer { opening[id] = nil }
+        defer {
+            opening[id] = nil
+            if opening.isEmpty { questions.onAvailable?() }
+        }
         // On a busy Mac the area is drawn before this comes. Opening without it would let a change of branch go by unseen.
         var expectedBranch: String?
         switch await branch?.value {
@@ -1550,6 +1556,7 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
+        frameView.surface.screen.onTyping = { [weak questions] in questions?.updates?.edited() }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -2202,6 +2209,7 @@ final class CanvasController {
 
     /// The views are in place.
     private func finish(_ change: LayoutChange, _ message: LayoutMessage) {
+        questions.updates?.edited()
         fitGrids(change)
         save()
         showSelection()
@@ -2249,9 +2257,12 @@ final class CanvasController {
         model.setCamera(camera, viewport: canvasView.bounds.size)
         canvasView.show(camera)
         cameraSave?.cancel()
+        let clock = environment().cameraSaveClock
         cameraSave = Task { [weak self] in
-            try? await Task.sleep(for: .milliseconds(500))
-            if !Task.isCancelled { self?.saveCamera() }
+            try? await clock.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, let self else { return }
+            self.saveCamera()
+            self.cameraSave = nil
         }
     }
 

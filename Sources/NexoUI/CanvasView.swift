@@ -349,7 +349,7 @@ final class CanvasView: NSView {
         workspaceBar.isHidden = !showCanvasChrome
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = !showCanvasChrome
-        areasLayer.isHidden = !showCanvasChrome
+        areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
@@ -468,7 +468,7 @@ final class CanvasView: NSView {
     /// The modal view when it has scrollable content of its own.
     private var modalCard: NSView? {
         guard let modal else { return nil }
-        if let dialog = modal as? DialogView { return dialog.programList != nil ? dialog : nil }
+        if let dialog = modal as? DialogView { return dialog.scrollArea != nil ? dialog : nil }
         return modal
     }
 
@@ -802,14 +802,17 @@ final class CanvasView: NSView {
 
     func show(notice replacement: CanvasNotice?, onAction: @escaping () -> Void = {}) {
         guard notice?.notice != replacement else { return }
-        notice?.removeFromSuperview()
-        notice = replacement.map {
-            NoticeView($0, theme: theme) { [weak self] in
-                self?.ignoresSecondClick = true
-                onAction()
-            }
+        let action = { [weak self] in
+            self?.ignoresSecondClick = true
+            onAction()
         }
-        if let notice { noticeLayer.addSubview(notice) }
+        if let notice, notice.updateProgress(replacement) {
+            notice.button?.onClick = action
+        } else {
+            notice?.removeFromSuperview()
+            notice = replacement.map { NoticeView($0, theme: theme, onAction: action) }
+            if let notice { noticeLayer.addSubview(notice) }
+        }
         placePanelAndNotice()
         contentChanged()
     }
@@ -863,6 +866,7 @@ final class CanvasView: NSView {
         if modal != nil || replacement != nil { ignoresSecondClick = true }
         modal?.removeFromSuperview()
         modal = replacement
+        updateChromeVisibility()
         cancelGesturesOfGoneCards()
         guard let replacement else {
             syncDialogHighlight()

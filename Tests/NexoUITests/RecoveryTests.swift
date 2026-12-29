@@ -898,7 +898,7 @@ struct OtherVersionTests {
         var dialog = try await scene.dialog(Self.title)
         #expect(dialog.text.text == "Encerrar vai parar:")
         #expect(dialog.programItems.map { ($0.name, $0.folder) }.elementsEqual([("claude", "filtros"), ("npm", "api")], by: ==))
-        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
+        #expect(dialog.secondary.text == "Eles voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.titles == ["Sair", "Encerrar e continuar"])
         #expect(await other.requests == [Self.hello])
 
