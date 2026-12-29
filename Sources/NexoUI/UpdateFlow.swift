@@ -165,13 +165,20 @@ final class UpdateFlow {
         switch state {
         case .opening, .updated, .idle: search(automatic: false)
         case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
-        case .available(let offer, _): state = .found(offer)
+        case .available(let offer, _):
+            history.announced = offer.release.version
+            state = .found(offer)
         case .ready(var package):
             package.retained = true
             check(package, .requested)
         case .problem(let offer, let failure), .installationFailed(let offer, let failure): state = .details(offer, failure)
         default: break
         }
+    }
+
+    func availabilityShown(_ version: String) {
+        guard case .available(let offer, announce: true) = state, offer.release.version == version else { return }
+        if history.announced != version { history.announced = version }
     }
 
     func search(automatic: Bool) {
@@ -196,9 +203,7 @@ final class UpdateFlow {
                 }
                 let offer = Offer(release: release)
                 if automatic {
-                    let announce = history.announced != release.version
-                    history.announced = release.version
-                    state = .available(offer, announce: announce)
+                    state = .available(offer, announce: history.announced != release.version)
                 } else {
                     state = .found(offer)
                 }

@@ -224,6 +224,8 @@ extension StrandedFolder {
 final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
+    /// This notice is now visible on the canvas.
+    var onShow: ((CanvasNotice) -> Void)?
     /// The one that leaves by itself did, or something took it away.
     var onTemporaryGone: ((CanvasNotice) -> Void)?
     private let canvasView: CanvasView
@@ -232,6 +234,8 @@ final class NoticeBoard {
     private var notices: [CanvasNotice] = []
     /// A notice covered from the start gets its first announcement when it actually appears.
     private var waitingToAnnounce: [CanvasNotice] = []
+    private var batchDepth = 0
+    private var needsShow = false
     /// These leave by themselves. Only one at a time.
     private(set) var temporary: CanvasNotice?
     private var temporaryEnd: Task<Void, Never>?
@@ -248,6 +252,19 @@ final class NoticeBoard {
     }
 
     func has(_ notice: CanvasNotice) -> Bool { notices.contains(notice) }
+
+    /// Holds screen updates and deferred announcements until a project switch finishes updating its notices.
+    func batch(_ work: () -> Void) {
+        batchDepth += 1
+        defer {
+            batchDepth -= 1
+            if batchDepth == 0, needsShow {
+                needsShow = false
+                show()
+            }
+        }
+        work()
+    }
 
     /// Of the one that is waiting for the person to say where the folder is.
     var missingFolder: String? {
@@ -396,6 +413,10 @@ final class NoticeBoard {
     }
 
     private func show() {
+        if batchDepth > 0 {
+            needsShow = true
+            return
+        }
         let progress = hasProgress
         let current = progress ? notices.last(where: { $0.action != nil }) : notices.last ?? message.map(CanvasNotice.layout)
         if let temporary, has(temporary) {
@@ -409,6 +430,7 @@ final class NoticeBoard {
         canvasView.show(notice: current) { [weak self] in
             if let current { self?.onAction?(current) }
         }
+        if let current { onShow?(current) }
         if let current, let index = waitingToAnnounce.firstIndex(of: current) {
             waitingToAnnounce.remove(at: index)
             announce(current)

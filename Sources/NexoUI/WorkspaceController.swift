@@ -126,6 +126,9 @@ final class WorkspaceController {
             self?.questions.onAvailable?()
         }
         notices.onAction = { [weak self] in self?.act(on: $0) }
+        notices.onShow = { [weak self] notice in
+            if case .update(.available(let version)) = notice { self?.updates?.availabilityShown(version) }
+        }
         notices.onTemporaryGone = { [weak self] notice in
             if case .update(.done) = notice { self?.updates?.updateNoticeDismissed() }
             self?.active.tellFailureLater()
@@ -427,10 +430,12 @@ final class WorkspaceController {
         canvasView.show(welcome: nil)
         isShowingProject = true
         // All in the same turn: no key and no text arrives in between.
-        active.deactivate()
-        active = canvas(of: workspace)
-        active.activate()
-        active.showTerminals()
+        notices.batch {
+            active.deactivate()
+            active = canvas(of: workspace)
+            active.activate()
+            active.showTerminals()
+        }
         active.worktrees.refresh()
         change { $0.touch(id) }
         refreshGit(of: id, readAfter: reading)

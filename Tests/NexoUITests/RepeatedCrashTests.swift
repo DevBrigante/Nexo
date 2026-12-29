@@ -203,20 +203,102 @@ struct RepeatedCrashTests {
         engine.resume()
         try #require(await waitUntil { engine.flow.menuTitle == "Atualizar para o Nexo 1.2…" })
         let update = "O Nexo 1.2 está disponível."
-        #expect(!scene.announcements.contains(update))
+        #expect(!scene.announcements.contains(update) && engine.history.announced == nil)
         if useMenu {
             #expect(scene.notice == CanvasNotice.noService.text)
             notices.dismiss(.noService)
-            #expect(scene.notice == warning && engine.flow.canRunMenu)
+            #expect(scene.notice == warning && engine.flow.canRunMenu && engine.history.announced == nil)
             engine.flow.runMenu()
             scene.click(try await scene.dialog("Nexo 1.2 disponível").cancelButton)
-            #expect(scene.notice == warning)
+            #expect(scene.notice == warning && engine.history.announced == "1.2")
         } else {
             #expect(scene.notice == warning)
             scene.window.performNoticeAction(nil)
             _ = try await scene.notice(update)
             #expect(scene.announcements.filter { $0 == update }.count == 1)
+            #expect(engine.history.announced == "1.2")
+            await scene.controller.enter(other.id)
+            #expect(scene.notice == update && scene.announcements.filter { $0 == update }.count == 1)
+            scene.click(try #require(scene.canvas.notice?.button))
+            scene.click(try await scene.dialog("Nexo 1.2 disponível").cancelButton)
+            #expect(scene.canvas.notice == nil && scene.announcements.filter { $0 == update }.count == 1)
         }
+    }
+
+    @Test func leavingWhileAnUpdateNoticeIsCoveredShowsItOnReopen() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = true
+        engine.pause = .search
+        defer { engine.clean() }
+        let (scene, _) = try await repeated(updates: engine.flow)
+        scene.esc()
+        _ = try await scene.notice(warning)
+        try #require(await waitUntil { engine.paused })
+        engine.resume()
+        try #require(await waitUntil { engine.flow.menuTitle == "Atualizar para o Nexo 1.2…" })
+        let update = "O Nexo 1.2 está disponível."
+        #expect(scene.notice == warning && engine.history.announced == nil)
+        #expect(!scene.announcements.contains(update))
+        #expect(await scene.controller.quit())
+        scene.controller.shutDown()
+
+        let reopenedFlow = UpdateFlow(engine: engine, current: "1.1", folder: "Aplicativos", history: engine.history)
+        let reopened = Scene(base: scene.base, home: scene.home, updates: reopenedFlow)
+        defer { reopened.controller.shutDown() }
+        await start(reopened)
+        _ = try await reopened.notice(warning)
+        try #require(await waitUntil { reopenedFlow.menuTitle == "Atualizar para o Nexo 1.2…" })
+        #expect(engine.history.announced == nil && !reopened.announcements.contains(update))
+        await reopened.controller.enter(other.id)
+        _ = try await reopened.notice(update)
+        #expect(reopened.announcements.filter { $0 == update }.count == 1)
+        #expect(engine.history.announced == "1.2")
+
+        #expect(await reopened.controller.quit())
+        reopened.controller.shutDown()
+        let thirdFlow = UpdateFlow(engine: engine, current: "1.1", folder: "Aplicativos", history: engine.history)
+        let third = Scene(base: scene.base, home: scene.home, updates: thirdFlow)
+        defer { third.controller.shutDown() }
+        await start(third)
+        try #require(await waitUntil { thirdFlow.menuTitle == "Atualizar para o Nexo 1.2…" })
+        #expect(third.canvas.notice == nil && !third.announcements.contains(update))
+    }
+
+    @Test func aDeferredUpdateAppearsOnceWhenSwitchingToACleanProject() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = true
+        engine.pause = .search
+        defer { engine.clean() }
+        let (scene, _) = try await repeated(updates: engine.flow)
+        defer { scene.controller.shutDown() }
+        scene.esc()
+        _ = try await scene.notice(warning)
+        try #require(await waitUntil { engine.paused })
+        engine.resume()
+        try #require(await waitUntil { engine.flow.menuTitle == "Atualizar para o Nexo 1.2…" })
+        let update = "O Nexo 1.2 está disponível."
+        #expect(scene.notice == warning && engine.history.announced == nil)
+        #expect(!scene.announcements.contains(update))
+
+        await scene.controller.enter(other.id)
+        _ = try await scene.notice(update)
+        #expect(scene.announcements.filter { $0 == update }.count == 1)
+        #expect(engine.history.announced == "1.2")
+
+        await scene.controller.enter(Scene.project)
+        _ = try await scene.notice(warning)
+        await scene.controller.enter(other.id)
+        _ = try await scene.notice(update)
+        #expect(scene.announcements.filter { $0 == update }.count == 1)
+
+        scene.click(try #require(scene.canvas.notice?.button))
+        scene.click(try await scene.dialog("Nexo 1.2 disponível").cancelButton)
+        #expect(scene.canvas.notice == nil)
+        await scene.controller.enter(Scene.project)
+        _ = try await scene.notice(warning)
+        scene.window.performNoticeAction(nil)
+        try #require(await waitUntil { scene.canvas.notice == nil && !scene.canvas.frameViews.isEmpty })
+        #expect(scene.announcements.filter { $0 == update }.count == 1)
     }
 
     @Test func switchingProjectsDoesNotChooseAndAnUpdateWaitsForTheAnswer() async throws {
