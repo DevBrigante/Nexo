@@ -1,3 +1,4 @@
+import Foundation
 import NexoProtocol
 
 /// The only connection to the service, shared by all the projects, and what it says about their terminals.
@@ -40,7 +41,7 @@ final class ServiceConnection {
     private var isAskingAboutOtherVersion = false
     /// How many calls of `reopen` have not ended, and who waits for all of them.
     private var reopenings = 0
-    private var waitingForShells: [CheckedContinuation<Void, Never>] = []
+    private var waitingForShells: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// Connected, or not anymore.
     var onStateChange: (() -> Void)?
@@ -115,16 +116,30 @@ final class ServiceConnection {
         guard let client else { return }
         while !Task.isCancelled, shouldRefresh(), self.client === client {
             if reopenings > 0 {
-                await withCheckedContinuation { waitingForShells.append($0) }
+                await waitForShells()
                 continue
             }
-            // An event right behind the list is newer than it.
-            _ = try? await client.request(.list, as: Session.self) { @MainActor [weak self] session in
+            // An event right behind the list is newer than it. Each shell also comes in an event of its own, and nobody has to
+            // wait for the list to know of it.
+            _ = try? await client.request(.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
                 guard let self, self.client === client else { return }
                 self.terminals = session.terminals
                 self.onTerminalsChange?()
             }
             return
+        }
+    }
+
+    /// Until every `reopen` ends, or the task is cancelled. The shells go on either way.
+    private func waitForShells() async {
+        let id = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume() } else { waitingForShells[id] = continuation }
+            }
+        } onCancel: {
+            // It gets its turn only after the one above is there. Whoever takes it out is the one that resumes it.
+            Task { @MainActor in self.waitingForShells.removeValue(forKey: id)?.resume() }
         }
     }
 
@@ -137,8 +152,8 @@ final class ServiceConnection {
             reopenings -= 1
             if reopenings == 0 {
                 let waiting = waitingForShells
-                waitingForShells = []
-                waiting.forEach { $0.resume() }
+                waitingForShells = [:]
+                waiting.values.forEach { $0.resume() }
             }
         }
         for shell in shells { _ = try? await client.request(.reopen(shell.id, folder: shell.folder), as: TerminalState.self) }
@@ -485,15 +500,15 @@ final class ServiceConnection {
     // MARK: Waiting
 
     /// `nil` when the time is over. The work is told to stop, and nobody waits for it.
-    private static func race<R: Sendable>(
-        _ limit: Duration, _ work: @escaping @MainActor () async -> R
+    static func race<R: Sendable>(
+        _ limit: Duration, _ clock: any Clock<Duration> = ContinuousClock(), _ work: @escaping @MainActor () async -> R
     ) async -> R? {
         let race = Race<R>()
         return await withCheckedContinuation { continuation in
             race.continuation = continuation
             let work = Task { race.finish(await work()) }
             race.timer = Task {
-                try? await Task.sleep(for: limit)
+                try? await clock.sleep(for: limit)
                 work.cancel()
                 race.finish(nil)
             }

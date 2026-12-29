@@ -713,18 +713,32 @@ struct FrameContentTests {
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(2)))
 struct DestinationNoticeCloseTests {
+    /// Reads the branch from the disk, and notes what each look found.
+    private func git(noting looks: Record<String?>) -> LocalGit {
+        LocalGit(timeout: .seconds(30)) { folder in
+            let branch = LocalGit.readHead(of: folder)
+            looks.add(branch)
+            return branch
+        }
+    }
+
     @Test func `S8 branch change during stroke refuses to open, while change before stroke or slow inspect opens`() async throws {
         let repo = TestFolder.new("s8")
         defer { try? FileManager.default.removeItem(at: repo) }
         _ = try makeGitFolder(repo, head: "ref: refs/heads/main")
 
         // (a) Branch changes after the stroke starts -> destinationChanged notice, no shell opened.
-        let sceneA = Scene(home: repo.path)
+        let looksA = Record<String?>()
+        let sceneA = Scene(service: TestService(git: git(noting: looksA)), home: repo.path)
         await sceneA.controller.start()
         sceneA.pickTool()
+        // The preview says `main` since the project opened, so only the looks themselves tell that they are over.
+        try #require(await waitUntil { looksA.all == ["main"] })
         sceneA.mouse(.leftMouseDown, 200, 200)
         sceneA.mouse(.leftMouseDragged, 600, 500)
-        try #require(await waitUntil { sceneA.canvas.preview?.branch.text == "main" })
+        // The one of the stroke.
+        try #require(await waitUntil { looksA.all == ["main", "main"] })
+        #expect(await waitUntil { sceneA.canvas.preview?.branch.text == "main" })
         try Data("ref: refs/heads/outra\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         sceneA.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneA.canvas.notice != nil })
@@ -732,6 +746,8 @@ struct DestinationNoticeCloseTests {
         #expect(sceneA.canvas.notice?.button?.label.text == "Voltar")
         #expect(sceneA.canvas.frameViews.isEmpty)
         #expect(sceneA.service.shells.isEmpty)
+        // The last one is of the service, before it opens.
+        #expect(looksA.all == ["main", "main", "outra"])
         // Something to do again, not a failure: amber as in the design, and red only for what failed.
         #expect(sceneA.canvas.notice?.text.color == ColorValue(0x9D4A00).ns)
         sceneA.window.appearance = NSAppearance(named: .darkAqua)
@@ -741,22 +757,24 @@ struct DestinationNoticeCloseTests {
 
         // (b) Branch changes while tool is active, BEFORE the stroke starts -> opens without notice, footer shows `outra`.
         try Data("ref: refs/heads/main\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
-        let sceneB = Scene(home: repo.path)
+        let looksB = Record<String?>()
+        let sceneB = Scene(service: TestService(git: git(noting: looksB)), home: repo.path)
         await sceneB.controller.start()
         sceneB.pickTool()
-        // The window already has the answer of the first inspection, and it says `main`.
-        try #require(await waitUntil { sceneB.canvas.previewBranch == "main" })
+        try #require(await waitUntil { looksB.all == ["main"] })
         try Data("ref: refs/heads/outra\n".utf8).write(to: repo.appending(path: ".git/HEAD"))
         sceneB.mouse(.leftMouseDown, 200, 200)
         sceneB.mouse(.leftMouseDragged, 600, 500)
         sceneB.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneB.canvas.frameViews.count == 1 })
         #expect(sceneB.canvas.notice == nil)
+        // The one of the stroke already found the new branch.
+        #expect(Array(looksB.all.prefix(2)) == ["main", "outra"])
         #expect(await waitUntil { sceneB.canvas.frameViews.first?.branch.text == "outra" })
 
         // (c) Inspect has not answered yet on release -> preview shows only folder and terminal opens.
         let gate = DispatchSemaphore(value: 0)
-        let slowGit = LocalGit(timeout: .seconds(5)) { _ in
+        let slowGit = LocalGit(timeout: .seconds(1)) { _ in
             gate.wait()
             return "main"
         }
@@ -773,6 +791,66 @@ struct DestinationNoticeCloseTests {
         sceneC.mouse(.leftMouseUp, 600, 500)
         try #require(await waitUntil { sceneC.canvas.frameViews.count == 1 })
         #expect(sceneC.canvas.notice == nil)
+    }
+
+    @Test func `a branch that changes during the stroke is noticed even when the first look answers after the release`() async throws {
+        let gate = DispatchSemaphore(value: 0), looks = Mutex(0)
+        defer { gate.signal() }
+        // The first look is of the tool, the second of the stroke, and the third of the service before it opens.
+        let git = LocalGit(timeout: .seconds(30)) { _ in
+            let look = looks.withLock { value in
+                value += 1
+                return value
+            }
+            if look == 2 { gate.wait() }
+            return look <= 2 ? "main" : "outra"
+        }
+        let service = TestService(git: git, inspectFolder: { folder, _ in .ready(path: folder, git: .notChecked) })
+        let scene = Scene(service: service)
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(await waitUntil { looks.withLock { $0 } == 1 })
+        scene.mouse(.leftMouseDown, 200, 200)
+        scene.mouse(.leftMouseDragged, 600, 500)
+        try #require(await waitUntil { looks.withLock { $0 } == 2 })
+        scene.mouse(.leftMouseUp, 600, 500)
+        gate.signal()
+        try #require(await waitUntil { scene.canvas.notice != nil || !scene.canvas.frameViews.isEmpty })
+        #expect(scene.canvas.notice?.text.text == "A pasta de destino mudou. Desenhe a área novamente.")
+        #expect(service.shells.isEmpty && scene.canvas.frameViews.isEmpty)
+    }
+
+    @Test func `a stroke whose look the service did not answer opens nothing in the next one`() async throws {
+        let gate = DispatchSemaphore(value: 0), looks = Mutex(0), hasStopped = Mutex(false)
+        defer { gate.signal() }
+        let git = LocalGit(timeout: .seconds(30)) { _ in
+            let look = looks.withLock { value in
+                value += 1
+                return value
+            }
+            if look == 2 { gate.wait() }
+            return "main"
+        }
+        let inspectFolder: FolderInspecting = { folder, _ in .ready(path: folder, git: .notChecked) }
+        let stopped = TestService(git: git, inspectFolder: inspectFolder)
+        let next = TestService(firstPID: 2000, inspectFolder: inspectFolder)
+        let scene = Scene(service: next) {
+            try hasStopped.withLock { $0 } ? next.connect() : stopped.connect()
+        }
+        await scene.controller.start()
+        scene.pickTool()
+        try #require(await waitUntil { looks.withLock { $0 } == 1 })
+        scene.mouse(.leftMouseDown, 200, 200)
+        scene.mouse(.leftMouseDragged, 600, 500)
+        try #require(await waitUntil { looks.withLock { $0 } == 2 })
+        scene.mouse(.leftMouseUp, 600, 500)
+        hasStopped.withLock { $0 = true }
+        stopped.crash()
+        try #require(await waitUntil { next.connections == 1 && scene.controller.connection.client != nil })
+
+        // Drawing again opens this one, and only this one.
+        try await scene.open()
+        #expect(next.shells.count == 1 && stopped.shells.isEmpty && scene.canvas.frameViews.count == 1)
     }
 
     @Test func `S9 notice buttons keep hand cursor and respond with tool active, while the rest of the notice draws`() async throws {

@@ -174,4 +174,32 @@ final class TestRepositories {
         #expect(await patient.head(of: "/other") == "main")
         gate.signal()
     }
+
+    @Test func `whoever asks during a reading gets what the next one finds`() async throws {
+        let gate = DispatchSemaphore(value: 0), started = Atomic(0)
+        let git = LocalGit(timeout: .seconds(30)) { _ in
+            guard started.add(1, ordering: .relaxed).newValue == 1 else { return "after" }
+            gate.wait()
+            return "before"
+        }
+        let first = Task { await git.head(of: "/a") }
+        try #require(await waitUntil { started.load(ordering: .relaxed) == 1 })
+        // The branch changes here, with the first reading past it. Both of these ask before it ends.
+        let later = (0..<2).map { _ in Task.immediate { await git.head(of: "/a") } }
+        gate.signal()
+        #expect(await first.value == "before")
+        for reading in later { #expect(await reading.value == "after") }
+        #expect(started.load(ordering: .relaxed) == 2)
+    }
+
+    @Test func `waiting for a thread is not a slow disk`() async throws {
+        let queue = DispatchQueue(label: "nexo.test.git", attributes: .concurrent)
+        let git = LocalGit(timeout: .seconds(1), queue: queue) { _ in "main" }
+        queue.suspend()
+        let reading = Task.immediate { await git.look(at: "/a") }
+        // Well past the time the disk has.
+        try? await Task.sleep(for: .seconds(2))
+        queue.resume()
+        #expect(await reading.value == .branch("main"))
+    }
 }

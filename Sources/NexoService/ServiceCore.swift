@@ -313,6 +313,8 @@ public actor ServiceCore {
         var isUntouched = false
         /// The folder whose branch is being read now.
         var readingBranchOf: String?
+        /// Counts these readings. The person may leave a folder and come back before the first one ends.
+        var branchReading = 0
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -331,6 +333,15 @@ public actor ServiceCore {
             emulator = TerminalEmulator(grid: state.grid, palette: palette) { [weak self] in self?.process?.send($0) }
         }
 
+        /// The branch belongs to the folder before, and so does the one still being read, even with no window to ask for
+        /// another. The one of the new folder comes with its reading.
+        func move(to folder: String) {
+            state.folder = folder
+            state.branch = nil
+            readingBranchOf = nil
+            branchReading += 1
+        }
+
         /// Reads the folder and the program again. True if something changed.
         func refresh() -> Bool {
             guard let process else { return false }
@@ -343,11 +354,7 @@ public actor ServiceCore {
                 state.program = name ?? ""
                 state.agent = agent
             }
-            if let folder = process.currentFolder(), folder != state.folder {
-                state.folder = folder
-                // It belongs to the folder before. The one of the new folder comes with its reading.
-                state.branch = nil
-            }
+            if let folder = process.currentFolder(), folder != state.folder { move(to: folder) }
             state.hidesInput = process.hidesInput()
             return state != before
         }
@@ -544,10 +551,7 @@ public actor ServiceCore {
         guard phase != .ending else { return .failure(.serviceUnavailable) }
         guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
-        if folder != terminal.state.folder {
-            terminal.state.folder = folder
-            terminal.state.branch = nil
-        }
+        if folder != terminal.state.folder { terminal.move(to: folder) }
         startShell(terminal)
         readBranch(terminal)
         saveList()
@@ -706,10 +710,15 @@ public actor ServiceCore {
         let id = terminal.state.id, folder = terminal.state.folder
         guard terminal.readingBranchOf != folder else { return }
         terminal.readingBranchOf = folder
+        terminal.branchReading += 1
+        let reading = terminal.branchReading
         Task {
-            let branch = await git.head(of: folder)
-            guard let terminal = terminals[id], terminal.readingBranchOf == folder else { return }
+            let answer = await git.look(at: folder)
+            guard let terminal = terminals[id], terminal.branchReading == reading else { return }
             terminal.readingBranchOf = nil
+            // A disk that took too long says nothing against what is known of this same folder.
+            if answer == .late { return }
+            let branch: String? = if case .branch(let found) = answer { found } else { nil }
             guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
             terminal.state.branch = branch
             notify(.changed(terminal.state))

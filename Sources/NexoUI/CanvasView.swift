@@ -32,6 +32,8 @@ final class CanvasView: NSView {
     var onToggleWorktreePanel: (() -> Void)?
     /// The person dismissed the worktree panel (Esc or click outside).
     var onDismissWorktreePanel: (() -> Void)?
+    /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
+    var onPanelGone: (() -> Void)?
     /// The person pressed Esc while a slow folder was being read.
     var onCancelReading: (() -> Void)?
     /// Nothing is over the terminals any more.
@@ -519,7 +521,10 @@ final class CanvasView: NSView {
         changeCards {
             workspacePanel?.removeFromSuperview()
             workspacePanel = replacement
-            guard let replacement else { return placePanelAndNotice() }
+            guard let replacement else {
+                onPanelGone?()
+                return placePanelAndNotice()
+            }
             cancelArranging()
             deactivateTool()
             panelLayer.addSubview(replacement)

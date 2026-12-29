@@ -6,7 +6,7 @@ typealias WorktreeChecking = @Sendable (_ folder: String, _ claim: WorktreeClaim
 
 /// Reads the worktrees of a project, away from the queue of the terminals.
 struct WorktreeReader: Sendable {
-    /// For everything, from the request on.
+    /// For everything, also the reading before when it still has the disk.
     static let limit = Duration.seconds(5)
 
     private struct Check: Hashable {
@@ -16,12 +16,15 @@ struct WorktreeReader: Sendable {
 
     private let git: GitCommand?
     private let timeout: Duration
-    private let lists = SlowWork<String, WorktreeReport>(label: "nexo.worktrees")
-    private let checks = SlowWork<Check, Bool>(label: "nexo.worktree")
+    private let lists: FreshReadings<String, WorktreeReport>
+    private let checks: FreshReadings<Check, Bool>
 
     init(git: GitCommand?, timeout: Duration = WorktreeReader.limit) {
         self.git = git
         self.timeout = timeout
+        let queue = DispatchQueue(label: "nexo.worktrees", attributes: .concurrent)
+        lists = FreshReadings(queue: queue)
+        checks = FreshReadings(queue: queue)
     }
 
     /// The Git of this Mac.
@@ -38,18 +41,19 @@ struct WorktreeReader: Sendable {
 
     func read(_ folder: String) async -> WorktreeReport {
         guard let git, GitCommand.isPath(folder) else { return .unreadable }
-        let deadline = ContinuousClock.now + timeout
-        return await lists.perform(folder, within: timeout, late: .unreadable, isFresh: true) {
-            git.worktrees(of: folder, until: deadline)
+        let report = await lists.read(folder, within: timeout) { [timeout] in
+            // From here, and not from the request: it is also for whoever asked later.
+            git.worktrees(of: folder, until: ContinuousClock.now + timeout)
         }
+        return report ?? .unreadable
     }
 
     /// Whether the folder is what the person chose. Not when nobody can tell.
     func isStill(_ folder: String, _ claim: WorktreeClaim) async -> Bool {
         guard GitCommand.isPath(folder), GitCommand.isPath(claim.project) else { return false }
-        return await checks.perform(Check(folder: folder, claim: claim), within: timeout, late: false, isFresh: true) {
+        return await checks.read(Check(folder: folder, claim: claim), within: timeout) {
             GitCommand.isWorktree(folder, claim)
-        }
+        } ?? false
     }
 }
 

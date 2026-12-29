@@ -1,6 +1,5 @@
 import Foundation
 import NexoProtocol
-import Synchronization
 
 /// Reads the branch of a folder straight from the files of Git, without running `git`.
 ///
@@ -11,20 +10,23 @@ final class LocalGit: Sendable {
 
     private let timeout: Duration
     private let read: @Sendable (String) -> String?
-    private let queue = DispatchQueue(label: "nexo.git", attributes: .concurrent)
-    /// One reading per folder. Those that ask for a folder still being read wait for the same one, so a stuck disk never
-    /// holds more than one thread for each folder.
-    private let readings = Mutex<[String: Task<Answer, Never>]>([:])
+    private let readings: FreshReadings<String, Answer>
 
     enum Answer: Equatable, Sendable {
         /// `nil` outside Git.
         case branch(String?)
-        /// The disk refused or took too long, or what Git left there tells no branch.
+        /// The disk refused, or what Git left there tells no branch.
         case unreadable
+        /// The disk took too long, and nothing is known.
+        case late
     }
 
-    init(timeout: Duration = .seconds(1), read: @escaping @Sendable (String) -> String? = LocalGit.readHead) {
+    init(
+        timeout: Duration = .seconds(1), queue: DispatchQueue = DispatchQueue(label: "nexo.git", attributes: .concurrent),
+        read: @escaping @Sendable (String) -> String? = LocalGit.readHead
+    ) {
         self.timeout = timeout
+        readings = FreshReadings(queue: queue)
         self.read = read
     }
 
@@ -33,36 +35,9 @@ final class LocalGit: Sendable {
         if case .branch(let branch) = await look(at: folder) { branch } else { nil }
     }
 
+    /// Always from a reading that starts after this.
     func look(at folder: String) async -> Answer {
-        let reading = reading(folder)
-        let (answers, answer) = AsyncStream.makeStream(of: Answer.self)
-        // Not a task group: it would wait for the stuck reading.
-        let waiting = Task { answer.yield(await reading.value) }
-        let limit = Task { [timeout] in
-            try? await Task.sleep(for: timeout)
-            answer.yield(.unreadable)
-        }
-        defer {
-            waiting.cancel()
-            limit.cancel()
-        }
-        for await found in answers { return found }
-        return .unreadable
-    }
-
-    private func reading(_ folder: String) -> Task<Answer, Never> {
-        readings.withLock { readings in
-            if let current = readings[folder] { return current }
-            let task = Task { [self] in
-                let answer = await withCheckedContinuation { continuation in
-                    queue.async { [read] in continuation.resume(returning: Self.answer(read(folder), folder)) }
-                }
-                self.readings.withLock { $0[folder] = nil }
-                return answer
-            }
-            readings[folder] = task
-            return task
-        }
+        await readings.read(folder, within: timeout) { [read] in Self.answer(read(folder), folder) } ?? .late
     }
 
     // MARK: Files

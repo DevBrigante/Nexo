@@ -328,7 +328,7 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         #expect(report == (extra == 0 ? expected : .unreadable))
     }
 
-    @Test func `the time counts from the request, and past it Git does not even start`() async throws {
+    @Test func `past the time for everything, Git does not even start`() async throws {
         #expect(WorktreeReader.limit == .seconds(5))
         let disk = try Disk(), project = try disk.marked("project"), note = disk.base + "/started"
         let git = GitCommand(executable: try disk.script("git", "/usr/bin/touch '\(note)'\nexit 1"), home: disk.base)
@@ -336,28 +336,6 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         #expect(!FileManager.default.fileExists(atPath: note))
         #expect(git.worktrees(of: project, until: ContinuousClock.now + .seconds(60)) == .unreadable)
         #expect(FileManager.default.fileExists(atPath: note))
-    }
-
-    @Test func `whoever asks during a reading gets what the next one finds, and it is one for all of them`() async throws {
-        let work = SlowWork<String, Int>(label: "nexo.test"), started = Turns(), gate = DispatchSemaphore(value: 0)
-        /// Each one waits for the test to let it go.
-        @Sendable func read(_ limit: Duration = .seconds(60)) async -> Int {
-            await work.perform("a", within: limit, late: -1, isFresh: true) {
-                let turn = started.next()
-                gate.wait()
-                return turn
-            }
-        }
-        let first = Task { await read() }
-        try #require(await waitUntil { started.count == 1 })
-        let later = (0..<3).map { _ in Task.immediate { await read() } }
-        // It gets in line after them and gives up at once, so they are all there before the first one ends.
-        #expect(await read(.zero) == -1)
-        gate.signal()
-        #expect(await first.value == 1)
-        gate.signal()
-        for reading in later { #expect(await reading.value == 2) }
-        #expect(started.count == 2)
     }
 
     /// On a busy machine the limit may pass before Git even starts, which proves nothing: then it is done again.
@@ -509,18 +487,5 @@ private func listed(_ report: WorktreeReport, _ extent: WorktreeReport.Extent = 
         try FileManager.default.createSymbolicLink(atPath: place, withDestinationPath: other)
         await #expect(throws: NexoError.destinationChanged) { try await open() }
         #expect(factory.created.count == 1)
-    }
-}
-
-/// Counts the turns, from any thread.
-private final class Turns: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _count = 0
-    var count: Int { lock.withLock { _count } }
-    func next() -> Int {
-        lock.withLock {
-            _count += 1
-            return _count
-        }
     }
 }

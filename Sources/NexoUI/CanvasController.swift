@@ -11,6 +11,9 @@ final class CanvasController {
     private(set) var workspace: Workspace
     /// A terminal did not open, and the reason may be the folder.
     var onOpenFailed: (() async -> Void)?
+    /// The shell of a terminal did not come back, and this looks at its folder. When macOS does not let Nexo in, whoever
+    /// answers tells the person. `nil` when there is nothing to say yet.
+    var onShellFailed: ((_ folder: String) async -> FolderReport?)?
     /// The person wants to show where the folder of the project is now.
     var onLocateProject: (() async -> Void)?
     /// The tool is on, and the next terminal is about to start in the folder of the project.
@@ -61,6 +64,9 @@ final class CanvasController {
     private var savedCamera: SavedCamera?
     private var cameraSave: Task<Void, Never>?
     private var isChoosingFolder = false
+    /// What is wrong with the folders whose terminals have no shell because of them.
+    private var badFolders: [String: FolderProblem] = [:]
+    private var folderCheck: Task<Void, Never>?
     private struct LoadingState {
         var expected: Int
         var received = 0
@@ -78,6 +84,7 @@ final class CanvasController {
     }
 
     private var loading: LoadingState?
+
     /// Where a terminal opens. Without an area, it is in the one of the project.
     private struct Destination {
         var area: UUID?
@@ -344,6 +351,7 @@ final class CanvasController {
             canvasView.frameViews.forEach { client.post(.detach($0.id)) }
         }
         inUse = nil
+        stopCheckingFolders()
         notices.dropMessage()
         model.select([])
         canvasView.clear()
@@ -415,7 +423,7 @@ final class CanvasController {
             self.layoutNotice = nil
             notices.notify(layoutNotice)
         }
-        showSituations()
+        showSituations(checkingAgain: true)
         updateSecureInput()
     }
 
@@ -446,6 +454,7 @@ final class CanvasController {
 
     /// The frames stay where they are, without the keyboard, until the next service brings the terminals back.
     func serviceLost() {
+        stopCheckingFolders()
         if canvasView.dialog?.terminal != nil { questions.answer(nil) }
         canvasView.show(enlarged: nil)
         if let focused = canvasView.frameViews.first(where: \.isFocused) {
@@ -842,20 +851,69 @@ final class CanvasController {
 
     // MARK: Terminals without a shell
 
-    /// One missing folder at a time, and it does not change while it is still missing.
-    private func showSituations() {
+    /// One missing folder at a time, and it does not change while it is still missing. A shell also fails to open where macOS
+    /// does not let it in, so the notice about the shell waits for what the folder says. `checkingAgain` is for when that may
+    /// have changed.
+    private func showSituations(checkingAgain: Bool = false) {
         let states = canvasView.frameViews.map(\.state)
-        let missing = states.filter { $0.situation == .folderMissing }.map(\.folder)
+        let failed = Set(states.filter { $0.situation == .shellFailed }.map(\.folder))
+        badFolders = badFolders.filter { failed.contains($0.key) }
+        let gone = badFolders.filter { $0.value != .denied }
+        let missing = states.filter { $0.situation == .folderMissing || gone[$0.folder] != nil }.map(\.folder)
         let shown = notices.missingFolder
         if shown.map(missing.contains) != true {
             if let shown { notices.dismiss(.folderMissing(shown)) }
             if let next = missing.first { notices.notify(.folderMissing(next)) }
         }
-        if !states.contains(where: { $0.situation == .shellFailed }) {
-            notices.dismiss(.shellFailedToReopen)
+        let unexplained = failed.subtracting(badFolders.keys)
+        if unexplained.isEmpty { notices.dismiss(.shellFailedToReopen) }
+        if checkingAgain {
+            checkFolders(failed)
         } else if !notices.has(.shellFailedToReopen) {
-            notices.notify(.shellFailedToReopen)
+            checkFolders(unexplained)
         }
+    }
+
+    private func checkFolders(_ folders: Set<String>) {
+        guard !folders.isEmpty, folderCheck == nil else { return }
+        folderCheck = Task {
+            var good: Set<String> = [], back: Set<String> = [], isComplete = true
+            for folder in folders.sorted() {
+                let report = await onShellFailed?(folder)
+                guard !Task.isCancelled else { return }
+                if let report, let problem = FolderProblem(report) {
+                    badFolders[folder] = problem
+                } else if report == nil {
+                    isComplete = false
+                } else if badFolders.removeValue(forKey: folder) != nil {
+                    back.insert(folder)
+                } else {
+                    good.insert(folder)
+                }
+            }
+            // The folder was the only reason, and it is over.
+            if !back.isEmpty { await reopenShells { $0.situation == .shellFailed && back.contains($0.folder) ? $0.folder : nil } }
+            guard !Task.isCancelled else { return }
+            folderCheck = nil
+            let isShellToBlame = canvasView.frameViews.contains { $0.state.situation == .shellFailed && good.contains($0.state.folder) }
+            if isShellToBlame, !notices.has(.shellFailedToReopen) { notices.notify(.shellFailedToReopen) }
+            // Without an answer, the next change in a terminal asks again.
+            if isComplete { showSituations() }
+        }
+    }
+
+    private func stopCheckingFolders() {
+        folderCheck?.cancel()
+        folderCheck = nil
+    }
+
+    /// macOS lets Nexo into the folder of the project again. That is why these shells had failed, and they open again now or
+    /// when the project comes to the screen.
+    func folderIsBack() {
+        for state in connection.terminals where state.situation == .shellFailed && state.isInFolder(of: workspace) {
+            badFolders[state.folder] = .denied
+        }
+        if isActive, isSettled { showSituations(checkingAgain: true) }
     }
 
     /// The new place of a folder is the same for every terminal that was in it.
@@ -871,14 +929,14 @@ final class CanvasController {
         let name = ProgramList.name(ofFolder: folder, home: environment().home)
         guard let chosen = await environment().folderPicker.pick(message: "Localize a pasta \(name).", prompt: "Localizar")
         else { return }
-        await reopenShells { $0.situation == .folderMissing && $0.folder == folder ? chosen : nil }
+        await reopenShells { $0.situation != .live && $0.folder == folder ? chosen : nil }
     }
 
     /// The folder of the project went from one place to another, and so did what is inside it. A terminal that was out of it
     /// tries its own folder, which may be back.
     func reopenShells(movedFrom old: String, to new: String) async {
         await reopenShells { state in
-            guard state.situation == .folderMissing else { return nil }
+            guard state.situation != .live else { return nil }
             let wasInside = state.folder == old || state.folder.hasPrefix(old + "/")
             return wasInside ? new + state.folder.dropFirst(old.count) : state.folder
         }
@@ -886,6 +944,7 @@ final class CanvasController {
 
     func reopenFailedShells() async {
         await reopenShells { $0.situation == .shellFailed ? $0.folder : nil }
+        if isActive { showSituations(checkingAgain: true) }
     }
 
     /// In the folder each one gets. The notice stays while one of them fails.

@@ -75,9 +75,10 @@ final class RestartingService: @unchecked Sendable {
     }
 
     /// The service dies, and the next one reads the disk.
-    func crash(refusingToOpen: Bool = false) {
+    func crash(refusingToOpen: Bool = false, in folders: Set<String> = []) {
         let next = TestService(folder: folder, firstPID: 1000 * (services.count + 1), timing: timing)
         next.refusesToOpen = refusingToOpen
+        next.refusedFolders = folders
         let old = lock.withLock {
             _services.append(next)
             return _services[_services.count - 2]
@@ -269,13 +270,16 @@ struct QuitFlowTests {
         (7, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (8, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
         (9, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        // Another build with the same number.
         (10, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
-        (11, "Este Nexo é mais antigo, e os terminais podem não voltar."),
+        (11, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (12, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        // Another build with the same number.
+        (13, "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo."),
+        (14, "Este Nexo é mais antigo, e os terminais podem não voltar."),
     ])
     func `the end of the question about another version depends on which one it is`(version: Int, ending: String) {
         let service = HelloResponse(version: version, terminals: [.init(program: nil, folder: "/tmp")])
-        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 10)
+        let content = DialogContent.otherVersion(service, home: "/", windowVersion: 13)
         #expect(content.title == "Os terminais abertos são de outra versão do Nexo")
         #expect(content.text == "Nenhum programa está rodando.")
         #expect(content.secondary == ending)

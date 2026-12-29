@@ -13,7 +13,7 @@ private final class ScreenDisk: @unchecked Sendable {
     private let inspector: FolderInspector
     private let lock = NSLock()
     private var _answers: [String: FolderReport] = [:]
-    private var _held: Set<String> = []
+    private var _held: [String: Bool] = [:]
     private var _asked: [(folder: String, check: FolderCheck)] = []
 
     init() throws {
@@ -23,18 +23,23 @@ private final class ScreenDisk: @unchecked Sendable {
         defer { free(resolved) }
         base = String(cString: resolved)
         git = try #require(GitCommand(home: base))
-        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: .seconds(30))
+        inspector = FolderInspector(git: git, presenceTimeout: .seconds(60), gitTimeout: .seconds(30), gitPatience: .seconds(30))
     }
 
     func answer(_ folder: String, _ report: FolderReport) { lock.withLock { _answers[folder] = report } }
-    func hold(_ folder: String) { lock.withLock { _ = _held.insert(folder) } }
-    func release(_ folder: String) { lock.withLock { _ = _held.remove(folder) } }
+    /// While held, the readings of this folder do not end. The quick ones may still do.
+    func hold(_ folder: String, onlyComplete: Bool = false) { lock.withLock { _held[folder] = onlyComplete } }
+    func release(_ folder: String) { lock.withLock { _held[folder] = nil } }
+    private func isHeld(_ folder: String, _ check: FolderCheck) -> Bool {
+        guard let onlyComplete = lock.withLock({ _held[folder] }) else { return false }
+        return !onlyComplete || check != .presence
+    }
     func wasAsked(_ folder: String) -> Bool { !checks(of: folder).isEmpty }
     func checks(of folder: String) -> [FolderCheck] { lock.withLock { _asked.filter { $0.folder == folder }.map(\.check) } }
 
     @Sendable func inspect(_ folder: String, _ check: FolderCheck) async -> FolderReport {
         lock.withLock { _asked.append((folder, check)) }
-        while lock.withLock({ _held.contains(folder) }) { try? await Task.sleep(for: .milliseconds(10)) }
+        while isHeld(folder, check) { try? await Task.sleep(for: .milliseconds(10)) }
         if let answer = lock.withLock({ _answers[folder] }) { return answer }
         return await inspector.inspect(folder, check)
     }
@@ -87,14 +92,22 @@ struct WorkspaceScreensTests {
     private func makeScene(
         projects: [Workspace]? = nil,
         openingDelay: Duration = .milliseconds(300),
-        noticeDuration: Duration = .seconds(5)
+        noticeDuration: Duration = .seconds(5),
+        answers: FolderAnswers? = nil
     ) -> Scene {
-        Scene(
-            service: TestService(inspectFolder: disk.inspect),
+        let service = TestService(inspectFolder: disk.inspect)
+        return Scene(
+            service: service,
             openingDelay: openingDelay,
             noticeDuration: noticeDuration,
-            projects: projects
+            projects: projects,
+            connect: connect(to: service, answers)
         )
+    }
+
+    private func connect(to service: TestService, _ answers: FolderAnswers?) -> (@Sendable () async throws -> Channel)? {
+        guard let answers else { return nil }
+        return { try await answers.connect(to: service.connect()) }
     }
 
     // MARK: S1 · firstLaunch, empty canvas, alreadyOpen
@@ -482,6 +495,224 @@ struct WorkspaceScreensTests {
         disk.release(a.folder)
     }
 
+    // MARK: A service that stopped answering
+
+    enum Waiting: CaseIterable { case switching, choosing, locating }
+
+    @Test(arguments: Waiting.allCases)
+    func `a service that answers nothing does not hold the reading, and what it says later changes nothing`(
+        waiting: Waiting
+    ) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site-pessoal"))
+        let service = RestartingService(), answers = FolderAnswers()
+        defer { service.stall = nil }
+        let scene = Scene(openingDelay: .milliseconds(20), projects: [app, site]) {
+            try await answers.connect(to: service.connect())
+        }
+        let clock = ManualClock()
+        await scene.controller.start()
+        scene.controller.environment.silenceClock = clock
+        scene.controller.environment.silenceLimit = .seconds(5)
+        let folders = scene.controller.list.workspaces.map(\.folder)
+        scene.picker.answers = [try disk.folder("outra")]
+        service.stall = .everything
+        let reading = Task {
+            switch waiting {
+            case .switching: await scene.controller.enter(site.id)
+            case .choosing: await scene.controller.chooseFolder()
+            case .locating: await scene.controller.locate(site.id)
+            }
+        }
+        try #require(await waitUntil { clock.waits == [.seconds(1)] })
+        #expect(scene.canvas.openingView != nil && scene.canvas.dialog == nil)
+        clock.advance(by: .seconds(1))
+        try #require(await waitUntil { clock.waits == [.seconds(5)] })
+        clock.advance(by: .seconds(5))
+        let title = waiting == .switching ? "Localizar site-pessoal" : "Não foi possível abrir a pasta"
+        try #require(await waitUntil { scene.canvas.dialog?.title.text == title })
+        #expect(scene.canvas.openingView == nil && scene.controller.document.id == app.id)
+        // Nobody waits any more, and the service still says nothing.
+        await reading.value
+
+        service.stall = nil
+        try await scene.wait(for: answers)
+        #expect(scene.canvas.dialog?.title.text == title && scene.canvas.openingView == nil)
+        #expect(scene.controller.document.id == app.id && scene.controller.list.workspaces.map(\.folder) == folders)
+        scene.esc()
+        // From here on it answers.
+        await scene.controller.enter(site.id)
+        #expect(scene.controller.document.id == site.id)
+    }
+
+    @Test func `a slow folder is not a service that stopped answering`() async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), slow = makeProject(try disk.folder("lento"))
+        let scene = makeScene(projects: [app, slow], openingDelay: .milliseconds(20)), clock = ManualClock()
+        await scene.controller.start()
+        scene.controller.environment.silenceClock = clock
+        scene.controller.environment.silenceLimit = .seconds(5)
+        // As while macOS asks the person about it.
+        disk.hold(slow.folder, onlyComplete: true)
+        let entering = Task { await scene.controller.enter(slow.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        for _ in 0..<20 {
+            // The service answered the last time, and the window waits to ask again.
+            try #require(await waitUntil { clock.waits == [.seconds(1)] })
+            clock.advance(by: .seconds(1))
+        }
+        #expect(scene.canvas.openingView != nil && scene.canvas.dialog == nil && scene.controller.document.id == app.id)
+        disk.release(slow.folder)
+        await entering.value
+        #expect(scene.controller.document.id == slow.id && scene.canvas.dialog == nil)
+    }
+
+    // MARK: Before the folder opens
+
+    @Test(arguments: [true, false])
+    func `a project comes to the screen, and is the last one used, only after its folder opens`(isAllowed: Bool) async throws {
+        defer { disk.cleanUp() }
+        let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
+        let scene = makeScene(projects: [app, site], openingDelay: .milliseconds(20))
+        await scene.controller.start()
+        let saved = scene.listFile.read()
+        // macOS asks the person, who takes a while. The quick look already said that the folder is there.
+        disk.hold(site.folder, onlyComplete: true)
+        let entering = Task { await scene.controller.enter(site.id) }
+        try #require(await waitUntil {
+            scene.canvas.openingView != nil && disk.checks(of: site.folder) == [.presence, .git(knownCommit: nil)]
+        })
+        #expect(scene.controller.document.id == app.id && scene.canvas.dialog == nil)
+        #expect(scene.controller.list.workspaces.map(\.id) == [app.id, site.id] && scene.listFile.read() == saved)
+        // The window used to give up on the answer after 10 seconds, and showed the project without it.
+        if !isAllowed {
+            #expect(await !waitUntil(.seconds(11)) {
+                scene.controller.document.id != app.id || scene.canvas.openingView == nil
+            })
+        }
+
+        if !isAllowed { disk.answer(site.folder, .denied) }
+        disk.release(site.folder)
+        await entering.value
+        #expect(scene.canvas.dialog?.title.text == (isAllowed ? nil : "Sem acesso à pasta"))
+        #expect(scene.controller.document.id == (isAllowed ? site : app).id)
+        #expect(scene.controller.list.workspaces.first?.id == (isAllowed ? site : app).id)
+        #expect((scene.listFile.read() == saved) == !isAllowed)
+    }
+
+    /// The first project of the app is on the screen before its folder answers.
+    @Test(arguments: [true, false])
+    func `an area drawn while the first folder is still opening makes a terminal only if it may, and loses nothing`(
+        isAllowed: Bool
+    ) async throws {
+        defer { disk.cleanUp() }
+        let site = makeProject(try disk.folder("site")), answers = FolderAnswers()
+        let scene = makeScene(projects: [site], answers: answers)
+        let layout = LayoutFile(base: scene.base, id: site.id), complete = FolderCheck.git(knownCommit: nil)
+        let place = CGRect(x: 300, y: 200, width: 540, height: 342)
+        try layout.write(CanvasDocument(id: site.id, nodes: [CanvasNode(terminal: UUID(), frame: place)]))
+        let before = layout.read()
+        if !isAllowed {
+            try disk.close(site.folder)
+            scene.service.refusedFolders = [site.folder]
+        }
+        disk.hold(site.folder, onlyComplete: true)
+        let starting = Task { await scene.controller.start() }
+        try #require(await waitUntil { disk.checks(of: site.folder).contains(complete) })
+        scene.drawArea()
+        if isAllowed {
+            try #require(await waitUntil { scene.canvas.frameViews.count == 1 })
+        } else {
+            // The shell did not open, and the window asks why.
+            try #require(await waitUntil { disk.checks(of: site.folder).count { $0 == complete } == 2 })
+            #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        }
+
+        disk.release(site.folder)
+        await starting.value
+        try await scene.wait(for: answers)
+        #expect(scene.canvas.dialog?.title.text == (isAllowed ? nil : "Sem acesso à pasta"))
+        #expect(scene.service.shells.map(\.folder) == (isAllowed ? [site.folder] : []))
+        #expect(scene.canvas.frameViews.count == (isAllowed ? 1 : 0))
+        #expect((scene.canvas.welcomeView == nil) == isAllowed && (layout.read() == before) == !isAllowed)
+        #expect(scene.controller.list.workspaces.map(\.id) == [site.id])
+    }
+
+    @Test(arguments: [true, false])
+    func `a project the person gave up on is not read all the way`(byEsc: Bool) async throws {
+        defer { disk.cleanUp() }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b")), c = makeProject(try disk.folder("c"))
+        let answers = FolderAnswers()
+        let scene = makeScene(projects: [a, b, c], openingDelay: .milliseconds(20), answers: answers)
+        await scene.controller.start()
+        disk.hold(b.folder)
+        let entering = Task { await scene.controller.enter(b.id) }
+        try #require(await waitUntil { scene.canvas.openingView != nil })
+        if byEsc { scene.esc() } else { await scene.controller.enter(c.id) }
+        // It does not wait for the disk either.
+        await entering.value
+        disk.release(b.folder)
+        try await scene.wait(for: answers)
+        #expect(disk.checks(of: b.folder) == [.presence])
+        #expect(scene.controller.document.id == (byEsc ? a : c).id && scene.canvas.dialog == nil)
+    }
+
+    @Test func `giving up on a project does not wait for the shells of another, which open all the same`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let a = makeProject(try disk.folder("a")), b = makeProject(try disk.folder("b"))
+        try await leaveTerminals(in: [a, b], store)
+        for project in [a, b] { try FileManager.default.removeItem(atPath: project.folder) }
+        let found = try disk.folder("found"), asked = Record<Bool>(), released = Record<Bool>()
+        let disk = self.disk
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: { folder, check in
+            // The quick look is of the service, before it opens the shell there.
+            if folder == found, check == .presence {
+                asked.add(true)
+                while released.all.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+            return await disk.inspect(folder, check)
+        })
+        let answers = FolderAnswers()
+        let scene = Scene(
+            service: service, openingDelay: .milliseconds(20), projects: [a, b], connect: connect(to: service, answers)
+        )
+        await scene.controller.start()
+        #expect(scene.canvas.dialog?.title.text == "Localizar a")
+        scene.esc()
+        scene.picker.answers = [found]
+        let locating = Task { await scene.controller.locate(a.id) }
+        try #require(await waitUntil { !asked.all.isEmpty })
+        #expect(scene.controller.document.id == a.id && service.shells.isEmpty)
+
+        // The folder of the other is back, and its terminal waits for the first one.
+        _ = try disk.folder("b")
+        for _ in 0..<2 {
+            let looks = disk.checks(of: b.folder).count
+            let entering = Task { await scene.controller.enter(b.id) }
+            try #require(await waitUntil {
+                scene.canvas.openingView != nil && disk.checks(of: b.folder).count == looks + 2
+            })
+            try await scene.wait(for: answers)
+            #expect(scene.canvas.openingView != nil)
+            scene.esc()
+            await entering.value
+            #expect(scene.controller.document.id == a.id && scene.canvas.openingView == nil && service.shells.isEmpty)
+        }
+
+        released.add(true)
+        await locating.value
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [found])
+        await scene.controller.enter(b.id)
+        #expect(scene.controller.document.id == b.id)
+        #expect(await waitUntil { scene.canvas.frameViews.map(\.state.situation) == [.live] })
+        #expect(service.shells.map(\.folder) == [found, b.folder])
+    }
+
     // MARK: Sem acesso
 
     @Test(arguments: [true, false])
@@ -490,7 +721,7 @@ struct WorkspaceScreensTests {
         let app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
         let api = makeProject(try disk.folder("api"))
         try disk.close(site.folder)
-        let scene = makeScene(projects: [app, site, api])
+        let answers = FolderAnswers(), scene = makeScene(projects: [app, site, api], answers: answers)
         await scene.controller.start()
         await scene.controller.enter(site.id)
         try #require(await waitUntil { scene.canvas.dialog?.title.text == "Sem acesso à pasta" })
@@ -500,18 +731,13 @@ struct WorkspaceScreensTests {
             scene.window.switchProject(nil)
             return try #require(scene.canvas.workspacePanel).model
         }
-        for isActive in [true, false] {
-            if !isActive { await scene.controller.enter(app.id) }
+        for _ in 0..<2 {
             let asked = (disk.checks(of: api.folder).count, disk.checks(of: site.folder).count), model = try openPanel()
             #expect(model.folderBadges == [site.id: .denied])
             try #require(await waitUntil {
                 disk.checks(of: api.folder).count > asked.0 && disk.checks(of: site.folder).count > asked.1
             })
-            // What the panel asked for is answered before this.
-            for (folder, check) in [(api.folder, .presence), (site.folder, .git(knownCommit: nil))] as [(String, FolderCheck)] {
-                _ = try await scene.controller.connection.client?.request(.inspectFolder(folder, check), as: FolderReport.self)
-            }
-            _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+            try await scene.wait(for: answers)
             #expect(model.folderBadges[site.id] == .denied && model.subtitle(of: site) == "Sem acesso")
             #expect(scene.canvas.dialog == nil)
             scene.esc()
@@ -529,6 +755,270 @@ struct WorkspaceScreensTests {
             #expect(model.folderBadges[site.id] == .denied)
             #expect(await waitUntil { model.folderBadges[site.id] == nil })
         }
+    }
+
+    @Test func `right after opening, a project whose shell did not open for lack of access does not say Sem Git`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site")), api = makeProject(try disk.folder("api"))
+        site.usesGit = false
+        api.usesGit = false
+        // A terminal in each of the others, from the last time.
+        let last = TestService(folder: store, inspectFolder: disk.inspect)
+        let client = NexoClient(channel: try last.connect()) { _ in }
+        for project in [site, api] {
+            _ = try await client.request(
+                .open(
+                    id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
+                    grid: Grid(columns: 63, rows: 13)
+                ), as: TerminalState.self
+            )
+        }
+        client.close()
+        last.crash()
+        try disk.close(site.folder)
+
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect)
+        service.refusedFolders = [site.folder]
+        let scene = Scene(service: service, projects: [app, site, api])
+        await scene.controller.start()
+        let asked = disk.checks(of: api.folder).count
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(model.subtitle(of: site) == "1 terminal" && model.subtitle(of: api) == "Sem Git  ·  1 terminal")
+        #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  1 terminal" })
+        #expect(await waitUntil { disk.checks(of: api.folder).count > asked })
+        // Only the one with the problem is read all the way.
+        #expect(disk.checks(of: api.folder).allSatisfy { $0 == .presence })
+        #expect(model.subtitle(of: api) == "Sem Git  ·  1 terminal" && scene.canvas.dialog == nil)
+    }
+
+    /// The last session left a terminal in each of these. Nobody has typed in their new shells, and one that exits counts as
+    /// a shell that failed.
+    private func leaveTerminals(in projects: [Workspace], _ store: URL) async throws {
+        let last = TestService(folder: store, inspectFolder: disk.inspect)
+        let client = NexoClient(channel: try last.connect()) { _ in }
+        for project in projects {
+            _ = try await client.request(
+                .open(
+                    id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
+                    grid: Grid(columns: 63, rows: 13)
+                ), as: TerminalState.self
+            )
+        }
+        client.close()
+        last.crash()
+    }
+
+    @Test func `a folder that opens without a word from Git does not bring Sem Git back`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        try await leaveTerminals(in: [site], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+
+        func openPanel() async throws -> WorkspacePanelModel {
+            let asked = disk.checks(of: site.folder).count
+            scene.window.switchProject(nil)
+            try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+            try await scene.wait(for: answers)
+            return try #require(scene.canvas.workspacePanel).model
+        }
+        var model = try await openPanel()
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+        disk.answer(site.folder, .ready(path: site.folder, git: .notChecked))
+        let asked = disk.checks(of: site.folder).count
+        service.shells[0].exit()
+        try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+        try await scene.wait(for: answers)
+        #expect(model.subtitle(of: site) == "1 terminal")
+        scene.esc()
+        // Nor for a panel that opens later.
+        model = try await openPanel()
+        #expect(model.subtitle(of: site) == "1 terminal")
+        scene.esc()
+
+        disk.answer(site.folder, .ready(path: site.folder, git: .none))
+        model = try await openPanel()
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+    }
+
+    @Test func `what any reading finds out about Git goes to the list, whoever asked for it`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        var app = makeProject(try disk.folder("app-pedidos")), site = makeProject(try disk.folder("site"))
+        app.usesGit = false
+        site.usesGit = true
+        site.branch = "main"
+        try await leaveTerminals(in: [app], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try await scene.wait(for: answers)
+        try #require(service.shells.count == 1 && scene.controller.list.workspace(app.id)?.usesGit == false)
+
+        // The one that looks for the reason of a shell that failed. No other asks about this folder.
+        let asked = disk.checks(of: app.folder).count
+        disk.answer(app.folder, .ready(
+            path: app.folder, git: .repository(branch: "fix", hasCommits: false, firstCommit: nil)
+        ))
+        service.shells[0].exit()
+        #expect(await waitUntil { scene.controller.list.workspace(app.id)?.branch == "fix" })
+        #expect(scene.controller.list.workspace(app.id)?.usesGit == true)
+        #expect(disk.checks(of: app.folder).dropFirst(asked).allSatisfy { $0 == .git(knownCommit: nil) })
+
+        // The quick look of the panel.
+        disk.answer(site.folder, .denied)
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(await waitUntil { model.folderBadges[site.id] == .denied })
+        let known = try #require(scene.controller.list.workspace(site.id))
+        #expect(known.usesGit == nil && known.branch == nil)
+        #expect(disk.checks(of: site.folder) == [.presence])
+    }
+
+    @Test func `a shell that fails in a project says nothing about another whose folder has it inside`() async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var outer = makeProject(try disk.folder("loja")), inner = makeProject(try disk.folder("loja/site"))
+        outer.usesGit = false
+        inner.usesGit = false
+        try await leaveTerminals(in: [inner], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, outer, inner], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+
+        func openPanel() async throws -> WorkspacePanelModel {
+            let asked = disk.checks(of: outer.folder).count
+            scene.window.switchProject(nil)
+            try #require(await waitUntil { disk.checks(of: outer.folder).count > asked })
+            try await scene.wait(for: answers)
+            return try #require(scene.canvas.workspacePanel).model
+        }
+        var model = try await openPanel()
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio" && model.subtitle(of: inner) == "Sem Git  ·  1 terminal")
+
+        // While held, a row that waits for a complete reading stays without its label.
+        for project in [outer, inner] { disk.hold(project.folder, onlyComplete: true) }
+        service.shells[0].exit()
+        try #require(await waitUntil { model.subtitle(of: inner) == "1 terminal" })
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio")
+        for project in [outer, inner] { disk.release(project.folder) }
+        #expect(await waitUntil { model.subtitle(of: inner) == "Sem Git  ·  1 terminal" })
+        scene.esc()
+        // The same for a panel that opens with the shell already gone.
+        model = try await openPanel()
+        #expect(model.subtitle(of: outer) == "Sem Git  ·  Vazio")
+        #expect(disk.checks(of: outer.folder).allSatisfy { $0 == .presence })
+        #expect(disk.checks(of: inner.folder).contains(.git(knownCommit: nil, waitsForGit: true)))
+    }
+
+    /// The person closes it or, with `byQuestion`, a question takes its place.
+    @Test(arguments: [false, true])
+    func `what the panel was finding out about a shell that failed ends with the panel`(byQuestion: Bool) async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        try await leaveTerminals(in: [site], store)
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let gone = makeProject(disk.base + "/gone")
+        let scene = Scene(service: service, projects: [app, site, gone], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+        let asked = disk.checks(of: site.folder).count
+        scene.window.switchProject(nil)
+        try #require(await waitUntil { disk.checks(of: site.folder).count > asked })
+        try await scene.wait(for: answers)
+
+        // The panel already had its first answers, and this question comes from the failure alone.
+        disk.hold(site.folder, onlyComplete: true)
+        service.shells[0].exit()
+        try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil, waitsForGit: true)) })
+        if byQuestion {
+            await scene.controller.enter(gone.id)
+            try #require(scene.canvas.dialog?.title.text == "Localizar gone")
+        } else {
+            scene.esc()
+        }
+        try #require(scene.canvas.workspacePanel == nil)
+        disk.answer(site.folder, .denied)
+        disk.release(site.folder)
+        try await scene.wait(for: answers)
+        #expect(scene.controller.list.workspace(site.id)?.usesGit == false && (scene.canvas.dialog != nil) == byQuestion)
+        if byQuestion { scene.esc() }
+
+        // Another panel finds out by itself.
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        #expect(model.folderBadges.isEmpty && model.subtitle(of: site) == "1 terminal")
+        #expect(await waitUntil { model.folderBadges[site.id] == .denied })
+    }
+
+    /// With `isVisited`, a complete reading from before the failure said that the folder was good.
+    @Test(arguments: [true, false])
+    func `a shell that fails with the panel open makes its row wait for a single complete reading`(isVisited: Bool) async throws {
+        let store = TestFolder.new()
+        defer {
+            disk.cleanUp()
+            try? FileManager.default.removeItem(at: store)
+        }
+        let app = makeProject(try disk.folder("app-pedidos"))
+        var site = makeProject(try disk.folder("site"))
+        site.usesGit = false
+        try await leaveTerminals(in: [site], store)
+
+        let service = TestService(folder: store, firstPID: 2000, inspectFolder: disk.inspect), answers = FolderAnswers()
+        let scene = Scene(service: service, projects: [app, site], connect: connect(to: service, answers))
+        await scene.controller.start()
+        try #require(service.shells.count == 1)
+        if isVisited {
+            await scene.controller.enter(site.id)
+            try #require(await waitUntil { disk.checks(of: site.folder).contains(.git(knownCommit: nil, waitsForGit: true)) })
+            try await scene.wait(for: answers)
+            await scene.controller.enter(app.id)
+        }
+        let before = disk.checks(of: site.folder).count
+        scene.window.switchProject(nil)
+        let model = try #require(scene.canvas.workspacePanel).model
+        // The panel chose the quick look, and got its answer.
+        try #require(await waitUntil { disk.checks(of: site.folder).count > before })
+        try await scene.wait(for: answers)
+        #expect(model.subtitle(of: site) == "Sem Git  ·  1 terminal")
+
+        try disk.close(site.folder)
+        disk.hold(site.folder, onlyComplete: true)
+        let asked = disk.checks(of: site.folder).count
+        service.shells[0].exit()
+        #expect(await waitUntil { model.subtitle(of: site) == "1 terminal" })
+        disk.release(site.folder)
+        #expect(await waitUntil { model.subtitle(of: site) == "Sem acesso  ·  1 terminal" })
+        #expect(Array(disk.checks(of: site.folder).dropFirst(asked)) == [.git(knownCommit: nil, waitsForGit: true)])
+        #expect(scene.canvas.dialog == nil && scene.controller.document.id == app.id)
     }
 
     // MARK: Return, and what VoiceOver hears

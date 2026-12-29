@@ -14,8 +14,11 @@ import Foundation
 /// 9: window and service answer only to each other's build, and `SIGUSR1` is how a window of another one ends the service.
 /// The state of a terminal has `hidesInput`, and `textRemoval` tells of the text of a closed terminal still on the disk.
 /// 10: a session that cannot be read now stays on the disk as it is, and comes back in the next service that can read it.
-/// 11: `worktrees`.
-public let protocolVersion = 11
+/// 11: `inspectFolder` tells of the folder even when Git takes too long, with Git as not checked, unless the window waits
+/// for Git. What it says of Git and of a branch always comes from a reading that started after the request.
+/// 13: `worktrees`, with what tells each one from the others and how much of the list there is. `open` takes the worktree the
+/// folder has to be, and `inspect` tells a folder outside Git from one that could not be read.
+public let protocolVersion = 13
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
