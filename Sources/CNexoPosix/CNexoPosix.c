@@ -7,6 +7,7 @@
 #include <spawn.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/attr.h>
 #include <sys/ioctl.h>
 #include <sys/proc.h>
 #include <sys/socket.h>
@@ -17,6 +18,22 @@
 #include <termios.h>
 #include <unistd.h>
 #include <util.h>
+
+int nexo_supports_copy_renames(const char *folder) {
+    struct attrlist attributes = {
+        .bitmapcount = ATTR_BIT_MAP_COUNT,
+        .volattr = ATTR_VOL_INFO | ATTR_VOL_CAPABILITIES
+    };
+    struct {
+        uint32_t length;
+        vol_capabilities_attr_t volume;
+    } result = {0};
+    if (getattrlist(folder, &attributes, &result, sizeof result, FSOPT_NOFOLLOW) != 0 ||
+        result.length != sizeof result) return 0;
+    const uint32_t needed = VOL_CAP_INT_RENAME_SWAP | VOL_CAP_INT_RENAME_EXCL;
+    const int index = VOL_CAPABILITIES_INTERFACES;
+    return (result.volume.valid[index] & result.volume.capabilities[index] & needed) == needed;
+}
 
 // Only system calls run between fork and exec: the parent process has several threads.
 static void run_in_child(const char *path, char *const argv[], char *const envp[],

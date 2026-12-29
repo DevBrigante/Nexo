@@ -11,8 +11,9 @@ import NexoProtocol
 struct WorktreeCreation: GitWorker {
     /// Git keeps a worktree locked with this until it is whole, also if the service ends or the Mac does.
     static let lockReason = "Nexo: creating"
-    /// Of one that is not whole. The second is what Git itself writes while it makes one.
-    static let unfinishedLocks = [lockReason, "initializing"]
+    static let copyLockReason = "Nexo: copying"
+    /// Git itself writes the last reason during setup.
+    static let unfinishedLocks = [lockReason, copyLockReason, "initializing"]
 
     struct Limits {
         /// For everything that is looked at while the person waits with the form open.
@@ -46,6 +47,7 @@ struct WorktreeCreation: GitWorker {
     let plan: WorktreePlan
     var limits = Limits()
     let stop: GitCommand.Stop
+    var copy: LocalFileCopy? = nil
 
     /// Everything that can be told quickly, and without changing anything.
     func check(in repository: Repository) -> WorktreeProblem? {
@@ -65,11 +67,13 @@ struct WorktreeCreation: GitWorker {
             let work = try look(repository)
             try lookAtFiles(work, repository)
             guard reserve(work.folder) else { throw .folderOccupied }
+            try copy?.confirm(self, repository, work.commit, work.folder)
             // The files may have taken long, and another program, branch or worktree may have come in the meantime.
             let deadline = GitCommand.Deadline(awakeFor: limits.check)
             try confirmOff(work.programs, in: repository.top, until: deadline)
             guard try place(work.folder, for: work.isNew ? work.branch : nil, repository, until: deadline) == work.folder
             else { throw .other }
+            try copy?.willWrite()
             folder = work.folder
             return .created(try write(work, repository))
         } catch {
@@ -360,18 +364,20 @@ struct WorktreeCreation: GitWorker {
 
     private func write(_ work: Work, _ repository: Repository) throws(WorktreeProblem) -> Worktree {
         let settings = work.settings, top = repository.top, folder = work.folder
-        var arguments = ["worktree", "add", "--no-checkout", "--lock", "--reason", Self.lockReason]
+        let reason = copy == nil ? Self.lockReason : Self.copyLockReason
+        var arguments = ["worktree", "add", "--no-checkout", "--lock", "--reason", reason]
         // The name comes from the person: it never stands where Git looks for an option.
         arguments += work.isNew
             ? ["--no-track", "-b", work.branch, "--", folder, work.commit] : ["--", folder, work.branch]
         try demand(arguments, in: top, until: .init(awakeFor: limits.adding), settings: settings, isWriting: true)
 
-        guard let made = Self.made(in: folder, repository), made.lock == Self.lockReason else { throw .other }
+        guard let made = Self.made(in: folder, repository), made.lock == reason else { throw .other }
         try confirm(work, made)
         // That took a moment.
         guard let now = Self.made(in: folder, repository), now == made else { throw .other }
         // A file that somebody already put there is theirs, and more so with an index: Git would take it for one of its own.
         guard Self.isBlank(folder, made) else { throw .other }
+        try copy?.remember(folder, made.record)
         // With both folders written here, no setting takes the files anywhere else. And over a file that comes from here on
         // Git writes nothing: `reset` and `checkout -f` would.
         try demand(
@@ -379,11 +385,13 @@ struct WorktreeCreation: GitWorker {
             in: folder, until: .init(awakeFor: limits.files), settings: settings, isWriting: true
         )
 
+        try copy?.publish(self, repository, made.record, made.identity)
         guard let whole = Self.made(in: folder, repository), whole.identity == made.identity else { throw .other }
         // That may have taken long, and somebody may already work in it.
         try confirmHead(work, made, until: .init(awakeFor: limits.adding))
         // Another lock is of somebody else, and stays.
-        if whole.lock == Self.lockReason {
+        if copy != nil, Self.made(in: folder, repository) != made { throw .other }
+        if whole.lock == reason {
             try demand(
                 ["worktree", "unlock", "--", folder], in: top, until: .init(awakeFor: limits.adding), settings: settings,
                 isWriting: true

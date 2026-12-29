@@ -144,7 +144,7 @@ struct VoiceOverAccessibilityTests {
         scene.controller.closeMapPanel()
         #expect(!scene.canvas.zoomControls.mapButton.isAccessibilityExpanded())
 
-        // Worktree form and branch list isolate VoiceOver to the modal card alone.
+        // Worktree form, branch list and local files isolate VoiceOver to the modal card alone.
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
         scene.canvas.show(notice: .reconnecting)
         scene.canvas.show(dialog: form)
@@ -155,6 +155,10 @@ struct VoiceOverAccessibilityTests {
         scene.canvas.show(dialog: branchList)
         let branchChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
         #expect(branchChildren == [branchList])
+
+        let localFiles = LocalFilesView(theme: .light) { _ in }
+        scene.canvas.show(dialog: localFiles)
+        #expect((scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView } == [localFiles])
         scene.canvas.show(dialog: nil)
         scene.canvas.show(notice: nil)
 

@@ -2,7 +2,7 @@ import CoreGraphics
 import NexoProtocol
 
 enum WorktreeField: Equatable, Sendable {
-    case base, branch, folder
+    case base, branch, folder, files
 }
 
 /// What is wrong with a field of the form, below it.
@@ -51,7 +51,7 @@ enum WorktreeRemedy {
         }
     }
 
-    fileprivate var button: String {
+    var button: String {
         switch self {
         case .review: "Rever destino"
         case .chooseFolder: "Escolher pasta…"

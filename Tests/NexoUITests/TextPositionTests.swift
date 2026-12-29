@@ -167,7 +167,7 @@ struct TextPositionTests {
         try checkLegend("results")
     }
 
-    /// The form of the design is taller, with a part that is still to come. Here everything counts from the top of the card.
+    /// Everything counts from the top of the card.
     @Test func `the texts of the form of a worktree and of the list of the branches sit where the design has them`() {
         let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
         form.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -190,12 +190,18 @@ struct TextPositionTests {
         expect([
             ("Nova worktree", 22, 18, 18), ("Partir de", 26, 77, 13), ("main", 37, 108, 14), ("Nova branch", 26, 150, 13),
             ("Usar existente", 313, 148, 13), ("Pasta de destino", 26, 223, 13),
-            ("O terminal pode ser criado na área depois.", 26, 305, 13),
+            ("O terminal pode ser criado na área depois.", 26, 305, 13), ("Arquivos locais", 26, 377, 14),
+            ("Incluir alterações sem commit", 52, 412, 14),
+            ("Ficam de fora arquivos de ambiente, credenciais,", 26, 451, 13), ("caches e saídas de build.", 26, 471, 13),
         ], in: form.card)
+        #expect(form.card.frame == CGRect(x: 307, y: 64, width: 506, height: 645), "\(form.card.frame)")
+        #expect(form.card.frame.minX + form.confirmButton.frame.minX == 599 && form.card.frame.minX + form.backButton.frame.minX == 486)
         state.problem = FieldProblem(.blankName)
         form.show(state)
         expect([
             ("Usar existente", 313, 148, 13), ("Dê um nome à nova branch.", 26, 235, 13), ("Pasta de destino", 26, 264, 13),
+            // What comes after the fields stays where it is.
+            ("Arquivos locais", 26, 377, 14),
         ], in: form.card)
         state.problem = FieldProblem(.branchMissing)
         form.show(state)
@@ -206,6 +212,23 @@ struct TextPositionTests {
         list.frame = CGRect(origin: .zero, size: Metrics.window)
         list.show(BranchListState(footer: .warning("Todas as branches estão em uso."), confirm: "Nova branch"))
         expect([("Usar branch existente", 22, 18, 18), ("Todas as branches estão em uso.", 25, 297, 13)], in: list.card)
+
+        let files = LocalFilesView(theme: .light) { _ in }
+        files.frame = CGRect(origin: .zero, size: Metrics.window)
+        let chosen = LocalFile(id: UUID(), path: "Sources/App.swift", size: 1)
+        files.show(LocalFilesState(source: "main", target: "feat/exportar", content: .files(LocalFilesPreview(
+            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/exportar", files: [chosen], hasProtected: true, hasIgnored: true
+        )), picked: [chosen.id]))
+        expect([
+            ("Alterações locais", 22, 18, 18), ("Excluídos da cópia", 25, 315, 14),
+            ("Credenciais, variáveis de ambiente e caches", 25, 351, 14), ("Outros arquivos ignorados pelo Git", 25, 384, 14),
+            ("1 de 1 arquivo selecionado", 25, 458, 13),
+        ], in: files.card)
+        #expect(files.route.text == "main   →   feat/exportar" && files.route.frame.minX == 25)
+        #expect(isClose(files.route.baseline, line(82, 14, isMono: true)))
+        #expect(files.card.frame == CGRect(x: 299, y: 90, width: 522, height: 591), "\(files.card.frame)")
+        #expect(files.backButton.frame.minX == 173 && files.confirmButton.frame.minX == 305)
+        #expect(files.backButton.frame.minY == 517 && files.line.frame.minY == 283 && files.hosting.frame.minY == 127)
     }
 
     /// What `strokes` in the 20 × 20 box of an icon covers in the design, where the lines are 1.5 points wide.

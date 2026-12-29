@@ -194,7 +194,7 @@ extension WorktreeIntegration {
                 do throws(GitCommand.Failure) {
                     answer = try git.run(
                         prefix + ["cat-file", "--batch"], in: folder, until: deadline, limit: work[i].bytes + work[i].files.count * 1024,
-                        .init(settings: settings, input: inputs[i], stop: stop)
+                        .init(settings: settings, inputFile: inputs[i], stop: stop)
                     )
                 } catch {
                     throw Self.refusal(error)

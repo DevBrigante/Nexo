@@ -161,6 +161,28 @@ struct SwiftUIButton: View {
     }
 }
 
+/// The box of a row that may be checked, as `CheckBox` in a form. The row is the control.
+struct SwiftUICheckBox: View {
+    let isOn: Bool
+    var isEnabled = true
+    let tokens: Tokens
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: Metrics.CheckBox.radius)
+        let background = isOn ? tokens.primaryButtonBackground : isEnabled ? tokens.fieldBackground : tokens.frameHeader
+        shape
+            .fill(background.swiftUI)
+            .overlay {
+                if isOn {
+                    SwiftUIIcon(icon: .check, size: Metrics.CheckBox.rowSide, color: tokens.primaryButtonText)
+                } else {
+                    shape.strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border)
+                }
+            }
+            .frame(width: Metrics.CheckBox.rowSide, height: Metrics.CheckBox.rowSide)
+    }
+}
+
 /// An indeterminate progress bar without a percentage, used while reading a slow project.
 struct IndeterminateBar: View {
     let tokens: Tokens
@@ -265,13 +287,14 @@ extension View {
         modifier(CardChrome(radius: radius, background: background, border: border, shadow: shadow, tokens: tokens))
     }
 
-    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control.
-    func focusOutline(_ active: Bool, radius: CGFloat, tokens: Tokens) -> some View {
+    /// Same ring as AppKit's `FocusOutline`: `Metrics.focus` wide, outside the control. The gap keeps it apart from one that is
+    /// as blue as it is.
+    func focusOutline(_ active: Bool, radius: CGFloat, gap: CGFloat = 0, tokens: Tokens) -> some View {
         overlay {
             if active {
-                RoundedRectangle(cornerRadius: radius + Metrics.focus / 2)
+                RoundedRectangle(cornerRadius: radius + gap + Metrics.focus / 2)
                     .stroke(tokens.blue.swiftUI, lineWidth: Metrics.focus)
-                    .padding(-Metrics.focus / 2)
+                    .padding(-gap - Metrics.focus / 2)
             }
         }
     }

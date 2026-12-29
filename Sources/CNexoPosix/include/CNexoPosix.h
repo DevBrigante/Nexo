@@ -6,6 +6,9 @@
 #include <stdint.h>
 #include <sys/types.h>
 
+/// 1 only when the volume reports both atomic swap and exclusive rename.
+int nexo_supports_copy_renames(const char *folder);
+
 // On error, the functions return -1 and leave the reason in errno.
 
 /// Opens a PTY and runs `path` in it, inside `folder`. Succeeds only after the exec has worked.

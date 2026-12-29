@@ -151,11 +151,17 @@ struct GitCommand: Sendable {
         var settings: [(name: String, value: String)] = []
         /// In the place of the index of the worktree.
         var index: String?
-        /// The file that Git reads. Without one it has nothing to read.
-        var input: String?
+        /// The file that Git reads. Without one, and without `input`, it has nothing to read.
+        var inputFile: String?
         var stop: Stop?
         /// Git gets a moment to take its locks away before it is killed.
         var isWriting = false
+        /// Literal names or batch requests, never put into the command line.
+        var input: Data?
+        /// For a command that is only right when Git has nothing to complain about.
+        var rejectWarnings = false
+        /// When set, deliver stdout in bounded chunks instead of retaining it in the answer.
+        var consumeOutput: ((Data) -> Void)?
     }
 
     /// `nil` when it did not start, was too slow, said more than `limit` bytes or was killed.
@@ -171,8 +177,16 @@ struct GitCommand: Sendable {
     ) throws(Failure) -> Answer {
         if options.stop?.isAsked == true { throw .stopped }
         guard deadline.remaining() > 0 else { throw .late }
-        let child = try Child(self, arguments, in: folder, options)
-        var hearing = Hearing(child)
+        var input: Pipe?
+        if options.input != nil { input = try Self.pipeToGit(isBlocking: false) }
+        let child = try Child(self, arguments, in: folder, options, input: input)
+        defer {
+            try? child.output.fileHandleForReading.close()
+            try? child.errors.fileHandleForReading.close()
+            try? input?.fileHandleForWriting.close()
+        }
+        var hearing = Hearing(child, options.consumeOutput)
+        if let input, let words = options.input { hearing.say(words, to: input.fileHandleForWriting) }
         do throws(Failure) {
             try hearing.listen(until: deadline, limit: limit, options.stop) { _ in false }
             // One that has nothing else to say may still take long to end.
@@ -189,7 +203,17 @@ struct GitCommand: Sendable {
             throw .killed
         }
         // No signal from here on: Git ended by itself, and the number may already be of another group.
+        if options.rejectWarnings, hearing.hasComplaints { throw .killed }
         return hearing.answer(child.process.terminationStatus)
+    }
+
+    /// Git may be gone when something is written to it. The service does not listen to `SIGPIPE`, and here nobody gets one.
+    private static func pipeToGit(isBlocking: Bool) throws(Failure) -> Pipe {
+        let pipe = Pipe(), end = pipe.fileHandleForWriting.fileDescriptor
+        // Whoever else has this end keeps Git waiting after the service is gone.
+        guard fcntl(end, F_SETFD, FD_CLOEXEC) == 0, fcntl(end, F_SETNOSIGPIPE, 1) == 0,
+              isBlocking || fcntl(end, F_SETFL, O_NONBLOCK) == 0 else { throw .notStarted }
+        return pipe
     }
 
     /// A Git that was started. For one thread.
@@ -206,7 +230,7 @@ struct GitCommand: Sendable {
             process.arguments = ["-C", folder] + GitCommand.fixedSettings.flatMap { ["-c", $0] } + arguments
             process.environment = git.environment(options)
             var file: FileHandle?
-            if let path = options.input {
+            if let path = options.inputFile {
                 file = FileHandle(forReadingAtPath: path)
                 guard file != nil else { throw .notStarted }
             }
@@ -309,7 +333,6 @@ struct GitCommand: Sendable {
             if !child.hasEnded(within: 10) { child.end(gently: true) }
         }
 
-        /// Git may be gone. The service does not listen to `SIGPIPE`, and here nobody gets one.
         private func say(_ words: String) {
             var left = Array(words.utf8)[...]
             while !left.isEmpty {
@@ -329,11 +352,9 @@ struct GitCommand: Sendable {
     ) throws(Failure) -> Held {
         if options.stop?.isAsked == true { throw .stopped }
         guard deadline.remaining() > 0 else { throw .late }
-        let input = Pipe(), end = input.fileHandleForWriting
-        // Whoever else has this end keeps Git waiting after the service is gone.
-        _ = fcntl(end.fileDescriptor, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(end.fileDescriptor, F_SETNOSIGPIPE, 1)
-        let change = BranchChange(try Child(self, before + ["update-ref", "-m", note, "--stdin"], in: folder, options, input: input), end)
+        let input = try Self.pipeToGit(isBlocking: true)
+        let child = try Child(self, before + ["update-ref", "-m", note, "--stdin"], in: folder, options, input: input)
+        let change = BranchChange(child, input.fileHandleForWriting)
         do throws(Failure) {
             let refusal = try change.ask(
                 "start\nupdate refs/heads/\(branch) \(new) \(old)\nprepare\n", for: ["start", "prepare"], until: deadline, options.stop
@@ -410,13 +431,40 @@ struct GitCommand: Sendable {
     /// What one says, and what it complains about. Of the complaints, only the start is kept.
     fileprivate struct Hearing {
         private(set) var said = Data()
+        /// Of the output, also of what `consume` got and is not in `said`.
+        private var count = 0
         private var complaints = Data()
         private var sources: [pollfd]
+        private let consume: ((Data) -> Void)?
+        /// What Git still has to read, and where it goes. Written a little at a time: Git may only read while it is heard.
+        private var words = Data()[...]
+        private var writer: FileHandle?
 
-        init(_ child: Child) {
+        var hasComplaints: Bool { !complaints.isEmpty }
+
+        init(_ child: Child, _ consume: ((Data) -> Void)? = nil) {
+            self.consume = consume
             sources = [child.output, child.errors].map {
                 pollfd(fd: $0.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
             }
+        }
+
+        /// While it listens. `writer` does not block, and is closed after the last of `words`.
+        mutating func say(_ words: Data, to writer: FileHandle) {
+            guard !words.isEmpty else { return _ = try? writer.close() }
+            self.words = words[...]
+            self.writer = writer
+            sources.append(pollfd(fd: writer.fileDescriptor, events: Int16(POLLOUT), revents: 0))
+        }
+
+        private mutating func write(to source: Int) throws(Failure) {
+            let count = words.prefix(4096).withUnsafeBytes { Darwin.write(sources[source].fd, $0.baseAddress, $0.count) }
+            if count < 0, errno == EINTR || errno == EAGAIN { return }
+            guard count > 0 else { throw .killed }
+            words = words.dropFirst(count)
+            guard words.isEmpty else { return }
+            try? writer?.close()
+            sources[source].fd = -1
         }
 
         /// Up to the end of both, or until what was said `isEnough`.
@@ -431,6 +479,10 @@ struct GitCommand: Sendable {
                 guard found >= 0 || errno == EINTR else { throw .killed }
                 guard found > 0 else { continue }
                 for i in sources.indices where sources[i].fd >= 0 && sources[i].revents != 0 {
+                    if i == 2 {
+                        try write(to: i)
+                        continue
+                    }
                     let count = Darwin.read(sources[i].fd, &chunk, chunk.count)
                     if count < 0, errno == EINTR { continue }
                     guard count >= 0 else { throw .killed }
@@ -438,8 +490,9 @@ struct GitCommand: Sendable {
                         // `poll` leaves out one that is negative.
                         sources[i].fd = -1
                     } else if i == 0 {
-                        said += chunk.prefix(count)
-                        guard said.count <= limit else { throw .tooMuch }
+                        self.count += count
+                        guard self.count <= limit else { throw .tooMuch }
+                        if let consume { consume(Data(chunk.prefix(count))) } else { said += chunk.prefix(count) }
                     } else if complaints.count < GitCommand.complaintLimit {
                         complaints += chunk.prefix(count)
                     }

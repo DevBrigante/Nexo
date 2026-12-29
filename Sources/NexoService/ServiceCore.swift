@@ -25,6 +25,7 @@ public actor ServiceCore {
     private let maker: WorktreeMaker
     private let comparer: WorktreeComparer
     private let integrator: WorktreeIntegrator
+    private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
     private let idleTimeout: Duration
@@ -87,6 +88,8 @@ public actor ServiceCore {
         var listLimit = Duration.seconds(2)
         /// How long what a window saw of a worktree is good to remove it.
         var ticketLimit = Duration.seconds(60)
+        /// How long a list of local files is good to create a worktree. The person reads it and chooses.
+        var localFilesLimit = Duration.seconds(10 * 60)
         /// How long a removal waits for the shells on their way. macOS may be asking the person about a folder.
         var openingLimit = Duration.seconds(45)
     }
@@ -210,6 +213,7 @@ public actor ServiceCore {
 
         channel.close()
         window.integrations.forEach { $0.ask() }
+        localFiles.cancel(channel)
         windows[key] = nil
         comparer.cancel(connection: key)
         checkIdle()
@@ -326,6 +330,36 @@ public actor ServiceCore {
                     channel.send(frame)
                 }
             }
+        case .inspectLocalFiles(let plan):
+            guard let stop = localFiles.start(window.channel, number: call.n) else {
+                return send(.success(LocalFilesReport.git(.gitBusy)), call.n, window)
+            }
+            Task {
+                let answer = await maker.inspectLocalFiles(plan, call.n, stop)
+                guard localFiles.finish(window.channel, stop, answer.survey, lifetime: timing.localFilesLimit) else {
+                    return send(.success(LocalFilesReport.git(.interrupted)), call.n, window)
+                }
+                if let frame = answer.frame { window.channel.send(frame) }
+                if answer.survey != nil {
+                    Task { [weak self, weak channel = window.channel, lifetime = timing.localFilesLimit] in
+                        try? await Task.sleep(for: lifetime)
+                        if let channel { await self?.expireLocalFiles(channel, stop) }
+                    }
+                }
+            }
+        case .cancelLocalFiles(let number):
+            localFiles.cancel(window.channel, number: number)
+            send(.success(Done()), call.n, window)
+        case .createWorktreeWithFiles(let plan, let ticket, let ids):
+            guard let survey = localFiles.take(window.channel, ticket: ticket) else {
+                return send(.success(LocalFilesOutcome.refused(.reviewRequired)), call.n, window)
+            }
+            pendingOpens += 1
+            Task {
+                let result = await maker.createWithFiles(plan, survey, ids)
+                send(.success(result), call.n, window)
+                didFinishOpening()
+            }
         case .inspectRemoval(let folder, let claim, let projects):
             let request = RemovalRequest(folder: folder, claim: claim, projects: projects), number = startInspection(window)
             Task {
@@ -402,6 +436,10 @@ public actor ServiceCore {
     /// Away from the terminals: what is in a file takes a while to write in a frame.
     private nonisolated static func frame<Value: Encodable & Sendable>(_ n: Int, _ work: @Sendable () async -> Value) async -> Frame? {
         try? Message.encode(Result<Value, NexoError>.success(await work()), n: n)
+    }
+
+    private func expireLocalFiles(_ channel: Channel, _ stop: GitCommand.Stop) {
+        localFiles.expire(channel, stop)
     }
 
     /// The last window may have left during the wait. Half an hour with nothing running starts now.
@@ -546,7 +584,7 @@ public actor ServiceCore {
     /// Starting a shell waits for its folder, and a stuck disk would hold every terminal with it. So this comes first.
     /// A worktree on its way to the Trash is as good as gone.
     private func isPresent(_ folder: String) async -> Bool {
-        guard await !maker.isLeaving(folder) else { return false }
+        guard await !maker.isLeaving(folder), await !maker.isUnfinished(folder) else { return false }
         return if case .ready = await inspectFolder(folder, .presence) { true } else { false }
     }
 
@@ -1474,6 +1512,7 @@ public actor ServiceCore {
         maker.stop()
         comparer.stop()
         integrator.stop()
+        for window in windows.values { localFiles.cancel(window.channel) }
         for terminal in terminals.values {
             terminate(terminal)
             terminal.textSave?.cancel()

@@ -16,6 +16,12 @@ private func elements(in view: NSView) -> [any NSAccessibilityProtocol] {
     return inside(view, 0)
 }
 
+/// AppKit tells the name of a box as its title, and SwiftUI may tell it as its label.
+@MainActor
+private func element(named name: String, in view: NSView) -> (any NSAccessibilityProtocol)? {
+    elements(in: view).first { [$0.accessibilityLabel(), $0.accessibilityTitle()].contains(name) }
+}
+
 /// SwiftUI may build this tree only while something like VoiceOver is on. Without it there is nothing to look at here.
 @MainActor
 private func tellsWhatIsSelected() async -> Bool {
@@ -153,5 +159,23 @@ struct PanelAccessibilityTests {
         let close = try #require(elements(in: panel).first { $0.accessibilityLabel() == "Fechar" })
         #expect(close.accessibilityPerformPress())
         #expect(await waitUntil(.seconds(10)) { scene.canvas.mapPanel == nil })
+    }
+
+    @Test(.enabled("SwiftUI does not tell what is selected in a window of the tests") { await tellsWhatIsSelected() })
+    func `each file is a box to check, and one that cannot go is off`() async throws {
+        let scene = Scene(), files = [("a.swift", 1), ("filme.mov", LocalFilesPreview.fileLimit + 1)].map {
+            LocalFile(id: UUID(), path: $0.0, size: $0.1)
+        }
+        let view = LocalFilesView(theme: .light) { _ in }
+        view.show(LocalFilesState(source: "main", target: "feat/a", content: .files(LocalFilesPreview(
+            ticket: UUID(), sourceBranch: "main", targetBranch: "feat/a", files: files, hasProtected: false, hasIgnored: false
+        ))))
+        scene.canvas.show(dialog: view)
+        #expect(await waitUntil(.seconds(10)) {
+            scene.window.layoutIfNeeded()
+            guard let free = element(named: "a.swift", in: view),
+                  let large = element(named: "filme.mov, Maior que 50 MB", in: view) else { return false }
+            return free.isAccessibilityEnabled() && !large.isAccessibilityEnabled()
+        })
     }
 }

@@ -820,7 +820,7 @@ struct WorktreeIntegration {
         isWriting: Bool = false
     ) throws(Refusal) -> GitCommand.Answer {
         try run(end.prefix + arguments, in: end.place, until: deadline, limit: limit, .init(
-            settings: end.settings + settings + Self.keeping(branch), index: index, input: input, stop: stop, isWriting: isWriting
+            settings: end.settings + settings + Self.keeping(branch), index: index, inputFile: input, stop: stop, isWriting: isWriting
         ))
     }
 

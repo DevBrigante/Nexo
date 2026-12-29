@@ -30,7 +30,8 @@ import Foundation
 /// 21: `startIntegration`, which takes the branch of a worktree into another one when there is no conflict.
 /// 22: `startIntegration` tells which files are in conflict, `readConflict` what is in each one, and `finishIntegration` ends it
 /// with what the person chose.
-public let protocolVersion = 22
+/// 23: `inspectLocalFiles`, `cancelLocalFiles` and `createWorktreeWithFiles`, to inspect and select local changes for a new worktree.
+public let protocolVersion = 23
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
