@@ -19,46 +19,114 @@ temporary=${TMPDIR:-/tmp}
 temporary=${temporary%/}
 if [ ${#temporary} -gt 60 ]; then temporary=/tmp; fi
 work=$(mktemp -d "$temporary/nexo-check.XXXXXX")
+# Every process not collected yet, each between two spaces.
 running=
-finish() {
-    if [ -n "$running" ]; then
-        kill -9 "$running" 2>/dev/null || true
-        wait "$running" 2>/dev/null || true
-    fi
-    rm -rf "$work"
+stop() {
+    local pid
+    for pid in $running; do
+        kill -9 "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    running=
 }
-trap finish EXIT
+trap 'stop; rm -rf "$work"' EXIT
 
 # With nothing open the service also leaves by itself, with 0, 5 seconds after it starts. Only before that is it an answer.
+# SECONDS has whole seconds, so less than 5 is really less, and 5 may still be a little less.
 idle=5
+in_time() { [ $((SECONDS - started)) -lt $idle ]; }
 
-# ends_on <signal>: with a service and a folder of its own.
+alive() { kill -0 "$1" 2>/dev/null; }
+
+# collect <pid>: one that ended. Its exit code goes to `code`.
+collect() {
+    code=0
+    wait "$1" 2>/dev/null || code=$?
+    running=${running/ $1 /}
+}
+
+# launch: a service with a folder of its own. They go to `pid` and `folder`.
+launched=0
+launch() {
+    launched=$((launched + 1))
+    folder="$work/$launched"
+    NEXO_HOME="$folder" "$service" </dev/null >/dev/null 2>&1 &
+    pid=$!
+    running="$running $pid "
+}
+
+# left <pid> <failure>: it ended, and nobody had asked. Only after the idle time, and with 0, is that no failure. The failure
+# is what to say of another code.
+left() {
+    local early=no
+    if in_time; then early=yes; fi
+    collect "$1"
+    [ "$code" = 0 ] || fail "nexo-service: $2"
+    [ $early = no ] || fail "nexo-service: leaves by itself too soon"
+}
+
+# starts <pid> <folder>: once it answers, everything it does to start is behind it. The socket is there before it answers.
+starts() {
+    reason="does not start"
+    while in_time; do
+        if "$work/stranger" "$2/service/nexo.sock" >/dev/null 2>&1; then return 0; fi
+        if ! alive "$1"; then
+            left "$1" "does not start"
+            reason="too slow to answer before leaving by itself"
+            return 1
+        fi
+        sleep 0.05
+    done
+    return 1
+}
+
+# About 2 seconds from the signals, the same for every service.
+window=40
+wait_a_little() {
+    sleep 0.05
+    passed=$((passed + 1))
+}
+
+# ends_on <signal> <pid>
 ends_on() {
-    local name=$1 started=$SECONDS code=0 i
-    export NEXO_HOME="$work/$name"
-    local socket="$NEXO_HOME/service/nexo.sock"
-    "$service" </dev/null >/dev/null 2>&1 &
-    running=$!
-    for ((i = 0; i < 80; i++)); do
-        if [ -S "$socket" ] || ! kill -0 "$running" 2>/dev/null; then break; fi
-        sleep 0.05
-    done
-    # Once it answers, everything it does to start is behind it.
-    "$work/stranger" "$socket" >/dev/null 2>&1 || fail "nexo-service: does not start"
+    while alive "$2" && [ $passed -lt $window ]; do wait_a_little; done
+    if alive "$2"; then fail "nexo-service: does not end on SIG$1"; fi
+    reason="too slow to tell SIG$1 from leaving by itself"
+    local early=no
+    if in_time; then early=yes; fi
+    collect "$2"
+    [ "$code" = 0 ] || fail "nexo-service: ends with $code on SIG$1"
+    [ $early = yes ]
+}
 
-    kill -s "$name" "$running" 2>/dev/null || true
-    for ((i = 0; i < 40; i++)); do
-        if ! kill -0 "$running" 2>/dev/null; then break; fi
-        sleep 0.05
-    done
-    if kill -0 "$running" 2>/dev/null; then fail "nexo-service: does not end on SIG$name"; fi
-    wait "$running" 2>/dev/null || code=$?
-    running=
-    [ "$code" = 0 ] || fail "nexo-service: ends with $code on SIG$name"
-    [ $((SECONDS - started)) -lt $idle ] || fail "nexo-service: too slow to tell SIG$name from leaving by itself"
+# Three services at once: one for each signal, and one nobody signals, which has to outlive the window of the other two. Without
+# it, a service that leaves early by itself would pass for one that answers. Not 0 when this Mac was too slow to tell.
+prove() {
+    local control control_folder term term_folder usr1 usr1_folder
+    started=$SECONDS
+    passed=0
+    launch; control=$pid control_folder=$folder
+    launch; term=$pid term_folder=$folder
+    launch; usr1=$pid usr1_folder=$folder
+    starts "$control" "$control_folder" && starts "$term" "$term_folder" && starts "$usr1" "$usr1_folder" || return 1
+
+    # One that already left is told by the control or by the time, not by this.
+    kill -s TERM "$term" 2>/dev/null || true
+    kill -s USR1 "$usr1" 2>/dev/null || true
+    ends_on TERM "$term" && ends_on USR1 "$usr1" || return 1
+    # A few turns more, or one that leaves by itself at the very end would escape.
+    while alive "$control" && [ $passed -lt $((window + 5)) ]; do wait_a_little; done
+    alive "$control" && return 0
+    left "$control" "does not stay open"
+    reason="too slow to tell the signals from leaving by itself"
+    return 1
 }
 
 xcrun clang -o "$work/stranger" "$probes/stranger.c"
-ends_on TERM
-ends_on USR1
+tries=1
+until prove; do
+    stop
+    [ $tries -lt 3 ] || fail "nexo-service: $reason"
+    tries=$((tries + 1))
+done
 echo "signals: ok"

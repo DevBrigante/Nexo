@@ -299,12 +299,17 @@ import Testing
 
     // MARK: The signals
 
-    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after 5 seconds, as the real one.
+    /// What the service does with SIGTERM and with SIGUSR1. By itself it leaves with 0 after `idle` seconds: 5 in the real one.
     @Test(.enabled(if: hasSocket, "the system refused the Unix socket"), arguments: [
-        ("leave", "leave", nil), ("SIG_IGN", "leave", "does not end on SIGTERM"), ("leave", "SIG_IGN", "does not end on SIGUSR1"),
-        ("SIG_DFL", "leave", "ends with 143 on SIGTERM"), ("leave", "crash", "ends with 1 on SIGUSR1"),
-    ] as [(String, String, String?)])
-    func `only a service that ends on both signals is installed`(term: String, usr1: String, failure: String?) async throws {
+        ("leave", "leave", 5, nil),
+        ("SIG_IGN", "leave", 5, "does not end on SIGTERM"), ("leave", "SIG_IGN", 5, "does not end on SIGUSR1"),
+        ("SIG_DFL", "leave", 5, "ends with 143 on SIGTERM"), ("leave", "crash", 5, "ends with 1 on SIGUSR1"),
+        // It ends in time and with 0, but not because of the signals.
+        ("SIG_IGN", "SIG_IGN", 1, "leaves by itself too soon"),
+    ] as [(String, String, Int, String?)])
+    func `only a service that ends on both signals is installed`(
+        term: String, usr1: String, idle: Int, failure: String?
+    ) async throws {
         try restore("scripts/probes/stranger.c")
         try restore("scripts/check-signals.sh")
         let service = Self.socketCode(.endsTheConnection) + """
@@ -315,7 +320,7 @@ import Testing
             signal(SIGTERM, \(term));
             signal(SIGUSR1, \(usr1));
             signal(SIGALRM, leave);
-            alarm(5);
+            alarm(\(idle));
             int listener = openSocket();
             return listener < 0 ? 1 : serve(listener);
         }
