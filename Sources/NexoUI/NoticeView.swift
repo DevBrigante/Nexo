@@ -221,7 +221,7 @@ final class NoticeBoard {
     /// The person clicked the action of this one.
     var onAction: ((CanvasNotice) -> Void)?
     /// The one that leaves by itself did, or something took it away.
-    var onTemporaryGone: (() -> Void)?
+    var onTemporaryGone: ((CanvasNotice) -> Void)?
     private let canvasView: CanvasView
     private let environment: () -> WindowEnvironment
     /// What needs the person. `LayoutMessage` is apart, because it never covers one of these, nor comes back after one.
@@ -322,7 +322,7 @@ final class NoticeBoard {
         self.temporary = nil
         temporaryEnd?.cancel()
         temporaryEnd = nil
-        onTemporaryGone?()
+        onTemporaryGone?(temporary)
     }
 
     func dismissTemporary() {

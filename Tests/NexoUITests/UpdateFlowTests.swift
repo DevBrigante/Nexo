@@ -102,6 +102,7 @@ private final class ReviewWindow: UpdateWindow {
 struct UpdateFlowTests {
     private func offer(_ engine: TestUpdater, _ window: ReviewWindow) async throws {
         engine.flow.window = window
+        engine.flow.opened()
         engine.flow.runMenu()
         try #require(await waitUntil { if case .found = engine.flow.state { true } else { false } })
     }
@@ -114,6 +115,7 @@ struct UpdateFlowTests {
         engine.pause = step
         if step == .search {
             flow.window = window
+            flow.opened()
             flow.runMenu()
             flow.search(automatic: false)
         } else {
@@ -132,6 +134,35 @@ struct UpdateFlowTests {
         #expect(flow.state == .idle && window.results.isEmpty)
         #expect(engine.steps.last == step && engine.steps.count(where: { $0 == .search }) == 1)
         #expect(window.saves.isEmpty && engine.installed.isEmpty)
+    }
+
+    @Test(arguments: [true, false], [true, false])
+    func `early searches wait for the previous installation outcome`(updated: Bool, automatic: Bool) async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        let flow = engine.flow
+        flow.window = window
+        flow.history.record(from: updated ? "1.0" : "1.1", to: updated ? "1.1" : "1.2")
+        flow.history.automatic = automatic
+        flow.search(automatic: automatic)
+        #expect(flow.state == .opening)
+        flow.opened()
+        flow.search(automatic: automatic)
+        #expect(engine.steps.isEmpty)
+        if updated {
+            #expect(window.results == [.done("1.1")] && flow.state == .updated)
+            flow.updateNoticeDismissed()
+        } else {
+            #expect(flow.state.notice == .problem("1.2", installing: true))
+            flow.runMenu()
+            #expect(engine.steps.isEmpty)
+            flow.answer(false)
+        }
+        try #require(await waitUntil {
+            if case .found = flow.state { return !automatic }
+            return automatic && flow.state.notice == .available("1.2")
+        })
+        #expect(engine.steps == [.search])
     }
 
     @Test func `automatic checks require permission and notify only once per version`() async throws {
@@ -166,6 +197,7 @@ struct UpdateFlowTests {
         defer { engine.clean() }
         let flow = engine.flow
         flow.window = window
+        flow.opened()
         flow.history.automatic = automatic
         engine.release = nil
         flow.search(automatic: automatic)

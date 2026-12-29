@@ -63,6 +63,21 @@ struct UpdateWindowTests {
         #expect(scene.canvas.dialog == nil && engine.packages.isEmpty)
     }
 
+    @Test func `a queued menu search waits for the success notice to leave the canvas`() async throws {
+        let engine = TestUpdater()
+        engine.history.automatic = false
+        engine.history.record(from: "1.0", to: "1.1")
+        let scene = Scene(noticeDuration: .seconds(60), updates: engine.flow)
+        defer { scene.controller.shutDown(); engine.clean() }
+        engine.flow.runMenu()
+        await scene.controller.start()
+        _ = try await scene.notice("O Nexo foi atualizado para a versão 1.1.")
+        #expect(engine.steps.isEmpty)
+        scene.controller.notices.dismissTemporary()
+        _ = try await scene.dialog("Nexo 1.2 disponível")
+        #expect(engine.steps == [.search])
+    }
+
     @Test func `cancelling the folder picker without a project reveals a pending update`() async throws {
         let engine = TestUpdater()
         engine.history.automatic = false

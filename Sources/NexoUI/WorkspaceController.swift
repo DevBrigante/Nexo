@@ -116,7 +116,10 @@ final class WorkspaceController {
             self?.questions.onAvailable?()
         }
         notices.onAction = { [weak self] in self?.act(on: $0) }
-        notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
+        notices.onTemporaryGone = { [weak self] notice in
+            if case .update(.done) = notice { self?.updates?.updateNoticeDismissed() }
+            self?.active.tellFailureLater()
+        }
         if let updates {
             updates.window = self
             questions.updates = updates
@@ -161,7 +164,7 @@ final class WorkspaceController {
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
         defer {
-            if let updates, questions.canAsk {
+            if let updates, !questions.isClosed {
                 questions.onAvailable = { [weak self] in self?.resumeUpdates() }
                 updates.opened()
                 resumeUpdates()

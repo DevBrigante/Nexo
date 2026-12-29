@@ -49,7 +49,7 @@ final class UpdateFlow {
     }
 
     enum State: Equatable {
-        case idle, ask, searching(automatic: Bool)
+        case opening, updated, idle, ask, searching(automatic: Bool)
         case available(Offer, announce: Bool), found(Offer)
         case downloading(Package, received: Int64, total: Int64)
         case checking(Package), waiting(Package, Review), reviewing(Package)
@@ -70,7 +70,9 @@ final class UpdateFlow {
     let installLimit: Duration = .seconds(5)
     private var lastEdit: ContinuousClock.Instant?
     private var task: Task<Void, Never>?
-    private(set) var state = State.idle {
+    private enum Search { case manual, automatic }
+    private var startupSearch: Search?
+    private(set) var state = State.opening {
         didSet {
             menuChanged()
             window?.updateChanged()
@@ -85,13 +87,26 @@ final class UpdateFlow {
     }
 
     func opened() {
-        guard state != .leaving else { return }
+        guard state == .opening else { return }
+        if history.automatic == true, startupSearch == nil { startupSearch = .automatic }
         switch history.takeOutcome(current: current) {
-        case .updated: window?.updateResult(.done(current))
+        case .updated:
+            state = .updated
+            window?.updateResult(.done(current))
         case .failed(let release, let failure): state = .installationFailed(Offer(release: release), failure)
-        case nil:
-            if history.automatic == true { search(automatic: true) }
+        case nil: finishOpening()
         }
+    }
+
+    func updateNoticeDismissed() {
+        if state == .updated { finishOpening() }
+    }
+
+    private func finishOpening() {
+        state = .idle
+        guard let search = startupSearch else { return }
+        startupSearch = nil
+        self.search(automatic: search == .automatic)
     }
 
     func projectOpened() {
@@ -102,6 +117,7 @@ final class UpdateFlow {
         history.automatic = automatic
         if state == .ask { state = .idle }
         if automatic { search(automatic: true) }
+        if !automatic, startupSearch == .automatic { startupSearch = nil }
         if !automatic, state == .searching(automatic: true) { cancel() }
         menuChanged()
     }
@@ -128,7 +144,7 @@ final class UpdateFlow {
 
     func runMenu() {
         switch state {
-        case .idle: search(automatic: false)
+        case .opening, .updated, .idle: search(automatic: false)
         case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
         case .available(let offer, _): state = .found(offer)
         case .ready(let package): check(package, .requested)
@@ -138,7 +154,14 @@ final class UpdateFlow {
     }
 
     func search(automatic: Bool) {
-        guard state == .idle, !automatic || history.automatic == true else { return }
+        guard !automatic || history.automatic == true else { return }
+        switch state {
+        case .opening, .updated, .installationFailed:
+            if !automatic || startupSearch == nil { startupSearch = automatic ? .automatic : .manual }
+            return
+        case .idle: break
+        default: return
+        }
         state = .searching(automatic: automatic)
         task = Task {
             guard !Task.isCancelled else { return }
@@ -210,7 +233,7 @@ final class UpdateFlow {
         case .available(let offer, _), .found(let offer), .problem(let offer, _),
              .installationFailed(let offer, _), .details(let offer, _):
             discard = offer.retained
-        case .idle, .ask, .searching: discard = nil
+        case .opening, .updated, .idle, .ask, .searching: discard = nil
         }
         task?.cancel()
         task = nil
@@ -224,7 +247,14 @@ final class UpdateFlow {
         switch state {
         case .ask: choose(automatic: proceed)
         case .found(let offer), .details(let offer, _):
-            if proceed { prepare(offer) } else { state = .available(offer, announce: false) }
+            if proceed {
+                startupSearch = nil
+                prepare(offer)
+            } else if startupSearch != nil {
+                finishOpening()
+            } else {
+                state = .available(offer, announce: false)
+            }
         case .confirm(let package, let loss):
             if proceed { check(package, .approved(loss)) } else { retain(package) }
         case .notSaved(let package, _):
