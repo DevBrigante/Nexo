@@ -267,7 +267,7 @@ struct OtherBuildTests {
         let program = try ChildProcess(URL(filePath: "/bin/sleep"), ["600"]), fresh = TestService(), shells = Shells()
         shells.set(["npm"])
         let process = ProcessToken(pid: program.pid, version: 0)
-        let connections = Mutex(0), requests = Mutex<[Request?]>([])
+        let connections = Mutex(0), requests = Record<Request?>()
         let scene = Scene(service: fresh) {
             let number = connections.withLock { value in
                 value += 1
@@ -278,7 +278,7 @@ struct OtherBuildTests {
             let (window, far) = try TestService.pair(otherProcess: process)
             Task {
                 while let frame = try? await far.next(), let call = try? Message.readCall(frame.body) {
-                    requests.withLock { $0.append(call.request) }
+                    requests.add(call.request)
                     let hello = Result<HelloResponse, NexoError>.success(HelloResponse(version: version, terminals: []))
                     if let answer = try? Message.encode(hello, n: call.n) { far.send(answer) }
                 }
@@ -297,8 +297,8 @@ struct OtherBuildTests {
         #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
         #expect(fresh.connections == 1)
         // Nothing else was asked of it.
-        let hello = Request.hello(version: protocolVersion), asked = requests.withLock { $0 }
-        #expect(asked == [hello, hello])
+        let hello = Request.hello(version: protocolVersion)
+        #expect(requests.all == [hello, hello])
         scene.controller.shutDown()
     }
 
