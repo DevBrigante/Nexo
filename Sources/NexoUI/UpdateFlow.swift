@@ -18,6 +18,7 @@ struct UpdateLoss: Equatable {
 @MainActor
 protocol UpdateWindow: AnyObject {
     var canReviewUpdate: Bool { get }
+    var dataVolumeIsLow: Bool { get }
     func updateChanged()
     func updateResult(_ result: UpdateNotice)
     func inspectUpdateLoss() async -> UpdateLoss?
@@ -44,7 +45,7 @@ final class UpdateFlow {
     }
 
     enum SaveResult: Equatable {
-        case ended, waiting, changed(UpdateLoss), failed(noSpace: Bool)
+        case ended, waiting, changed(UpdateLoss), failed
     }
 
     enum State: Equatable {
@@ -294,7 +295,7 @@ final class UpdateFlow {
                 return
             }
             guard let loss else {
-                state = .notSaved(package, noSpace: false)
+                state = .notSaved(package, noSpace: window.dataVolumeIsLow)
                 return
             }
             if !loss.isEmpty, review != .approved(loss) {
@@ -309,7 +310,7 @@ final class UpdateFlow {
             }
             switch result {
             case .waiting: check(package, review)
-            case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
+            case .failed: state = .notSaved(package, noSpace: window.dataVolumeIsLow)
             case .changed(let latest):
                 guard latest.isEmpty else {
                     state = .confirm(package, latest)

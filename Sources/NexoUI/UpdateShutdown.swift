@@ -34,7 +34,7 @@ extension ServiceConnection {
         canEnd: @escaping @MainActor () -> Bool = { true },
         conflicts: @escaping @MainActor () -> [UpdateLoss.Conflict]
     ) async -> UpdateFlow.SaveResult {
-        guard let original = client else { return .failed(noSpace: false) }
+        guard let original = client else { return .failed }
         var deferred = false
         let result = await end(within: limit, reconnecting: false) { client, deadline in
             guard client === original else { throw NexoError.tooLate }
@@ -55,7 +55,7 @@ extension ServiceConnection {
         switch result {
         case .ended: return .ended
         case .busy(let programs): return .changed(UpdateLoss(programs: programs, conflicts: conflicts()))
-        case .notSaved, .noService, .silent: return .failed(noSpace: false)
+        case .notSaved, .noService, .silent: return .failed
         }
     }
 }

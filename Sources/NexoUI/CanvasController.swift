@@ -2198,9 +2198,6 @@ final class CanvasController {
         return !layoutPending || keepsLayoutFile || connection.keepsLayoutFiles
     }
 
-    /// Ordinary quit can preserve a read-only layout. An update needs an affirmative save.
-    var canSaveForUpdate: Bool { !keepsLayoutFile }
-
     /// Everything was saved, or left as it was because the person said so.
     func stopSaving() {
         cameraSave?.cancel()

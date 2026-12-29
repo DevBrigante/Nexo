@@ -76,6 +76,7 @@ final class TestUpdater: UpdateEngine {
 @MainActor
 private final class ReviewWindow: UpdateWindow {
     var canReviewUpdate = true
+    var dataVolumeIsLow = false
     var results: [UpdateNotice] = []
     var loss: UpdateLoss? = UpdateLoss()
     var saves: [UpdateLoss] = []
@@ -240,7 +241,8 @@ struct UpdateFlowTests {
         flow.answer(true)
         try #require(await waitUntil { window.saves == [before] })
         try await confirm(changed)
-        window.result = .failed(noSpace: true)
+        window.dataVolumeIsLow = true
+        window.result = .failed
         flow.answer(true)
         try #require(await waitUntil { if case .notSaved(_, true) = flow.state { true } else { false } })
         #expect(engine.installed.isEmpty)
@@ -343,7 +345,7 @@ struct UpdateFlowTests {
         #expect(engine.packages.count == 1 && engine.installed == engine.packages)
     }
 
-    @Test(arguments: [UpdateFlow.SaveResult.ended, .failed(noSpace: false)])
+    @Test(arguments: [UpdateFlow.SaveResult.ended, .failed])
     func `system exit during a save never hands off a package`(answer: UpdateFlow.SaveResult) async throws {
         let engine = TestUpdater(), window = ReviewWindow()
         defer { engine.clean() }

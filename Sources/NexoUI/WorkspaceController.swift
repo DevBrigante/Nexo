@@ -1545,6 +1545,12 @@ extension WorkspaceController: UpdateWindow {
         return UpdateLoss(programs: programs, conflicts: conflictsForUpdate())
     }
 
+    var dataVolumeIsLow: Bool {
+        // One atomic write of a layout or workspace list can require up to 8 MiB.
+        guard let bytes = environment.availableBytes(environment.base) else { return false }
+        return bytes < 8 * 1024 * 1024
+    }
+
     func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
         questions.isLeaving = true
         stepAsideForUpdate()
@@ -1560,8 +1566,7 @@ extension WorkspaceController: UpdateWindow {
                 active.tellFailureLater()
             }
         }
-        guard !connection.keepsLayoutFiles, !connection.keepsPlaces, saveEverything(), !keepsListFile,
-              canvases.values.allSatisfy(\.canSaveForUpdate) else { return .failed(noSpace: false) }
+        guard saveEverything() else { return .failed }
         let result = await connection.endForUpdate(
             approved, within: environment.timeout, canEnd: { self.projectsAreIdle && self.updates?.state != .leaving }
         ) { self.conflictsForUpdate() }

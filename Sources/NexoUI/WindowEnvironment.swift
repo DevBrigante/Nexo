@@ -9,6 +9,9 @@ struct WindowEnvironment {
     var connect: @Sendable () async throws -> Channel
     /// Where the window keeps its files.
     var base: URL
+    var availableBytes: (URL) -> Int? = { folder in
+        try? folder.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity
+    }
     var home: String
     var clipboard: any Clipboard
     /// Without a default, so that no test holds the keyboard of the real Mac.

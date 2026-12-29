@@ -301,28 +301,61 @@ struct UpdateWindowTests {
         #expect(!shell.terminated && engine.installed.isEmpty)
     }
 
-    @Test func `an update cannot rely on a layout that ordinary quit would leave untouched`() async throws {
-        let engine = TestUpdater()
+    enum Preserved: CaseIterable { case layout, list, session, damaged }
+
+    @Test(arguments: Preserved.allCases)
+    func `updates preserve the same read only files as ordinary quit`(kind: Preserved) async throws {
+        let engine = TestUpdater(), service = RestartingService()
         engine.history.automatic = false
-        let scene = Scene(updates: engine.flow)
+        let scene = Scene(service: service.current, updates: engine.flow, connect: service.connect)
         defer { scene.controller.shutDown(); engine.clean() }
-        try FileManager.default.createDirectory(at: scene.folder, withIntermediateDirectories: true)
-        let newer = Data(#"{"version":99}"#.utf8)
-        try newer.write(to: scene.json)
-        await scene.controller.start()
-        _ = try await scene.open()
+        let file: URL
+        switch kind {
+        case .layout: file = scene.json
+        case .list: file = scene.base.appending(path: "workspaces.json")
+        case .session: file = service.folder.appending(path: "terminals.json")
+        case .damaged:
+            file = scene.json
+            try scene.layoutFile.write(CanvasDocument(id: Scene.project, nodes: []))
+            try FileManager.default.copyItem(at: file, to: file.appendingPathExtension("previous"))
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let contents = Data((kind == .damaged ? "{" : #"{"version":99,"groups":[]}"#).utf8)
+        try contents.write(to: file)
+        let opening = Task { await scene.controller.start() }
+        if kind == .damaged { scene.click(try await scene.dialog("Layout indisponível").cancelButton) }
+        await opening.value
+        if kind != .list { _ = try await scene.open() }
         try await begin(engine, in: scene)
-        _ = try await scene.dialog("Não foi possível salvar os terminais")
-        #expect(!scene.service.shells[0].terminated && engine.installed.isEmpty)
-        #expect(try Data(contentsOf: scene.json) == newer)
+        try #require(await waitUntil { scene.quitRequests == 1 })
+        #expect(scene.service.shells.allSatisfy(\.terminated) && engine.installed == engine.packages)
+        #expect(try Data(contentsOf: file) == contents)
     }
 
-    @Test func `failed storage leaves the service live and retry asks about a new job`() async throws {
+    @Test func `a failed layout write checks the data volume before giving advice`() async throws {
+        let engine = TestUpdater(), scene = await start(engine)
+        defer { scene.controller.shutDown(); engine.clean() }
+        _ = try await scene.open()
+        try FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: scene.folder.path)
+        defer { chmod(scene.folder.path, 0o700) }
+        _ = try await scene.open()
+        scene.controller.environment.availableBytes = { _ in 0 }
+        try await begin(engine, in: scene)
+        let failed = try await scene.dialog("Não foi possível salvar os terminais")
+        #expect(failed.secondary.text == "Libere espaço e tente de novo.")
+        #expect(scene.service.shells.allSatisfy { !$0.terminated } && engine.installed.isEmpty)
+    }
+
+    @Test(arguments: [0, 100_000_000, nil] as [Int?])
+    func `failed storage leaves the service live and retry asks about a new job`(bytes: Int?) async throws {
         let engine = TestUpdater(), service = RestartingService()
         engine.history.automatic = false
         let scene = Scene(service: service.current, updates: engine.flow, connect: service.connect)
         defer { scene.controller.shutDown(); engine.clean() }
         await scene.controller.start()
+        let base = scene.base
+        var measured: URL?
+        scene.controller.environment.availableBytes = { measured = $0; return bytes }
         let frame = try await scene.open(), shell = service.current.shells[0]
         try #require(await waitUntil { service.text(frame.id) != nil })
         let paths = [service.folder.path, service.folder.path + "/text"]
@@ -332,7 +365,8 @@ struct UpdateWindowTests {
         try #require(await waitUntil { frame.text.contains("changed") })
         try await begin(engine, in: scene)
         let failed = try await scene.dialog("Não foi possível salvar os terminais")
-        #expect(failed.secondary.text == "Tente de novo.")
+        #expect(measured == base)
+        #expect(failed.secondary.text == (bytes == 0 ? "Libere espaço e tente de novo." : "Tente de novo."))
         #expect(!shell.terminated && engine.installed.isEmpty)
         paths.forEach { chmod($0, 0o700) }
         shell.job = .program(name: "npm", agent: nil)
