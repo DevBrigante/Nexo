@@ -678,6 +678,49 @@ enum Metrics {
         static let radius: CGFloat = 4
     }
 
+    /// Of the files without a commit. The Y of each thing counts from the top of the card.
+    enum LocalFiles {
+        static let size = CGSize(width: 522, height: 591)
+        static let aboveMiddle: CGFloat = 4.5
+        static let titleX: CGFloat = 22
+        static let x: CGFloat = 25
+        static let width: CGFloat = 472
+        static let routeMiddle: CGFloat = 90.75
+        static let listTop: CGFloat = 127
+        static let row: CGFloat = 44
+        static let boxX: CGFloat = 27
+        static let boxGap: CGFloat = 10
+        static let rowTrailing: CGFloat = 25
+        static let reasonGap: CGFloat = 12
+        /// Below the last row, before the line.
+        static let listBottom: CGFloat = 24
+        /// Of what takes the place of the rows, so that it starts where the first name does.
+        static let messageTop: CGFloat = 13
+        static let messageGap: CGFloat = 18
+        static let retryWidth: CGFloat = 140
+        /// From the line to the middle of "Excluídos da cópia", from there to the first of the texts, and between them.
+        static let lineToTitle: CGFloat = 40.75
+        static let titleToText: CGFloat = 36
+        static let textPitch: CGFloat = 33
+        /// From the middle of the second text to the middle of the count, and from there to the buttons.
+        static let textToFooter: CGFloat = 73.375
+        static let footerToButtons: CGFloat = 50.875
+        /// Between the rows and the count, when nothing was left out.
+        static let listToFooter: CGFloat = 24
+        static let backWidth: CGFloat = 120
+        static let confirmWidth: CGFloat = 191
+        static let buttonSpacing: CGFloat = 12
+        static let buttonsRight: CGFloat = 26
+        static let buttonsBottom: CGFloat = 42
+        /// Around the card, in a window with little room.
+        static let margin: CGFloat = 12
+        /// How much of each empty space may go away there, in this order. The list gives the rest.
+        static let footerSlack: CGFloat = 40
+        static let bottomSlack: CGFloat = 26
+        static let buttonsSlack: CGFloat = 20
+        static let titleSlack: CGFloat = 12
+    }
+
     /// Of the branches that exist.
     enum BranchList {
         static let size = CGSize(width: 442, height: 424)

@@ -51,7 +51,7 @@ enum WorktreeRemedy {
         }
     }
 
-    fileprivate var button: String {
+    var button: String {
         switch self {
         case .review: "Rever destino"
         case .chooseFolder: "Escolher pasta…"
