@@ -109,7 +109,7 @@ final class WelcomeHostView: NSView {
 
     func apply(_ theme: Theme) { model.theme = theme }
 
-    func place(in area: CGRect) {
+    func frame(fitting area: CGRect) -> CGRect {
         typealias W = Metrics.Welcome
         let (target, aboveMiddle) = switch model.mode {
         case .firstLaunch: (W.firstLaunchSize, W.firstLaunchAboveMiddle)
@@ -117,12 +117,16 @@ final class WelcomeHostView: NSView {
         }
         let width = min(target.width, max(0, area.width - W.margin * 2))
         let height = min(target.height, max(0, area.height - W.margin * 2))
-        frame = CGRect(
+        return CGRect(
             x: ((area.width - width) / 2).rounded(),
             y: max(W.margin, ((area.height - height) / 2 - aboveMiddle).rounded()),
             width: width,
             height: height
         )
+    }
+
+    func place(in area: CGRect) {
+        frame = frame(fitting: area)
         hosting.frame = bounds
     }
 

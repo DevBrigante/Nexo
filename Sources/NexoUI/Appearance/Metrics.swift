@@ -508,6 +508,9 @@ enum Metrics {
         /// From the middle of the hint to the middle of what the canvas says about Git.
         static let noGitGap: CGFloat = 105.5
         static let noCommitsGap: CGFloat = 90
+        /// Minimum clearance above the bottom bars and below the hint in short windows.
+        static let aboveBottomBar: CGFloat = 16
+        static let minFootnoteGap: CGFloat = 24
         static let pathLetters = 68
     }
 

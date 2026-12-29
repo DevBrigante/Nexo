@@ -91,7 +91,10 @@ final class EmptyCanvasView: NSView {
 
         if !footnote.isHidden {
             let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
-            footnote.place(x: contentX, midY: hintMidY + gap, width: contentWidth)
+            let bottomLimit = bounds.height - Metrics.WorktreeBar.margin - Metrics.WorktreeBar.size.height - E.aboveBottomBar
+            let maxMidY = bottomLimit - footnote.lineHeight / 2
+            let midY = max(hintMidY + E.minFootnoteGap, min(hintMidY + gap, maxMidY))
+            footnote.place(x: contentX, midY: midY, width: contentWidth)
         }
         needsDisplay = true
     }

@@ -667,15 +667,19 @@ final class CanvasView: NSView {
     /// the worktrees and the zoom controls are not there with the first. With a panel it goes between them or, without room
     /// for all of it, right above them. A panel that still gets to it, as in a small window, ends sooner.
     func placePanelAndNotice() {
-        var panelArea = bounds, worktreesEnd = bounds.maxY
+        var panelArea = bounds, worktreesEnd = bounds.maxY, welcomeArea = bounds
         defer {
+            welcomeView?.place(in: welcomeArea)
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
         }
         guard let notice else { return }
         notice.place(in: bounds)
-        if let welcomeView, notice.frame.intersects(welcomeView.frame) {
+        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
             notice.place(in: bounds, bottomInset: Metrics.Welcome.margin)
+            if notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
+                welcomeArea.size.height = notice.frame.minY
+            }
         }
         guard let panel = workspacePanel?.frame(fitting: bounds) ?? worktreePanel?.frame(fitting: bounds),
               notice.frame.intersects(panel) else { return }
@@ -692,6 +696,9 @@ final class CanvasView: NSView {
         if notice.frame.intersects(panel) {
             panelArea.size.height = notice.frame.minY
             worktreesEnd = notice.frame.minY - Metrics.Notice.aboveZoomControls
+        }
+        if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: welcomeArea)) {
+            welcomeArea.size.height = notice.frame.minY
         }
     }
 

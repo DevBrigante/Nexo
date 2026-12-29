@@ -80,20 +80,31 @@ final class DialogView: NSView {
         size.width = min(size.width, max(shape.size.width, bounds.width - D.margin * 2))
         let width = size.width - D.margin * 2
 
-        text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: text.height(forWidth: width))
+        let naturalTextHeight = text.height(forWidth: width)
+        let secondaryHeight = secondary.height(forWidth: width)
+        let noteHeight = note?.height(forWidth: width) ?? 0
+        let bottomChrome = D.textToButtons + D.buttonHeight + shape.buttonsBottom
+        let belowText = shape.lineSpacing + secondaryHeight
+            + (note != nil ? shape.lineSpacing + noteHeight : 0) + bottomChrome
+        let maxHeight = max(0, bounds.height - D.margin * 2)
+        let availableText = maxHeight - shape.textY - belowText
+        let maxTextHeight = max(text.lineHeight, (availableText / text.lineHeight).rounded(.down) * text.lineHeight)
+        text.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: min(naturalTextHeight, maxTextHeight))
         // A long name takes more lines and pushes the text below.
         secondary.frame = CGRect(
             x: D.margin, y: max(shape.secondaryY, text.frame.maxY + shape.lineSpacing),
-            width: width, height: secondary.height(forWidth: width)
+            width: width, height: secondaryHeight
         )
         note?.frame = CGRect(
-            x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: note?.height(forWidth: width) ?? 0
+            x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: width, height: noteHeight
         )
         let textEnd = (note ?? secondary).frame.maxY
-        size.height = max(size.height, textEnd + D.textToButtons + D.buttonHeight + shape.buttonsBottom)
+        size.height = max(size.height, textEnd + bottomChrome)
+        let centeredY = ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded()
+        let cardY = min(max(D.margin, centeredY), max(D.margin, bounds.height - D.margin - size.height))
         card.frame = CGRect(
             x: ((bounds.width - size.width) / 2).rounded(),
-            y: ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded(),
+            y: cardY,
             width: size.width, height: size.height
         )
 

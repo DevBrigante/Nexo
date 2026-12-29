@@ -358,3 +358,96 @@ struct ReduceMotionTests {
         #expect(!shot.has(tokens.blue, in: CGRect(x: width - segment, y: 0, width: segment, height: Metrics.Opening.barHeight)))
     }
 }
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(2)))
+struct NarrowWindowLayoutTests {
+    @Test func `empty canvas no-git footnote clears worktree bar at 640x480 and stays put at 1120x780`() {
+        let scene = Scene()
+        scene.canvas.emptyCanvasView.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/Users/none", gitHint: .noGit)
+
+        // At 1120×780, footnote stays at its exact design offset from the hint.
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        let regularHintMidY = scene.canvas.emptyCanvasView.hint.frame.midY
+        let regularFootnoteMidY = scene.canvas.emptyCanvasView.footnote.frame.midY
+        #expect(abs((regularFootnoteMidY - regularHintMidY) - Metrics.EmptyCanvas.noGitGap) <= 1)
+
+        // At 640×480, footnote stays clearly above the worktree bar and below the hint.
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        let footnote = scene.canvas.emptyCanvasView.footnote.frame
+        let hint = scene.canvas.emptyCanvasView.hint.frame
+        let worktreeBar = scene.canvas.worktreeBar.frame
+        #expect(footnote.maxY < worktreeBar.minY)
+        #expect(footnote.minY > hint.maxY)
+        #expect(!footnote.intersects(worktreeBar))
+    }
+
+    @Test func `dialog with long list stays inside 640x480 window without pushing title or buttons`() {
+        let scene = Scene()
+        let longText = (1...20).map { "programa-muito-longo-\($0) em pasta-muito-longa-\($0)" }.joined(separator: ", ")
+        let content = DialogContent(
+            layout: .quit,
+            title: "Encerrar o Nexo?",
+            text: "Em execução: \(longText).",
+            textLines: Metrics.Dialog.listLines,
+            secondary: "Deixar rodando mantém tudo em segundo plano, com o Nexo fechado.",
+            note: "O Nexo se encerra sozinho 30 minutos depois que tudo terminar.",
+            buttons: [
+                DialogContent.Button(title: "Cancelar", width: Metrics.Dialog.quitCancelWidth),
+                DialogContent.Button(title: "Deixar rodando", width: Metrics.Dialog.quitLeaveWidth),
+                DialogContent.Button(title: "Encerrar tudo", style: .destructive, width: Metrics.Dialog.quitEndWidth),
+            ]
+        )
+        let dialog = DialogView(content, theme: .light) { _ in }
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+
+        #expect(scene.canvas.bounds.contains(dialog.card.frame))
+        #expect(dialog.title.frame.maxY <= Metrics.Dialog.header)
+        #expect(dialog.text.frame.maxY < dialog.secondary.frame.minY)
+        #expect((dialog.note?.frame.maxY ?? dialog.secondary.frame.maxY) < dialog.buttons[0].frame.minY)
+        #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
+        // Text was clamped below its natural 12-line height so it truncates with ellipsis instead of overflowing.
+        #expect(dialog.text.frame.height < dialog.text.height(forWidth: dialog.text.frame.width))
+
+        // At 1120×780, the full 12-line height fits without clamping.
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.bounds.contains(dialog.card.frame))
+        #expect(dialog.text.frame.height == dialog.text.height(forWidth: dialog.text.frame.width))
+    }
+
+    @Test func `notice does not cover recent projects card at 640x480 and keeps regular layout at 1120x780`() throws {
+        let projects = [
+            Workspace(id: UUID(), folder: "/private/tmp/app-pedidos"),
+            Workspace(id: UUID(), folder: "/private/tmp/site-pessoal"),
+            Workspace(id: UUID(), folder: "/private/tmp/biblioteca"),
+        ]
+        let scene = Scene(projects: nil)
+        let welcome = WelcomeHostView(model: WelcomeModel(
+            mode: .recentOnly(projects), theme: .light, home: "/Users/none", onOpenFolder: {}, onSelectProject: { _ in }
+        ))
+        scene.canvas.show(welcome: welcome)
+
+        // At 1120×780, showing a notice does not move the recent card.
+        scene.window.setContentSize(Metrics.window)
+        scene.window.layoutIfNeeded()
+        let regularWelcome = welcome.frame
+        scene.canvas.show(notice: .newerList)
+        scene.window.layoutIfNeeded()
+        let notice = try #require(scene.canvas.notice)
+        #expect(welcome.frame == regularWelcome)
+        #expect(!notice.frame.intersects(welcome.frame))
+
+        // At 640×480, the notice stays inside the window and does not overlap the recent projects card.
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.window.layoutIfNeeded()
+        #expect(scene.canvas.bounds.contains(notice.frame))
+        #expect(scene.canvas.bounds.contains(welcome.frame))
+        #expect(!notice.frame.intersects(welcome.frame))
+        #expect(welcome.frame.maxY <= notice.frame.minY)
+    }
+}
