@@ -249,7 +249,8 @@ final class ServiceConnection {
         case otherVersion(HelloResponse)
     }
 
-    /// Nothing else is asked of a service of another version, nor of one of another build with the same version.
+    /// Nothing else is asked of a service of another version, nor of one of another build with the same version. To end it,
+    /// `OtherService` asks what its version understands.
     private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Greeting {
         let hello = try await client.hello()
         guard client.otherProcess == nil, hello.version == protocolVersion else { return .otherVersion(hello) }
@@ -274,7 +275,7 @@ final class ServiceConnection {
             client.close()
             known = nil
         } else {
-            service = LegacyService(client: client)
+            service = LegacyService(client: client, version: hello.version)
         }
         defer { service.close() }
         let generation = generation
@@ -354,6 +355,8 @@ final class ServiceConnection {
 
     private func receive(_ notice: ServiceNotice, _ sourceGeneration: Int) {
         guard sourceGeneration == generation else { return }
+        // What a service of another version tells is of terminals this window does not have.
+        if isOfOtherVersion, case .event = notice { return }
         // It may come right behind the list, before the canvas has anything.
         if case .event(.storage(let saved)) = notice {
             return saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)

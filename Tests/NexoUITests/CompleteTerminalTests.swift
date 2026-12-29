@@ -8,11 +8,46 @@ import NexoTestSupport
 import Synchronization
 import Testing
 
-/// Fake service speaking another protocol version, controllable by tests.
+/// How a service of version 7 or 8 is asked to end what the person accepted: first with no terminal, which ends it when
+/// nothing is running, and then with the ones that have a program.
+func requestsToEnd(_ version: Int, running: [TerminalID]) -> [Request] {
+    let looking: [Request] = [.hello(version: version), .clock, .quit(confirmed: [])]
+    return running.isEmpty ? looking : looking + [.quit(confirmed: running)]
+}
+
+extension [Request] {
+    /// The deadlines depend on when the test runs.
+    var withoutDeadlines: [Request] {
+        map { if case .quit(let confirmed, let saving, _) = $0 { .quit(confirmed: confirmed, saving: saving) } else { $0 } }
+    }
+
+    /// How many could end the service.
+    var endings: Int {
+        filter {
+            switch $0 {
+            case .quit, .shutdownService, .systemExit: true
+            default: false
+            }
+        }.count
+    }
+}
+
+/// Fake service speaking another protocol version, controllable by tests. As the real ones, it takes `clock` and `quit` only
+/// after a hello of its own version.
 private actor FakeOtherVersionService {
+    static let clock = 1_000
     let version: Int
     private let otherProcess: ProcessToken?
     var terminals: [HelloResponse.Summary]
+    /// Of `terminals`, in the same order.
+    let ids = (0..<8).map { _ in TerminalID() }
+    /// What is open from the moment a request arrives, by its number, from 1.
+    private var laterTerminals: [Int: [HelloResponse.Summary]] = [:]
+    /// The request with this number waits for its answer.
+    private var heldRequest: Int?
+    /// The answer to a `quit` that names everything.
+    private var quitFailure: NexoError?
+    private var isMismatched = true
     var closeOnShutdown = true
     var holdShutdown = false
     /// Receives everything and answers nothing, with the channel open.
@@ -24,7 +59,7 @@ private actor FakeOtherVersionService {
     private var shutdownWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// As a real one, it is of another build. The process is the one of the tests, and nothing may be asked of it.
-    init(version: Int = protocolVersion + 1, isRecognized: Bool = true, terminals: [HelloResponse.Summary]) {
+    init(version: Int = 8, isRecognized: Bool = true, terminals: [HelloResponse.Summary]) {
         self.version = version
         otherProcess = isRecognized ? nil : ProcessToken(pid: getpid(), version: 1)
         self.terminals = terminals
@@ -32,6 +67,17 @@ private actor FakeOtherVersionService {
 
     func setTerminals(_ updated: [HelloResponse.Summary]) {
         terminals = updated
+    }
+
+    func setTerminals(_ updated: [HelloResponse.Summary], atRequest number: Int) { laterTerminals[number] = updated }
+    func holdRequest(_ number: Int?) { heldRequest = number }
+    func failQuit(_ failure: NexoError?) { quitFailure = failure }
+
+    /// The ones with a program, as `busy` has them.
+    var running: [RunningProgram] {
+        zip(ids, terminals).compactMap { id, terminal in
+            terminal.program.map { RunningProgram(id: id, program: $0.isEmpty ? nil : $0, folder: terminal.folder) }
+        }
     }
 
     func setCloseOnShutdown(_ value: Bool) {
@@ -69,9 +115,12 @@ private actor FakeOtherVersionService {
             while let frame = try? await serviceSide.next(), let call = try? Message.readCall(frame.body) {
                 if let request = call.request {
                     requests.append(request)
-                    if isSilent || (ignoresShutdown && request == .shutdownService) { continue }
+                    if let later = laterTerminals.removeValue(forKey: requests.count) { terminals = later }
+                    while requests.count == heldRequest { try? await Task.sleep(for: .milliseconds(10)) }
+                    if isSilent || (ignoresShutdown && [request].endings > 0) { continue }
                     switch request {
-                    case .hello:
+                    case .hello(let asked):
+                        isMismatched = asked != version
                         let response = Result<HelloResponse, NexoError>.success(
                             HelloResponse(version: version, terminals: terminals)
                         )
@@ -80,13 +129,22 @@ private actor FakeOtherVersionService {
                         if let reply = try? Message.encode(Result<Done, NexoError>.success(Done()), n: call.n) {
                             serviceSide.send(reply)
                         }
-                        if holdShutdown {
-                            await withCheckedContinuation { shutdownWaiters.append($0) }
+                        if await leave(serviceSide) { return }
+                    case .clock where !isMismatched:
+                        if let reply = try? Message.encode(Result<Int, NexoError>.success(Self.clock), n: call.n) {
+                            serviceSide.send(reply)
                         }
-                        if closeOnShutdown {
-                            serviceSide.close()
-                            return
+                    case .quit(let confirmed, _, _) where !isMismatched:
+                        let running = running
+                        let result: Result<QuitResult, NexoError> = if !running.allSatisfy({ confirmed.contains($0.id) }) {
+                            .success(.busy(running))
+                        } else if let quitFailure {
+                            .failure(quitFailure)
+                        } else {
+                            .success(.ended)
                         }
+                        if let reply = try? Message.encode(result, n: call.n) { serviceSide.send(reply) }
+                        if result == .success(.ended), await leave(serviceSide) { return }
                     default:
                         if let reply = try? Message.encode(Result<Done, NexoError>.failure(.versionMismatch), n: call.n) {
                             serviceSide.send(reply)
@@ -96,6 +154,13 @@ private actor FakeOtherVersionService {
             }
         }
         return windowSide
+    }
+
+    /// True when the connection is closed.
+    private func leave(_ channel: Channel) async -> Bool {
+        if holdShutdown { await withCheckedContinuation { shutdownWaiters.append($0) } }
+        if closeOnShutdown { channel.close() }
+        return closeOnShutdown
     }
 }
 
@@ -841,7 +906,7 @@ struct OtherVersionSwitchTests {
         #expect(scene.canvas.dialog == nil)
         #expect(scene.canvas.notice == nil)
         let hello = Request.hello(version: protocolVersion)
-        #expect(await old.requests == [hello, hello, .shutdownService])
+        #expect(await old.requests.withoutDeadlines == [hello] + requestsToEnd(8, running: []))
         try await scene.open()
         #expect(fresh.shells.count == 1)
     }
@@ -858,7 +923,7 @@ struct OtherVersionSwitchTests {
         )
         let fresh = TestService()
         let scene = Scene(service: fresh) {
-            let isReplaced = await old.requests.contains(.shutdownService)
+            let isReplaced = await old.requests.endings > 0
             return isReplaced ? try fresh.connect() : try await old.connect()
         }
         // It goes on only after the answer.
@@ -881,7 +946,16 @@ struct OtherVersionSwitchTests {
             #expect(fresh.connections == 1)
             #expect(scene.canvas.dialog == nil && scene.quitRequests == 0)
             let hello = Request.hello(version: protocolVersion)
-            #expect(await old.requests == [hello, hello, .shutdownService])
+            let running = await old.running.map(\.id)
+            #expect(running.count == (hasTerminal ? 1 : 0))
+            #expect(await old.requests.withoutDeadlines == [hello] + requestsToEnd(version, running: running))
+            // It gives up by itself at the same moment as the window, in its own clock.
+            let deadlines = await old.requests.compactMap { request -> Int? in
+                if case .quit(_, _, let until) = request { until } else { nil }
+            }
+            #expect(deadlines.count == (hasTerminal ? 2 : 1) && Set(deadlines).count == 1)
+            let now = FakeOtherVersionService.clock
+            #expect(deadlines.allSatisfy { $0 > now && $0 <= now + 60_000 })
         }
     }
 
@@ -898,7 +972,7 @@ struct OtherVersionSwitchTests {
         }
         let dialog = try await start(scene)
         #expect(dialog.text.text == "Encerrar vai parar: npm em api e vim em web.")
-        #expect(dialog.secondary.text == "Este Nexo é mais antigo, e os terminais podem não voltar.")
+        #expect(dialog.secondary.text == "Os terminais voltam no mesmo lugar, com o texto anterior e um shell novo.")
         #expect(dialog.cancelButton.label.text == "Sair")
         #expect(dialog.confirmButton.label.text == "Encerrar e continuar")
 
@@ -909,14 +983,14 @@ struct OtherVersionSwitchTests {
         ])
         scene.click(dialog.confirmButton)
         #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: npm em api." })
-        #expect(!(await old.requests).contains(.shutdownService))
+        #expect(await old.requests.endings == 0)
 
         // Second click shuts down the old service and connects to the new one with an empty canvas.
         useOld.withLock { $0 = false }
         scene.click(try #require(scene.canvas.dialog).confirmButton)
         #expect(await waitUntil { scene.canvas.dialog == nil && fresh.connections == 1 })
         #expect(scene.canvas.frameViews.isEmpty)
-        #expect((await old.requests).contains(.shutdownService))
+        #expect(await old.requests.endings > 0)
     }
 
     /// The text names six programs, cuts long names and skips idle shells: in each case it stays the same, and the list
@@ -950,17 +1024,18 @@ struct OtherVersionSwitchTests {
         #expect(dialog.text.text == shown)
 
         if index < terminals.count { terminals[index] = change } else { terminals.append(change) }
-        let changed = HelloResponse(version: protocolVersion + 1, terminals: terminals)
+        let changed = HelloResponse(version: old.version, terminals: terminals)
         #expect(DialogContent.otherVersion(changed, home: Scene.home).text == shown)
         await old.setTerminals(terminals)
         useOld.withLock { $0 = false }
-        // The question leaves during a check, so the requests tell how many checks came before the shutdown.
+        // The question leaves during a check, so the requests tell how many checks came before the end.
         #expect(await waitUntil {
             if let dialog = scene.canvas.dialog { scene.click(dialog.confirmButton) }
             return fresh.connections == 1
         })
-        let hello = Request.hello(version: protocolVersion)
-        #expect(await old.requests == [hello, hello, hello, .shutdownService])
+        let running = await old.running.map(\.id)
+        #expect(await old.requests.withoutDeadlines
+            == [.hello(version: protocolVersion), .hello(version: 8)] + requestsToEnd(8, running: running))
     }
 
     @Test func `S11 extra emptying the list before confirm proceeds without a second click`() async throws {
@@ -977,7 +1052,7 @@ struct OtherVersionSwitchTests {
         useOld.withLock { $0 = false }
         scene.click(dialog.confirmButton)
         #expect(await waitUntil { scene.canvas.dialog == nil && fresh.connections == 1 })
-        #expect((await old.requests).contains(.shutdownService))
+        #expect(await old.requests.withoutDeadlines == [.hello(version: protocolVersion)] + requestsToEnd(8, running: []))
     }
 
     enum ExitTrigger: CaseIterable {
@@ -1048,8 +1123,7 @@ struct OtherVersionSwitchTests {
         #expect(scene.canvas.dialog == nil)
         #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
         // Nothing was asked to exit, because nobody knows what is running now.
-        let hello = Request.hello(version: protocolVersion)
-        #expect(await old.requests == [hello, hello])
+        #expect(await old.requests == [.hello(version: protocolVersion), .hello(version: 8)])
 
         await old.setSilent(false)
         scene.click(try #require(scene.canvas.notice?.button))
@@ -1074,7 +1148,7 @@ struct OtherVersionSwitchTests {
             Task { await scene.controller.start() }
         }
         try #require(await waitUntil { scene.canvas.notice != nil })
-        #expect(await old.requests.last == .shutdownService)
+        #expect(await old.requests.withoutDeadlines == [.hello(version: protocolVersion)] + requestsToEnd(8, running: []))
         #expect(scene.canvas.dialog == nil)
         #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
         #expect(scene.canvas.notice?.button?.label.text == "Tentar de novo")
@@ -1125,7 +1199,105 @@ struct OtherVersionSwitchTests {
         let opened = try await scene2.open(at: 100, 100)
         #expect(scene2.canvas.frameViews.map(\.id) == [opened.id])
         #expect(fresh2.shells.count == 1)
-        let hello = Request.hello(version: protocolVersion)
-        #expect(await old2.requests == [hello, hello, .shutdownService])
+        let running = await old2.running.map(\.id)
+        #expect(await old2.requests.withoutDeadlines
+            == [.hello(version: protocolVersion)] + requestsToEnd(8, running: running))
+    }
+
+    /// The program starts after the window looked for the last time: before the first `quit` or between the two. Only the
+    /// service sees it.
+    @Test(arguments: [7, 8], [4, 5])
+    func `what only a previous version saw running goes to the question`(version: Int, request: Int) async throws {
+        let npm = HelloResponse.Summary(program: "npm", folder: "/tmp/api")
+        let vim = HelloResponse.Summary(program: "vim", folder: "/tmp/web")
+        let old = FakeOtherVersionService(version: version, terminals: [npm])
+        await old.setTerminals([npm, vim], atRequest: request)
+        let fresh = TestService()
+        let useOld = Mutex(true)
+        let scene = Scene(service: fresh) {
+            let oldNow = useOld.withLock { $0 }
+            return oldNow ? try await old.connect() : try fresh.connect()
+        }
+        let starting = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).confirmButton)
+        #expect(await waitUntil { scene.canvas.dialog?.text.text == "Encerrar vai parar: npm em api e vim em web." })
+        // It looked again, and nothing else is asked before the click.
+        let hello = Request.hello(version: protocolVersion), ids = old.ids
+        let refused: [Request] = [hello] + Array(requestsToEnd(version, running: [ids[0]]).prefix(request - 1)) + [hello]
+        #expect(await old.requests.withoutDeadlines == refused)
+        #expect(scene.canvas.notice == nil)
+
+        useOld.withLock { $0 = false }
+        scene.click(try #require(scene.canvas.dialog).confirmButton)
+        await starting.value
+        #expect(fresh.connections == 1 && scene.canvas.dialog == nil)
+        #expect(await old.requests.withoutDeadlines == refused + requestsToEnd(version, running: Array(ids[..<2])))
+    }
+
+    /// The same program in another folder, or another one in the same terminal.
+    @Test(arguments: [("npm", "/tmp/web"), ("vim", "/tmp/api"), ("", "/tmp/api")])
+    func `a previous version has to name the programs the person accepted`(program: String, folder: String) async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        await old.setTerminals([.init(program: program, folder: folder)], atRequest: 4)
+        let scene = Scene { try await old.connect() }
+        scene.click(try await start(scene).confirmButton)
+        #expect(await waitUntil { await old.requests.count == 5 && scene.canvas.dialog != nil })
+        #expect(await old.requests.last == .hello(version: protocolVersion))
+        #expect(await old.requests.endings == 1)
+        scene.controller.shutDown()
+    }
+
+    @Test func `a previous version that got the request too late ends nothing, and the person may try again`() async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        await old.failQuit(.tooLate)
+        let scene = Scene { try await old.connect() }
+        scene.click(try await start(scene).confirmButton)
+        try #require(await waitUntil { scene.canvas.notice != nil })
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        let requests = await old.requests
+        #expect(requests.endings == 2 && !requests.contains(.shutdownService))
+
+        scene.click(try #require(scene.canvas.notice?.button))
+        _ = try await scene.dialog(Self.title)
+        #expect(scene.canvas.notice == nil)
+        #expect(await old.requests.endings == 2)
+        scene.controller.shutDown()
+    }
+
+    /// While the service answers the hello, the clock or the first `quit`.
+    @Test(arguments: [2, 3, 4])
+    func `a window that left asks nothing else of a previous version`(request: Int) async throws {
+        let old = FakeOtherVersionService(terminals: [.init(program: "npm", folder: "/tmp/api")])
+        await old.holdRequest(request)
+        let scene = Scene { try await old.connect() }
+        let starting = Task { await scene.controller.start() }
+        scene.click(try await scene.dialog(Self.title).confirmButton)
+        try #require(await waitUntil { await old.requests.count == request })
+        scene.controller.shutDown()
+        await old.holdRequest(nil)
+        await starting.value
+        let asked = await old.requests
+        // The clock alone ends nothing.
+        #expect(asked.count == max(request, 3) && asked.endings == (request == 4 ? 1 : 0))
+    }
+
+    /// With nothing open there is no question, so the last look is the only one.
+    @Test func `a terminal that opens before the end stays in the versions that cannot check it`() async throws {
+        let npm = HelloResponse.Summary(program: "npm", folder: "/tmp/api"), hello = Request.hello(version: protocolVersion)
+        let old = FakeOtherVersionService(version: 6, terminals: [])
+        await old.setTerminals([npm], atRequest: 2)
+        let scene = Scene { try await old.connect() }
+        await scene.controller.start()
+        #expect(scene.canvas.dialog == nil)
+        #expect(scene.canvas.notice?.text.text == "Os terminais abertos são de outra versão do Nexo.")
+        #expect(await old.requests == [hello, hello])
+
+        let newer = FakeOtherVersionService(version: 8, terminals: [])
+        await newer.setTerminals([npm], atRequest: 2)
+        let other = Scene { try await newer.connect() }
+        #expect(try await start(other).text.text == "Encerrar vai parar: npm em api.")
+        #expect(await newer.requests == [hello, .hello(version: 8)])
+        other.controller.shutDown()
     }
 }
