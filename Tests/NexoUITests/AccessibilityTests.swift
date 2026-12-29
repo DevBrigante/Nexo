@@ -122,6 +122,20 @@ struct VoiceOverAccessibilityTests {
         #expect(!frameView.closeButton.accessibilityPerformPress())
         #expect(scene.canvas.enlarged == nil && scene.canvas.frameViews == [frameView])
 
+        // Worktree form and branch list isolate VoiceOver to the modal card alone.
+        let form = WorktreeFormView(theme: .light, clipboard: FakeClipboard()) { _ in }
+        scene.canvas.show(notice: .reconnecting)
+        scene.canvas.show(dialog: form)
+        let formChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(formChildren == [form])
+
+        let branchList = BranchListView(theme: .light) { _ in }
+        scene.canvas.show(dialog: branchList)
+        let branchChildren = (scene.canvas.accessibilityChildren() ?? []).compactMap { $0 as? NSView }
+        #expect(branchChildren == [branchList])
+        scene.canvas.show(dialog: nil)
+        scene.canvas.show(notice: nil)
+
         // Also refused while covered by a sheet.
         scene.controller.closeWorktreePanel()
         scene.canvas.show(notice: nil)
@@ -660,6 +674,61 @@ struct KeyboardAccessibilityTests {
         #expect(welcomeModel.selectedID == nil && openedFolder == 0 && selectedProjects.isEmpty)
     }
 
+    @Test func `held Return, Enter, and Esc do not repeat actions or leak behind panels and welcome`() async throws {
+        let other = Workspace(id: UUID(), folder: "/private/tmp/other")
+        let main = Workspace(id: Scene.project, folder: Scene.home)
+        let scene = Scene(projects: [main, other])
+        await scene.controller.start()
+        let frameView = try await scene.open(at: 120, 120)
+        let shell = try #require(scene.service.shells.first)
+
+        // After typing in a terminal (`tookKey == false`), a repeated Esc does not dismiss a panel opened on top.
+        scene.key("x")
+        try #require(await waitUntil { shell.typed == "x" })
+        scene.controller.openPanel()
+        let panel = try #require(scene.canvas.workspacePanel)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(scene.canvas.workspacePanel === panel)
+
+        // Real Esc dismisses once, and held repeats do not reach the terminal behind it.
+        scene.esc()
+        for _ in 0..<3 { scene.key("\u{1B}", code: 53, isRepeat: true) }
+        #expect(scene.canvas.workspacePanel == nil && frameView.isFocused)
+        await withCheckedContinuation { turn in DispatchQueue.main.async { turn.resume() } }
+        _ = try await scene.controller.connection.client?.request(.list, as: Session.self)
+        #expect(shell.typed == "x")
+
+        // With a selected terminal on canvas, holding Return on panel Close closes once and does not enlarge the terminal.
+        scene.window.returnFocusToCanvas(nil)
+        scene.key("\t", code: 48)
+        try #require(frameView.isSelected && scene.window.firstResponder === scene.canvas)
+        scene.controller.openWorktreePanel()
+        let wtPanel = try #require(scene.canvas.worktreePanel)
+        var steps = 0
+        repeat {
+            scene.key("\t", code: 48)
+            steps += 1
+        } while wtPanel.model.focus != .close && steps < wtPanel.model.focusOrder.count
+        try #require(wtPanel.model.focus == .close && wtPanel.model.showsFocusRing)
+        scene.key("\r", code: 36)
+        scene.key("\r", code: 36, isRepeat: true)
+        scene.key("\u{03}", code: 76, isRepeat: true)
+        #expect(scene.canvas.worktreePanel == nil && scene.canvas.enlarged == nil && frameView.isSelected)
+
+        // On the welcome card, held Return triggers once and repeated Esc is swallowed.
+        var openedFolder = 0
+        let welcome = WelcomeHostView(model: WelcomeModel(
+            mode: .recentOnly([main, other]), theme: .light, home: "/private/tmp",
+            onOpenFolder: { openedFolder += 1 }, onSelectProject: { _ in }
+        ))
+        scene.canvas.show(welcome: welcome)
+        scene.key("\r", code: 36)
+        scene.key("\r", code: 36, isRepeat: true)
+        scene.key("\u{03}", code: 76, isRepeat: true)
+        scene.key("\u{1B}", code: 53, isRepeat: true)
+        #expect(openedFolder == 1 && scene.canvas.welcomeView === welcome)
+    }
+
     @Test func `welcome card handles arrows and Return and regains focus after dialog`() {
         let a = Workspace(id: UUID(), folder: "/private/tmp/a")
         let b = Workspace(id: UUID(), folder: "/private/tmp/b")
@@ -836,6 +905,28 @@ struct NarrowWindowLayoutTests {
         scene.window.layoutIfNeeded()
         #expect(scene.canvas.bounds.contains(dialog.card.frame))
         #expect(dialog.text.frame.height == dialog.text.height(forWidth: dialog.text.frame.width))
+    }
+
+    @Test func `occupied dialog respects secondary width and pitch while clamping tall text at 640x480`() throws {
+        let scene = Scene()
+        var content = DialogContent.notCreated(.folderOccupied, folder: "/private/tmp/ocupada", home: "/private/tmp")
+        content.text = (1...24).map { "caminho-muito-longo-\($0)/pasta" }.joined(separator: " ")
+        content.textLines = Metrics.Dialog.listLines
+        let dialog = DialogView(content, theme: .light) { _ in }
+        let expectedWidth = try #require(Metrics.Dialog.Shape.occupied.secondaryWidth)
+        let expectedPitch = try #require(Metrics.Dialog.Shape.occupied.secondaryPitch)
+
+        scene.window.setContentSize(Metrics.minWindow)
+        scene.canvas.show(dialog: dialog)
+        scene.window.layoutIfNeeded()
+
+        #expect(dialog.secondary.linePitch == expectedPitch)
+        #expect(dialog.secondary.frame.width == expectedWidth)
+        #expect(dialog.secondary.frame.height == dialog.secondary.height(forWidth: expectedWidth))
+        #expect(scene.canvas.bounds.contains(dialog.card.frame))
+        #expect(dialog.text.frame.maxY < dialog.secondary.frame.minY)
+        #expect(dialog.secondary.frame.maxY < dialog.buttons[0].frame.minY)
+        #expect(dialog.buttons.allSatisfy { dialog.card.bounds.contains($0.frame) })
     }
 
     @Test func `notice does not cover recent projects card at 640x480 and keeps regular layout at 1120x780`() throws {

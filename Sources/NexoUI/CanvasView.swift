@@ -916,11 +916,15 @@ final class CanvasView: NSView {
             }
             // Held down, it may be the one that brought this card, or that took away the one before.
             let answers = ["\r", "\u{03}", "\u{1B}"].contains(event.charactersIgnoringModifiers)
-            if event.isARepeat, modal != nil, answers { return true }
+            if event.isARepeat, hasCard, answers,
+               modal != nil || (window?.firstResponder as? NSTextInputClient)?.hasMarkedText() != true {
+                tookKey = true
+                return true
+            }
             let isForTerminal = window?.firstResponder is TerminalScreenView
             // Holding a key down does not reach a program after the first one did its job on the canvas, even if the
             // terminal got the keyboard meanwhile.
-            if event.isARepeat, tookKey { return isForTerminal }
+            if event.isARepeat, tookKey { return isForTerminal || answers }
             let ends = takes(event)
             tookKey = ends || !isForTerminal
             return ends
@@ -1370,7 +1374,8 @@ enum CanvasKey: Equatable {
         switch (Int(scalar.value), modifiers) {
         case (NSTabCharacter, []): self = .chooseNext(forward: true)
         case (NSTabCharacter, .shift), (NSBackTabCharacter, .shift): self = .chooseNext(forward: false)
-        case (NSCarriageReturnCharacter, []), (NSEnterCharacter, []): self = .enlarge
+        case (NSCarriageReturnCharacter, []) where !event.isARepeat, (NSEnterCharacter, []) where !event.isARepeat:
+            self = .enlarge
         // Held down, it may be the one that closed the question, which gave the selection back.
         case (0x1B, []) where !event.isARepeat: self = .clearSelection
         case (_, []):
