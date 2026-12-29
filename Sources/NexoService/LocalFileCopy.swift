@@ -110,19 +110,17 @@ final class LocalFileCopy {
             let root = try LocalDirectory.root(folder)
             guard root.identity == destination else { throw LocalFilesProblem.reviewRequired }
             let target = try worker.commands(in: folder, record: record)
-            try target.checkFilters(paths)
-            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
-            var originals: [UUID: LocalReading] = [:]
-            for choice in selected where choice.replacesFile {
-                let path = choice.file.path
-                guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
-                      let original = try parent.read(name, for: .checkout, budget: &budget)
-                else { throw LocalFilesProblem.reviewRequired }
-                originals[choice.file.id] = original.reading
-            }
-            // Bracket the readings so edits during a long scan cannot become the accepted checkout.
+            let originals = try target.verifyCheckout(selected, in: root, budget: &budget)
             try verifyBatch()
-            guard try target.status().isEmpty else { throw LocalFilesProblem.reviewRequired }
+            for choice in selected {
+                let path = choice.file.path
+                if let original = originals[choice.file.id] {
+                    guard let name = GitCommand.parts(path).last, let parent = try root.parent(of: path),
+                          try parent.stamp(name) == original.stamp else { throw LocalFilesProblem.reviewRequired }
+                } else {
+                    try root.requireMissing(path)
+                }
+            }
             var published: [(String, LocalStamp, [LocalIdentity])] = []
             for choice in selected {
                 let path = choice.file.path
@@ -205,7 +203,7 @@ struct LocalWrites: Sendable {
 }
 
 extension LocalDirectory {
-    /// Keep the outgoing entry until its identity and bytes match the clean checkout.
+    /// Keep the outgoing entry until its identity and bytes match the verified checkout.
     func publish(
         _ temporary: String, _ saved: LocalStamp, as name: String, over base: LocalReading?, budget: inout LocalBudget,
         afterSwap: (String) -> Void

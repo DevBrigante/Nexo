@@ -90,7 +90,7 @@ final class LocalDirectory {
     }
 
     /// A missing folder or a link in the source leaves that file out.
-    func parent(of path: String, create: Bool = false) throws -> LocalDirectory? {
+    func parent(of path: String, create: Bool = false, requireDirectories: Bool = false) throws -> LocalDirectory? {
         var directory = self
         for part in GitCommand.parts(path).dropLast() {
             guard !part.isEmpty, part != ".", part != ".." else { throw WorktreeProblem.folderInvalid }
@@ -101,7 +101,10 @@ final class LocalDirectory {
                 guard mkdirat(directory.fd, part, 0o700) == 0 else { throw Self.failure }
                 guard fstatat(directory.fd, part, &info, AT_SYMLINK_NOFOLLOW) == 0 else { throw WorktreeProblem.denied }
             }
-            guard info.st_mode & S_IFMT == S_IFDIR, info.st_dev == identity.device else { return nil }
+            guard info.st_mode & S_IFMT == S_IFDIR, info.st_dev == identity.device else {
+                if requireDirectories { throw LocalFilesProblem.reviewRequired }
+                return nil
+            }
             let next = openat(directory.fd, part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard next >= 0 else { throw WorktreeProblem.denied }
             var opened = stat()
@@ -112,6 +115,15 @@ final class LocalDirectory {
             directory = LocalDirectory(next, directory.chain, opened)
         }
         return directory
+    }
+
+    /// Any existing entry, even a broken link or a directory, rules out a new file.
+    func requireMissing(_ path: String) throws {
+        guard let name = GitCommand.parts(path).last else { throw WorktreeProblem.folderInvalid }
+        guard let parent = try parent(of: path, requireDirectories: true) else { return }
+        var info = stat()
+        guard fstatat(parent.fd, name, &info, AT_SYMLINK_NOFOLLOW) < 0, errno == ENOENT
+        else { throw LocalFilesProblem.reviewRequired }
     }
 
     func stamp(_ name: String) throws -> LocalStamp? {
@@ -127,7 +139,7 @@ final class LocalDirectory {
 
     /// Checkout bytes are only hashed. They can be larger than the local version being brought over.
     func read(
-        _ name: String, for purpose: Purpose, budget: inout LocalBudget
+        _ name: String, for purpose: Purpose, budget: inout LocalBudget, consume: (Data) -> Void = { _ in }
     ) throws -> (reading: LocalReading, bytes: Data)? {
         try budget.check()
         guard let before = try stamp(name) else { return nil }
@@ -154,6 +166,7 @@ final class LocalDirectory {
             guard total <= before.size else { throw LocalFilesProblem.reviewRequired }
             let chunk = Data(buffer.prefix(count))
             digest.update(data: chunk)
+            consume(chunk)
             if purpose == .copy { bytes.append(chunk) }
             if purpose != .checkout && !sensitive {
                 tail.append(chunk)

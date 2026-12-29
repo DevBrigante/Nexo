@@ -7,12 +7,12 @@ struct LocalChoice: Equatable, Sendable {
     let file: LocalFile
     let parents: [LocalIdentity]
     let reading: LocalReading
-    let replacesFile: Bool
+    let base: LocalBase?
     let tracked: Bool
 
     func matches(_ other: Self) -> Bool {
         file.path.utf8.elementsEqual(other.file.path.utf8) && parents == other.parents && reading == other.reading
-            && replacesFile == other.replacesFile && tracked == other.tracked
+            && base == other.base && tracked == other.tracked
     }
 }
 
@@ -161,7 +161,7 @@ struct LocalFileSurvey: GitWorker {
                       result.reading.stamp == stamp else { throw LocalFilesProblem.reviewRequired }
                 if result.reading.sensitive { hasProtected = true; continue }
                 choices.append(LocalChoice(
-                    file: file, parents: parent.chain, reading: result.reading, replacesFile: inventory.tree.contains(raw), tracked: tracked
+                    file: file, parents: parent.chain, reading: result.reading, base: inventory.tree[raw], tracked: tracked
                 ))
             }
             names += raw.count
