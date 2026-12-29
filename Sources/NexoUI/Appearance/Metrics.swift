@@ -727,11 +727,13 @@ enum Metrics {
         static let sectionLeading: CGFloat = 12
         static let sectionTop: CGFloat = 31
         static let sectionHintGap: CGFloat = 8
+        static let recentHeaderHeight: CGFloat = 74
         static let recentListTop: CGFloat = 16
         static let clearButtonTop: CGFloat = 36
         static let clearButtonWidth: CGFloat = 136
         static let footerTop: CGFloat = 12
         static let footerBottom: CGFloat = 18
+        static let footerHeight: CGFloat = 46
         static let footerLeading: CGFloat = 32
         static let emptyTitleLines = 2
     }
