@@ -10,6 +10,8 @@ final class WorkspaceController {
         get { shared.environment }
         set { shared.environment = newValue }
     }
+    let updates: UpdateFlow?
+    private var updatePresentation: Task<Void, Never>?
     private let canvasView: CanvasView
     private let shared: Shared
     /// For those that may still be waiting for something when the window is gone.
@@ -74,7 +76,8 @@ final class WorkspaceController {
     private var isSyncingWorkspace = false
     private var needsPanelSync = false
 
-    init(canvasView: CanvasView, environment: WindowEnvironment) {
+    init(canvasView: CanvasView, environment: WindowEnvironment, updates: UpdateFlow? = nil) {
+        self.updates = updates
         self.canvasView = canvasView
         shared = Shared(environment)
         file = WorkspaceFile(base: environment.base)
@@ -111,6 +114,11 @@ final class WorkspaceController {
         connection.onReopenIdle = { [weak self] in self?.active.resumeMissingReopen() }
         notices.onAction = { [weak self] in self?.act(on: $0) }
         notices.onTemporaryGone = { [weak self] in self?.active.tellFailureLater() }
+        if let updates {
+            updates.window = self
+            questions.updates = updates
+            questions.onAvailable = { [weak self] in self?.resumeUpdates() }
+        }
         active.takeCanvas()
     }
 
@@ -150,6 +158,12 @@ final class WorkspaceController {
 
     /// Goes to the last project used, and looks for the terminals that stayed alive.
     func start() async {
+        defer {
+            if questions.canAsk {
+                updates?.opened()
+                resumeUpdates()
+            }
+        }
         file.removeLeftovers()
         layoutFile(of: firstProject).removeLeftovers()
         let readResult = file.read()
@@ -241,6 +255,7 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        updates?.cancel()
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
         startChoice()
@@ -306,6 +321,7 @@ final class WorkspaceController {
         refreshGit(of: id, readAfter: reading)
         syncWorkspaceUI(syncPanels: false)
         saveList()
+        resumeUpdates()
     }
 
     /// Without a reading after this one, another comes later, and holds nothing.
@@ -1215,6 +1231,9 @@ final class WorkspaceController {
     /// True when the app may go. `systemExit` is when the Mac shuts down, restarts or logs out: nothing is asked, and it
     /// does not wait for long.
     func quit(systemExit: Bool = false) async -> Bool {
+        if updates?.state == .finished { return true }
+        if case .saving = updates?.state { return false }
+        updates?.cancel()
         // What is on the canvas is what goes to the disk, and a gesture halfway through is not in the document.
         canvasView.cancelArranging()
         if connection.isOfOtherVersion || isChoosingLayout {
@@ -1256,12 +1275,16 @@ final class WorkspaceController {
             active.tellFailure()
             return false
         }
+        finishSaving()
+        return true
+    }
+
+    private func finishSaving() {
         // The app is going, and whatever still arrives has nobody to be told to.
         questions.isClosed = true
         // Saved, or left as it was because the person said so.
         canvases.values.forEach { $0.stopSaving() }
         keepsListFile = true
-        return true
     }
 
     /// The Dock can also ask the app to quit, with the window out of sight or behind another app. macOS may refuse to make
@@ -1385,6 +1408,7 @@ final class WorkspaceController {
 
     private func act(on notice: CanvasNotice) {
         switch notice {
+        case .update: updates?.runMenu()
         case .noService, .otherVersion:
             notices.dismiss(notice)
             Task {
@@ -1423,4 +1447,103 @@ extension TerminalState {
     func isInFolder(of workspace: Workspace) -> Bool {
         folder == workspace.folder || folder.utf8.starts(with: (workspace.folder + "/").utf8)
     }
+}
+
+extension WorkspaceController: UpdateWindow {
+    var canReviewUpdate: Bool {
+        guard questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy,
+              canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
+              canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil
+        else { return false }
+        // Keep the resolution alive underneath an update question. All other questions go first.
+        guard let modal = canvasView.modal else { return true }
+        guard let resolver = active.comparer.resolver else { return false }
+        return modal === resolver.view && !resolver.view.state.isIntegrating
+    }
+
+    func updateChanged() {
+        guard let updates else { return }
+        notices.showUpdate(updates.state.notice)
+        presentUpdateIfPossible()
+    }
+
+    func updateResult(_ result: UpdateNotice) {
+        notices.notifyForAMoment(.update(result))
+    }
+
+    private func resumeUpdates() {
+        guard let updates, canReviewUpdate else { return }
+        if isShowingProject, active.isOnScreen, canvasView.modal == nil { updates.projectOpened() }
+        updates.resume()
+        presentUpdateIfPossible()
+    }
+
+    private func presentUpdateIfPossible() {
+        guard let updates, canReviewUpdate else { return }
+        switch updates.state {
+        case .found:
+            guard updatePresentation == nil else { return }
+            updatePresentation = Task { [weak self] in
+                guard let self else { return }
+                let programs = await connection.inspectProgramsForUpdate(within: environment.timeout)
+                updatePresentation = nil
+                guard case .found = updates.state, canReviewUpdate else { return }
+                showUpdateDialog(busy: programs?.isEmpty == false)
+            }
+        case .ask:
+            if canvasView.modal == nil { showUpdateDialog() }
+        case .confirm, .details, .notSaved: showUpdateDialog()
+        default: break
+        }
+    }
+
+    private func stepAsideForUpdate() {
+        guard let resolver = active.comparer.resolver, resolver.isShown else { return }
+        resolver.view.keepKeyboard()
+        resolver.stepAside()
+    }
+
+    private func showUpdateDialog(busy: Bool = false) {
+        guard let updates, let dialog = updates.dialog(home: environment.home, busy: busy) else { return }
+        stepAsideForUpdate()
+        questions.show(dialog) { [weak updates] answer in
+            guard let answer else { return }
+            updates?.answer(answer == 1)
+        }
+    }
+
+    private func conflictsForUpdate() -> [UpdateLoss.Conflict] {
+        canvases.compactMap { id, canvas in
+            guard let state = canvas.comparer.resolver?.view.state, !state.choices.isEmpty else { return nil }
+            return UpdateLoss.Conflict(project: id, branch: state.sourceBranch, choices: state.choices)
+        }.sorted { $0.project.uuidString < $1.project.uuidString }
+    }
+
+    func inspectUpdateLoss() async -> UpdateLoss? {
+        guard let programs = await connection.inspectProgramsForUpdate(within: environment.timeout) else { return nil }
+        return UpdateLoss(programs: programs, conflicts: conflictsForUpdate())
+    }
+
+    func saveForUpdate(_ approved: UpdateLoss) async -> UpdateFlow.SaveResult {
+        questions.isLeaving = true
+        stepAsideForUpdate()
+        startChoice()
+        active.finishLoading()
+        let saving = LoadingView.savingUpdate(theme: canvasView.theme)
+        canvasView.show(loading: saving)
+        environment.announce(saving.title.text + ". " + saving.subtitle.text)
+        defer {
+            if !questions.isClosed {
+                questions.isLeaving = false
+                if canvasView.loading === saving { canvasView.show(loading: nil) }
+                active.tellFailureLater()
+            }
+        }
+        guard saveEverything() else { return .failed(noSpace: false) }
+        let result = await connection.endForUpdate(approved, within: environment.timeout) { self.conflictsForUpdate() }
+        if result == .ended { finishSaving() }
+        return result
+    }
+
+    func finishUpdate() { environment.quit() }
 }

@@ -216,21 +216,8 @@ final class UpdateFlow {
     }
 
     private func check(_ package: Package, _ review: Review) {
-        state = .checking(package)
-        task = Task {
-            guard !Task.isCancelled else { return }
-            do throws(UpdateFailure) {
-                try await engine.preflight(package.id)
-                guard !Task.isCancelled else { return }
-                state = .waiting(package, review)
-                resume()
-            } catch {
-                guard !Task.isCancelled else { return }
-                let keep = error == .noSpace || error == .noAccess
-                if !keep { engine.discard(package.id) }
-                state = .problem(Offer(release: package.release, retained: keep ? package.id : nil), error)
-            }
-        }
+        state = .waiting(package, review)
+        resume()
     }
 
     /// A question or project switch may have started during the download or even while reading the service.
@@ -238,6 +225,16 @@ final class UpdateFlow {
         guard case .waiting(let package, let review) = state, let window, window.canReviewUpdate else { return }
         state = .reviewing(package)
         task = Task {
+            guard !Task.isCancelled else { return }
+            do throws(UpdateFailure) {
+                try await engine.preflight(package.id)
+            } catch {
+                guard !Task.isCancelled else { return }
+                let keep = error == .noSpace || error == .noAccess
+                if !keep { engine.discard(package.id) }
+                state = .problem(Offer(release: package.release, retained: keep ? package.id : nil), error)
+                return
+            }
             guard !Task.isCancelled else { return }
             let loss = await window.inspectUpdateLoss()
             guard !Task.isCancelled else { return }
@@ -253,6 +250,9 @@ final class UpdateFlow {
                 state = .notSaved(package, noSpace: false)
                 return
             }
+            if case .approved(let previous) = review, previous != loss {
+                return reviewChange(package, loss)
+            }
             if !loss.isEmpty, review != .approved(loss) {
                 state = .confirm(package, loss)
                 return
@@ -261,7 +261,7 @@ final class UpdateFlow {
             switch await window.saveForUpdate(loss) {
             case .failed(let noSpace): state = .notSaved(package, noSpace: noSpace)
             case .changed(let latest):
-                if latest.isEmpty { check(package, .requested) } else { state = .confirm(package, latest) }
+                reviewChange(package, latest)
             case .ended:
                 history.record(from: current, to: package.release.version)
                 do throws(UpdateFailure) {
@@ -273,5 +273,13 @@ final class UpdateFlow {
                 window.finishUpdate()
             }
         }
+    }
+
+    /// When all risks went away there is no longer a destructive action to describe. Return to the offer
+    /// with the verified package instead of shutting down under a different set of circumstances.
+    private func reviewChange(_ package: Package, _ latest: UpdateLoss) {
+        state = latest.isEmpty
+            ? .found(Offer(release: package.release, retained: package.id))
+            : .confirm(package, latest)
     }
 }
