@@ -1061,4 +1061,65 @@ enum Metrics {
         static let buttonsRight: CGFloat = 27
         static let buttonsBottom: CGFloat = 23
     }
+
+    /// Lateral panel "Conexão entre agentes" (`cliPanel`, `cliNone`, `cliAllReady`, etc.).
+    enum AgentPanel {
+        static let width: CGFloat = 430
+        static let maxHeight: CGFloat = 636
+        static let rightMargin: CGFloat = 20
+        static let regularTop: CGFloat = 70
+        static let narrowTop: CGFloat = 62
+        /// Windows shorter than this use the compact top and bottom margins from `cliPanel-estreita`.
+        static let narrowWindowHeight: CGFloat = 700
+        static let regularBottomGap: CGFloat = 20
+        static let narrowBottomGap: CGFloat = 12
+        static let radius: CGFloat = 17
+        static let shadow: CGFloat = 30
+        static let header: CGFloat = 56
+        static let headerLeading: CGFloat = 22
+        static let headerDrop: CGFloat = 1
+        static let closeSize: CGFloat = 18
+        static let closeHit: CGFloat = 32
+        static let closeTrailing: CGFloat = 13
+        static let contentLeading: CGFloat = 26
+        static let contentTrailing: CGFloat = 26
+        /// Below the 1 pt header divider, matching `y = 76` in `cliPanel`.
+        static let contentTop: CGFloat = 19
+        static let introLineHeight: CGFloat = 18
+        static let introToDivider: CGFloat = 14
+        static let dividerToRow: CGFloat = 18
+        static let rowBottom: CGFloat = 10
+        static let iconSize: CGFloat = 18
+        static let iconToText: CGFloat = 10
+        /// Indentation of notes, secondary actions, and capability rows below the CLI name.
+        static let textIndent: CGFloat = iconSize + iconToText
+        static let rowHeaderHeight: CGFloat = 18
+        static let headerToBody: CGFloat = 8
+        static let statusToAction: CGFloat = 14
+        static let noteLineHeight: CGFloat = 18
+        static let noteBottom: CGFloat = 4
+        static let secondaryActionHeight: CGFloat = 28
+        static let capabilityHeight: CGFloat = 22
+        static let emptyTitleToBody: CGFloat = 10
+        static let emptyBodyLineHeight: CGFloat = 20
+        /// Bottom scroll gradient (`Fim da lista`) and rounded cap.
+        static let fadeHeight: CGFloat = 40
+        static let fadeCapHeight: CGFloat = 17
+        static let focusRadius: CGFloat = 6
+        static let cliErrorMaxLines = 2
+        static let scrollStep: CGFloat = 44
+    }
+
+    /// Block layout for CLI install and remove confirmation dialogs (`cliAsk`, `cliAskCodex`, `cliAskAgy`, `cliRemove`).
+    enum AgentDialog {
+        /// Allows `cliAsk-estreita` (461 pt tall) to fit centered in a 640 × 480 window without scrolling.
+        static let minMargin: CGFloat = 8
+        static let textPitch: CGFloat = 17.5
+        static let monoPitch: CGFloat = 19
+        static let strongMinAdvance: CGFloat = 30
+        static let paragraphGap: CGFloat = 8
+        static let monoGap: CGFloat = 11
+        static let fadeHeight: CGFloat = 24
+        static let buttonWidth: CGFloat = 110
+    }
 }

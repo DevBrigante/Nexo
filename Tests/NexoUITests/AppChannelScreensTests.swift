@@ -31,7 +31,7 @@ final class FrontWindow: NSWindow {
         let item = try #require(NexoApp.menu(channel: channel).items.first), menu = try #require(item.submenu)
         #expect(item.title == channel.name && menu.title == channel.name)
         #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title)
-            == ["Sobre o \(channel.name)", "Ocultar \(channel.name)", "Encerrar \(channel.name)"])
+            == ["Sobre o \(channel.name)", "Conexão entre agentes…", "Ocultar \(channel.name)", "Encerrar \(channel.name)"])
     }
 
     /// The version and the build are the ones of the `Info.plist`, which macOS reads.

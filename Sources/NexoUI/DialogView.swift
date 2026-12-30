@@ -18,9 +18,11 @@ final class DialogView: ModalView {
     let text: TextLabel
     let programList: ProgramListView?
     let releaseNotes: ReleaseNotesView?
+    let blocksView: DialogBlocksView?
     var scrollArea: DialogListView? {
         if let programList { return programList }
-        return releaseNotes
+        if let releaseNotes { return releaseNotes }
+        return blocksView
     }
     private let updateBody: DialogContent.UpdateBody?
     let warning: TextLabel?
@@ -52,6 +54,7 @@ final class DialogView: ModalView {
         title = TextLabel(content.title, font: content.layout.titleFont, color: tokens.text.ns)
         text = TextLabel(content.text, font: content.layout.textFont, color: tokens.text.ns, lines: content.textLines)
         programList = content.programs.isEmpty ? nil : ProgramListView(items: content.programs, theme: theme)
+        blocksView = content.blocks.isEmpty ? nil : DialogBlocksView(blocks: content.blocks, theme: theme)
         updateBody = content.updateBody
         switch content.updateBody {
         case .found(let notes, let busy):
@@ -104,7 +107,9 @@ final class DialogView: ModalView {
         }
         closeButton = IconButton(.close, size: Metrics.Dialog.close, label: content.buttons[0].title, theme: theme)
         super.init(theme: theme)
-        let labels: [NSView?] = [title, text, scrollArea, warning, secondary, note, busyHint]
+        let labels: [NSView?] = content.blocks.isEmpty
+            ? [title, text, scrollArea, warning, secondary, note, busyHint]
+            : [title, scrollArea]
         for case let view? in labels { card.addSubview(view) }
         for paragraph in paragraphs { card.addSubview(paragraph.label) }
         for button in buttons { card.addSubview(button) }
@@ -112,7 +117,8 @@ final class DialogView: ModalView {
         addSubview(card)
         for (index, button) in buttons.enumerated() { button.onClick = { onAnswer(index) } }
         closeButton.onClick = { onAnswer(0) }
-        secondary.setAccessibilityElement(!content.secondary.isEmpty)
+        text.setAccessibilityElement(content.blocks.isEmpty)
+        secondary.setAccessibilityElement(content.blocks.isEmpty && !content.secondary.isEmpty)
         title.accessibleText = content.spokenTitle
         text.accessibleText = content.spokenText
         secondary.accessibleText = content.spokenSecondary
@@ -162,6 +168,14 @@ final class DialogView: ModalView {
             size.height = layoutUpdate(updateBody, width: width, maxHeight: maxHeight)
         } else if !paragraphs.isEmpty {
             size.height = max(size.height, (layoutParagraphs(width: width) + bottomChrome).rounded())
+        } else if let blocksView {
+            let blockMaxHeight = max(0, bounds.height - Metrics.AgentDialog.minMargin * 2)
+            blocksView.measure(width: width)
+            let availableBlocks = max(0, blockMaxHeight - shape.textY - bottomChrome)
+            let blocksHeight = min(blocksView.naturalHeight, availableBlocks)
+            blocksView.frame = CGRect(x: D.margin, y: shape.textY, width: width, height: blocksHeight)
+            blocksView.layoutSubtreeIfNeeded()
+            size.height = max(shape.size.height, (shape.textY + blocksHeight + bottomChrome).rounded())
         } else if let programList {
             func pitchedHeight(_ label: TextLabel, width: CGFloat) -> CGFloat {
                 if let pitch = shape.secondaryPitch { return CGFloat(label.lineCount(forWidth: width)) * pitch }
@@ -203,12 +217,14 @@ final class DialogView: ModalView {
                 x: D.margin, y: secondary.frame.maxY + shape.lineSpacing, width: noteWidth, height: noteHeight
             )
         }
-        if updateBody == nil, paragraphs.isEmpty {
+        if updateBody == nil, paragraphs.isEmpty, blocksView == nil {
             let textEnd = (note ?? secondary).frame.maxY
             size.height = max(size.height, textEnd + bottomChrome)
         }
         let cardX = ((bounds.width - size.width) / 2).rounded()
-        let minY = D.margin, maxY = max(D.margin, bounds.height - D.margin - size.height)
+        let verticalMargin = blocksView != nil && size.height > bounds.height - D.margin * 2
+            ? Metrics.AgentDialog.minMargin : D.margin
+        let minY = verticalMargin, maxY = max(verticalMargin, bounds.height - verticalMargin - size.height)
         let centeredY = min(max(minY, ((bounds.height - size.height) / 2 - shape.aboveMiddle).rounded()), maxY)
         let cardY = cardYAvoidingTarget(
             centered: CGRect(x: cardX, y: centeredY, width: size.width, height: size.height),
@@ -349,7 +365,7 @@ final class DialogView: ModalView {
         default: break
         }
         guard let programList = scrollArea, programList.canScroll,
-              updateBody == nil || window?.firstResponder === programList else { return }
+              (updateBody == nil && blocksView == nil) || window?.firstResponder === programList else { return }
         switch event.charactersIgnoringModifiers {
         case Direction.down.key: programList.scroll(by: programList.step)
         case Direction.up.key: programList.scroll(by: -programList.step)
@@ -363,7 +379,7 @@ final class DialogView: ModalView {
 
     private func moveFocus(by step: Int) {
         var stops: [NSView] = buttons
-        if updateBody != nil, let scrollArea, scrollArea.canScroll { stops.append(scrollArea) }
+        if (updateBody != nil || blocksView != nil), let scrollArea, scrollArea.canScroll { stops.append(scrollArea) }
         let current = stops.firstIndex { window?.firstResponder === $0 } ?? 0
         window?.makeFirstResponder(stops[(current + step + stops.count) % stops.count])
     }

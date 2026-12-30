@@ -19,6 +19,8 @@ protocol HandoffWindow: AnyObject {
 @MainActor
 final class HandoffFlow {
     weak var window: (any HandoffWindow)?
+    /// Every one, also those that no notice tells.
+    var onRefused: ((HandoffRefusal) -> Void)?
     private let connection: ServiceConnection
     private let questions: QuestionBoard
     private let notices: NoticeBoard
@@ -127,6 +129,7 @@ final class HandoffFlow {
 
     /// It says "this terminal", so it is only for the project on the screen.
     private func refused(_ refusal: HandoffRefusal) {
+        onRefused?(refusal)
         guard isOnScreen(refusal.terminal) else { return }
         self.refusal = refusal
         resume()

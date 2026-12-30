@@ -68,7 +68,7 @@ while IFS= read -r file; do
         Sources/NexoService/* | Sources/nexo-service/* | Sources/NexoMCP/* | Sources/nexo-mcp/* | Sources/NexoProtocol/* | Sources/NexoProcess/* | Sources/NexoStorage/* | Sources/NexoHandoff/* | Sources/NexoUpdate/*) outsideEmulator+=("$file") ;;
     esac
     case "$file" in
-        Sources/NexoService/GitCommand.swift) ;;
+        Sources/NexoService/GitCommand.swift | Sources/NexoUI/AgentCLIRunner.swift) ;;
         *) outsideGit+=("$file") ;;
     esac
     case "$file" in
