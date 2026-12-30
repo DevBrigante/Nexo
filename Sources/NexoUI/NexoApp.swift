@@ -76,7 +76,8 @@ public enum NexoApp {
         channel == .production ? updates : nil
     }
 
-    static func menu(channel: AppChannel = .current, updates: UpdateFlow? = nil) -> NSMenu {
+    /// `connectsTerminals` is for when there is something to carry what they ask each other.
+    static func menu(channel: AppChannel = .current, updates: UpdateFlow? = nil, connectsTerminals: Bool = false) -> NSMenu {
         func submenu(_ title: String, _ items: [NSMenuItem]) -> NSMenuItem {
             let menu = NSMenu(title: title)
             items.forEach(menu.addItem)
@@ -129,10 +130,14 @@ public enum NexoApp {
             .separator(),
             NSMenuItem(title: "Ação do aviso", action: #selector(CanvasWindow.performNoticeAction), keyEquivalent: ""),
         ]))
+        let connect = NSMenuItem(
+            title: "Conectar a outro terminal…", action: #selector(CanvasWindow.connectTerminal), keyEquivalent: ""
+        )
         menuBar.addItem(submenu("Terminal", [
             NSMenuItem(title: "Fechar terminal", action: #selector(CanvasWindow.closeTerminal), keyEquivalent: "w"),
             NSMenuItem(title: "Ampliar terminal", action: #selector(CanvasWindow.toggleEnlargedTerminal), keyEquivalent: ""),
             NSMenuItem(title: "Ir para o canvas", action: #selector(CanvasWindow.returnFocusToCanvas), keyEquivalent: ""),
+        ] + (connectsTerminals ? [connect] : []) + [
             .separator(),
         ] + neighbors))
         menuBar.addItem(submenu("Editar", [

@@ -123,6 +123,7 @@ final class CanvasView: NSView {
     private let highlightedFrameLayer = WorldView()
     private let dialogLayer = LayerView()
     private(set) lazy var arrange = ArrangeInteraction(canvas: self)
+    private(set) lazy var wiring = WireInteraction(canvas: self)
 
     /// `notifications` is where macOS tells about the app.
     init(theme: Theme, notifications: NotificationCenter = .default) {
@@ -140,7 +141,7 @@ final class CanvasView: NSView {
         addSubview(emptyCanvasView)
         // From the bottom to the top.
         for layerView in [
-            areasLayer, framesLayer, previewLayer, arrange.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
+            areasLayer, framesLayer, previewLayer, arrange.overlay, wiring.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
             panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
         ] {
             layerView.frame = bounds
@@ -195,7 +196,10 @@ final class CanvasView: NSView {
             syncDialogHighlight()
             framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
-            if !arrange.hasItsElements { cancelArranging() }
+            if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
+            for view in newValue where view.moreActions == nil {
+                view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
+            }
             hideOtherFrames()
             updateChromeVisibility()
             contentChanged()
@@ -258,11 +262,13 @@ final class CanvasView: NSView {
 
     /// The same, of an area of the document.
     func shown(_ area: CGRect) -> CGRect { shownCamera.toView(area) }
+    func shownPoint(_ point: CGPoint) -> CGPoint { shown(CGRect(origin: point, size: .zero)).origin }
 
     /// Something came or left under the pointer, which may not move for a while.
     private func contentChanged() {
         layoutSubtreeIfNeeded()
         arrange.refresh()
+        wiring.refresh()
         elementViews.forEach { $0.updateHover() }
         updateCursor()
     }
@@ -428,10 +434,15 @@ final class CanvasView: NSView {
     /// Behind something the person has to leave first. The menu still works then, and nothing it does may reach the elements.
     var isCovered: Bool { hasCard || window?.attachedSheet != nil }
 
-    /// In the middle of something that a question would cancel: moving, resizing or selecting elements, drawing one, selecting
-    /// text, or going to another project.
-    var isBusy: Bool { isArranging || isDrawing || isToolActive || isContentDrag || isChangingWorkspace }
+    /// In the middle of something that a question would cancel: moving, resizing, selecting or joining elements, drawing one,
+    /// selecting text, or going to another project.
+    var isBusy: Bool {
+        isArranging || isDrawing || isToolActive || isContentDrag || isChangingWorkspace || wiring.isChoosing
+    }
     private var wasBusy = false
+
+    /// The choice of a terminal with the keyboard started or ended.
+    func wiringChanged() { busyMayHaveChanged() }
 
     private func busyMayHaveChanged() {
         let ended = wasBusy && !isBusy
@@ -453,6 +464,7 @@ final class CanvasView: NSView {
     /// take keys of their own.
     var takesCommands: Bool {
         canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil && agentConnectionPanel == nil
+            && !wiring.isChoosing
     }
     /// Whether there is a project to go to.
     var hasProjects = false
@@ -1003,9 +1015,11 @@ final class CanvasView: NSView {
         case drawing(AreaDrawing)
         /// To move, to resize or to select. `arrange` has the rest.
         case arranging
+        /// To pull a wire. `wiring` has the rest.
+        case wiring
         /// What is left of a press that ended before the release.
         case cancelled
-        /// The same, when `arrange` had it. It still counts as the gesture until the release.
+        /// The same, when `arrange` or `wiring` had it. It still counts as the gesture until the release.
         case arrangingCancelled
     }
 
@@ -1052,6 +1066,7 @@ final class CanvasView: NSView {
         cancelArranging()
         if isArranging { press = .cancelled }
         arrange.pointerMoved(to: nil)
+        wiring.pointerMoved(to: nil)
     }
 
     @objc private func appCameToFront() {
@@ -1173,6 +1188,11 @@ final class CanvasView: NSView {
                 press = .drawing(AreaDrawing(from: start, slack: CanvasMetrics.clickSlack / camera.scale))
                 onGesture?()
                 onStartDrawing?(start)
+            } else if let source = wiring.source(at: point) {
+                // Before the edge that resizes, which goes on above and below the port.
+                press = .wiring
+                wiring.press(source, at: point)
+                onGesture?()
             } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
                 press = .arranging
                 arrange.pressToSelect(frameView, at: point)
@@ -1236,6 +1256,15 @@ final class CanvasView: NSView {
             press = .none
             pointer = bounds.contains(point) ? point : nil
             arrange.release()
+            updateCursor(endingCanvasGesture: true)
+        case (.leftMouseDragged, .wiring):
+            pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
+            wiring.drag(to: point)
+        case (.leftMouseUp, .wiring):
+            press = .none
+            pointer = bounds.contains(point) ? point : nil
+            wiring.release()
             updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
@@ -1512,6 +1541,11 @@ final class CanvasView: NSView {
             if isEsc { deactivateTool() }
             return true
         }
+        if wiring.isChoosing, modal == nil {
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+            wiring.takeKey(event)
+            return true
+        }
         guard isEsc, modal == nil else { return false }
         if openingView != nil {
             onCancelReading?()
@@ -1554,7 +1588,7 @@ final class CanvasView: NSView {
     /// From the press to the release, also after it was cancelled.
     var isArranging: Bool {
         switch press {
-        case .arranging, .arrangingCancelled: true
+        case .arranging, .wiring, .arrangingCancelled: true
         case .none, .forwarded, .drawing, .cancelled: false
         }
     }
@@ -1566,6 +1600,14 @@ final class CanvasView: NSView {
     /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.
     @discardableResult
     func cancelArranging() -> ArrangeGesture.Kind? {
+        if case .wiring = press {
+            press = .arrangingCancelled
+            wiring.cancel()
+            updateCursor(endingCanvasGesture: true)
+            return nil
+        }
+        // With the keyboard there is no press.
+        wiring.cancel()
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
         let kind = arrange.cancel()
@@ -1578,6 +1620,14 @@ final class CanvasView: NSView {
         guard modal == nil, enlarged == nil, !isToolActive, !isControl(point) else { return false }
         if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
         guard let found = view(at: point), !(found is Clickable) else { return false }
+        return found === self || found.isDescendant(of: framesLayer)
+    }
+
+    /// Whether a press here may be for the port of a terminal.
+    func canPullWire(at point: CGPoint) -> Bool {
+        guard !isCovered, !isOpeningData, enlarged == nil, !isToolActive, !isControl(point) else { return false }
+        if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
+        guard let found = view(at: point), !(found is IconButton) else { return false }
         return found === self || found.isDescendant(of: framesLayer)
     }
 
@@ -1703,10 +1753,12 @@ final class CanvasView: NSView {
     private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false, isMove: Bool = false) {
         guard ownsPointer else {
             arrange.pointerMoved(to: nil)
+            wiring.pointerMoved(to: nil)
             appliedCursor = nil
             return
         }
-        arrange.pointerMoved(to: pointer)
+        wiring.pointerMoved(to: pointer)
+        arrange.pointerMoved(to: pointer.flatMap { wiring.source(at: $0) } == nil && wiring.cursorInUse == nil ? pointer : nil)
         var shown = cursorInUse ?? pointer.flatMap(cursor)
         // Out of the canvas, reset to the arrow only when a canvas gesture ends or the drawing cursor leaves.
         if shown == nil, pointer == nil {
@@ -1729,7 +1781,7 @@ final class CanvasView: NSView {
     /// Of the gesture, wherever the pointer goes. `nil` while there is none.
     private var cursorInUse: NSCursor? {
         if case .drawing = press { return Cursors.drawing }
-        return arrange.cursorInUse
+        return wiring.cursorInUse ?? arrange.cursorInUse
     }
 
     /// `nil` at the edges, where macOS shows how the window resizes, and over what is inside an element that sets its own.
@@ -1741,6 +1793,7 @@ final class CanvasView: NSView {
         }
         if isToolActive, !isControl(point), isPreparing(at: point) { return .arrow }
         if isToolActive, !isControl(point) { return Cursors.drawing }
+        if wiring.source(at: point) != nil { return .pointingHand }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         if let button = found as? Clickable { return button.isEnabled ? .pointingHand : .arrow }
@@ -1784,7 +1837,7 @@ final class CanvasView: NSView {
         if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.
-        if pointerReaches(screen) { return arrange.cursor(at: pointer) }
+        if pointerReaches(screen) { return wiring.source(at: pointer) != nil ? .pointingHand : arrange.cursor(at: pointer) }
         // At the edges it is the one macOS already shows.
         return cursor(at: pointer) ?? .current
     }
@@ -1823,6 +1876,7 @@ final class CanvasView: NSView {
         elementViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         arrange.apply(newTheme)
+        wiring.apply(newTheme)
         tip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
         worktreePanel?.apply(newTheme)

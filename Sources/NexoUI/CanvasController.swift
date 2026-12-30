@@ -443,6 +443,7 @@ final class CanvasController {
         canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
+        canvasView.wiring.onConsider = { [weak self] in self?.present($0) }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
         canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
@@ -2148,6 +2149,16 @@ final class CanvasController {
     func toggleEnlargedFocused() {
         guard canToggleEnlarged, let target = elementInUse else { return }
         toggleEnlarged(target.elementID)
+    }
+
+    /// Whether the terminal in use may be joined to another.
+    var canConnectTerminal: Bool {
+        canvasView.takesCommands && current.map { !canvasView.wiring.targets(from: $0).isEmpty } == true
+    }
+
+    /// The person picks the other one with the keyboard.
+    func connectTerminal() {
+        if canConnectTerminal, let current { _ = canvasView.wiring.choose(from: current) }
     }
 
     var canReturnFocusToCanvas: Bool {

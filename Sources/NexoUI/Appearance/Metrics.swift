@@ -376,6 +376,27 @@ enum Metrics {
         static let lassoRadius: CGFloat = 3
     }
 
+    /// What joins two terminals, and what pulling one shows.
+    enum Wire {
+        static let port: CGFloat = 13
+        /// How far from its middle it takes a press.
+        static let portTarget: CGFloat = 10
+        /// From the top of the frame, in the document. The same for where the preview touches the other terminal.
+        static let portOffset: CGFloat = 142
+        static let targetOffset: CGFloat = 116
+        static let targetDot: CGFloat = 15
+        /// From the other frame to its outline, and what the corners have more than the ones of the frame.
+        static let targetDistance: CGFloat = 2
+        static let targetRadius: CGFloat = 1
+        static let previewThickness: CGFloat = 2
+        static let previewDash: [CGFloat] = [5, 4]
+        /// From each end to the point that pulls the curve there.
+        static let previewStart = CGSize(width: 10, height: 64)
+        static let previewEnd = CGSize(width: 16, height: 40)
+        /// With less than this between the ends, it hangs less.
+        static let previewReach: CGFloat = 105
+    }
+
     /// What can be done to the selected terminals.
     enum SelectionBar {
         static let y: CGFloat = 59
