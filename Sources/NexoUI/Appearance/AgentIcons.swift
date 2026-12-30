@@ -67,10 +67,12 @@ enum AgentArtwork {
     ) {
         guard let graphics = NSGraphicsContext.current else { return }
         let context = graphics.cgContext
-        let pixels = VectorDrawing.pixelSize(for: rect.size, in: context)
+        let target = VectorDrawing.deviceAlignedTarget(for: rect, in: context)
         let file = fileName(for: agent, theme: theme, map: map)
-        if let image = store.image(named: file, pixelWidth: pixels.width, pixelHeight: pixels.height) {
-            VectorDrawing.draw(image, in: rect, context: context, isFlipped: graphics.isFlipped)
+        if let image = store.image(named: file, pixelWidth: target.pixelWidth, pixelHeight: target.pixelHeight),
+           target.userRect.width > 0, target.userRect.height > 0,
+           target.userRect.origin.x.isFinite, target.userRect.origin.y.isFinite {
+            VectorDrawing.draw(image, in: target.userRect, context: context, isFlipped: graphics.isFlipped)
         } else {
             Icon.terminal.draw(in: rect, color: fallbackColor)
         }

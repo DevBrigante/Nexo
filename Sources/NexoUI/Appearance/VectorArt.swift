@@ -150,12 +150,48 @@ final class VectorDrawing: @unchecked Sendable {
         }
     }
 
-    /// Physical pixel size needed to draw `size` sharply in `context`, accounting for canvas zoom and display scale.
-    static func pixelSize(for size: CGSize, in context: CGContext) -> (width: Int, height: Int) {
-        let device = context.convertToDeviceSpace(size)
-        let width = min(Self.maxPixelDimension, max(1, Int(abs(device.width).rounded(.up))))
-        let height = min(Self.maxPixelDimension, max(1, Int(abs(device.height).rounded(.up))))
-        return (width, height)
+    struct AlignedTarget: Equatable, Sendable {
+        let userRect: CGRect
+        let deviceRect: CGRect
+        let pixelWidth: Int
+        let pixelHeight: Int
+    }
+
+    private static let snapEpsilon: CGFloat = 1e-6
+
+    /// Rounds a positive pixel dimension to the nearest integer, absorbing small floating-point error.
+    static func snapDimension(_ value: CGFloat) -> Int {
+        guard value.isFinite, value > 0 else { return 1 }
+        return min(maxPixelDimension, max(1, Int((value - snapEpsilon).rounded())))
+    }
+
+    /// Rounds a device-space pixel boundary to an integer, absorbing small floating-point error.
+    static func snapCoordinate(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite else { return 0 }
+        return (value - snapEpsilon).rounded()
+    }
+
+    /// Snaps `rect` to integer device pixels centered on `rect` so cached bitmaps blit 1:1 without fractional
+    /// resampling or shifting the icon center by more than half a pixel.
+    static func deviceAlignedTarget(for rect: CGRect, in context: CGContext) -> AlignedTarget {
+        let device = context.convertToDeviceSpace(rect).standardized
+        let pixelWidth = snapDimension(device.width)
+        let pixelHeight = snapDimension(device.height)
+        let minX = snapCoordinate(device.midX - CGFloat(pixelWidth) / 2)
+        let minY = snapCoordinate(device.midY - CGFloat(pixelHeight) / 2)
+        let snappedDevice = CGRect(
+            x: minX,
+            y: minY,
+            width: CGFloat(pixelWidth),
+            height: CGFloat(pixelHeight)
+        )
+        let snappedUser = context.convertToUserSpace(snappedDevice).standardized
+        return AlignedTarget(
+            userRect: snappedUser,
+            deviceRect: snappedDevice,
+            pixelWidth: pixelWidth,
+            pixelHeight: pixelHeight
+        )
     }
 
     private func draw(_ element: Element, in context: CGContext) {

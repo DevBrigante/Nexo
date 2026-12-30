@@ -41,7 +41,7 @@ struct AgentIconView: View {
     @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        let pixels = max(1, Int((size * displayScale).rounded(.up)))
+        let pixels = VectorDrawing.snapDimension(size * displayScale)
         Group {
             if let cgImage = AgentArtwork.cgImage(for: agent, theme: theme, pixelSize: pixels, store: store, map: slugMap) {
                 Image(decorative: cgImage, scale: displayScale)
@@ -90,7 +90,7 @@ struct BrandMarkView: View {
 
     var body: some View {
         let size = Metrics.Welcome.brandSize
-        let pixels = max(1, Int((size * displayScale).rounded(.up)))
+        let pixels = VectorDrawing.snapDimension(size * displayScale)
         Group {
             if let cgImage = BrandArtwork.cgImage(for: channel, pixelSize: pixels, store: store) {
                 Image(decorative: cgImage, scale: displayScale)
