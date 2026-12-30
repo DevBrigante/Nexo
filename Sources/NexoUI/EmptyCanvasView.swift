@@ -30,17 +30,16 @@ final class EmptyCanvasView: NSView {
     }
     private var gitHint = GitHint.none
     private var tokens: Tokens
-    private var folderIconRect = CGRect.zero
-    private var hintIconRect = CGRect.zero
+    private var folderRect = CGRect.zero
 
     init(theme: Theme) {
         tokens = .of(theme)
         title = TextLabel(font: Fonts.emptyTitle, color: tokens.text.ns, centered: true)
-        path = TextLabel(font: Fonts.emptyPath, color: tokens.secondary.ns, centered: true)
+        path = TextLabel(font: Fonts.projectPath, color: tokens.secondary.ns, centered: true)
         hint = TextLabel(
-            "Aperte + e desenhe onde o terminal vai ficar.", font: Fonts.emptyHint, color: tokens.secondary.ns
+            "Aperte + e desenhe onde o terminal vai ficar.", font: Fonts.emptyHint, color: tokens.text.ns, centered: true
         )
-        footnote = TextLabel(font: Fonts.emptyFootnote, color: tokens.secondary.ns, centered: true)
+        footnote = TextLabel(font: Fonts.body, color: tokens.secondary.ns, centered: true)
         super.init(frame: .zero)
         for view in [title, path, hint, footnote] { addSubview(view) }
     }
@@ -55,7 +54,6 @@ final class EmptyCanvasView: NSView {
         path.accessibleText = abbreviated
         self.gitHint = gitHint
         footnote.text = gitHint.text
-        footnote.font = gitHint == .noCommits ? Fonts.emptyHint : Fonts.emptyFootnote
         footnote.isHidden = gitHint == .none
         needsLayout = true
         needsDisplay = true
@@ -65,7 +63,7 @@ final class EmptyCanvasView: NSView {
         tokens = .of(theme)
         title.color = tokens.text.ns
         path.color = tokens.secondary.ns
-        hint.color = tokens.secondary.ns
+        hint.color = tokens.text.ns
         footnote.color = tokens.secondary.ns
         needsDisplay = true
     }
@@ -81,27 +79,21 @@ final class EmptyCanvasView: NSView {
 
         // Always in the same place: what Git says comes later, and must not move the rest. Neither do the letters of a name,
         // which macOS may take from a taller font.
-        let middle = bounds.midY.rounded()
-        folderIconRect = CGRect(
-            x: ((bounds.width - E.icon) / 2).rounded(), y: middle - E.aboveMiddle, width: E.icon, height: E.icon
+        let middle = min(bounds.midY, bounds.height - E.belowMiddle).rounded()
+        let picture = FolderPicture.size
+        folderRect = CGRect(
+            x: ((bounds.width - picture.width) / 2).rounded(), y: middle - E.aboveMiddle, width: picture.width, height: picture.height
         )
-        title.place(x: contentX, midY: middle - E.titleAboveMiddle, width: contentWidth)
-        path.place(x: contentX, midY: middle + E.pathBelowMiddle, width: contentWidth)
-
-        let hintTextWidth = min(hint.naturalWidth, max(0, contentWidth - E.hintIcon - E.hintIconGap))
-        let hintRowWidth = E.hintIcon + E.hintIconGap + hintTextWidth
-        // In a narrow window it moves to the left to fit.
-        let hintRowX = max(contentX, min((bounds.midX - E.hintLeading).rounded(), contentX + contentWidth - hintRowWidth))
-        let hintMidY = middle + E.hintBelowMiddle
-        hintIconRect = CGRect(x: hintRowX, y: (hintMidY - E.hintIcon / 2).rounded(), width: E.hintIcon, height: E.hintIcon)
-        hint.place(x: hintRowX + E.hintIcon + E.hintIconGap, midY: hintMidY, width: hintTextWidth)
+        title.place(x: contentX, midY: middle + E.title, width: contentWidth)
+        path.place(x: contentX, midY: middle + E.path, width: contentWidth)
+        let hintMidY = middle + E.hint
+        hint.place(x: contentX, midY: hintMidY, width: contentWidth)
 
         if !footnote.isHidden {
-            let gap = gitHint == .noCommits ? E.noCommitsGap : E.noGitGap
             let bottom = min(bounds.height, noticeTop ?? bounds.height)
             let maxMidY = bottom - E.aboveBottomBar - footnote.lineHeight / 2
             let midY = if maxMidY >= hintMidY + E.minFootnoteGap {
-                min(hintMidY + gap, maxMidY)
+                min(hintMidY + E.footnoteGap, maxMidY)
             } else {
                 ((hint.frame.maxY + bottom) / 2).rounded()
             }
@@ -111,7 +103,7 @@ final class EmptyCanvasView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        Icon.folder.draw(in: folderIconRect, color: tokens.blue.ns)
-        Icon.terminal.draw(in: hintIconRect, color: tokens.secondary.ns)
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        FolderPicture.draw(in: folderRect, theme: tokens.theme, context: context)
     }
 }

@@ -89,20 +89,20 @@ struct TextPositionTests {
         let loading = LoadingView(project: "app-pedidos", progress: 0.5, theme: .light)
         loading.frame = CGRect(origin: .zero, size: Metrics.window)
         loading.layout()
-        #expect(isClose(loading.title.baseline, line(middle: 335.5, 19)))
-        #expect(isClose(loading.subtitle.baseline, line(middle: 434.5, 14)))
+        #expect(isClose(loading.title.baseline, line(middle: 354, 23)))
+        #expect(isClose(loading.subtitle.baseline, line(middle: 424, 15)))
     }
 
     @Test func `the hint of an empty canvas starts where the design has it, and fits in the smallest window`() {
-        for (hint, middle, size) in [(.noGit, 575, 13), (.noCommits, 559.5, 14)] as [(EmptyCanvasView.GitHint, CGFloat, CGFloat)] {
+        for hint in [EmptyCanvasView.GitHint.noGit, .noCommits] {
             let view = EmptyCanvasView(theme: .light)
             view.show(name: "biblioteca", folder: "/tmp/biblioteca", home: "/tmp", gitHint: hint)
             view.frame = CGRect(origin: .zero, size: Metrics.window)
             view.layout()
-            #expect(view.hint.frame.minX == 397 && isClose(view.hint.baseline, line(460, 14)), "\(view.hint.frame), \(view.hint.baseline)")
-            #expect(isClose(view.title.baseline, line(middle: 362.5, 27)))
-            #expect(isClose(view.path.baseline, line(middle: 403.5, 14, isMono: true)))
-            #expect(isClose(view.footnote.baseline, line(middle: middle, size)))
+            #expect(view.hint.frame.midX == 560 && isClose(view.hint.baseline, line(middle: 474, 16)), "\(view.hint.frame)")
+            #expect(isClose(view.title.baseline, line(middle: 390, 30)))
+            #expect(isClose(view.path.baseline, line(middle: 426, 13.5, isMono: true)))
+            #expect(isClose(view.footnote.baseline, line(middle: 503, 15)))
 
             view.frame.size = Metrics.minWindow
             view.layout()
@@ -404,10 +404,10 @@ struct TextPositionTests {
         notice.place(in: CGRect(origin: .zero, size: Metrics.window))
         notice.layoutSubtreeIfNeeded()
         let action = try #require(notice.button)
-        #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 44)
-        #expect(isClose(notice.frame.minY + notice.text.baseline, line(710, 15)))
-        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 13)))
-        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.noticeAction)
+        #expect(notice.frame.minY == 694 && notice.frame.height == 52 && notice.text.frame.minX == 49)
+        #expect(isClose(notice.frame.minY + notice.text.baseline, line(middle: 720, 15)))
+        #expect(isClose(notice.frame.minY + action.label.baseline, line(middle: 720, 14)))
+        #expect(notice.tint == Tokens.of(.light).success && action.label.font == Fonts.inter(14, weight: 600))
 
         let dialog = DialogView(.branchChanged("main"), theme: .light) { _ in }
         dialog.frame = CGRect(origin: .zero, size: Metrics.window)
@@ -595,8 +595,8 @@ struct TextPositionTests {
         scene.canvas.show(dialog: dialog)
         var image = try scene.screenshot(pixelsPerPoint: scale)
         #expect(dialog.card.frame.minY + dialog.secondary.frame.minY == 372)
-        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 708.
-        for (top, expected) in [(372, 643), (392, 671)] as [(Int, CGFloat)] {
+        // "…Escolha outro" and "caminho…sobrescrevê-los.". One word more in the first would take it to 695.
+        for (top, expected) in [(372, 631.5), (392, 659.75)] as [(Int, CGFloat)] {
             let last = (347 * scale..<770 * scale).last { x in
                 ((top * scale)..<((top + 20) * scale)).contains { image.color(x, $0).r < 176 }
             }

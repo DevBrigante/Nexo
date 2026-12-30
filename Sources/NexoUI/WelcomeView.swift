@@ -14,6 +14,8 @@ enum WelcomeMode: Equatable {
 final class WelcomeModel {
     var mode: WelcomeMode { didSet { syncSelection() } }
     var theme: Theme
+    /// Of the size of the window.
+    fileprivate(set) var look = Metrics.Welcome.Look.regular
     let home: String
     let onOpenFolder: () -> Void
     let onSelectProject: (UUID) -> Void
@@ -69,7 +71,8 @@ final class WelcomeModel {
         let chosen = items[index.map { min(max($0 + delta, 0), items.count - 1) } ?? 0]
         let isAnother = chosen.id != selectedID
         selectedID = chosen.id
-        scroll(to: chosen.id)
+        // As in the panel of the projects.
+        scroll(to: ListMove.target(from: index.map { items[$0].id }, to: chosen.id, in: items.map(\.id)))
         if isAnother { onAnnounce(spokenName(of: chosen)) }
     }
 
@@ -97,7 +100,7 @@ final class WelcomeModel {
     private func scroll(to id: UUID) {
         scroll.count += 1
         scroll.target = id
-        rowsOutOfView.remove(id)
+        if let selectedID { rowsOutOfView.remove(selectedID) }
     }
 
     private func syncSelection() {
@@ -105,14 +108,14 @@ final class WelcomeModel {
     }
 }
 
-/// Centered card for `firstLaunch` or `recentOnly`, sitting on top of the canvas grid.
+/// What `firstLaunch` or `recentOnly` shows, right on the canvas.
 final class WelcomeHostView: NSView {
     let model: WelcomeModel
-    private let hosting: NSHostingView<WelcomeCardView>
+    private let hosting: NSHostingView<WelcomeContentView>
 
     init(model: WelcomeModel) {
         self.model = model
-        hosting = NSHostingView(rootView: WelcomeCardView(model: model))
+        hosting = NSHostingView(rootView: WelcomeContentView(model: model))
         super.init(frame: .zero)
         hosting.autoresizingMask = [.width, .height]
         addSubview(hosting)
@@ -125,21 +128,26 @@ final class WelcomeHostView: NSView {
 
     func frame(fitting area: CGRect) -> CGRect {
         typealias W = Metrics.Welcome
-        let (target, aboveMiddle) = switch model.mode {
-        case .firstLaunch: (W.firstLaunchSize, W.firstLaunchAboveMiddle)
-        case .recentOnly: (W.recentSize, W.recentAboveMiddle)
+        let look = W.Look.of(area), size: CGSize, top: CGFloat
+        switch model.mode {
+        case .firstLaunch:
+            size = CGSize(width: W.Look.firstWidth, height: look.height(textLines: 1))
+            top = (area.height - size.height) / 2 - look.firstAboveMiddle
+        case .recentOnly(let projects):
+            // A longer list goes down, and what is beside it stays.
+            let height = look.height(textLines: 2)
+            size = CGSize(width: look.recentWidth, height: max(height, look.listHeight(rows: projects.count)))
+            top = (area.height - height) / 2 - look.recentAboveMiddle
         }
-        let width = min(target.width, max(0, area.width - W.margin * 2))
-        let height = min(target.height, max(0, area.height - W.margin * 2))
+        let y = max(W.margin, top.rounded()), width = min(size.width, max(0, area.width - W.margin * 2))
         return CGRect(
-            x: ((area.width - width) / 2).rounded(),
-            y: max(W.margin, ((area.height - height) / 2 - aboveMiddle).rounded()),
-            width: width,
-            height: height
+            x: ((area.width - width) / 2).rounded(), y: y, width: width, height: min(size.height, max(0, area.height - y - W.margin))
         )
     }
 
     func place(in area: CGRect) {
+        let look = Metrics.Welcome.Look.of(area)
+        if model.look != look { model.look = look }
         frame = frame(fitting: area)
         hosting.frame = bounds
     }
@@ -149,151 +157,89 @@ final class WelcomeHostView: NSView {
     override var acceptsFirstResponder: Bool { true }
 }
 
-private struct WelcomeCardView: View {
-    private typealias W = Metrics.Welcome
-    private typealias P = Metrics.WorkspacePanel
+private struct WelcomeContentView: View {
     @Bindable var model: WelcomeModel
 
     private var tokens: Tokens { Tokens.of(model.theme) }
+    private var look: Metrics.Welcome.Look { model.look }
 
     var body: some View {
         switch model.mode {
         case .firstLaunch:
-            card(firstLaunchContent, radius: W.firstLaunchRadius, shadow: W.firstLaunchShadow)
+            introduction("Abra uma pasta para começar.", lines: 1, alignment: .center)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         case .recentOnly(let projects):
-            card(recentOnlyContent(projects), radius: W.recentRadius, shadow: W.recentShadow)
-        }
-    }
-
-    private func card(_ content: some View, radius: CGFloat, shadow: CGFloat) -> some View {
-        content
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .cardChrome(radius: radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: shadow, tokens: tokens)
-    }
-
-    private var firstLaunchContent: some View {
-        VStack(spacing: 0) {
-            BrandMarkView(tokens: tokens)
-                .padding(.top, W.firstLaunchTop)
-            Text("Nexo")
-                .font(Fonts.firstLaunchTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .frame(height: W.firstLaunchTitleHeight)
-                .padding(.top, W.firstLaunchTitleTop)
-            Text("Abra uma pasta para começar.")
-                .font(Fonts.welcomeSubtitle.swiftUI)
-                .foregroundStyle(tokens.secondary.swiftUI)
-                .multilineTextAlignment(.center)
-                .frame(height: W.firstLaunchSubtitleHeight)
-                .padding(.top, W.firstLaunchSubtitleTop)
-                .padding(.horizontal, W.margin)
-            SwiftUIButton(title: WelcomeModel.openFolderTitle, style: .primary, tokens: tokens, width: W.firstLaunchButtonWidth) {
-                model.onOpenFolder()
+            HStack(alignment: .top, spacing: look.gap) {
+                introduction("Abra outra pasta ou retome um projeto recente.", lines: 2, alignment: .leading)
+                    .frame(width: look.left, alignment: .leading)
+                recentList(projects)
             }
-            .padding(.top, W.firstLaunchButtonTop)
-            Spacer(minLength: W.margin)
-        }
-    }
-
-    private func recentOnlyContent(_ projects: [Workspace]) -> some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                BrandMarkView(tokens: tokens)
-                Text("Nexo")
-                    .font(Fonts.welcomeTitle.swiftUI)
-                    .foregroundStyle(tokens.text.swiftUI)
-                    .frame(height: W.recentTitleHeight)
-                    .padding(.top, W.recentTitleTop)
-                Text("Abra outra pasta ou retome um projeto recente.")
-                    .font(Fonts.welcomeSubtitle.swiftUI)
-                    .foregroundStyle(tokens.secondary.swiftUI)
-                    .lineSpacing(W.recentSubtitleLineSpacing)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.top, W.recentSubtitleTop)
-                Spacer(minLength: W.margin)
-                SwiftUIButton(title: WelcomeModel.openFolderTitle, style: .primary, tokens: tokens, width: W.recentButtonWidth) {
-                    model.onOpenFolder()
-                }
-            }
-            // The button is the widest, and the text wraps where it ends.
-            .frame(width: W.recentButtonWidth, alignment: .leading)
-            .padding(.leading, W.recentPadding)
-            .padding(.trailing, W.recentLeftTrailing)
-            .padding(.top, W.recentTop)
-            .padding(.bottom, W.recentButtonBottom)
-
-            PanelDivider(color: tokens.frameBorder, vertical: true)
-                .padding(.top, W.recentPadding)
-                .padding(.bottom, W.recentDividerBottom)
-
-            VStack(alignment: .leading, spacing: 0) {
-                Text("Projetos recentes")
-                    .font(Fonts.recentHeader.swiftUI)
-                    .foregroundStyle(tokens.secondary.swiftUI)
-                    .accessibilityAddTraits(.isHeader)
-                    .padding(.top, W.recentHeaderTop)
-                    .padding(.horizontal, P.rowLeading)
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        VStack(spacing: W.recentRowSpacing) {
-                            ForEach(projects) { workspace in
-                                recentRow(workspace)
-                                    .id(workspace.id)
-                            }
-                        }
-                        .padding(.top, W.recentListTop)
-                        .padding(.bottom, W.recentPadding)
-                    }
-                    // As in the workspace panel.
-                    .scrollIndicators(.never)
-                    .onChange(of: model.scroll) { _, scroll in
-                        if let target = scroll.target { proxy.scrollTo(target) }
-                    }
-                }
-            }
-            .padding(.leading, W.recentRightLeading)
-            .padding(.trailing, W.recentRightTrailing)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
+    }
+
+    private func introduction(_ text: String, lines: Int, alignment: HorizontalAlignment) -> some View {
+        let font = Fonts.inter(look.textSize, weight: 400)
+        return VStack(alignment: alignment, spacing: 0) {
+            BrandMarkView(tokens: tokens, side: look.brand)
+            Text("Nexo")
+                .font(Fonts.inter(look.titleSize, weight: 600).swiftUI)
+                .foregroundStyle(tokens.text.swiftUI)
+                .frame(height: look.titleLine)
+                .padding(.top, look.titleTop)
+            Text(text)
+                .font(font.swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .lineSpacing(Fonts.lineSpacing(for: font, pitch: look.textLine))
+                .lineLimit(lines)
+                .frame(width: lines > 1 ? look.textWidth : nil, height: look.textLine * CGFloat(lines), alignment: .leading)
+                .padding(.top, look.textTop)
+            CapsuleButton(title: WelcomeModel.openFolderTitle, kind: .primary, height: look.buttonHeight, tokens: tokens) {
+                model.onOpenFolder()
+            }
+            .padding(.top, look.buttonTop)
+        }
+    }
+
+    private func recentList(_ projects: [Workspace]) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Projetos recentes")
+                .font(Fonts.inter(look.headerSize, weight: 500).swiftUI)
+                .foregroundStyle(tokens.secondary.swiftUI)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, look.row.padding)
+                .frame(height: look.header, alignment: .topLeading)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(projects) { workspace in
+                            recentRow(workspace)
+                                .id(workspace.id)
+                        }
+                    }
+                }
+                // As in the workspace panel.
+                .scrollIndicators(.never)
+                .fadedEnd(tokens.canvas, height: Metrics.ListRow.fade)
+                .onChange(of: model.scroll) { _, scroll in
+                    if let target = scroll.target { proxy.scrollTo(target) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private func recentRow(_ workspace: Workspace) -> some View {
         let isSelected = model.selectedID == workspace.id
         let name = CleanName.clean(workspace.name)
         let abbreviated = CleanName.withoutControls(TerminalFrameView.abbreviate(workspace.folder, home: model.home))
-        let path = truncateMiddle(abbreviated, to: Metrics.Welcome.pathLetters)
-        return Button(action: { model.onSelectProject(workspace.id) }) {
-            HStack(spacing: P.rowIconGap) {
-                SwiftUIIcon(icon: .folder, size: P.rowIcon, color: isSelected ? tokens.blue : tokens.secondary)
-                    .padding(.bottom, P.rowLift * 2)
-                VStack(alignment: .leading, spacing: P.rowTextGap) {
-                    Text(name)
-                        .font(Fonts.rowTitle.swiftUI)
-                        .foregroundStyle(tokens.text.swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                    Text(path)
-                        .font(Fonts.rowSubtitle.swiftUI)
-                        .foregroundStyle(tokens.secondary.swiftUI)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .padding(.bottom, P.rowLift * 2)
-                Spacer(minLength: P.dotGap)
-                SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
-            }
-            .padding(.leading, P.rowLeading)
-            .padding(.trailing, P.rowTrailing)
-            .frame(maxWidth: .infinity, minHeight: P.rowHeight, maxHeight: P.rowHeight, alignment: .leading)
-            .background {
-                if isSelected {
-                    RoundedRectangle(cornerRadius: P.rowRadius)
-                        .fill(tokens.selectedRowBackground.swiftUI)
-                }
-            }
-            .contentShape(Rectangle())
+        return FolderRow(title: name, isSelected: isSelected, look: look.row, tokens: tokens) {
+            model.onSelectProject(workspace.id)
+        } detail: {
+            Text(truncateMiddle(abbreviated, to: Metrics.Welcome.pathLetters)).truncationMode(.middle)
+        } ending: {
+            EmptyView()
         }
-        .buttonStyle(.clickable)
         .accessibilityLabel("\(name), \(abbreviated)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .onRowMoved { model.rowMoved(workspace.id, isInView: $0) }
@@ -305,6 +251,8 @@ private struct WelcomeCardView: View {
 final class OpeningModel {
     let projectName: String
     var theme: Theme
+    /// Of the size of the window.
+    fileprivate(set) var measures = Metrics.Modal.regular
     let onCancel: () -> Void
 
     init(projectName: String, theme: Theme, onCancel: @escaping () -> Void) {
@@ -333,16 +281,22 @@ final class OpeningHostView: NSView {
     func apply(_ theme: Theme) { model.theme = theme }
 
     func place(in area: CGRect) {
-        typealias O = Metrics.Opening
-        let width = min(O.size.width, max(0, area.width - O.margin * 2))
-        let height = min(O.size.height, max(0, area.height - O.margin * 2))
+        let measures = Metrics.Modal.of(windowHeight: area.height)
+        if model.measures != measures { model.measures = measures }
+        let size = CGSize(
+            width: min(measures.scaled(Metrics.Modal.questionWidth), max(0, area.width - measures.windowMargin * 2)),
+            height: Self.height(measures).rounded(.up)
+        )
         frame = CGRect(
-            x: ((area.width - width) / 2).rounded(),
-            y: max(O.margin, ((area.height - height) / 2 - O.aboveMiddle).rounded()),
-            width: width,
-            height: height
+            origin: CGPoint(x: ((area.width - size.width) / 2).rounded(), y: ((area.height - size.height) / 2).rounded()), size: size
         )
         hosting.frame = bounds
+    }
+
+    /// As tall as what is in it.
+    private static func height(_ measures: Metrics.Modal) -> CGFloat {
+        measures.header + measures.textLine + Metrics.Opening.barTop + Metrics.Progress.height + measures.bodyGap
+            + measures.buttonHeight + measures.margin
     }
 
     override var isFlipped: Bool { true }
@@ -357,34 +311,34 @@ private struct OpeningCardView: View {
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
+        let measures = model.measures
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: O.titleGap) {
-                SwiftUIIcon(icon: .folder, size: O.icon, color: tokens.blue)
+                FolderIcon(size: O.icon, color: tokens.blue)
                 Text(model.projectName)
-                    .font(Fonts.openingTitle.swiftUI)
+                    .font(measures.titleFont.swiftUI)
                     .foregroundStyle(tokens.text.swiftUI)
                     .lineLimit(1)
                     .truncationMode(.tail)
-                    .padding(.bottom, O.titleLift * 2)
             }
+            .frame(height: measures.titleHeight)
             Text("Lendo o projeto…")
-                .font(Fonts.secondaryText.swiftUI)
+                .font(measures.textFont.swiftUI)
                 .foregroundStyle(tokens.secondary.swiftUI)
-                .padding(.top, O.statusTop)
-            IndeterminateBar(tokens: tokens)
+                .frame(height: measures.textLine)
+                .padding(.top, Metrics.Modal.titleGap)
+            IndeterminateBar(tokens: tokens, maxWidth: .infinity, height: Metrics.Progress.height)
                 .padding(.top, O.barTop)
-            Spacer(minLength: O.margin)
-            HStack {
-                Spacer()
-                SwiftUIButton(title: "Cancelar", style: .normal, tokens: tokens, width: O.cancelWidth) {
-                    model.onCancel()
-                }
+            CapsuleButton(
+                title: "Cancelar", height: measures.buttonHeight, width: measures.scaled(O.cancelWidth), tokens: tokens
+            ) {
+                model.onCancel()
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.top, measures.bodyGap)
         }
-        .padding(.leading, O.padding)
-        .padding(.trailing, O.trailing)
-        .padding(.vertical, O.verticalPadding)
+        .padding(measures.margin)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .cardChrome(radius: O.radius, background: tokens.toolbarBackground, border: tokens.frameBorder, shadow: O.shadow, tokens: tokens)
+        .surface(.menu, radius: measures.radius, theme: model.theme)
     }
 }

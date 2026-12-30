@@ -686,6 +686,8 @@ struct WorktreeRowView: View {
     let selectedTitle: ColorValue
     var ending = PanelRow.Ending.arrow
     var isCompact = false
+    /// To be under other rows.
+    var margins = PanelRow.Margins()
     let tokens: Tokens
     let action: () -> Void
 
@@ -732,7 +734,7 @@ struct WorktreeRowView: View {
     private var rowContent: some View {
         PanelRow(
             icon: nil, title: title, state: parts.state, detail: parts.folder, counts: summary, isSelected: isSelected, isEnabled: isEnabled,
-            selectedTitle: selectedTitle, ending: ending, isCompact: isCompact, tokens: tokens
+            selectedTitle: selectedTitle, ending: ending, isCompact: isCompact, margins: margins, tokens: tokens
         )
     }
 }
@@ -750,6 +752,12 @@ struct PanelRow: View {
         case nothing
     }
 
+    /// Before the icon and after it.
+    struct Margins {
+        var leading = Metrics.WorktreePanel.rowLeading
+        var iconGap = Metrics.WorktreePanel.rowIconGap
+    }
+
     /// `nil` for the one of a branch.
     let icon: Icon?
     let title: String
@@ -765,6 +773,7 @@ struct PanelRow: View {
     var ending = Ending.arrow
     /// For a window with little height.
     var isCompact = false
+    var margins = Margins()
     let tokens: Tokens
     @State private var isHovered = false
 
@@ -796,7 +805,7 @@ struct PanelRow: View {
                     WorktreeIconView(icon: .branch, size: P.rowIcon, color: color)
                 }
             }
-            .padding(.trailing, P.rowIconGap)
+            .padding(.trailing, margins.iconGap)
             VStack(alignment: .leading, spacing: P.rowTextGap) {
                 Text(title)
                     .font(Fonts.control.swiftUI)
@@ -820,7 +829,7 @@ struct PanelRow: View {
                 SwiftUIIcon(icon: .arrow, size: P.rowArrow, color: tokens.secondary)
             }
         }
-        .padding(.leading, P.rowLeading)
+        .padding(.leading, margins.leading)
         .padding(.trailing, ending == .menu ? P.menuButtonTrailing + P.menuButton + P.menuButtonGap : P.rowTrailing)
         .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: isCompact ? P.compactRowRadius : P.rowRadius).fill(background))

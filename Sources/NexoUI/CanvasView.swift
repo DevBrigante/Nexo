@@ -1174,7 +1174,7 @@ final class CanvasView: NSView {
         // In the middle of the desk, and counted from the end of the window. A narrow one gives it all its width.
         let isNarrow = bounds.width < CanvasMetrics.narrowWidth
         let area = isNarrow ? bounds : CGRect(x: desk.minX, y: 0, width: desk.width, height: bounds.height)
-        notice.place(in: area)
+        notice.place(in: area, bottomInset: isNarrow ? Metrics.Notice.narrowBottomInset : Metrics.Notice.bottomInset)
         if let welcomeView, notice.frame.intersects(welcomeView.frame(fitting: bounds)) {
             notice.place(in: area, bottomInset: Metrics.Welcome.margin)
             if notice.frame.intersects(welcomeView.frame(fitting: bounds)) {

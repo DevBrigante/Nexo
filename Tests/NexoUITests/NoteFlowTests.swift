@@ -557,7 +557,7 @@ struct NoteFlowTests {
     /// Nothing but the keys says where the person wants to go on.
     @Test(arguments: [true, false])
     func `whoever goes on typing keeps the keyboard when a terminal opens`(inNote: Bool) async throws {
-        let desk = await NoteDesk(), scene = desk.scene, first = try await scene.open(at: 20, 100)
+        let desk = await NoteDesk(), scene = desk.scene, first = try await scene.open(at: 100, 100)
         let note = try desk.draw(CGRect(x: 700, y: 100, width: 320, height: 240)), shell = try #require(scene.service.shells.last)
         if !inNote { scene.click(first.surface) }
         scene.key("a")
@@ -684,7 +684,7 @@ struct NoteFlowTests {
     ) async throws {
         let first = await NoteDesk(), drawn = try first.draw()
         first.write("Lista\num", in: drawn)
-        if hasTerminal { try await first.scene.open(at: 20, 400) }
+        if hasTerminal { try await first.scene.open(at: 100, 400) }
         first.scene.controller.shutDown()
         let list = first.scene.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
         try newer.write(to: list)

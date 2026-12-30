@@ -604,6 +604,7 @@ final class NoticeView: NSView {
     private var tokens: Tokens
     private let face: SurfaceView
     private lazy var icon = FaceView { [unowned self] in drawIcon() }
+    private var isArriving = false
 
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
@@ -688,8 +689,29 @@ final class NoticeView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        isArriving = window != nil
+    }
+
+    /// Once, with its layer alone: nothing is drawn again.
+    private func arrive() {
+        guard isArriving, !bounds.isEmpty else { return }
+        isArriving = false
+        let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        func animate(_ path: String, from start: CGFloat) {
+            let animation = CABasicAnimation(keyPath: path)
+            animation.fromValue = start
+            animation.duration = isStill ? Metrics.Motion.reduced : Metrics.Motion.notice
+            layer?.add(animation, forKey: path)
+        }
+        animate("opacity", from: 0)
+        if !isStill { animate("transform.translation.y", from: Metrics.Notice.rise) }
+    }
+
     override func layout() {
         super.layout()
+        arrive()
         typealias A = Metrics.Notice
         face.frame = bounds
         icon.frame = CGRect(x: A.padding, y: (bounds.height - A.icon) / 2, width: A.icon, height: A.icon)

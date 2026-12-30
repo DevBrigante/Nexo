@@ -494,7 +494,8 @@ final class ActionButton: Clickable {
         switch style {
         case .normal, .destructive, .primary, .secondary: Fonts.button
         case .canvas, .canvasPrimary: Fonts.panelButton
-        case .link, .notice: Fonts.noticeAction
+        case .link: Fonts.noticeAction
+        case .notice: Fonts.smallControl
         case .selection, .selectionUndo: Fonts.selectionAction
         }
     }

@@ -99,7 +99,6 @@ extension Metrics.Modal {
 extension Tokens {
     /// Where a list goes on past its end, over the gradient of a card.
     var listEnd: ColorValue {
-        if DisplayOptions.reducesTransparency { return dialogBackground }
-        return ColorValue(theme == .light ? 0xF9FAFD : 0x24252B)
+        DisplayOptions.reducesTransparency ? dialogBackground : listEndFade
     }
 }

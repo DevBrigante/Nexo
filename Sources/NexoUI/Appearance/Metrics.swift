@@ -323,26 +323,27 @@ enum Metrics {
     enum Loading {
         static let textWidth: CGFloat = 540
         static let margin: CGFloat = 24
-        /// From the middle of the canvas to the middle of each text.
-        static let titleOffsetY: CGFloat = -54.5
+        /// From the middle of the canvas to the middle of each text. The bar is in the middle.
+        static let titleOffsetY: CGFloat = -36
+        static let subtitleOffsetY: CGFloat = 34
         static let barWidth: CGFloat = 322
-        static let barHeight: CGFloat = 4
-        static let barRadius: CGFloat = 2
-        static let barOffsetY: CGFloat = 1
-        static let subtitleOffsetY: CGFloat = 44.5
     }
 
     enum Notice {
         static let height: CGFloat = 52
+        /// From the end of the window. The second one is for a narrow window.
         static let bottomInset: CGFloat = 34
+        static let narrowBottomInset: CGFloat = 24
         /// Between the two, when a panel gets to the usual place of the notice.
         static let abovePanel: CGFloat = 8
-        static let maxWidth: CGFloat = 800
+        static let maxWidth: CGFloat = 640
+        /// It comes up from this much below its place.
+        static let rise: CGFloat = 8
         /// To each side of the window.
         static let margin: CGFloat = 12
         static let padding: CGFloat = 18
-        static let icon: CGFloat = 17
-        static let iconGap: CGFloat = 9
+        static let icon: CGFloat = 19
+        static let iconGap: CGFloat = 12
         /// From what it says to the action, and from there to the edge.
         static let actionGap: CGFloat = 12
         static let actionEnd: CGFloat = 9
@@ -633,153 +634,124 @@ enum Metrics {
     }
 
     enum WorkspacePanel {
-        /// What changes when two projects have the same name, and the panel is wider to show their paths.
-        struct Shape {
-            let frame: CGRect
-            let fieldTop, fieldBottom, fieldLeading, fieldTrailing: CGFloat
-            let listLeading, listTrailing: CGFloat
-            /// Of the projects in the background, inside the list: their title and divider, and their rows.
-            let sectionLeading, sectionTrailing, sectionRowTrailing: CGFloat
-            let footerPadding, footerBottom: CGFloat
-            /// Without one the button goes from side to side.
-            let buttonWidth: CGFloat?
+        /// A low window has a smaller one.
+        struct Look: Equatable, Sendable {
+            let y, width, radius, padding: CGFloat
+            let row: ListRow
+            /// From the field to the list, and to each side of the line below the list.
+            let fieldGap, dividerGap: CGFloat
 
-            static let regular = Shape(
-                frame: CGRect(x: 15, y: 62, width: 310, height: 652),
-                fieldTop: 18, fieldBottom: 11, fieldLeading: 19, fieldTrailing: 20, listLeading: 11, listTrailing: 11,
-                sectionLeading: 11, sectionTrailing: 11, sectionRowTrailing: 0,
-                footerPadding: 19, footerBottom: 26, buttonWidth: nil
+            static let regular = Look(
+                y: 66, width: 420, radius: 30, padding: 14, row: .project, fieldGap: 10, dividerGap: 10
             )
-            static let wide = Shape(
-                frame: CGRect(x: 16, y: 61, width: 429, height: 626),
-                fieldTop: 22, fieldBottom: 18, fieldLeading: 22, fieldTrailing: 26, listLeading: 13, listTrailing: 15,
-                sectionLeading: 9, sectionTrailing: 12, sectionRowTrailing: 7,
-                footerPadding: 23, footerBottom: 35, buttonWidth: 196
+            static let compact = Look(
+                y: 60, width: 380, radius: 26, padding: 10, row: .compact, fieldGap: 8, dividerGap: 6
             )
+            static func of(_ area: CGRect) -> Look { area.height < Modal.lowWindow ? compact : regular }
+
+            var divider: CGFloat { dividerGap * 2 + border }
+            /// Everything but the list.
+            var aroundList: CGFloat { padding * 2 + Field.height + fieldGap + divider + Menu.row }
+            /// Of a row about a worktree.
+            var worktree: CGFloat { self == .compact ? WorktreePanel.compactRowHeight : WorktreePanel.rowHeight }
+            var messageHeight: CGFloat { messageTop + messageLine + messageGap + Button.smallHeight + messageBottom }
         }
 
-        static let margin: CGFloat = 16
-        static let radius: CGFloat = 17
-        static let header: CGFloat = 56
-        static let headerLeading: CGFloat = 22
-        /// The title and the X are this much below the middle of the header.
-        static let headerDrop: CGFloat = 1
-        static let closeSize: CGFloat = 18
-        static let closeHit: CGFloat = 32
-        static let closeTrailing: CGFloat = 13
-        static let fieldSpacing: CGFloat = 7
-        static let fieldHeight: CGFloat = 34
-        static let fieldRadius: CGFloat = 7
-        static let fieldHorizontalPadding: CGFloat = 11
-        static let rowHeight: CGFloat = 57
-        static let rowRadius: CGFloat = 8
-        static let rowLeading: CGFloat = 12
-        static let rowTrailing: CGFloat = 15
-        static let rowIcon: CGFloat = 21
-        static let rowIconGap: CGFloat = 13
-        static let rowTextGap: CGFloat = 5
-        /// The folder and the two lines are this much above the middle of the row.
-        static let rowLift: CGFloat = 1
-        static let rowArrow: CGFloat = 16
-        static let rowSpacing: CGFloat = 6
-        static let dot: CGFloat = 6
-        /// Between the texts and what comes after them, the dot or the arrow.
-        static let dotGap: CGFloat = 7
-        static let dotToArrow: CGFloat = 10
-        /// Around the title of the projects in the background, besides the space between rows.
-        static let sectionTop: CGFloat = 15
-        static let sectionTitleTop: CGFloat = 20
-        static let sectionTitleBottom: CGFloat = 9
-        /// Around the title of the worktrees, besides the space between rows, and between them. They have no divider.
-        static let worktreesTitleTop: CGFloat = 41
-        static let worktreesTitleBottom: CGFloat = 10
-        static let worktreeSpacing: CGFloat = 3
-        static let emptyLeading: CGFloat = 13
-        static let emptyTop: CGFloat = 40
-        static let emptyButtonGap: CGFloat = 30
-        static let clearButtonWidth: CGFloat = 140
-        static let footerTop: CGFloat = 12
-        static let shadow: CGFloat = 30
+        /// Under the projects at the top of the window, in the middle or, in a narrow window, beside its buttons.
+        static func x(in area: CGRect, width: CGFloat) -> CGFloat {
+            area.width < narrowWindow ? besideButtons : ((area.width - width) / 2).rounded()
+        }
+
+        static let narrowWindow: CGFloat = 900
+        static let besideButtons: CGFloat = 88
+        /// To the bottom of the window, at the least.
+        static let margin: CGFloat = 12
+        static let searchIcon: CGFloat = 19
+        static let searchIconGap: CGFloat = 10
+        static let dot: CGFloat = 8
+        /// Of the title of a part of the list.
+        static let sectionTitle: CGFloat = 30
+        static let truncatedLine: CGFloat = 24
+        /// Of what shows when the filter finds nothing.
+        static let messageTop: CGFloat = 18
+        static let messageLine: CGFloat = 22
+        static let messageGap: CGFloat = 14
+        static let messageBottom: CGFloat = 12
     }
 
     enum Welcome {
         static let margin: CGFloat = 16
-        static let firstLaunchSize = CGSize(width: 390, height: 376)
-        static let recentSize = CGSize(width: 626, height: 401)
-        static let firstLaunchRadius: CGFloat = 21
-        static let firstLaunchShadow: CGFloat = 26
-        static let recentRadius: CGFloat = 22
-        static let recentShadow: CGFloat = 28
-        static let brandSize: CGFloat = 65
-        static let brandRadius: CGFloat = 15
-        /// From the middle of each card to the middle of the canvas.
-        static let firstLaunchAboveMiddle: CGFloat = 9
-        static let recentAboveMiddle: CGFloat = 4
-        static let firstLaunchTop: CGFloat = 51
-        static let firstLaunchTitleTop: CGFloat = 17
-        static let firstLaunchTitleHeight: CGFloat = 47
-        static let firstLaunchSubtitleTop: CGFloat = 20
-        static let firstLaunchSubtitleHeight: CGFloat = 23
-        static let firstLaunchButtonTop: CGFloat = 53
-        static let firstLaunchButtonWidth: CGFloat = 218
-        static let recentPadding: CGFloat = 38
-        static let recentTop: CGFloat = 39
-        static let recentTitleTop: CGFloat = 17
-        static let recentTitleHeight: CGFloat = 40
-        static let recentSubtitleTop: CGFloat = 14
-        static let recentSubtitleLineSpacing: CGFloat = 3
-        static let recentButtonWidth: CGFloat = 206
-        static let recentButtonBottom: CGFloat = 53
-        /// From the button to the divider.
-        static let recentLeftTrailing: CGFloat = 44
-        static let recentDividerBottom: CGFloat = 43
-        static let recentRightLeading: CGFloat = 19
-        static let recentRightTrailing: CGFloat = 24
-        static let recentHeaderTop: CGFloat = 48
-        static let recentListTop: CGFloat = 25
-        static let recentRowSpacing: CGFloat = 6
-        static let pathLetters = 38
+        static let brandSize: CGFloat = 92
+        static let brandRadius: CGFloat = 21
+        static let pathLetters = 48
+
+        /// What the app says of itself and, beside it, the recent projects. A low or narrow window has the smaller one.
+        struct Look: Equatable, Sendable {
+            let brand, titleTop, titleSize, titleLine: CGFloat
+            let textTop, textSize, textLine: CGFloat
+            /// Where the text beside the recent projects wraps.
+            let textWidth: CGFloat
+            let buttonTop, buttonHeight: CGFloat
+            /// Of what is on the left, of the list and between them.
+            let left, right, gap: CGFloat
+            /// Of the letters of the title of the list, and from it to the first row.
+            let headerSize, header: CGFloat
+            let row: ListRow
+            /// With more than these the list scrolls.
+            let shownRows: Int
+            /// From the middle of each one to the middle of the canvas.
+            let firstAboveMiddle, recentAboveMiddle: CGFloat
+
+            static let regular = Look(
+                brand: 92, titleTop: 22, titleSize: 42, titleLine: 63, textTop: 6, textSize: 17, textLine: 26, textWidth: 226,
+                buttonTop: 30, buttonHeight: Button.height, left: 340, right: 400, gap: 80, headerSize: 13, header: 30,
+                row: .recent, shownRows: 6, firstAboveMiddle: 40, recentAboveMiddle: 12
+            )
+            static let compact = Look(
+                brand: 72, titleTop: 14, titleSize: 32, titleLine: 48, textTop: 4, textSize: 15, textLine: 22, textWidth: 200,
+                buttonTop: 22, buttonHeight: 38, left: 220, right: 316, gap: 22, headerSize: 12.5, header: 27,
+                row: .compact, shownRows: 5, firstAboveMiddle: 0, recentAboveMiddle: -7
+            )
+            static func of(_ area: CGRect) -> Look {
+                area.height < Modal.lowWindow || area.width < regular.recentWidth + margin * 2 ? compact : regular
+            }
+
+            static let firstWidth: CGFloat = 500
+            var recentWidth: CGFloat { left + gap + right }
+
+            func height(textLines: Int) -> CGFloat {
+                brand + titleTop + titleLine + textTop + textLine * CGFloat(textLines) + buttonTop + buttonHeight
+            }
+
+            func listHeight(rows: Int) -> CGFloat { header + row.height * CGFloat(min(rows, shownRows)) }
+        }
     }
 
     enum Opening {
-        static let size = CGSize(width: 484, height: 240)
-        static let margin: CGFloat = 16
-        static let radius: CGFloat = 16
-        static let shadow: CGFloat = 20
-        /// From its middle to the middle of the canvas.
-        static let aboveMiddle: CGFloat = 4
-        static let padding: CGFloat = 27
-        static let trailing: CGFloat = 28
-        static let verticalPadding: CGFloat = 33
-        static let icon: CGFloat = 25
-        static let titleGap: CGFloat = 13
-        /// The title is this much above the middle of the icon.
-        static let titleLift: CGFloat = 0.5
-        static let statusTop: CGFloat = 33
-        static let barTop: CGFloat = 19
+        static let icon: CGFloat = 22
+        static let titleGap: CGFloat = 12
+        static let barTop: CGFloat = 17
+        /// Of the bar where nothing else says its size.
         static let barWidth: CGFloat = 428
         static let barHeight: CGFloat = 4
         static let barSegmentRatio: CGFloat = 0.35
-        static let cancelWidth: CGFloat = 118
+        static let cancelWidth: CGFloat = 110
     }
 
     enum EmptyCanvas {
         static let margin: CGFloat = 20
         static let maxWidth: CGFloat = 580
-        static let icon: CGFloat = 46
-        /// From its top to the middle of the canvas.
-        static let aboveMiddle: CGFloat = 118
-        /// From the middle of each line to the middle of the canvas.
-        static let titleAboveMiddle: CGFloat = 27.5
-        static let pathBelowMiddle: CGFloat = 13.5
-        static let hintBelowMiddle: CGFloat = 79.5
-        static let hintIcon: CGFloat = 19
-        static let hintIconGap: CGFloat = 10
-        /// From the left edge of the icon of the hint to the middle of the canvas. The two together are not centered.
-        static let hintLeading: CGFloat = 192
-        /// From the middle of the hint to the middle of what the canvas says about Git.
-        static let noGitGap: CGFloat = 105.5
-        static let noCommitsGap: CGFloat = 90
+        /// From the top of the folder to the middle.
+        static let aboveMiddle: CGFloat = 120
+        /// From the middle to the middle of each line.
+        static let title: CGFloat = 0
+        static let path: CGFloat = 36
+        static let hint: CGFloat = 84
+        /// From the hint to what the canvas says about Git.
+        static let footnoteGap: CGFloat = 29
+        /// In a low window all of it is higher, and nothing has to move when a notice comes: the least from the middle to the
+        /// bottom of the window.
+        static let belowMiddle: CGFloat = 266
         /// Minimum clearance above the bottom bars and below the hint in short windows.
         static let aboveBottomBar: CGFloat = 16
         static let minFootnoteGap: CGFloat = 24
@@ -1295,31 +1267,7 @@ enum Metrics {
         static let closeTrailing: CGFloat = 13
         static let contentLeading: CGFloat = 26
         static let contentTrailing: CGFloat = 26
-        /// Below the 1 pt header divider, matching `y = 76` in `cliPanel`.
-        static let contentTop: CGFloat = 19
-        static let introLineHeight: CGFloat = 18
-        static let introToDivider: CGFloat = 14
-        /// Below the 1 pt divider, so divider top to CLI name top is `1 + 17 = 18`.
-        static let dividerToRow: CGFloat = 17
-        static let rowBottom: CGFloat = 10
-        static let iconSize: CGFloat = 18
-        static let iconToText: CGFloat = 10
-        /// Indentation of notes, secondary actions, and capability rows below the CLI name.
-        static let textIndent: CGFloat = iconSize + iconToText
-        /// Full advance from the CLI name line to the note or first capability (`258 - 232 = 26`).
-        static let rowHeaderHeight: CGFloat = 26
-        static let statusToAction: CGFloat = 14
-        static let noteLineHeight: CGFloat = 18
-        static let noteBottom: CGFloat = 4
-        static let secondaryActionHeight: CGFloat = 28
-        static let capabilityHeight: CGFloat = 22
-        static let emptyTitleToBody: CGFloat = 10
-        static let emptyBodyLineHeight: CGFloat = 20
-        /// Bottom scroll gradient (`Fim da lista`) and rounded cap.
-        static let fadeHeight: CGFloat = 40
-        static let fadeCapHeight: CGFloat = 17
         static let focusRadius: CGFloat = 6
-        static let cliErrorMaxLines = 2
         static let scrollStep: CGFloat = 44
     }
 
