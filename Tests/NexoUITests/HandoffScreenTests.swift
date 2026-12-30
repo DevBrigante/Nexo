@@ -135,7 +135,7 @@ struct HandoffScreenTests {
                 for (label, expected) in zip(labels, design.texts) {
                     let isCommand = label.font == Fonts.command
                     // The box of the design is taller than the letters of a single line.
-                    let top = isCommand ? label.baseline - 13 * (1.25 + 1.02 - 0.3) / 2 : label.frame.minY
+                    let top = isCommand ? label.baseline - 13 * (1.25 + 1.005 - 0.295) / 2 : label.frame.minY
                     #expect(isClose(card.minY + top, expected.top + offset.y), "\(name) \(label.text) \(label.frame)")
                     #expect(isClose(card.minX + label.frame.minX, 338 + offset.x))
                     #expect(label.lineCount(forWidth: label.frame.width) == expected.lines, "\(name) \(label.text)")

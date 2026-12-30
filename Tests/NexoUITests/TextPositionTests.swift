@@ -13,7 +13,7 @@ struct TextPositionTests {
 
     /// Where the letters sit in a text of the design. `top` is the one of its box, which is 1.25 times as tall as the letter.
     private func line(_ top: CGFloat, _ size: CGFloat, isMono: Bool = false) -> CGFloat {
-        let (above, below): (CGFloat, CGFloat) = isMono ? (1.02, 0.3) : (0.96875, 0.2412)
+        let (above, below): (CGFloat, CGFloat) = isMono ? (1.005, 0.295) : (0.97, 0.25)
         return top + size * (1.25 + above - below) / 2
     }
 
@@ -608,7 +608,7 @@ struct TextPositionTests {
 
     @Test(arguments: [1, 2])
     func `the letters are drawn on their line, and on whole pixels`(scale: Int) throws {
-        let scene = Scene(), label = TextLabel("HHH", font: Fonts.frameTitle, color: .black)
+        let scene = Scene(), label = TextLabel("HHH", font: Fonts.alertText, color: .black)
         scene.window.scale = CGFloat(scale)
         scene.canvas.addSubview(label)
         label.place(x: 300, midY: 317, width: 60)
