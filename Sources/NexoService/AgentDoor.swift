@@ -42,8 +42,8 @@ final class AgentDoor: Sendable {
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
         /// The conversations that each one was in.
-        var unfollowed: @Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> Result<FollowedWork, AgentFailure> = { _, _, _ in
-            .failure(AgentFailure(.conversationUnknown, agent: .codex))
+        var unfollowed: @Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> FollowedWork = { _, _, _ in
+            FollowedWork(isMissing: true)
         }
 
         static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
@@ -74,12 +74,7 @@ final class AgentDoor: Sendable {
                     }
                 },
                 unfollowed: { passages, deadline, stop in
-                    do throws(AgentFailure) {
-                        guard let codex = finder.codex else { throw AgentFailure(.conversationUnknown, agent: .codex) }
-                        return .success(try codex.follow(passages, until: deadline, stop: stop))
-                    } catch {
-                        return .failure(error)
-                    }
+                    finder.codex?.follow(passages, until: deadline, stop: stop) ?? FollowedWork(isMissing: true)
                 }
             )
         }
@@ -295,9 +290,10 @@ final class AgentDoor: Sendable {
         guard !work.unfollowed.isEmpty else { return (work.conversations, FollowedWork()) }
         let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(limits.unfollowed, on: clock)
         defer { stop.ask() }
-        let found = await onDisk(within: limits.unfollowed) { [sources] in sources.unfollowed(work.unfollowed, deadline, stop) }
+        // Past its deadline it still says what it found until then.
+        let found = await onDisk(within: limits.unfollowed + .seconds(1)) { [sources] in sources.unfollowed(work.unfollowed, deadline, stop) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
-        let followed = try (found ?? .failure(AgentFailure(.notGathered))).get()
+        let followed = found ?? FollowedWork(isMissing: true)
         return (work.conversations.joining(work.unfollowed, followed.conversations), followed)
     }
 

@@ -452,7 +452,7 @@ final class CodexInTerminalTests {
     }
 
     /// All that the window says to do, for two of them: leave Claude Code, `nexo codex resume`, choose, leave, and open Claude Code
-    /// again. Nothing is sent before the last one was chosen.
+    /// again. Nothing is sent before the first one was chosen.
     @Test func `the conversations of plain Codexes go to the next agent once the person went back to each one`() async throws {
         let terminal = try await open()
         for (id, text) in [(first, said), (second, saidLater)] {
@@ -463,14 +463,12 @@ final class CodexInTerminalTests {
             try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
             try await leaveCodex(terminal)
         }
+        try await askAgainAsClaude(in: terminal)
         let refusal = CodexNotice.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)
-        for (count, id) in [first, second].enumerated() {
-            try await askAgainAsClaude(in: terminal)
-            // Said again for the one that is still missing.
-            let isRefused = await waitUntil(.seconds(20)) { await notices().filter { $0 == refusal }.count == count + 1 }
-            try await need(isRefused, in: terminal)
-            window.sendInput(terminal, "\u{03}")
-            try #require(try await isInFront(nil, of: terminal))
+        try await need(await waitUntil(.seconds(20)) { await notices().contains(refusal) }, in: terminal)
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+        for id in [first, second] {
             try await startCodex(in: terminal, "nexo codex resume")
             try await codex("new \(id)", in: terminal)
             try await knows(id, in: terminal)

@@ -165,16 +165,15 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(trail.unfollowed(before: [run(9)]).isEmpty)
     }
 
-    @Test func `with the clock set meanwhile, nobody tells whose the time was`() {
+    @Test func `with the clock set meanwhile, nobody tells whose the time was, and that holds nothing back`() throws {
         var trail = AgentTrail()
         let seen = SeenAgent(agent: .codex, run: run(1))
         trail.note(seen, at: day, start)
         trail.note(seen, at: day, start + .seconds(60))
         trail.note(SeenAgent(agent: .codex, run: run(2)), at: day.addingTimeInterval(-600), start + .seconds(100))
         trail.know(found(1), of: run(2))
-        let late = trail
-        #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try late.conversations(before: [run(9)]) }
-        #expect(trail.unfollowed(before: [run(9)]).isEmpty)
+        #expect(try trail.conversations(before: [run(9)]).map(\.id) == [id(1)])
+        #expect(trail.unfollowed(before: [run(9)]).map(\.later) == [[]])
     }
 
     @Test func `the work in a conversation began with the first Codex that was in it`() {

@@ -12,14 +12,15 @@ struct UnfollowedCodex: Equatable, Sendable {
     let mayHaveHidden: Bool
     /// Where it kept its conversations. `nil` when the system did not tell.
     var home: String?
-    /// The conversations that were known of a Codex after it in this terminal, from the newest. Also the one of who asks.
+    /// The conversations that were known of a Codex after it in this terminal, from the newest. Also the one of who asks. None when
+    /// the clock was set meanwhile: the time would be of something else.
     var later: [PastConversation]
 }
 
 struct FollowedWork: Equatable, Sendable {
     /// The ones that each passage had.
     var conversations: [Set<String>] = []
-    /// Nobody can tell of one of them: no Codex after it is known to keep its conversations in the same folder.
+    /// Nobody can tell of one of them.
     var isMissing = false
     /// Nexo did not see any of these, and only the ones that had nothing are known as a whole. The person hears of it.
     var mayMiss: Bool { isMissing || conversations.contains { !$0.isEmpty } }
@@ -41,24 +42,16 @@ extension [PastConversation] {
 
 extension CodexServers {
     /// The conversations that each one was in, by the time of what was asked in them. An empty one was open for nothing: no
-    /// conversation of that folder of Codex had any work meanwhile. Throws when that cannot be told: a gap is never silent. One of
-    /// another folder, or of nobody knows which, holds nothing back, and the person hears that something may be missing.
-    func follow(_ passages: [UnfollowedCodex], until deadline: Deadline, stop: Stop) throws(AgentFailure) -> FollowedWork {
+    /// conversation of that folder of Codex had any work meanwhile. When nobody can tell, whatever the reason, that holds nothing
+    /// back, and the person hears that something may be missing. Whoever reads the ones that go hears what is wrong with them.
+    func follow(_ passages: [UnfollowedCodex], until deadline: Deadline, stop: Stop) -> FollowedWork {
         let asking = Asking(servers: self, deadline: deadline, stop: stop)
         defer { asking.end() }
         var found = FollowedWork()
         for passage in passages {
-            let own: Set<String>?
-            do throws(CodexConnection.Failure) { own = try asking.conversations(of: passage) } catch {
-                throw AgentFailure(error == .late ? .notGathered : .conversationUnreadable, agent: .codex)
-            }
-            if own?.isEmpty != false, !passage.hasKnownHome {
-                found.isMissing = true
-                found.conversations.append([])
-                continue
-            }
-            guard let own else { throw AgentFailure(.conversationUnknown, agent: .codex) }
-            found.conversations.append(own)
+            let own = asking.conversations(of: passage)
+            if own == nil { found.isMissing = true }
+            found.conversations.append(own ?? [])
         }
         return found
     }
@@ -82,14 +75,14 @@ extension CodexServers {
         }
 
         /// `nil` when nobody can tell.
-        func conversations(of passage: UnfollowedCodex) throws(CodexConnection.Failure) -> Set<String>? {
+        func conversations(of passage: UnfollowedCodex) -> Set<String>? {
             let time = passage.time
-            var own: Set<String> = [], isSure = !passage.mayHaveHidden, folders: [String: CodexConnection] = [:]
+            var own: Set<String> = [], isSure = passage.hasKnownHome && !passage.mayHaveHidden, last: CodexConnection?
             for past in passage.laterAtHome {
-                guard let link = past.codex, let home = link.home else { throw .invalid }
-                let connection = try connection(of: link, home)
-                folders[home.folder.path] = connection
                 do throws(CodexConnection.Failure) {
+                    guard let link = past.codex, let home = link.home else { throw .invalid }
+                    let connection = try connection(of: link, home)
+                    last = connection
                     switch try connection.hasWork(in: past.id, time) {
                     case .some(true): own.insert(past.id)
                     case .some(false): break
@@ -97,25 +90,28 @@ extension CodexServers {
                     }
                 } catch {
                     // One where nothing was said is written nowhere, and only the server that has it open knows of it.
-                    guard !past.hasStarted, error == .refused(.notWritten) || error == .refused(.missing) else { throw error }
+                    if past.hasStarted || error != .refused(.notWritten) && error != .refused(.missing) { isSure = false }
                 }
             }
             if !own.isEmpty { return own }
-            guard isSure, !folders.isEmpty else { return nil }
+            // All of them are of the same folder by now.
+            guard isSure, let last else { return nil }
             let known = Set(passage.later.map(\.id))
-            for connection in folders.values {
-                let others = try connection.changed(since: time.lowerBound)
-                for other in others where other.began <= time.upperBound && !known.contains(other.id) {
+            do throws(CodexConnection.Failure) {
+                for other in try last.changed(since: time.lowerBound) where other.began <= time.upperBound && !known.contains(other.id) {
                     // Someone worked there meanwhile, here or in a terminal that nobody knows. Without the time, that is not known
                     // either.
-                    guard try connection.hasWork(in: other.id, time) == false else { return nil }
+                    guard try last.hasWork(in: other.id, time) == false else { return nil }
                 }
+                return []
+            } catch {
+                return nil
             }
-            return own
         }
 
         private func connection(of link: CodexLink, _ home: CodexHome) throws(CodexConnection.Failure) -> CodexConnection {
             if let known = open[home.folder.path] { return known.connection }
+            guard deadline.remaining() > 0, !stop.isAsked else { throw .late }
             if link.interface.isAlive, link.hasScreen {
                 let connection = try servers.open(link, until: deadline, stop: stop).0
                 open[home.folder.path] = (connection, nil)

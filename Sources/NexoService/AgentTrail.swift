@@ -420,17 +420,17 @@ struct AgentTrail: Sendable {
         }.compactMap(unfollowed)
     }
 
-    /// `nil` when there is none after it, or when the clock was set meanwhile: the time would be of something else.
+    /// `nil` when there is none after it. With one, what cannot be told holds nothing back.
     private func unfollowed(_ entry: Entry) -> UnfollowedCodex? {
         guard entry.agent == .codex, let i = entries.firstIndex(where: { $0.run == entry.run }), i + 1 < entries.count else { return nil }
-        let next = entries[i + 1]
-        guard abs(next.began.timeIntervalSince(entry.began) - (next.first - entry.first) / .seconds(1)) < 2 else { return nil }
         var later: [PastConversation] = []
         for one in entries[(i + 1)...].reversed() where one.agent == .codex && !one.isDoubtful {
             guard let known = one.conversation, !later.contains(where: { $0.id == known.id }) else { continue }
             later.append(PastConversation(agent: .codex, id: known.id, folder: known.folder, hasStarted: known.hasStarted, began: one.began))
         }
         guard !later.isEmpty else { return nil }
+        let next = entries[i + 1]
+        if abs(next.began.timeIntervalSince(entry.began) - (next.first - entry.first) / .seconds(1)) >= 2 { later = [] }
         return UnfollowedCodex(
             began: min(entry.began, entry.run.start), ended: min(entry.ended ?? next.began, next.began), mayHaveHidden: !isQuiet(entry),
             home: entry.home, later: later
