@@ -450,7 +450,9 @@ final class NoticeBoard {
     }
 
     private func startTimer() {
-        temporaryEnd = Task { [weak self, duration = environment().noticeDuration, clock = environment().noticeClock] in
+        let environment = environment()
+        let duration = temporary == .notes(.removed) ? environment.removedNoteDuration : environment.noticeDuration
+        temporaryEnd = Task { [weak self, clock = environment.noticeClock] in
             try? await clock.sleep(for: duration)
             if !Task.isCancelled { self?.dismissTemporary() }
         }

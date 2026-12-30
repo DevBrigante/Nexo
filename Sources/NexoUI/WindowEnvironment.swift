@@ -62,6 +62,8 @@ struct WindowEnvironment {
     var openingDelay: Duration = .milliseconds(300)
     /// Of what goes away on its own.
     var noticeDuration: Duration = .seconds(5)
+    /// The same, when it has the only way to get a note back.
+    var removedNoteDuration: Duration = .seconds(10)
     var noticeClock: any Clock<Duration> = ContinuousClock()
     /// After the last key in the form of a new worktree, before the service looks at it.
     var typingPause: Duration = .milliseconds(300)
