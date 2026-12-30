@@ -121,14 +121,14 @@ public struct CodexSocket: Equatable, Sendable {
     public var address: String { "unix://" + path }
 
     /// Where the socket has to be, and nowhere else.
-    private var place: String? {
+    var place: String? {
         guard let folder = realpath(folder.path(percentEncoded: false), nil) else { return nil }
         defer { free(folder) }
         let hash = SHA256.hash(data: Data("\(String(cString: folder))/\(name).sock".utf8))
         return "\(Self.sharedFolder)/\(hash.map { String(format: "%02x", $0) }.joined())"
     }
 
-    private static var sharedFolder: String { "/private/tmp/codex-daemon-\(getuid())" }
+    static var sharedFolder: String { "/private/tmp/codex-daemon-\(getuid())" }
 
     /// The socket behind the link, when it can be no other: the link points to the place that comes from its own path, and only
     /// this user gets there.
@@ -139,8 +139,13 @@ public struct CodexSocket: Equatable, Sendable {
         return place
     }
 
-    /// Takes away what a server that was killed left behind. Never called with the server alive.
+    /// Takes away what a server that was killed left behind. One that answers is of someone: whoever asks for this may have a name
+    /// that is not its own.
     public func clean() {
+        if let place = find(), let descriptor = try? ServiceAddress.connect(toPath: place) {
+            close(descriptor)
+            return
+        }
         if let place, Self.isPrivateFolder(Self.sharedFolder) {
             if Self.isOurs(place, S_IFSOCK) { unlink(place) }
             if Self.isOurs(place + ".lock", S_IFREG) { unlink(place + ".lock") }

@@ -74,7 +74,7 @@ public struct ServiceAddress: Sendable {
     /// The same, for the agents.
     public func startListeningToAgents() throws(NexoError) -> Int32 { try startListening(at: agentSocketFile) }
 
-    private func startListening(at file: URL) throws(NexoError) -> Int32 {
+    func startListening(at file: URL) throws(NexoError) -> Int32 {
         unlink(file.path(percentEncoded: false))
         guard let descriptor = try? Self.openSocket(file, { descriptor, address, size in bind(descriptor, address, size) })
         else { throw .serviceUnavailable }

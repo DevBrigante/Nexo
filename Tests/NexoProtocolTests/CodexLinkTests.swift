@@ -33,6 +33,34 @@ import Testing
         #expect(CodexSocket(folder: folder, name: name)?.address == "unix:///tmp/a/\(name).sock" && name != CodexSocket.newName())
     }
 
+    private static let hasSocket: Bool = {
+        // On CI it is never skipped.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+        let address = ServiceAddress(base: TestFolder.newForSocket())
+        defer { try? FileManager.default.removeItem(at: address.base) }
+        return !address.refusesSocket
+    }()
+
+    /// As when the terminal next to it starts a server with the name of this one, which the service refuses.
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"))
+    func `the socket of a server that is there is not taken away`() throws {
+        let folder = TestFolder.new("sockets")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let socket = try #require(CodexSocket(folder: folder, name: CodexSocket.newName())), place = try #require(socket.place)
+        // The one that all the Codex of this user share, and stays.
+        mkdir(CodexSocket.sharedFolder, 0o700)
+        defer { unlink(place) }
+        let listener = try ServiceAddress(base: folder).startListening(at: URL(filePath: place))
+        try FileManager.default.createSymbolicLink(atPath: socket.path, withDestinationPath: place)
+        #expect(socket.find() == place)
+        socket.clean()
+        #expect(socket.find() == place)
+        close(listener)
+        socket.clean()
+        #expect(CodexSocket.all(in: folder).isEmpty && access(place, F_OK) != 0)
+    }
+
     @Test func `only what is of this server is taken away`() throws {
         let folder = TestFolder.new("sockets"), files = FileManager.default
         try files.createDirectory(at: folder, withIntermediateDirectories: true)
