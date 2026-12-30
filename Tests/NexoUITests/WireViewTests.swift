@@ -50,6 +50,7 @@ struct WireViewTests {
                 }
             }
             let whole = painted(active, tokens.blue)
+            // Dashes of 6 with 6 in between, and round ends that take 3 of those.
             for (look, color, sign, isDashed) in [
                 (.draft, tokens.blue, 0x076DD7, true), (.idle, tokens.secondary, 0x65696F, true),
                 (.paused, tokens.secondary, 0x65696F, false),
@@ -57,7 +58,7 @@ struct WireViewTests {
                 try scene.showWire(from: frames[0], to: frames[1], look: look)
                 let image = try scene.screenshot(pixelsPerPoint: 2), count = painted(image, color)
                 #expect(image.color(2 * 571, 2 * 281).isClose(ColorValue(sign)), "\(look)")
-                #expect(isDashed ? count < whole * 3 / 4 && count > whole / 4 : count > whole * 9 / 10, "\(look)")
+                #expect(isDashed ? count < whole * 4 / 5 && count > whole * 11 / 20 : count > whole * 9 / 10, "\(look)")
             }
         }
     }
