@@ -4,8 +4,8 @@ import NexoProcess
 import NexoProtocol
 import Synchronization
 
-/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and nothing else. Nothing here
-/// gets to the requests of the window.
+/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and which conversation that
+/// agent is in. Nothing here gets to the requests of the window.
 ///
 /// One request in each connection. The service finds out by itself which terminal it came from, writes the text, asks the person,
 /// and only then lets it go. All the reading happens away from the queue of the terminals.
@@ -146,7 +146,13 @@ final class AgentDoor: Sendable {
         do throws(AgentFailure) {
             let (peer, caller) = try await recognize(channel)
             // Only now is what it says looked at. Whoever is not recognized hears nothing else.
-            let cursor = switch try AgentMessage.readRequest(frame).get() { case .previousContext(let cursor): cursor }
+            let cursor: String?
+            switch try AgentMessage.readRequest(frame).get() {
+            case .previousContext(let asked): cursor = asked
+            case .conversation(let id, let hasStarted):
+                try await core.hear(id, hasStarted: hasStarted, from: caller)
+                return .noted
+            }
             guard let writer else { throw AgentFailure(.unavailable) }
             let asker = try await core.admit(caller)
             if cursor == nil, try await !allow(asker, caller, writer) { return .nothingEarlier }

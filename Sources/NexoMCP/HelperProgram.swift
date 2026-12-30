@@ -3,17 +3,23 @@ import Foundation
 import MachO
 import NexoProtocol
 
-/// The `nexo-mcp` program, which an agent in a terminal of Nexo starts to ask for the earlier work there. It has no options:
-/// which terminal it is in, and who is asking, is up to the service.
+/// The `nexo-mcp` program, which an agent in a terminal of Nexo starts to ask for the earlier work there. Which terminal it is in,
+/// and who is asking, is up to the service. Its only option is the one of `AntigravityHook`.
 public enum HelperProgram {
     /// More than the service takes at most, and less than the 3 minutes after which the agent gives up.
     static let patience = Duration.seconds(172)
 
-    /// Returns only when it does not start.
+    /// Returns after the hook, or when it does not start.
     public static func run(arguments: [String]) -> Int32 {
-        guard arguments.count <= 1 else { return EX_USAGE }
         // An agent that closed its side is found by the writing.
         signal(SIGPIPE, SIG_IGN)
+        if arguments.dropFirst().first == AntigravityHook.option {
+            AntigravityHook.run(input: STDIN_FILENO, output: STDOUT_FILENO) { request in
+                _ = await AgentDoorClient(address: .standard(), service: serviceBeside()).ask(request, within: AntigravityHook.patience)
+            }
+            return 0
+        }
+        guard arguments.count <= 1 else { return EX_USAGE }
 
         // The folder only says where to look: whoever answers there has to be this service.
         let door = AgentDoorClient(address: .standard(), service: serviceBeside())

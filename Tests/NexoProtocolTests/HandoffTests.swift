@@ -19,6 +19,27 @@ import Testing
         #expect(request(#"{"version":29}"#) == .failure(AgentFailure(.versionMismatch)))
     }
 
+    @Test func `an agent says which conversation it is in with its id alone`() throws {
+        let id = try #require(UUID(uuidString: "ABCDEFAB-2222-3333-4444-555555555555"))
+        let frame = try AgentMessage.encode(.conversation(id: id, hasStarted: true))
+        #expect(text(frame) == #"{"conversation":{"hasStarted":true,"id":"abcdefab-2222-3333-4444-555555555555"},"version":28}"#)
+        for hasStarted in [true, false] {
+            let request = AgentRequest.conversation(id: id, hasStarted: hasStarted)
+            #expect(AgentMessage.readRequest(try AgentMessage.encode(request)) == .success(request))
+        }
+        #expect(AgentMessage.readRequest(try AgentMessage.encode(.conversation(id: id, hasStarted: true), version: 27))
+            == .failure(AgentFailure(.versionMismatch)))
+        for id in [
+            "", "..", "../abcdefab-2222-3333-4444-5555555555", "abcdefab-2222-3333-4444-55555555555/", "abcdefab-2222-3333-4444-5555555555555",
+            "{abcdefab-2222-3333-4444-555555555555}", "abcdefab-2222-3333-4444-555555555555/../..", "abcdefab222233334444555555555555",
+        ] {
+            #expect(request(#"{"version":28,"conversation":{"id":"\#(id)","hasStarted":true}}"#) == .failure(AgentFailure(.invalidRequest)))
+        }
+        for told in [#"{}"#, #"{"id":7,"hasStarted":true}"#, #"{"id":"abcdefab-2222-3333-4444-555555555555"}"#, "[]", "null"] {
+            #expect(request(#"{"version":28,"conversation":\#(told)}"#) == .failure(AgentFailure(.invalidRequest)))
+        }
+    }
+
     @Test func `nothing else is a request`() throws {
         let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
         for json in [
@@ -38,7 +59,7 @@ import Testing
     @Test func `every answer comes back equal, and one of a later version is still a refusal`() throws {
         var answers: [AgentAnswer] = AgentRefusal.allCases.map { .refused($0) }
         answers += [
-            .refused(.conversationUnreadable, agent: .claudeCode), .nothingEarlier, .page(text: "", next: nil, wasCut: false),
+            .refused(.conversationUnreadable, agent: .claudeCode), .nothingEarlier, .noted, .page(text: "", next: nil, wasCut: false),
             .page(text: "olá\n\"\\\u{1}", next: "p", wasCut: true),
         ]
         for answer in answers { #expect(AgentMessage.readAnswer(try AgentMessage.encode(answer)) == answer) }

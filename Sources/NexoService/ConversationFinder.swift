@@ -8,7 +8,8 @@ typealias ConversationFinding = @Sendable (SeenAgent) async -> AgentTrail.Readin
 
 /// Finds the conversations of the agents in the disk, and never looks at what was said in them.
 ///
-/// Only Claude Code tells which one it is in. Of the others nothing is known, and a request about them is refused.
+/// Claude Code leaves in a file which one it is in. Antigravity tells the service by itself, and here is only where that one is.
+/// Of Codex nothing is known, and a request about it is refused.
 struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
@@ -45,14 +46,7 @@ struct ConversationFinder: Sendable {
     func sources(of conversations: [PastConversation]) throws(AgentFailure) -> [ConversationSource] {
         var sources: [ConversationSource] = []
         for conversation in conversations {
-            guard conversation.agent == .claudeCode else { throw AgentFailure(.conversationUnknown, agent: conversation.agent) }
-            let file: URL?
-            do throws(ClaudeSession.Failure) {
-                file = try ClaudeSession.conversation(conversation.id, in: conversation.folder, home: home)
-            } catch {
-                throw AgentFailure(.conversationUnreadable, agent: conversation.agent)
-            }
-            if let file {
+            if let file = try file(of: conversation) {
                 sources.append(ConversationSource(
                     agent: conversation.agent, id: conversation.id, content: .file(file), began: conversation.began
                 ))
@@ -61,5 +55,19 @@ struct ConversationFinder: Sendable {
             }
         }
         return sources
+    }
+
+    /// `nil` when there is none.
+    private func file(of conversation: PastConversation) throws(AgentFailure) -> URL? {
+        do throws(SessionFailure) {
+            switch conversation.agent {
+            case .claudeCode: return try ClaudeSession.conversation(conversation.id, in: conversation.folder, home: home)
+            case .antigravity: return try AntigravitySession.conversation(conversation.id, home: home)
+            case .codex: break
+            }
+        } catch {
+            throw AgentFailure(.conversationUnreadable, agent: conversation.agent)
+        }
+        throw AgentFailure(.conversationUnknown, agent: conversation.agent)
     }
 }

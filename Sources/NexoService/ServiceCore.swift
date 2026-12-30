@@ -1309,6 +1309,19 @@ public actor ServiceCore {
         terminal.trail.know(reading, of: seen.run)
     }
 
+    /// Antigravity says which conversation it is in, as it starts one and at the end of each turn. It is not counted with the
+    /// requests, asks for nothing and gets nothing. Any other agent that says it is one inside of which someone ran the hook, and
+    /// one Antigravity inside another would speak for the wrong one.
+    func hear(_ conversation: UUID, hasStarted: Bool, from caller: AgentCaller) throws(AgentFailure) {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard caller.agent == .antigravity, caller.isDirect, let terminal = terminals[caller.terminal],
+              terminal.process?.pid == caller.shell.pid else { throw AgentFailure(.unrecognized) }
+        terminal.trail.hear(
+            .found(id: conversation.uuidString.lowercased(), folder: nil, hasStarted: hasStarted),
+            from: SeenAgent(agent: caller.agent, run: caller.run), at: now(), .now
+        )
+    }
+
     /// Who an agent has to descend from. The ones set aside too: that nobody can see them is an answer, and not a doubt.
     func shells() -> [AgentCaller.Shell] {
         terminals.values.compactMap { terminal in

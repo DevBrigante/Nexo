@@ -64,6 +64,9 @@ public struct HandoffRefusal: Codable, Hashable, Sendable {
 public enum AgentRequest: Equatable, Sendable {
     /// What was said to the agents that were in this terminal before. Without a `cursor`, from the most recent.
     case previousContext(cursor: String?)
+    /// Which conversation the agent itself is in now. Only of Antigravity, which leaves it in no file. With `hasStarted`,
+    /// something was already said in it.
+    case conversation(id: UUID, hasStarted: Bool)
 
     public static let maxCursor = 512
 }
@@ -100,6 +103,8 @@ public enum AgentAnswer: Equatable, Sendable {
     case page(text: String, next: String?, wasCut: Bool)
     /// No other agent said anything in this terminal.
     case nothingEarlier
+    /// The conversation is known.
+    case noted
     /// `agent` is the earlier one that it is about.
     case refused(AgentRefusal, agent: Agent? = nil)
 }
@@ -116,6 +121,8 @@ public enum AgentMessage {
         switch request {
         case .previousContext(let cursor):
             return try frame(Asked(version: version, previousContext: Position(cursor: cursor)))
+        case .conversation(let id, let hasStarted):
+            return try frame(Told(version: version, conversation: .init(id: id.uuidString.lowercased(), hasStarted: hasStarted)))
         }
     }
 
@@ -125,6 +132,10 @@ public enum AgentMessage {
             return .failure(AgentFailure(.invalidRequest))
         }
         guard version.version == protocolVersion else { return .failure(AgentFailure(.versionMismatch)) }
+        if let told = try? JSONDecoder().decode(Told.self, from: frame.body).conversation {
+            guard let id = UUID(exactly: told.id) else { return .failure(AgentFailure(.invalidRequest)) }
+            return .success(.conversation(id: id, hasStarted: told.hasStarted))
+        }
         guard let asked = try? JSONDecoder().decode(Asked.self, from: frame.body),
               asked.previousContext.cursor.map({ !$0.isEmpty && $0.utf8.count <= AgentRequest.maxCursor }) ?? true else {
             return .failure(AgentFailure(.invalidRequest))
@@ -136,6 +147,7 @@ public enum AgentMessage {
         switch answer {
         case .page(let text, let next, let wasCut): try frame(Answered(page: Page(text: text, next: next, wasCut: wasCut)))
         case .nothingEarlier: try frame(Answered(nothingEarlier: true))
+        case .noted: try frame(Answered(noted: true))
         case .refused(let reason, let agent): try frame(Answered(refused: Refused(reason: reason.rawValue, agent: agent)))
         }
     }
@@ -147,6 +159,7 @@ public enum AgentMessage {
         if let refused = answer.refused {
             return .refused(AgentRefusal(rawValue: refused.reason) ?? .unavailable, agent: refused.agent)
         }
+        if answer.noted == true { return .noted }
         return answer.nothingEarlier == true ? .nothingEarlier : nil
     }
 
@@ -155,6 +168,15 @@ public enum AgentMessage {
     private struct Asked: Codable {
         var version: Int
         var previousContext: Position
+    }
+    private struct Told: Codable {
+        struct Conversation: Codable {
+            var id: String
+            var hasStarted: Bool
+        }
+
+        var version: Int
+        var conversation: Conversation
     }
 
     private struct Page: Codable {
@@ -169,6 +191,7 @@ public enum AgentMessage {
     private struct Answered: Codable {
         var page: Page?
         var nothingEarlier: Bool?
+        var noted: Bool?
         var refused: Refused?
     }
 
@@ -176,6 +199,14 @@ public enum AgentMessage {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return Frame(kind: .control, body: try encoder.encode(body))
+    }
+}
+
+extension UUID {
+    /// Only the 36 characters of one, and nothing before or after them.
+    public init?(exactly text: String) {
+        guard text.utf8.count == 36 else { return nil }
+        self.init(uuidString: text)
     }
 }
 

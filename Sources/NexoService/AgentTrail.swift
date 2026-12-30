@@ -18,7 +18,8 @@ struct PastConversation: Equatable, Sendable {
 struct AgentTrail: Sendable {
     /// What was found out about the conversation of an agent that is running.
     enum Reading: Equatable, Sendable {
-        case found(id: String, folder: String, hasStarted: Bool)
+        /// Without a `folder` when the agent does not say where it is, and its conversations are not kept by folder.
+        case found(id: String, folder: String?, hasStarted: Bool)
         /// Not there yet, not there anymore, or half written: it says nothing against what is already known.
         case nothing
         /// It is there, and does not hold.
@@ -36,7 +37,7 @@ struct AgentTrail: Sendable {
         let first: ContinuousClock.Instant
         var last: ContinuousClock.Instant
         /// With `/clear` the same process goes to another one, and only the last one counts.
-        var conversation: (id: String, folder: String, hasStarted: Bool)?
+        var conversation: (id: String, folder: String?, hasStarted: Bool)?
         var isDoubtful = false
         /// It asked for something here, and only does it in a conversation.
         var isTalking = false
@@ -80,6 +81,13 @@ struct AgentTrail: Sendable {
         case .nothing: break
         case .doubtful: entries[i].isDoubtful = true
         }
+    }
+
+    /// The agent says by itself which one it is in, and that may come before anyone saw it in front. It does not change who was
+    /// there last: one that is in the background speaks too.
+    mutating func hear(_ reading: Reading, from seen: SeenAgent, at date: Date, _ now: ContinuousClock.Instant) {
+        if !entries.contains(where: { $0.run == seen.run }) { note(seen, at: date, now) }
+        know(reading, of: seen.run)
     }
 
     /// From the oldest to the newest, each conversation once, where it was last used. Without the one of who asks, whose
