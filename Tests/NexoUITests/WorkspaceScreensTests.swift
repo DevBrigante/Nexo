@@ -774,7 +774,7 @@ struct WorkspaceScreensTests {
             _ = try await client.request(
                 .open(
                     id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
-                    grid: Grid(columns: 63, rows: 13)
+                    grid: Scene.grid
                 ), as: TerminalState.self
             )
         }
@@ -806,7 +806,7 @@ struct WorkspaceScreensTests {
             _ = try await client.request(
                 .open(
                     id: TerminalID(), project: project.id, folder: project.folder, expectedBranch: nil,
-                    grid: Grid(columns: 63, rows: 13)
+                    grid: Scene.grid
                 ), as: TerminalState.self
             )
         }
@@ -1136,15 +1136,15 @@ struct WorkspaceScreensTests {
         // 1 terminal in app-pedidos, 2 in São João (one running sleep 60).
         let client = try #require(scene.controller.connection.client)
         _ = try await client.request(
-            .open(id: TerminalID(), project: app.id, folder: app.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: app.id, folder: app.folder, expectedBranch: nil, grid: Scene.grid),
             as: TerminalState.self
         )
         _ = try await client.request(
-            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Scene.grid),
             as: TerminalState.self
         )
         _ = try await client.request(
-            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Grid(columns: 63, rows: 13)),
+            .open(id: TerminalID(), project: sao.id, folder: sao.folder, expectedBranch: nil, grid: Scene.grid),
             as: TerminalState.self
         )
         try #require(await waitUntil { scene.service.shells.count == 3 })
@@ -1728,7 +1728,7 @@ struct WorkspaceScreensTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         if cover == .panelOverEnlarged {
             scene.click(frameView.enlargeButton)
-            try #require(await waitUntil { frameView.columns == 125 })
+            try #require(await waitUntil { frameView.columns == Scene.enlargedGrid.columns })
         }
         /// The library hands each movement to every terminal of the window, and then the window tells the canvas. AppKit
         /// would also hand it to the one with the keyboard, for a second time. No `await` comes between it and the
@@ -1917,7 +1917,7 @@ struct WorkspaceScreensTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         if enlarged {
             scene.click(frameView.enlargeButton)
-            try #require(await waitUntil { frameView.columns == 125 })
+            try #require(await waitUntil { frameView.columns == Scene.enlargedGrid.columns })
         }
         let menu = NexoApp.menu()
         let close = try #require(menu.item(withTitle: "Terminal")?.submenu?.item(withTitle: "Fechar terminal"))
@@ -1982,7 +1982,7 @@ struct WorkspaceScreensTests {
         try #require(await waitUntil { frameView.text.contains("ready") })
         if enlarged {
             scene.click(frameView.enlargeButton)
-            try #require(await waitUntil { frameView.columns == 125 })
+            try #require(await waitUntil { frameView.columns == Scene.enlargedGrid.columns })
         }
 
         disk.hold(slow)
@@ -2088,7 +2088,7 @@ struct WorkspaceScreensTests {
         await scene.controller.start()
         let opened = try await scene.open(at: 60, 100), id = opened.id, pid = opened.state.pid, frame = opened.frame
         scene.click(opened.enlargeButton)
-        try #require(await waitUntil { opened.columns == 125 && opened.rows == 29 })
+        try #require(await waitUntil { opened.columns == Scene.enlargedGrid.columns && opened.rows == Scene.enlargedGrid.rows })
 
         #expect(scene.window.validateMenuItem(try switchItem()))
         scene.window.switchProject(nil)
@@ -2113,7 +2113,7 @@ struct WorkspaceScreensTests {
         try #require(await waitUntil { scene.controller.document.id == a.id })
         let back = try #require(scene.canvas.frameView(id))
         #expect(scene.canvas.enlarged == nil && back.state.pid == pid && back.frame == frame)
-        #expect(await waitUntil { back.columns == 63 && back.rows == 13 })
+        #expect(await waitUntil { back.columns == Scene.grid.columns && back.rows == Scene.grid.rows })
         #expect(scene.service.shells[0].typed.isEmpty)
     }
 

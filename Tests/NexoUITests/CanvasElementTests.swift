@@ -430,7 +430,8 @@ struct CanvasElementTests {
     func `it gets as small as its own type allows, and a terminal as small as a terminal`(scale: CGFloat) async throws {
         let (scene, terminal, cards) = try await openCanvas(scale), frameView = try #require(terminal), card = cards[0]
         let minimums: [(ElementFrameView, CGSize)] = [
-            (card, CGSize(width: 60, height: 40)), (frameView, CGSize(width: 120, height: 110)),
+            (card, CGSize(width: 60, height: 40)), // One from before the smallest size grew stays as low as it is.
+            (frameView, CGSize(width: 140, height: 120)),
         ]
         for (view, minimum) in minimums {
             let place = view.frame, area = scene.canvas.convert(view.bounds, from: view)

@@ -98,8 +98,8 @@ struct IconsTests {
         return data
     }
 
-    /// Renders `image` composited over a solid sRGB `background` and returns RGB bytes (`3 * w * h`).
-    private func compositeRGB(_ image: CGImage, over background: ColorValue) throws -> [UInt8] {
+    /// Renders `image` over a background with one sRGB color in each row, from the top, and returns RGB bytes (`3 * w * h`).
+    private func compositeRGB(_ image: CGImage, over background: [ColorValue]) throws -> [UInt8] {
         let w = image.width, h = image.height
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let context = try #require(CGContext(
@@ -111,12 +111,11 @@ struct IconsTests {
             space: VectorDrawing.srgb,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ))
-        let bg = CGColor(
-            colorSpace: VectorDrawing.srgb,
-            components: [CGFloat(background.r) / 255, CGFloat(background.g) / 255, CGFloat(background.b) / 255, 1]
-        )!
-        context.setFillColor(bg)
-        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        for (row, color) in background.enumerated() {
+            let components = [CGFloat(color.r) / 255, CGFloat(color.g) / 255, CGFloat(color.b) / 255, 1]
+            context.setFillColor(CGColor(colorSpace: VectorDrawing.srgb, components: components)!)
+            context.fill(CGRect(x: 0, y: h - 1 - row, width: w, height: 1))
+        }
         context.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         var rgb: [UInt8] = []
         rgb.reserveCapacity(w * h * 3)
@@ -562,7 +561,8 @@ struct IconsTests {
         let darkShot = try scene.screenshot(frameView)
         let actualDark = Array(captureRect(iconRect, from: darkShot))
 
-        let darkHeader = Tokens.of(.dark).frameHeader
+        // The header is a little lighter at the top. Beside the icon there is only its background.
+        let darkHeader = (Int(iconRect.minY)..<Int(iconRect.maxY)).map { darkShot.color(Int(iconRect.minX) - 4, $0) }
         let expectedDarkImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .dark, pixelSize: iconSide))
         let wrongLightImage = try #require(AgentArtwork.cgImage(for: .claudeCode, theme: .light, pixelSize: iconSide))
         let expectedDark = try compositeRGB(expectedDarkImage, over: darkHeader)

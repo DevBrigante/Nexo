@@ -132,7 +132,7 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
             == CGRect(x: 714, y: 714, width: 238, height: 143))
         // The minimum is of the document, not of the screen.
         #expect(area(camera, from: start, to: CGPoint(x: 340, y: 340), visible: visible)
-            == CGRect(x: 714, y: 714, width: 120, height: 110))
+            == CGRect(x: 714, y: 714, width: 140, height: 130))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 
@@ -141,7 +141,7 @@ private func isClose(_ a: CGFloat, _ b: CGFloat, _ slack: CGFloat = 0.001) -> Bo
         let camera = Camera(scale: 3), visible = CGRect(x: 0, y: 62, width: 330, height: 318)
         let start = CGPoint(x: 300, y: 300)
         #expect(area(camera, from: start, to: CGPoint(x: 320, y: 320), visible: visible)
-            == CGRect(x: 0, y: 21, width: 120, height: 110))
+            == CGRect(x: 0, y: 21, width: 140, height: 130))
         #expect(area(camera, from: start, to: CGPoint(x: 303, y: 300), visible: visible) == nil)
     }
 }

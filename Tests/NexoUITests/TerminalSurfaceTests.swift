@@ -42,14 +42,14 @@ struct TerminalSurfaceTests {
     private let input = Input()
     private let surface: TerminalSurface
     private let window = NSWindow(
-        contentRect: CGRect(x: 0, y: 0, width: 540, height: 282), styleMask: .borderless, backing: .buffered, defer: true
+        contentRect: CGRect(x: 0, y: 0, width: 545, height: 252), styleMask: .borderless, backing: .buffered, defer: true
     )
     private var screen: TerminalScreenView { surface.screen }
 
     init() {
         Fonts.register()
         surface = TerminalSurface(grid: Self.grid, theme: .light, clipboard: clipboard)
-        surface.frame = CGRect(x: 0, y: 0, width: 540, height: 282)
+        surface.frame = CGRect(x: 0, y: 0, width: 545, height: 252)
         window.contentView?.addSubview(surface)
         surface.onInput = { [input] in input.text += String(decoding: $0, as: UTF8.self) }
         // As in every attached terminal. Before it, what is typed waits.
@@ -104,7 +104,7 @@ struct TerminalSurfaceTests {
     private func image() throws -> NSBitmapImageRep {
         screen.publishFrame()
         let image = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: 540, pixelsHigh: 282, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+            bitmapDataPlanes: nil, pixelsWide: 545, pixelsHigh: 252, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
             isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0
         )?.retagging(with: .sRGB))
         surface.cacheDisplay(in: surface.bounds, to: image)
@@ -126,8 +126,8 @@ struct TerminalSurfaceTests {
 
     @Test func `the grid is 63 by 13, with cells of 8 by 19 points, and fills the frame up to the margins`() {
         let margin = Metrics.Terminal.margin
-        // As in the design, the first line starts 13 points below the header.
-        let inside = surface.bounds.insetBy(dx: margin, dy: margin).offsetBy(dx: 0, dy: 13 - margin)
+        // As in the design, the first line starts 2 points below the header, and the last one may end at the footer.
+        let inside = CGRect(x: margin, y: 2, width: surface.bounds.width - margin * 2, height: surface.bounds.height - 2)
         #expect(TerminalSurface.grid(for: surface.bounds.size) == Self.grid)
         #expect(screen.terminalDimensions == Self.dimensions)
         #expect(screen.frame.origin == inside.origin && inside.contains(screen.frame))

@@ -3,10 +3,6 @@ import CoreGraphics
 enum Metrics {
     static let window = CGSize(width: 1120, height: 780)
     static let minWindow = CGSize(width: 640, height: 480)
-    /// In document points. It doubles while it would show smaller than `minGridStep` on the screen.
-    static let gridStep: CGFloat = 20
-    static let minGridStep: CGFloat = 14
-    static let gridThickness: CGFloat = 0.8
     /// Outlines and separators.
     static let border: CGFloat = 1
     /// The ring around whoever has the keyboard.
@@ -59,7 +55,7 @@ enum Metrics {
         static let ringGap: CGFloat = 2
     }
 
-    /// Of the elements on the canvas in the new look. `TerminalFrame` has the ones in use until the frames change.
+    /// Of the elements on the canvas, whatever is in them.
     enum Frame {
         static let header: CGFloat = Surface.frameHeader
         static let footer: CGFloat = 34
@@ -182,44 +178,51 @@ enum Metrics {
     }
 
     enum TerminalFrame {
-        static let radius: CGFloat = 10
-        static let header: CGFloat = 34
-        static let footer: CGFloat = 26
-        static let icon: CGFloat = 18
-        static let iconX: CGFloat = 13
-        static let nameX: CGFloat = 40
-        static let close: CGFloat = 14
-        /// From the left edge of the X to the right edge of the frame.
-        static let closeInset: CGFloat = 28
-        /// The same, for the icon that enlarges.
-        static let enlargeInset: CGFloat = 54
+        static let radius = Radius.frame
+        static let header = Frame.header
+        static let footer = Frame.footer
+        /// One lower than this, from before the header grew, has no footer.
+        static let heightWithFooter = Frame.minimum.height
+        /// Of an agent, and of a shell.
+        static let icon: CGFloat = 26
+        static let shellIcon: CGFloat = 20
+        static let iconX: CGFloat = 20
+        static let iconGap: CGFloat = 11
+        static let close: CGFloat = 18
+        static let enlarge: CGFloat = 17
+        /// From the middle of each button to the right edge of the frame.
+        static let closeInset: CGFloat = 27
+        static let enlargeInset: CGFloat = 58.5
         /// What the name has in the smallest frame. With less than this beside it, the icon that enlarges does not show.
-        static let minName: CGFloat = 47
+        static let minName: CGFloat = 42
+        /// Of the X of a panel.
         static let highlight = CGSize(width: 24, height: 24)
         static let highlightRadius: CGFloat = 12
-        static let tip = CGSize(width: 128, height: 29)
-        static let tipRadius: CGFloat = 6
-        static let tipShadow: CGFloat = 8
-        /// From the middle of the X to the bottom of the tip.
-        static let tipAboveClose: CGFloat = 20
-        static let shadow: CGFloat = 19
+        /// From the middle of the X to the tip below it, and to the right edge of the tip.
+        static let tipBelowClose: CGFloat = 19
+        static let tipOverhang: CGFloat = 19
+        /// At less than this scale the edge of a frame is of one color.
+        static let solidEdgeScale: CGFloat = 0.5
     }
 
     enum Footer {
         static let icon: CGFloat = 14
-        static let iconX: CGFloat = 12
-        /// Of the icon and of the texts. The outline of the frame takes the last point of the footer.
-        static let midY: CGFloat = (TerminalFrame.footer - border) / 2
-        static let textX: CGFloat = 34
-        static let rightMargin: CGFloat = 12
-        /// Preferred distance from the right edge to the start of the branch, as in the design.
-        static let branchInset: CGFloat = 138
+        static let iconX: CGFloat = 20
+        /// Of the icons and of the texts.
+        static let midY: CGFloat = 15
+        static let textX: CGFloat = 41
+        static let rightMargin: CGFloat = 20
+        static let branchIconGap: CGFloat = 6
+        /// At the least, between the folder and the branch.
+        static let gap: CGFloat = 7
+        /// Of the folder and of the branch, when there is no room for more. A shorter one shows whole.
+        static let minLetters = 5
     }
 
+    /// What is around the text, inside the edge of the frame.
     enum Terminal {
-        static let margin: CGFloat = 15
-        /// Above the first line. What it has less than `margin` stays below the last one.
-        static let topMargin: CGFloat = 13
+        static let margin: CGFloat = 19
+        static let topMargin: CGFloat = 2
         static let lineHeight: CGFloat = 19
         /// Of a line. A scroll this close to a whole one is only off by rounding.
         static let lineSlack: CGFloat = 0.001
@@ -227,8 +230,9 @@ enum Metrics {
 
     enum HistoryBar {
         static let width: CGFloat = 4
-        /// To the right edge of the frame.
+        /// To the right edge of the terminal, and to the header and the footer.
         static let inset: CGFloat = 6
+        static let verticalInset: CGFloat = 10
         static let minHeight: CGFloat = 24
     }
 

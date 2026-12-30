@@ -2,7 +2,7 @@ import AppKit
 import NexoCanvas
 import NexoProtocol
 
-/// The canvas: the grid, the frames and whatever sits above them. It only shows and reports. `CanvasController` decides.
+/// The canvas: the desk, the frames and whatever sits above them. It only shows and reports. `CanvasController` decides.
 /// There is a single one, which shows one project at a time.
 ///
 /// The frames and the preview are in document points, and the camera moves them. Everything else stays where it is.
@@ -227,6 +227,7 @@ final class CanvasView: NSView {
             framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
             if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
+            newValue.forEach { $0.show(scale: shownCamera.scale) }
             for view in newValue where view.moreActions == nil {
                 view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
                 view.onFocusChange = { [weak self] in self?.wiring.refresh() }
@@ -410,10 +411,10 @@ final class CanvasView: NSView {
         guard visible else { return }
         let newTip = TipView(theme: theme)
         let closeFrame = convert(frameView.closeButton.bounds, from: frameView.closeButton)
-        let distance = Metrics.TerminalFrame.tipAboveClose
-        newTip.frame.origin.x = min(max(closeFrame.midX - newTip.frame.width / 2, 0), bounds.width - newTip.frame.width)
-        newTip.frame.origin.y = closeFrame.midY - distance - newTip.frame.height
-        if newTip.frame.minY < 0 { newTip.frame.origin.y = closeFrame.midY + distance }
+        let distance = Metrics.TerminalFrame.tipBelowClose, end = closeFrame.midX + Metrics.TerminalFrame.tipOverhang
+        newTip.frame.origin.x = max(min(end, bounds.width) - newTip.frame.width, 0)
+        newTip.frame.origin.y = closeFrame.midY + distance
+        if newTip.frame.maxY > bounds.height { newTip.frame.origin.y = closeFrame.midY - distance - newTip.frame.height }
         overlayLayer.addSubview(newTip)
         tip = newTip
     }
@@ -556,8 +557,10 @@ final class CanvasView: NSView {
 
     private func applyCamera() {
         [areasLayer, wiresLayer, framesLayer, groupsLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
+        elementViews.forEach { $0.show(scale: shownCamera.scale) }
         modal?.needsLayout = true
-        needsDisplay = true
+        // The desk itself stays as it is.
+        if !arrange.previousPlaces.isEmpty { needsDisplay = true }
     }
 
     /// An enlarged element shows at its real size.
@@ -2124,6 +2127,7 @@ final class CanvasView: NSView {
         let changed = newSize != frame.size
         super.setFrameSize(newSize)
         guard changed else { return }
+        needsDisplay = true
         placeEnlarged()
         updateShowItems()
         modal?.needsLayout = true
@@ -2160,7 +2164,9 @@ final class CanvasView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         let tokens = Tokens.of(theme)
-        drawCanvasGrid(in: dirtyRect, camera: shownCamera, tokens: tokens)
+        if let context = NSGraphicsContext.current?.cgContext {
+            Surface.of(.well, theme, options: .current).draw(in: bounds, radius: 0, context: context)
+        }
 
         tokens.previousPlace.ns.setStroke()
         tokens.previousPlaceFill.ns.setFill()
@@ -2173,14 +2179,6 @@ final class CanvasView: NSView {
             outline.setLineDash(A.previousPlaceDash, count: A.previousPlaceDash.count, phase: 0)
             outline.stroke()
         }
-    }
-
-    /// Where the lines cross one side of the canvas, with the document at `origin` in its start.
-    static func gridLines(from origin: CGFloat, scale: CGFloat, length: CGFloat) -> [CGFloat] {
-        var step = Metrics.gridStep
-        while step * scale < Metrics.minGridStep { step *= 2 }
-        let first = (origin / step).rounded(.up), last = ((origin + length / scale) / step).rounded(.down)
-        return stride(from: first, through: last, by: 1).map { ($0 * step - origin) * scale }
     }
 
     // MARK: Focus

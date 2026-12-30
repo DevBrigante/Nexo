@@ -74,7 +74,8 @@ final class LoadingView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        drawCanvasGrid(in: dirtyRect, camera: Camera(), tokens: tokens)
+        tokens.canvas.ns.setFill()
+        dirtyRect.fill()
     }
 }
 

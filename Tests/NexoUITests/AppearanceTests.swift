@@ -151,15 +151,13 @@ struct ContrastTests {
     func minimumTerminalSizeMatchesMetrics() {
         typealias M = Metrics.TerminalFrame
         let minSize = CanvasElement.terminal.minimumSize
-        // Height: header + footer + top/bottom margins + at least 1 terminal row.
-        let requiredHeight = M.header + M.footer + Metrics.Terminal.margin * 2 + TerminalScreenView.cell.height
-        #expect(minSize.height >= requiredHeight)
-        #expect(minSize.height - requiredHeight < 2)
-        // Width: icon, name, close button without overlap, and enough room for 11 columns.
-        let closeLeft = minSize.width - M.closeInset + M.close / 2 - M.highlight.width / 2
-        #expect(closeLeft > M.nameX)
-        let grid = TerminalFrameView.grid(for: minSize)
-        #expect(grid == Grid(columns: 11, rows: 1))
+        // Height: header, footer, the space above the text, and two rows.
+        #expect(minSize.height == M.header + M.footer + Metrics.Terminal.topMargin + TerminalScreenView.cell.height * 2)
+        #expect(minSize == Metrics.Frame.minimum && CanvasMetrics.footer == Metrics.Frame.footer)
+        // Width: icon, name and close button without overlap, and enough room for 12 columns.
+        let closeLeft = minSize.width - M.closeInset - Metrics.Button.frame / 2
+        #expect(closeLeft - (M.iconX + M.icon + M.iconGap) == M.minName)
+        #expect(TerminalFrameView.grid(for: minSize) == Grid(columns: 12, rows: 2))
     }
 }
 

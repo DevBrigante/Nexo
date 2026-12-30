@@ -666,6 +666,9 @@ final class Scene {
         mouse(.leftMouseUp, area.maxX, area.maxY)
     }
 
+    /// Of a terminal that `open` made, and of any one that takes the whole window of the tests.
+    nonisolated static let grid = Grid(columns: 62, rows: 13), enlargedGrid = Grid(columns: 124, rows: 29)
+
     /// Opens a terminal with its top left corner here.
     @discardableResult
     func open(at x: CGFloat = 290, _ y: CGFloat = 283, pickingTool: Bool = true) async throws -> TerminalFrameView {

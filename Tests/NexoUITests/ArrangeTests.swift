@@ -351,14 +351,14 @@ struct ResizeTests {
 
     @Test(arguments: scales, [false, true])
     func `emoji and ideograms go through the eight points without losing text`(scale: CGFloat, isEditing: Bool) async throws {
-        // 63 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
+        // 62 columns. The second row of the paragraph starts and ends with a wide character, and one column less cuts it.
         let rows = [
             "👩‍💻 deploy ✅ 🚀 e\u{301} 字字字字字字字字字字字字字字字字", "0123456789 漢漢漢漢漢漢aaaaaaaaa漢漢漢漢漢漢漢漢",
-            String(repeating: "x", count: 63), "漢b" + String(repeating: "漢", count: 30),
+            String(repeating: "x", count: 62), "漢bb" + String(repeating: "漢", count: 29),
         ]
         let (scene, frames) = try await openScene([place], camera(scale))
         let a = frames[0], shell = scene.service.shells[0]
-        try #require(a.columns == 63)
+        try #require(a.columns == 62)
         func text(_ frameView: TerminalFrameView) -> [String] {
             frameView.text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         }
@@ -381,7 +381,7 @@ struct ResizeTests {
             shell.emit("\r\n漢a")
             try #require(await waitUntil { text(a).last == "漢a" })
             // Each step is more than a click at every scale.
-            for (width, height) in [(540, 342), (130, 120), (142, 150), (212, 180), (224, 220), (540, 342)] as [(CGFloat, CGFloat)] {
+            for (width, height) in [(540, 342), (140, 130), (152, 160), (222, 190), (234, 230), (540, 342)] as [(CGFloat, CGFloat)] {
                 try await resize(handle, to: width, height)
             }
             shell.emit("Z")
@@ -404,15 +404,15 @@ struct ResizeTests {
             scene.type("echo \"\(mark)<$(stty size) $$>\"")
             return await waitUntil { a.text.contains("\(mark)<\(size) \(pid)>") }
         }
-        let before = await answers("13 63", "a")
+        let before = await answers("13 62", "a")
         #expect(before)
         scene.dragAndDrop(scene.corner(.right, of: a), by: 80, 0)
-        try #require(await waitUntil { a.columns == 73 })
-        let resized = await answers("13 73", "b")
+        try #require(await waitUntil { a.columns == 72 })
+        let resized = await answers("13 72", "b")
         #expect(resized)
         scene.shortcut("Desfazer")
-        try #require(await waitUntil { a.columns == 63 })
-        let undone = await answers("13 63", "c")
+        try #require(await waitUntil { a.columns == 62 })
+        let undone = await answers("13 62", "c")
         #expect(undone)
         #expect(a.frame == place)
     }

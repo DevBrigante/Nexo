@@ -21,7 +21,8 @@ final class SystemClipboard: Clipboard {
 final class TerminalSurface: NSView {
     let screen: TerminalScreenView
     let historyBar: HistoryBar
-    private var theme: Theme
+    /// Of the two corners at the bottom.
+    var cornerRadius: CGFloat = 0 { didSet { if cornerRadius != oldValue { needsDisplay = true } } }
     /// What the current gesture does. `nil` when the rest of it is lost.
     private var scrollKind: TerminalScroll?
     /// Less than a line, waiting for the next event.
@@ -59,7 +60,6 @@ final class TerminalSurface: NSView {
     init(grid: Grid, theme: Theme, clipboard: any Clipboard) {
         screen = TerminalScreenView(grid: grid, theme: theme, clipboard: clipboard)
         historyBar = HistoryBar(color: Tokens.of(theme).frameIcons.ns)
-        self.theme = theme
         super.init(frame: .zero)
         // The frame may get smaller before the program does.
         clipsToBounds = true
@@ -75,12 +75,13 @@ final class TerminalSurface: NSView {
     /// How many cells fit in a new surface of this size, as far as the service accepts. From then on the grid is the one
     /// the service has.
     static func grid(for size: CGSize) -> Grid {
-        let margins = Metrics.Terminal.margin * 2, cell = TerminalScreenView.cell
+        let cell = TerminalScreenView.cell
         func fitting(_ length: CGFloat, _ cell: CGFloat, _ limits: ClosedRange<Int>) -> Int {
-            min(max(Int((length - margins) / cell), limits.lowerBound), limits.upperBound)
+            min(max(Int(length / cell), limits.lowerBound), limits.upperBound)
         }
         return Grid(
-            columns: fitting(size.width, cell.width, Grid.columnLimits), rows: fitting(size.height, cell.height, Grid.rowLimits)
+            columns: fitting(size.width - Metrics.Terminal.margin * 2, cell.width, Grid.columnLimits),
+            rows: fitting(size.height - Metrics.Terminal.topMargin, cell.height, Grid.rowLimits)
         )
     }
 
@@ -88,7 +89,6 @@ final class TerminalSurface: NSView {
     func show(output: Data) { screen.show(output: output) }
 
     func apply(_ updated: Theme) {
-        theme = updated
         screen.apply(updated)
         historyBar.color = Tokens.of(updated).frameIcons.ns
         needsDisplay = true
@@ -126,7 +126,7 @@ final class TerminalSurface: NSView {
     }
 
     override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
+    override var isOpaque: Bool { cornerRadius == 0 }
 
     /// The margins also belong to the text: a selection may start on them.
     override func hitTest(_ point: NSPoint) -> NSView? {
@@ -138,10 +138,9 @@ final class TerminalSurface: NSView {
         // Drawing text labels leaves a flipped/shifted text matrix in shared offscreen contexts (`cacheDisplay`).
         NSGraphicsContext.current?.cgContext.textMatrix = .identity
         screen.colors.background.ns.setFill()
-        bounds.fill()
-        Tokens.of(theme).frameBorder.ns.setFill()
-        let border = Metrics.border
-        CGRect(x: 0, y: 0, width: border, height: bounds.height).fill()
-        CGRect(x: bounds.width - border, y: 0, width: border, height: bounds.height).fill()
+        guard cornerRadius > 0 else { return bounds.fill() }
+        // The two corners at the top are out of it.
+        let area = CGRect(x: 0, y: -cornerRadius, width: bounds.width, height: bounds.height + cornerRadius)
+        NSBezierPath(roundedRect: area, xRadius: cornerRadius, yRadius: cornerRadius).fill()
     }
 }

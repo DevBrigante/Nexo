@@ -199,7 +199,7 @@ private func arrange(
         let smallest = arrange(.resize(.right), pair, by: CGVector(dx: -800 * scale, dy: 0), scale: scale)
         #expect(smallest?.isAtMinimum == true)
         #expect(smallest?.frames == [
-            a: CGRect(x: 100, y: 200, width: 120, height: 300), b: CGRect(x: 280, y: 300, width: 150, height: 300),
+            a: CGRect(x: 100, y: 200, width: 140, height: 300), b: CGRect(x: 310, y: 300, width: 175, height: 300),
         ])
     }
 }

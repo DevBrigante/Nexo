@@ -10,7 +10,12 @@ enum Icon: String, CaseIterable, Sendable {
 
     private static let box: CGFloat = 20
 
-    var strokeWidth: CGFloat { 1.5 }
+    var strokeWidth: CGFloat {
+        switch self {
+        case .frameClose, .expand: 1.2
+        default: 1.5
+        }
+    }
 
     /// For a context with y pointing down (`isFlipped` views).
     func path(in rect: CGRect) -> CGPath {
@@ -39,8 +44,8 @@ enum Icon: String, CaseIterable, Sendable {
             move(5, 5); line(15, 15)
             move(15, 5); line(5, 15)
         case .frameClose:
-            // From 3 to 11 in a box of 14.
-            let start = 3 * Self.box / 14, end = 11 * Self.box / 14
+            // From 6.5 to 17.5 in a box of 24.
+            let start = 6.5 * Self.box / 24, end = 17.5 * Self.box / 24
             move(start, start); line(end, end)
             move(end, start); line(start, end)
         case .minus:
@@ -49,10 +54,13 @@ enum Icon: String, CaseIterable, Sendable {
             move(4, 10); line(16, 10)
             move(10, 4); line(10, 16)
         case .expand:
-            move(3, 8); line(3, 3); line(8, 3)
-            move(12, 3); line(17, 3); line(17, 8)
-            move(3, 12); line(3, 17); line(8, 17)
-            move(12, 17); line(17, 17); line(17, 12)
+            // Two arrows, from the middle to two corners.
+            let near = 5 * Self.box / 24, far = 19 * Self.box / 24, short = 10 * Self.box / 24, long = 14 * Self.box / 24
+            let before = 11 * Self.box / 24, after = 13 * Self.box / 24
+            move(long, near); line(far, near); line(far, short)
+            move(short, far); line(near, far); line(near, long)
+            move(far, near); line(after, before)
+            move(near, far); line(before, after)
         case .side:
             move(4, 3); line(16, 3); curve(18, 3, 18, 5); line(18, 15); curve(18, 17, 16, 17)
             line(4, 17); curve(2, 17, 2, 15); line(2, 5); curve(2, 3, 4, 3)

@@ -44,15 +44,15 @@ private actor OpenRelay {
 struct OpenTests {
     @Test(arguments: [
         // Down and to the right, up and to the left, and the two mixed.
-        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
-        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 71, rows: 16)),
+        (100, 120, 700, 520, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
+        (700, 520, 100, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
+        (100, 520, 700, 120, CGRect(x: 100, y: 120, width: 600, height: 400), CGRect(x: 100, y: 120, width: 600, height: 400), Grid(columns: 70, rows: 16)),
         // Smaller than the minimum: the preview matches the stroke and grows only on release.
-        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 120, height: 110), Grid(columns: 11, rows: 1)),
-        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 480, y: 290, width: 120, height: 110), Grid(columns: 11, rows: 1)),
+        (600, 400, 610, 410, CGRect(x: 600, y: 400, width: 10, height: 10), CGRect(x: 600, y: 400, width: 140, height: 130), Grid(columns: 12, rows: 2)),
+        (600, 400, 590, 390, CGRect(x: 590, y: 390, width: 10, height: 10), CGRect(x: 460, y: 270, width: 140, height: 130), Grid(columns: 12, rows: 2)),
         // Past the window and above y=62 (outside the toolbar), the area stays in view.
-        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 670, width: 220, height: 110), Grid(columns: 23, rows: 1)),
-        (800, 400, 400, 20, CGRect(x: 400, y: 62, width: 400, height: 338), CGRect(x: 400, y: 62, width: 400, height: 338), Grid(columns: 46, rows: 13)),
+        (900, 700, 1300, 900, CGRect(x: 900, y: 700, width: 220, height: 80), CGRect(x: 900, y: 650, width: 220, height: 130), Grid(columns: 22, rows: 2)),
+        (800, 400, 400, 20, CGRect(x: 400, y: 62, width: 400, height: 338), CGRect(x: 400, y: 62, width: 400, height: 338), Grid(columns: 45, rows: 12)),
     ] as [(CGFloat, CGFloat, CGFloat, CGFloat, CGRect, CGRect, Grid)])
     func `the terminal takes exactly the area that was drawn`(
         x: CGFloat, y: CGFloat, endX: CGFloat, endY: CGFloat, previewArea: CGRect, area: CGRect, grid: Grid
@@ -854,16 +854,16 @@ struct CanvasTerminalTests {
         let light = try scene.screenshot(frameView.surface)
         #expect(light.color(5, 200).isClose(ColorValue(0xFBFCFE)))
         #expect(frameView.surface.screen.layerBackground == ColorValue(0xFBFCFE))
-        #expect(light.color(25, 25).isClose(TerminalPalette.of(.light).ansi[1]))
-        #expect(light.color(50, 25).isClose(fixed))
+        #expect(light.color(25, 10).isClose(TerminalPalette.of(.light).ansi[1]))
+        #expect(light.color(50, 10).isClose(fixed))
 
         scene.window.appearance = NSAppearance(named: .darkAqua)
         #expect(await waitUntil { scene.canvas.theme == .dark })
         let dark = try scene.screenshot(frameView.surface)
         #expect(dark.color(5, 200).isClose(ColorValue(0x1B1C21)))
         #expect(frameView.surface.screen.layerBackground == ColorValue(0x1B1C21))
-        #expect(dark.color(25, 25).isClose(ColorValue(0xFF8E8E)))
-        #expect(dark.color(50, 25).isClose(fixed))
+        #expect(dark.color(25, 10).isClose(ColorValue(0xFF8E8E)))
+        #expect(dark.color(50, 10).isClose(fixed))
 
         #expect(await waitUntil {
             scene.service.shells[0].emit("\u{1B}]11;?\u{07}")
@@ -904,22 +904,24 @@ struct DrawingTests {
         #expect(scene.window.contentMinSize == CGSize(width: 640, height: 480))
         #expect(scene.canvas.toolbar.frame == CGRect(x: 536, y: 12, width: 48, height: 38))
         let screenshot = try scene.screenshot()
-        #expect(screenshot.color(10, 410).isClose(tokens.canvas))
+        #expect(Surface.of(.well, theme).paints(screenshot.color(10, 410)))
         #expect(screenshot.color(560, 15).isClose(tokens.toolbarBackground))
-        #expect(screenshot.color(500, 288).isClose(tokens.frameHeader))
-        #expect(screenshot.color(600, 620).isClose(tokens.frameFooter))
+        #expect(Surface.of(.focusedFrame, theme).paints(screenshot.color(500, 288)))
+        // From the end of the header on, all of the frame has the color of the terminal.
+        for y in [337, 600, 620] { #expect(screenshot.color(600, y).isNear(TerminalPalette.of(theme).background, 1), "\(y)") }
         #expect(screenshot.color(298, 500).isClose(TerminalPalette.of(theme).background))
         #expect(frameView.surface.screen.layerBackground == TerminalPalette.of(theme).background)
-        #expect(screenshot.color(289, 450).isClose(tokens.blue))
-        let shellIcon = CGRect(x: 303, y: 291, width: 18, height: 18), close = CGRect(x: 802, y: 293, width: 14, height: 14)
+        // The one in use has a light in its edge, and no ring.
+        #expect(Surface.of(.well, theme).paints(screenshot.color(100, 450)) && !screenshot.color(289, 450).isNear(tokens.accent, 40))
+        let shellIcon = CGRect(x: 310, y: 301, width: 20, height: 20), close = CGRect(x: 794, y: 302, width: 18, height: 18)
         #expect(screenshot.has(tokens.blue, in: shellIcon) && !screenshot.has(tokens.frameIcons, in: shellIcon))
         #expect(!screenshot.has(tokens.blue, in: close))
 
-        #expect(frameView.surface.frame == CGRect(x: 0, y: 34, width: 540, height: 282))
+        #expect(frameView.surface.frame == CGRect(x: 1, y: 56, width: 538, height: 252))
         #expect(frameView.focusFrame == CGRect(x: -2, y: -2, width: 544, height: 346))
-        #expect(isClose(frameView.closeButton.frame.midX, 540 - 28 + 7) && isClose(frameView.closeButton.frame.midY, 17))
-        #expect(frameView.closeButton.frame.size == CGSize(width: 24, height: 24))
-        #expect(frameView.name.frame.minX == 40 && frameView.folder.frame.minX == 34)
+        #expect(isClose(frameView.closeButton.frame.midX, 540 - 27) && isClose(frameView.closeButton.frame.midY, 28))
+        #expect(frameView.closeButton.frame.size == CGSize(width: 28, height: 28))
+        #expect(frameView.name.frame.minX == 51 && frameView.folder.frame.minX == 41)
 
         scene.service.shells[0].inForeground = .program(name: "sleep", agent: nil)
         scene.window.closeTerminal(nil)
@@ -939,8 +941,10 @@ struct DrawingTests {
         let scene = Scene()
         await scene.controller.start()
         let frameView = try await scene.open()
-        #expect(frameView.isOutlined)
-        let area = frameView.focusFrame, radius = 12.0
+        #expect(frameView.isOutlined && !frameView.hasRing)
+        frameView.isSelected = true
+        #expect(frameView.hasRing)
+        let area = frameView.focusFrame, radius = 28.0
         let image = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(area.width), pixelsHigh: Int(area.height), bitsPerSample: 8,
             samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .calibratedRGB, bytesPerRow: 0, bitsPerPixel: 0

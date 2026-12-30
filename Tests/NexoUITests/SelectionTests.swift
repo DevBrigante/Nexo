@@ -260,9 +260,9 @@ struct GroupTests {
         #expect(frames.map(\.frame) == [away] + pair && scene.notice == "Tamanho desfeito.")
 
         end = scene.drag(try scene.groupHandle(.right), by: -800, 0)
-        #expect(tag.text.text == "Mínimo · 330 × 400" && scene.canvas.bounds.contains(tag.frame))
+        #expect(tag.text.text == "Mínimo · 385 × 400" && scene.canvas.bounds.contains(tag.frame))
         scene.release(end)
-        #expect(a.frame == CGRect(x: 100, y: 200, width: 120, height: 300) && b.frame == CGRect(x: 280, y: 300, width: 150, height: 300))
+        #expect(a.frame == CGRect(x: 100, y: 200, width: 140, height: 300) && b.frame == CGRect(x: 310, y: 300, width: 175, height: 300))
         scene.shortcut("Desfazer")
         #expect(frames.map(\.frame) == [away] + pair)
 
@@ -404,8 +404,8 @@ struct GroupTests {
         let taking = try scene.screenshot(pixelsPerPoint: 2), tag = scene.canvas.arrange.countTag.frame
         #expect(taking.color(Int(tag.minX * 2) + 8, Int(tag.midY * 2)).isClose(tokens.primaryButtonBackground))
         let lasso = try #require(scene.canvas.arrange.overlay.lasso)
-        let grid = taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) - 8)
-        #expect(!grid.isClose(tokens.canvas) && !grid.isClose(tokens.gridLines))
+        let inside = taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) - 8)
+        #expect(!inside.isClose(taking.color(Int(lasso.midX * 2) + 3, Int(lasso.maxY * 2) + 20)))
         scene.esc()
     }
 
