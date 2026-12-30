@@ -11,6 +11,8 @@ protocol NoteWindow: AnyObject {
     func name(ofProject id: UUID) -> String?
     /// Of all of the list.
     var projectsWithNotes: [UUID] { get }
+    /// Whether the next window finds this project with the same id.
+    func isLasting(_ project: UUID) -> Bool
     /// The area this note is in. `nil` while nobody knows, as in a project that this window did not open.
     func placeName(ofNote id: UUID, in project: UUID) -> String?
 }
@@ -50,6 +52,10 @@ final class NoteFlow {
     func open() {
         guard !isOpen, environment().elementTypes.contains(where: { $0.element == NoteFrameView.element }) else { return }
         isOpen = true
+        canvasView.mayDraw = { [weak self] element in
+            guard let self, element == NoteFrameView.element, let project = window?.projectOnScreen else { return true }
+            return mayWrite(in: project, telling: true)
+        }
         window?.projectsWithNotes.forEach { _ = book(of: $0) }
         if let project = window?.projectOnScreen { hurry(project) }
         listenToClock()
@@ -81,7 +87,23 @@ final class NoteFlow {
 
     private func setHeld(_ isHeld: Bool) {
         self.isHeld = isHeld
-        for case let view as NoteFrameView in canvasView.elementViews { view.isHeld = isHeld }
+        updateHold()
+    }
+
+    private func updateHold() {
+        for case let view as NoteFrameView in canvasView.elementViews {
+            view.isHeld = isHeld || view.project.map { !mayWrite(in: $0) } == true
+        }
+    }
+
+    /// The file with the list of projects stays as it is from here on.
+    func projectsMayNotLast() { updateHold() }
+
+    /// Nobody would find again what is written in a project that gets another id the next time.
+    private func mayWrite(in project: UUID, telling: Bool = false) -> Bool {
+        guard let window, !window.isLasting(project) else { return true }
+        if telling { notices.notify(.newerList) }
+        return false
     }
 
     private func book(of project: UUID) -> NoteBook {
@@ -146,8 +168,8 @@ final class NoteFlow {
     func show(_ view: ElementFrameView, of project: UUID) {
         guard isOpen, let view = view as? NoteFrameView else { return }
         view.text.clipboard = environment().clipboard
-        view.isHeld = isHeld
         view.project = project
+        view.isHeld = isHeld || !mayWrite(in: project)
         view.onAction = { [weak self, weak view] in
             if let self, let view { act($0, on: view, of: project) }
         }
@@ -199,6 +221,7 @@ final class NoteFlow {
         guard isOpen else { return }
         let id = view.elementID
         switch action {
+        case .write where !mayWrite(in: project), .restoreDone where !mayWrite(in: project): return
         case .write(let text, let edits):
             // The marks that could come back were of other lines.
             if case .tasksDone? = offered { dropOffer() }
@@ -208,14 +231,18 @@ final class NoteFlow {
         default: break
         }
         guard !canvasView.isCovered, !questions.isLeaving else { return }
+        if case .open(let url) = action {
+            if !environment().openLink(url) { tell(.linkNotOpened) }
+            return
+        }
+        guard mayWrite(in: project, telling: true) else { return }
         switch action {
-        case .write, .restoreDone, .full: break
+        case .write, .restoreDone, .full, .open: break
         case .setDone(let isDone, let line): setDone(isDone, line: line, in: id, of: project)
         case .show(.reminder): askReminder(of: id, in: project, asKind: true)
         case .show(let kind): change(id, of: project) { $0.kind = kind }
         case .showOptions(let fromKeyboard): showOptions(of: view, in: project, fromKeyboard: fromKeyboard)
         case .changeReminder: askReminder(of: id, in: project)
-        case .open(let url): if !environment().openLink(url) { tell(.linkNotOpened) }
         }
     }
 
@@ -503,7 +530,7 @@ final class NoteFlow {
 
     /// `asKind` is for when the person wants the note itself to be a reminder.
     private func askReminder(of id: UUID, in project: UUID, asKind: Bool = false) {
-        guard let note = book(of: project).note(id) else { return }
+        guard let note = book(of: project).note(id), mayWrite(in: project, telling: true) else { return }
         weak var shown: ReminderDialog?
         let environment = environment()
         let dialog = ReminderDialog(

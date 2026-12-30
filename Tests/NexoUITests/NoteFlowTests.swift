@@ -638,6 +638,55 @@ struct NoteFlowTests {
         #expect(try Data(contentsOf: file) == Data("{".utf8))
     }
 
+    /// Nexo does not know which project is which, and gives the folder another id each time. One that has a terminal alive
+    /// keeps the id it had, with its notes.
+    @Test(arguments: [true, false])
+    func `with a list of projects of a newer version no note is made or changed, and the person knows why`(
+        hasTerminal: Bool
+    ) async throws {
+        let first = await NoteDesk(), drawn = try first.draw()
+        first.write("Lista\num", in: drawn)
+        if hasTerminal { try await first.scene.open(at: 20, 400) }
+        first.scene.controller.shutDown()
+        let list = first.scene.base.appending(path: "workspaces.json"), newer = Data(#"{"version":99,"groups":[]}"#.utf8)
+        try newer.write(to: list)
+
+        let desk = await NoteDesk(after: first), scene = desk.scene
+        #expect(scene.canvas.notice?.notice == .newerList)
+        scene.picker.answers = [Scene.home]
+        await scene.controller.chooseFolder()
+        let project = scene.controller.document.id
+        try #require((project == Scene.project) == hasTerminal)
+        try #require(await waitUntil { desk.notes.count == (hasTerminal ? 1 : 0) && !scene.controller.notes.isReading })
+        func isTold() -> Bool {
+            defer { scene.canvas.notice?.button?.onClick?() }
+            return scene.canvas.notice?.notice == .newerList
+        }
+        _ = isTold()
+        try #require(scene.canvas.notice == nil)
+        scene.click(desk.tool)
+        #expect(!desk.tool.isActive && !scene.canvas.isToolActive && isTold())
+        // It is only about the notes.
+        scene.pickTool()
+        #expect(scene.canvas.tool == .terminal)
+        scene.pickTool()
+
+        if let note = desk.notes.first {
+            #expect(note.text.string == "Lista\num" && !note.text.isEditable)
+            desk.write("mais", in: note)
+            note.onAction?(.write("mais"))
+            #expect(scene.canvas.notice == nil)
+            for action in [.show(.tasks), .setDone(true, line: 1), .showOptions(fromKeyboard: false)] as [NoteFrameView.Action] {
+                note.onAction?(action)
+                #expect(isTold() && scene.canvas.modal == nil && note.note.text == "Lista\num" && note.note.kind == .text)
+            }
+        }
+        #expect(await scene.controller.quit())
+        #expect(NotesFolder(base: scene.base, project: project).ids() == (hasTerminal ? [drawn.elementID] : []))
+        #expect(desk.onDisk(drawn.elementID)?.text == "Lista\num")
+        #expect(try Data(contentsOf: list) == newer)
+    }
+
     // MARK: Disk
 
     @Test func `without a disk the text stays, and leaving asks first`() async throws {

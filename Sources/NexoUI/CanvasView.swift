@@ -11,6 +11,8 @@ final class CanvasView: NSView {
     var onDrawArea: ((CanvasElement, CGRect) -> Void)?
     /// `nil` when it turned off.
     var onToolChange: ((CanvasElement?) -> Void)?
+    /// Whether the person may draw one of these now. Whoever says no also tells them why.
+    var mayDraw: ((CanvasElement) -> Bool)?
     /// Where the drawing starts, in document points.
     var onStartDrawing: ((CGPoint) -> Void)?
     /// A click with the tool drew nothing, so the destination of that press is over.
@@ -1181,7 +1183,8 @@ final class CanvasView: NSView {
     }
 
     func toggleTool(_ element: CanvasElement) {
-        if tool == element { deactivateTool() } else if takesCommands, !isChangingWorkspace { tool = element }
+        if tool == element { return deactivateTool() }
+        if takesCommands, !isChangingWorkspace, mayDraw?(element) ?? true { tool = element }
     }
 
     /// The release may never arrive, and what waits for it would be stuck.

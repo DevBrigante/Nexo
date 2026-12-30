@@ -304,8 +304,7 @@ final class WorkspaceController {
             list = previous ?? list
             changesBeforeReading = []
         case .newerVersion:
-            keepsListFile = true
-            notices.notify(.newerList)
+            keepNewerList()
         case .missing:
             break
         }
@@ -1712,9 +1711,7 @@ final class WorkspaceController {
         case .recovered(previous: let previous?):
             list = changes.reduce(into: previous) { $1(&$0) }
         case .newerVersion:
-            keepsListFile = true
-            notices.dismiss(.listNotSaved)
-            notices.notify(.newerList)
+            keepNewerList()
         case .missing, .recovered(previous: nil), .unreadable:
             break
         }
@@ -1727,6 +1724,13 @@ final class WorkspaceController {
         }
         syncWorkspaceUI()
         return true
+    }
+
+    private func keepNewerList() {
+        keepsListFile = true
+        notices.dismiss(.listNotSaved)
+        notices.notify(.newerList)
+        notes.projectsMayNotLast()
     }
 
     /// False when it could not be saved.
@@ -1748,9 +1752,7 @@ final class WorkspaceController {
             savedList = list
             notices.dismiss(.listNotSaved)
         } catch .newerVersion {
-            keepsListFile = true
-            notices.dismiss(.listNotSaved)
-            notices.notify(.newerList)
+            keepNewerList()
         } catch {
             notices.notify(.listNotSaved)
             return false
@@ -1817,6 +1819,9 @@ extension WorkspaceController: WireWindow {
 
 extension WorkspaceController: NoteWindow {
     var projectsWithNotes: [UUID] { list.workspaces.map(\.id) }
+
+    /// The ones opened while the list is of a newer version get another id each time.
+    func isLasting(_ project: UUID) -> Bool { !keepsListFile || savedList?.workspace(project) != nil }
 
     func placeName(ofNote id: UUID, in project: UUID) -> String? { canvases[project]?.placeName(ofElement: id) }
 }
