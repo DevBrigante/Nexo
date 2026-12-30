@@ -120,8 +120,11 @@ final class Server: @unchecked Sendable {
             return .success(["data": lock.withLock { loaded }, "nextCursor": NSNull()])
         case "thread/read":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
-            return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": [],
-                                        "status": lock.withLock { isBusy } ? ["type": "active", "activeFlags": []] : ["type": "idle"]]])
+            let status: [String: Any] = lock.withLock { isBusy } ? ["type": "active", "activeFlags": [String]()] : ["type": "idle"]
+            let thread: [String: Any] = [
+                "id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": [String](), "status": status,
+            ]
+            return .success(["thread": thread])
         case "thread/turns/list":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not loaded: \(id)")) }
             let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
