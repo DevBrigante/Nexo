@@ -152,12 +152,12 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
             return
         }
         #expect(read.nodes.map(\.frame.minX) == [0, 600] && read.nodes.allSatisfy(\.isTerminal))
-        #expect(read.areas.isEmpty && read.activeArea == nil)
+        #expect(read.areas.isEmpty && read.activeArea == nil && read.groups.isEmpty)
         #expect(try String(contentsOf: c.current, encoding: .utf8) == text)
         try c.layoutFile.write(read)
         #expect(c.layoutFile.read() == .current(read))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 3)
+        #expect(json["version"] as? Int == 4)
         // The one of before is still next to it.
         #expect(try String(contentsOf: c.previous, encoding: .utf8) == text)
     }
@@ -294,7 +294,7 @@ private func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath:
         try c.layoutFile.write(d)
         #expect(c.layoutFile.read() == .current(d))
         let json = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: c.current)) as? [String: Any])
-        #expect(json["version"] as? Int == 3)
+        #expect(json["version"] as? Int == 4)
         #expect(json["camera"] as? [String: Double] == ["x": -50.5, "y": 30, "scale": 0.42, "width": 1120, "height": 780])
     }
 

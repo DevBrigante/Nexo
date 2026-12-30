@@ -132,14 +132,15 @@ public struct LayoutFile: Sendable {
         guard let header = try? decoder.decode(Header.self, from: data), header.version >= 1 else { return .damaged(data) }
         if header.version > CanvasDocument.currentVersion { return .newer }
         switch header.version {
-        // Version 2 added optional areas and more kinds of nodes to the same record, and version 3, optional wires.
-        case 1, 2, 3: return readPlaces(data, with: decoder)
+        // Version 2 added optional areas and more kinds of nodes to the same record, version 3, optional wires, and version 4,
+        // optional groups.
+        case 1, 2, 3, 4: return readPlaces(data, with: decoder)
         default: return .damaged(data)
         }
     }
 
     private func readPlaces(_ data: Data, with decoder: JSONDecoder) -> Contents {
-        /// A bad place, camera, area or wire takes only itself away.
+        /// A bad place, camera, area, wire or group takes only itself away.
         struct Lenient<Value: Decodable>: Decodable {
             var value: Value?
             init(from decoder: any Decoder) { value = try? Value(from: decoder) }
@@ -151,6 +152,7 @@ public struct LayoutFile: Sendable {
             var areas: Lenient<[Lenient<CanvasArea>]>?
             var activeArea: Lenient<UUID>?
             var wires: Lenient<[Lenient<CanvasWire>]>?
+            var groups: Lenient<[Lenient<CanvasGroup>]>?
         }
         guard let body = try? decoder.decode(Body.self, from: data), body.id == id else { return .damaged(data) }
 
@@ -172,10 +174,16 @@ public struct LayoutFile: Sendable {
             wire.isValid(among: placed) && !wireIDs.contains(wire.id) && pairs.insert(wire.pair).inserted
                 && wireIDs.insert(wire.id).inserted
         }
+        // The same goes for a group. One that lost a terminal goes on with the others.
+        var groups: [CanvasGroup] = []
+        for var group in (body.groups?.value ?? []).compactMap(\.value) {
+            group.members.removeAll { !placed.contains($0.terminal) }
+            if group.isValid(among: placed), CanvasGroup.areApart(groups + [group]) { groups.append(group) }
+        }
         // Whatever version it was, this one is what the next write makes.
         let document = CanvasDocument(
             id: id, nodes: nodes, camera: body.camera?.value, areas: areas,
-            activeArea: body.activeArea?.value.flatMap { known.contains($0) ? $0 : nil }, wires: wires
+            activeArea: body.activeArea?.value.flatMap { known.contains($0) ? $0 : nil }, wires: wires, groups: groups
         )
         return .valid(document, data, lost: body.nodes.count - nodes.count)
     }
@@ -187,7 +195,8 @@ public struct LayoutFile: Sendable {
         else { return false }
         let terminals = Set(d.nodes.filter(\.isTerminal).map(\.id))
         guard Set(d.wires.map(\.id)).count == d.wires.count, Set(d.wires.map(\.pair)).count == d.wires.count,
-              d.wires.allSatisfy({ $0.isValid(among: terminals) })
+              d.wires.allSatisfy({ $0.isValid(among: terminals) }), d.groups.allSatisfy({ $0.isValid(among: terminals) }),
+              CanvasGroup.areApart(d.groups)
         else { return false }
         let known = Set(d.areas.map(\.id)), used = Set(d.nodes.compactMap(\.area))
         guard known.count == d.areas.count, known.isSuperset(of: used) else { return false }
