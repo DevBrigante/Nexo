@@ -124,7 +124,7 @@ struct WiresWithServiceTests {
         try await scene.connectBoth()
         let connected = await House.connections(of: house.callers[0], house.service)
         #expect(connected.map(\.mayAsk) == [true] && connected.map(\.mayBeAsked) == [false])
-        #expect(scene.savedWires.map(\.id) == connected.map(\.id))
+        #expect(connected.map(\.id) == scene.savedWires.map { AgentTag(of: $0.id) })
 
         try scene.openWire()
         #expect(scene.conversation?.messages.isEmpty == true)
