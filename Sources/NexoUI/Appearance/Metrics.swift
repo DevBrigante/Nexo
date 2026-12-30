@@ -421,6 +421,10 @@ enum Metrics {
         /// Below a divider.
         static let contentTop: CGFloat = 19
 
+        /// Of the lines that stand out, up to what explains them.
+        static let titleAdvance: CGFloat = 22
+        static let emptyAdvance: CGFloat = 24
+        static let reasonAdvance: CGFloat = 30
         static let introAdvance: CGFloat = 28
         static let companyPitch: CGFloat = 18
         static let companyAdvance: CGFloat = 36
@@ -428,29 +432,11 @@ enum Metrics {
         static let optionAdvance: CGFloat = 22
         static let optionNoteAdvance: CGFloat = 32
 
-        static let statusTop: CGFloat = 39
-        static let statusIcon: CGFloat = 21
-        static let statusIconGap: CGFloat = 12
-        static let headingAdvance: CGFloat = 48
-        static let linePitch: CGFloat = 24
-        /// Of the lines below the heading, up to the divider.
-        static let linesHeight: CGFloat = 119
-        static let numberTop: CGFloat = 30
-        static let numberAdvance: CGFloat = 36
-        static let maxQuestionLines = 6
-        static let maxStatusLines = 3
-
-        static let queueTop: CGFloat = 23
-        static let queueAdvance: CGFloat = 26
-        static let waitedAdvance: CGFloat = 102
-
         static let senderAdvance: CGFloat = 28
-        static let textPitch: CGFloat = 22
+        static let textPitch: CGFloat = 20
         static let textToNote: CGFloat = 24
         static let textToDivider: CGFloat = 30
         static let noteToDivider: CGFloat = 28
-        static let textToFile: CGFloat = 46
-        static let fileAdvance: CGFloat = 24
         static let noteGap: CGFloat = 12
 
         static let footerTop: CGFloat = 10
@@ -458,12 +444,15 @@ enum Metrics {
         static let buttonGap: CGFloat = 12
         static let fade: CGFloat = 28
         static let cancelWidth: CGFloat = 108
-        static let connectWidth: CGFloat = 161
+        static let primaryWidth: CGFloat = 161
+        /// Of the other one, and of the one that is alone.
+        static let besideWidth: CGFloat = 120
         static let disconnectWidth: CGFloat = 148
-        static let canvasWidth: CGFloat = 135
-        static let statusWidth: CGFloat = 214
-        static let cancelQuestionWidth: CGFloat = 155
-        static let conversationWidth: CGFloat = 195
+
+        /// A panel with less than this is short: less above the names, and less to each side of the divider below them.
+        static let shortHeight: CGFloat = 500
+        static let shortTopCut: CGFloat = 8
+        static let shortCut: CGFloat = 6
     }
 
     /// What can be done to the selected terminals.

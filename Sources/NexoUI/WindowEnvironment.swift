@@ -25,7 +25,7 @@ struct WindowEnvironment {
     }
     var connectIfRunning: (@Sendable () async throws -> Channel)?
     /// Carries what the terminals ask each other. `nil` while nothing does, and then no wire can be made or seen.
-    var wires: (any WireService)?
+    var wires: (@MainActor (ServiceConnection) -> any WireService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
     var revealFolder: @MainActor (String) -> Void = { folder in

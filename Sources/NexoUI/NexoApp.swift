@@ -67,7 +67,7 @@ public enum NexoApp {
         Fonts.register()
         let app = NSApplication.shared
         app.setActivationPolicy(.regular)
-        app.mainMenu = menu(updates: delegate.updates)
+        app.mainMenu = menu(updates: delegate.updates, connectsTerminals: true)
         app.delegate = delegate
         app.run()
     }
@@ -187,6 +187,7 @@ public enum NexoApp {
                 folderPicker: SystemFolderPicker(window: window),
                 appVersion: appVersion,
                 connectIfRunning: { try await launcher.connectIfRunning() },
+                wires: { ConnectedWires($0) },
                 quit: { NSApplication.shared.terminate(nil) },
                 activate: { NSApplication.shared.activate() },
                 channel: .current,

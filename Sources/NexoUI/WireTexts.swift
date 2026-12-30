@@ -2,25 +2,87 @@ import Foundation
 import NexoCanvas
 import NexoProtocol
 
+/// What one side of a wire is called.
+struct WireName: Equatable, Sendable {
+    /// Alone, or at the start of a line.
+    let alone: String
+    /// After an article, as in "o Codex" and "ao Codex".
+    let named: String
+
+    init(_ name: String) { (alone, named) = (name, name) }
+
+    init(alone: String, named: String) { (self.alone, self.named) = (alone, named) }
+}
+
 /// Which way a wire goes, and between whom.
-struct WireRoute: Equatable {
+struct WireRoute: Equatable, Sendable {
+    /// The agent of each side, or its shell.
     var source, target: String
-    /// The project, and the branch of each one when they are not in the same.
-    var place: String
+    var project: String
+    /// The branch of each side, or its folder outside Git. `nil` while the terminals are not there.
+    var sourcePlace: String?, targetPlace: String?
     var goesBothWays: Bool
 
-    var spokenName: String { goesBothWays ? "\(source) e \(target)" : "\(source) para \(target)" }
+    private var hasOnePlace: Bool { sourcePlace == targetPlace }
+    /// Then the branch says which one is which.
+    private var isSameAgent: Bool { source == target }
+
+    var place: String {
+        guard let sourcePlace, let targetPlace else { return project }
+        return "\(project) / \(hasOnePlace ? sourcePlace : "\(sourcePlace) → \(targetPlace)")"
+    }
+
+    var spokenName: String { goesBothWays ? both : "\(source) para \(targetName.named)" }
+
+    var sourceName: WireName { WireName(source) }
+    var targetName: WireName {
+        guard isSameAgent else { return WireName(target) }
+        if !hasOnePlace, let targetPlace { return WireName("\(target) de \(targetPlace)") }
+        return WireName(alone: "O outro \(target)", named: "outro \(target)")
+    }
+
+    /// The two of them, as in "entre Claude Code e Codex".
+    var both: String { isSameAgent ? "os dois \(source)" : "\(source) e \(target)" }
+
+    // MARK: What the person allows
+
+    var sourceAsks: String {
+        guard isSameAgent else { return "\(source) pode perguntar, e o \(target) responde." }
+        guard !hasOnePlace, let sourcePlace, let targetPlace else { return "\(source) pode perguntar, e o outro responde." }
+        return "\(source) de \(sourcePlace) pode perguntar, e o de \(targetPlace) responde."
+    }
+
+    var targetAsks: String {
+        guard isSameAgent else { return "\(target) também pode perguntar" }
+        guard !hasOnePlace, let targetPlace else { return "O outro também pode perguntar" }
+        return "O de \(targetPlace) também pode perguntar"
+    }
+
+    // MARK: What the person does next
+
+    var ready: String {
+        goesBothWays ? "Conectados. Peça a um dos agentes para falar com o outro."
+            : "Conectados. Peça ao \(source) para falar com o \(targetName.named)."
+    }
+
+    var firstQuestion: String {
+        goesBothWays ? "Peça a um dos agentes, no terminal dele, para falar com o outro."
+            : "Peça ao \(source), no terminal dele, para falar com o \(targetName.named)."
+    }
+
+    var paused: String { "\(WireText.maxRow) mensagens sem você. O cabo entre \(both) está em pausa." }
 }
 
 /// What the person can do in the panel of a wire.
 enum WireAction: Hashable {
-    case toggleAsking, toggleAnsweringBack
-    case connect, review, disconnect
-    /// Without leaving the ones that wait.
-    case disconnectAnyway
+    case toggleAnsweringBack
+    case connect
+    /// From a conversation that is over. It goes back to the form, and allows nothing by itself.
+    case connectAgain
+    case disconnect
     case cancel(UUID)
-    case showConversation, showCanvas
-    case open(WireFile)
+    /// After a pause.
+    case goOn
     case close
 }
 
@@ -29,120 +91,45 @@ struct WireButton: Equatable {
     let action: WireAction
 }
 
-/// Before anything goes through the wire.
+/// Why the two terminals of a wire cannot be connected now. The wire stays until the person takes it away.
+struct WireObstacle: Equatable {
+    let title: String
+    var note: String?
+}
+
+/// Before anything goes through the wire. To connect is to allow it.
 struct WireForm: Equatable {
-    /// It had a permission before, or the person took it away. Nothing comes checked.
-    let isAgain: Bool
+    /// Why it has to be confirmed again.
+    var reason: String?
     /// It is on the canvas, and stays there if the person changes their mind.
     let isOnCanvas: Bool
     /// Whether the source also gets questions.
     let canGoBothWays: Bool
-    var mayAsk: Bool
     var goesBothWays = false
     /// Waiting for the service.
     var isSending = false
-    /// Why these two cannot talk now. The wire stays until the person takes it away.
-    var problem: String?
+    var obstacle: WireObstacle?
+    /// How the last try ended.
+    var error: String?
 
-    var canConnect: Bool { mayAsk && !isSending && problem == nil }
+    var canConnect: Bool { !isSending && obstacle == nil }
 }
 
-/// One thing that happened, instead of the whole conversation.
-struct WireStatus: Equatable {
-    enum Sign { case warning, clock, done }
-
-    let title: String
-    let sign: Sign
-    let heading: String
-    let lines: [String]
-    /// The question it is about.
-    var question: WireQuestion?
-    var primary: WireButton
-
-    static let refused = WireStatus(
-        title: "Permissão negada", sign: .warning, heading: "Conexão não autorizada",
-        lines: ["O destino não aceitou a conexão.", "Nenhuma mensagem foi entregue."],
-        primary: WireButton(title: "Ver permissões", action: .review)
-    )
-
-    static let agentChanged = WireStatus(
-        title: "O destino mudou", sign: .warning, heading: "Outro processo nesta janela",
-        lines: ["O processo atual não herdou o acesso.", "Confira o novo destinatário e suas permissões."],
-        primary: WireButton(title: "Rever conexão", action: .review)
-    )
-
-    static func missing(_ file: WireFile) -> WireStatus {
-        WireStatus(
-            title: "Referência indisponível", sign: .warning, heading: "O arquivo citado foi movido",
-            lines: ["\(WireText.name(of: file)) não está mais na pasta.", "A conversa continua disponível."],
-            primary: WireButton(title: "Ver conversa", action: .showConversation)
-        )
+/// What went through the wire, and what the person can do about it.
+struct WireConversation: Equatable {
+    enum Access: Equatable {
+        case open, paused
+        /// Without permission.
+        case over(canConnect: Bool)
     }
 
-    static func cancelledTooLate(_ question: WireQuestion) -> WireStatus {
-        WireStatus(
-            title: "Cancelamento após entrega", sign: .warning, heading: "O pedido já foi recebido",
-            lines: ["O pedido saiu da fila antes do cancelamento.", "Confira a conversa antes de repetir o envio."],
-            question: question, primary: WireButton(title: "Ver conversa", action: .showConversation)
-        )
-    }
-
-    static func disconnectingBusy(_ question: WireQuestion) -> WireStatus {
-        WireStatus(
-            title: "Revogar com pedido ativo", sign: .warning, heading: "Há uma pergunta na fila",
-            lines: ["Desconectar remove o pedido pendente.", "Os dois terminais continuam abertos."],
-            question: question, primary: WireButton(title: "Revogar e cancelar", action: .disconnectAnyway)
-        )
-    }
-
-    static let disconnected = WireStatus(
-        title: "Acesso revogado", sign: .done, heading: "Sem permissão de envio",
-        lines: ["O cabo anterior não aceita novas perguntas.", "Os terminais continuam independentes."],
-        primary: WireButton(title: "Ver no canvas", action: .showCanvas)
-    )
-
-    /// `nil` when the conversation says it all, or when it is for an alert.
-    static func of(_ question: WireQuestion, answeredBy name: String) -> WireStatus? {
-        let conversation = WireButton(title: "Ver conversa", action: .showConversation)
-        switch question.progress {
-        case .delivered:
-            return WireStatus(
-                title: "Entrega confirmada", sign: .clock, heading: "Recebida pelo \(name)",
-                lines: ["O destinatário recebeu a pergunta.", "A resposta ainda não chegou."],
-                question: question, primary: conversation
-            )
-        case .answering(let text, _):
-            return WireStatus(
-                title: "Resposta em andamento", sign: .clock, heading: "\(name) está respondendo",
-                lines: [WireText.clean(text)], question: question,
-                primary: WireButton(title: "Ver pedido", action: .showConversation)
-            )
-        case .answered(let reply) where reply.isLate:
-            return WireStatus(
-                title: "Resposta após o prazo", sign: .done, heading: "Resposta recebida às \(WireText.time(reply.at))",
-                lines: ["O \(name) respondeu ao pedido original.", "Nenhuma mensagem foi reenviada."],
-                question: question, primary: WireButton(title: "Ler resposta", action: .showConversation)
-            )
-        case .unconfirmed:
-            return WireStatus(
-                title: "Entrega incerta", sign: .warning, heading: "Sem confirmação de entrega",
-                lines: ["O destino deixou de responder.", "Confira o pedido antes de reenviar."],
-                question: question, primary: WireButton(title: "Consultar pedido", action: .showConversation)
-            )
-        case .notDelivered(.sourceClosed):
-            return WireStatus(
-                title: "Origem indisponível", sign: .warning, heading: "A origem deixou de responder",
-                lines: ["A pergunta não foi entregue.", "Nada foi enviado para outra janela."],
-                question: question, primary: conversation
-            )
-        case .waiting, .answered, .unanswered, .notDelivered: return nil
-        }
-    }
+    var messages: [WireMessage]
+    var access: Access
 }
 
 /// One of the two said this.
 struct WireMessage: Equatable, Identifiable {
-    enum Tone { case neutral, failure }
+    enum Tone { case neutral, warning, failure }
 
     struct ID: Hashable {
         let question: UUID
@@ -156,54 +143,98 @@ struct WireMessage: Equatable, Identifiable {
     var tone = Tone.neutral
     /// It is still waiting.
     var canCancel = false
-    var files: [WireFile] = []
 
     var spokenName: String { "\(sender), \(time)" }
 
-    static func all(
-        in questions: [WireQuestion], name: (TerminalID) -> String, other: (TerminalID) -> TerminalID
-    ) -> [WireMessage] {
-        questions.flatMap { question in
-            let answerer = name(other(question.asker)), asker = name(question.asker)
+    /// Each answer right below its question. `goneAnyway` are the ones that went before the person could cancel them.
+    static func all(in state: WireState, route: WireRoute, goneAnyway: Set<UUID> = []) -> [WireMessage] {
+        state.questions.flatMap { question in
+            let isFromSource = question.from == state.wire.first.terminal
+            let asker = isFromSource ? route.sourceName : route.targetName
+            let answerer = isFromSource ? route.targetName : route.sourceName
             var asked = WireMessage(
-                id: ID(question: question.id, isAnswer: false), sender: asker, time: WireText.time(question.askedAt),
+                id: ID(question: question.id, isAnswer: false), sender: asker.alone, time: WireText.time(question.askedAt),
                 text: WireText.clean(question.text)
             )
-            (asked.note, asked.tone) = note(of: question.progress, asker: asker, answerer: answerer)
-            asked.canCancel = question.progress == .waiting
-            func answer(_ text: String, at date: Date, note: String?, files: [WireFile] = []) -> WireMessage {
-                WireMessage(
-                    id: ID(question: question.id, isAnswer: true), sender: answerer, time: WireText.time(date),
-                    text: WireText.clean(text), note: note, files: files
-                )
+            if case .over(let left) = state.access, question.state.isOpen {
+                let who = left.map { $0 == question.from ? asker : answerer }
+                asked.note = WireText.over(question, left: who)
+                asked.tone = .failure
+            } else if question.state == .delivered, goneAnyway.contains(question.id) {
+                asked.note = "Entregue às \(WireText.delivery(of: question)), antes do cancelamento."
+                asked.tone = .warning
+            } else {
+                let agent = (isFromSource ? state.wire.second : state.wire.first).agent
+                (asked.note, asked.tone) = WireText.outcome(of: question, asker: asker, answerer: answerer, agent)
+                if case .waiting = question.state { asked.canCancel = true }
             }
-            switch question.progress {
-            case .answering(let text, let date): return [asked, answer(text, at: date, note: "Ainda respondendo.")]
-            case .answered(let reply):
-                let note = reply.isLate ? "Chegou depois do prazo." : nil
-                return [asked, answer(reply.text, at: reply.at, note: note, files: reply.files)]
-            default: return [asked]
-            }
-        }
-    }
-
-    private static func note(of progress: WireQuestion.Progress, asker: String, answerer: String) -> (String?, Tone) {
-        switch progress {
-        case .waiting: ("Esperando. O \(answerer) está ocupado.", .neutral)
-        case .delivered(let date): ("Entregue às \(WireText.time(date)).", .neutral)
-        case .unanswered(let date): ("Entregue às \(WireText.time(date)). Sem resposta.", .neutral)
-        case .answering, .answered: (nil, .neutral)
-        case .unconfirmed: ("Sem confirmação de entrega.", .failure)
-        case .notDelivered(.cancelled): ("Não entregue. Você cancelou.", .neutral)
-        case .notDelivered(.targetClosed): ("Não entregue. O \(answerer) está encerrado.", .failure)
-        case .notDelivered(.sourceClosed): ("Não entregue. O \(asker) deixou de responder.", .failure)
-        case .notDelivered(.otherConversation): ("Não entregue. O \(answerer) mudou de conversa.", .failure)
-        case .notDelivered(.tooMany): ("Não entregue. Foram muitas mensagens seguidas sem você.", .failure)
+            guard case .answered(let text, let date, let isLate) = question.state else { return [asked] }
+            return [asked, WireMessage(
+                id: ID(question: question.id, isAnswer: true), sender: answerer.alone, time: WireText.time(date),
+                text: WireText.clean(text),
+                note: isLate ? "Chegou depois de 30 minutos. Peça ao \(asker.named) para ler a resposta." : nil
+            )]
         }
     }
 }
 
 enum WireText {
+    /// How many messages go by without the person before the pause. The service counts them.
+    static let maxRow = 10
+
+    static let reopened = "O Nexo foi reaberto. Confirme de novo."
+    static let agentChanged = "Um dos agentes mudou. Confirme de novo."
+    static let tooMany = "Há cabos demais ligados. Desconecte um para ligar outro."
+    static let paused = "Em pausa, depois de \(maxRow) mensagens sem você."
+    static let howToGoOn = "Envie algo em um dos terminais ou continue por aqui."
+    static let company = "As mensagens vão para a empresa do outro agente, inclusive uma senha colada na conversa."
+
+    static func refused(by name: WireName) -> String { "O \(name.named) não aceitou a conexão. Nada foi enviado." }
+
+    // MARK: What came of a question
+
+    fileprivate static func delivery(of question: AgentQuestion) -> String { time(question.deliveredAt ?? question.askedAt) }
+
+    fileprivate static func outcome(
+        of question: AgentQuestion, asker: WireName, answerer: WireName, _ agent: Agent
+    ) -> (String?, WireMessage.Tone) {
+        let sent = "Entregue às \(delivery(of: question))."
+        return switch question.state {
+        case .waiting(.busy): ("Esperando. O \(answerer.named) está ocupado.", .neutral)
+        case .waiting(.notListening): ("Esperando. \(whenItListens(answerer, agent))", .neutral)
+        case .delivered: ("\(sent) Esperando a resposta.", .neutral)
+        case .answered: (nil, .neutral)
+        case .unanswered(.timedOut): ("\(sent) Sem resposta em 30 minutos. Ela ainda pode chegar.", .neutral)
+        case .unanswered(.turnEnded): ("\(sent) O \(answerer.named) parou sem responder. A resposta ainda pode chegar.", .neutral)
+        case .unanswered(.conversationChanged): ("\(sent) O \(answerer.named) mudou de conversa sem responder.", .neutral)
+        case .unanswered(.notConfirmed):
+            ("Não deu para confirmar a entrega. Confira no terminal do \(answerer.named).", .failure)
+        case .notDelivered(.canceled): ("Não entregue. Você cancelou.", .neutral)
+        // The only place that knows of a question asked during a pause.
+        case .notDelivered(.tooMany): ("Não entregue. O cabo estava em pausa.", .failure)
+        case .notDelivered(.timedOut): ("Não entregue. Passaram 30 minutos.", .failure)
+        case .notDelivered(.conversationChanged): ("Não entregue. O \(answerer.named) mudou de conversa.", .failure)
+        case .notDelivered(.notAllowed): ("Não entregue. O \(asker.named) não pode mais perguntar.", .failure)
+        case .notDelivered(.refused): ("Não entregue. O \(answerer.named) não recebe perguntas nesta versão.", .failure)
+        }
+    }
+
+    /// It only hears of a question at the end of a turn, and there was none since it opened, or the person stopped it.
+    private static func whenItListens(_ name: WireName, _ agent: Agent) -> String {
+        agent == .codex
+            ? "O \(name.named) recebe quando tiver uma conversa aberta."
+            : "O \(name.named) recebe no fim da próxima resposta, se tiver o auxiliar do Nexo."
+    }
+
+    /// Of one that had no answer when the wire ended. `left` is who is not there anymore, when it is known.
+    fileprivate static func over(_ question: AgentQuestion, left: WireName?) -> String {
+        let isDelivered = question.state == .delivered
+        let reason = left.map { "O \($0.named) não está mais aberto." } ?? "Um dos agentes mudou."
+        return (isDelivered ? "Entregue às \(delivery(of: question)). " : "Não entregue. ") + reason
+    }
+
+    // MARK: Pieces
+
     /// Written by an agent, which may put anything in it. The lines stay.
     static func clean(_ text: String) -> String {
         text.replacing("\r\n", with: "\n").replacing("\t", with: "    ")
@@ -216,80 +247,51 @@ enum WireText {
         date.formatted(Date.FormatStyle(date: .omitted, time: .shortened, locale: Locale(identifier: "pt_BR")))
     }
 
-    static func number(of question: WireQuestion) -> String {
-        let zeros = String(repeating: "0", count: max(0, 3 - "\(question.number)".count))
-        return "Pedido  \(zeros)\(question.number)  ·  \(time(question.askedAt))"
-    }
-
-    static func waited(since start: Date, now: Date) -> String {
-        let seconds = max(0, Int(now.timeIntervalSince(start)))
-        return "Aguardando há " + (seconds < 60 ? "\(seconds) s" : "\(seconds / 60) min")
-    }
-
-    static func name(of file: WireFile) -> String { CleanName.withoutControls(file.name) }
-
-    static func reference(to file: WireFile) -> String {
-        name(of: file) + (file.line.map { "   ·   linha \($0)" } ?? "")
-    }
-
     /// The branch, or the folder outside Git.
-    static func place(project: String, of source: TerminalState, and target: TerminalState, home: String) -> String {
-        func spot(_ state: TerminalState) -> String {
-            let branch = CleanName.clean(state.branch ?? "")
-            return branch.isEmpty ? ProgramList.name(ofFolder: state.folder, home: home) : branch
-        }
-        let from = spot(source), to = spot(target)
-        return "\(CleanName.clean(project)) / \(from == to ? from : "\(from) → \(to)")"
+    static func place(of state: TerminalState, home: String) -> String {
+        let branch = CleanName.clean(state.branch ?? "")
+        return branch.isEmpty ? ProgramList.name(ofFolder: state.folder, home: home) : branch
     }
 }
 
 extension DialogContent {
-    private static func aboutWire(_ title: String, _ text: String, _ secondary: String, _ primary: Button) -> DialogContent {
-        DialogContent(
-            layout: .occupied, title: title, text: text, secondary: secondary,
-            buttons: [Button(title: "Voltar", width: Metrics.Dialog.locateBackWidth), primary]
-        )
-    }
-
-    private static let showOnCanvas = Button(title: "Ver no canvas", style: .primary, width: Metrics.Dialog.locateWidth)
-
-    static func wireCancelled(answerer: String) -> DialogContent {
-        aboutWire(
-            "Pedido cancelado", "A pergunta não foi entregue ao \(answerer).",
-            "Você pode perguntar de novo pelo terminal.", showOnCanvas
-        )
-    }
-
-    static func wireUnanswered(answerer: String) -> DialogContent {
-        aboutWire(
-            "Sem resposta do \(answerer)", "O pedido foi entregue há 30 minutos.",
-            "O agente ainda pode responder. Confira o terminal antes de repetir a pergunta.", showOnCanvas
-        )
-    }
-
-    static func wireTargetClosed(answerer: String) -> DialogContent {
-        aboutWire(
-            "\(answerer) está encerrado", "A pergunta não foi entregue.",
-            "Confira o destinatário antes de enviar a pergunta novamente.", showOnCanvas
-        )
-    }
-
-    static func disconnecting(_ route: WireRoute) -> DialogContent {
-        aboutWire(
-            "Desconectar os agentes?", "\(route.source) \(route.goesBothWays ? "↔" : "→") \(route.target)",
-            "Novas perguntas ficam bloqueadas. Os dois terminais continuam abertos.",
-            Button(title: "Desconectar", style: .destructive, width: Metrics.Dialog.locateWidth)
+    /// Everything that was said goes with the wire.
+    static func disconnecting(_ route: WireRoute, _ state: WireState) -> DialogContent {
+        let isOver = !state.isAllowed
+        let waiting = isOver ? 0 : state.questions.count { if case .waiting = $0.state { true } else { false } }
+        let askers = isOver ? [] : Set(state.questions.filter { $0.state == .delivered }.map(\.from))
+        let conversation = "a conversa entre \(route.both) é apagada."
+        let lost: String = switch waiting {
+        case 0: "A" + conversation.dropFirst()
+        case 1: "A pergunta que está esperando é cancelada, e \(conversation)"
+        default: "As \(waiting) perguntas que estão esperando são canceladas, e \(conversation)"
+        }
+        let unanswered: String? = askers.count > 1 ? "Os dois ficam sem as respostas que estão esperando." : askers.first.map {
+            let name = $0 == state.wire.first.terminal ? route.sourceName : route.targetName
+            return "O \(name.named) não vai receber a resposta que está esperando."
+        }
+        return DialogContent(
+            title: "Desconectar os terminais?", text: "Os dois terminais continuam abertos, com o que estiver rodando.",
+            secondary: lost, note: unanswered,
+            buttons: [
+                Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+                Button(title: "Desconectar", style: .destructive, width: Metrics.WirePanel.disconnectWidth),
+            ]
         )
     }
 }
 
 extension WireRefusal {
     /// For a wire that is on the canvas. `target` is the agent in the terminal it goes to.
-    func problem(target: Agent?) -> String {
+    func obstacle(target: Agent?) -> WireObstacle {
         switch self {
-        case .doesNotAnswer: "O \(target?.displayName ?? "agente") não recebe perguntas pelo cabo."
-        case .notLinked: "Este Codex não está ligado ao Nexo."
-        case .plainShell, .sameTerminal, .otherProject, .alreadyConnected: "Falta um agente em um destes terminais."
+        case .doesNotAnswer: WireObstacle(title: "O \(target?.displayName ?? "agente") não recebe perguntas pelo cabo.")
+        case .notLinked: WireObstacle(title: "Este Codex não está ligado ao Nexo.")
+        case .plainShell, .sameTerminal, .otherProject, .alreadyConnected:
+            WireObstacle(
+                title: "Abra um agente em cada terminal",
+                note: "Um cabo liga dois agentes. Quem recebe a pergunta precisa ser o Claude Code ou o Codex."
+            )
         }
     }
 

@@ -6,13 +6,28 @@ struct WireDisplay: Equatable {
     let wire: CanvasWire
     /// What is in each of its terminals.
     let sourceName, targetName: String
-    /// Whether the person lets something through. Otherwise it is there and carries nothing.
-    let isActive: Bool
+    let look: Look
+
+    enum Look {
+        /// The person has not confirmed it.
+        case draft
+        case active
+        /// Without permission: it is there, and carries nothing.
+        case idle
+        case paused
+
+        var isBlue: Bool { self == .draft || self == .active }
+        var isDashed: Bool { self == .draft || self == .idle }
+    }
 
     /// For VoiceOver.
     var spokenName: String {
         let ends = wire.goesBothWays ? "Cabo entre \(sourceName) e \(targetName)" : "Cabo de \(sourceName) para \(targetName)"
-        return isActive ? ends : ends + ", sem autorização"
+        return switch look {
+        case .active: ends
+        case .draft, .idle: ends + ", sem permissão"
+        case .paused: ends + ", em pausa"
+        }
     }
 }
 
@@ -89,22 +104,22 @@ final class WireView: Clickable {
         }
         line.curve(to: end, controlPoint1: toward(start), controlPoint2: toward(end))
         line.lineWidth = W.thickness
-        if !display.isActive { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
-        tokens.blue.ns.setStroke()
+        if display.look.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
+        (display.look.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
         line.stroke()
 
         let place = Self.sign(of: path), corner = inside(place.origin)
         let sign = CGRect(origin: corner, size: place.size), half = Metrics.border / 2
         let circle = NSBezierPath(ovalIn: sign.insetBy(dx: half, dy: half))
-        tokens.primaryButtonBackground.ns.setFill()
+        (display.look.isBlue ? tokens.primaryButtonBackground : tokens.wireSignIdle).ns.setFill()
         circle.fill()
         tokens.wireSignBorder.ns.setStroke()
         circle.lineWidth = Metrics.border
         circle.stroke()
-        drawArrow(toward: path.heading, in: sign)
+        drawIcon(toward: path.heading, in: sign)
     }
 
-    private func drawArrow(toward heading: WirePort.Side, in sign: CGRect) {
+    private func drawIcon(toward heading: WirePort.Side, in sign: CGRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -116,9 +131,10 @@ final class WireView: Clickable {
         case .left: .pi
         case .top: -.pi / 2
         }
-        context.rotate(by: turn)
+        let isPaused = display.look == .paused
+        if !isPaused { context.rotate(by: turn) }
         let side = Metrics.Wire.arrow
-        let icon: Icon = display.wire.goesBothWays ? .bothWays : .arrow
+        let icon: Icon = isPaused ? .pause : display.wire.goesBothWays ? .bothWays : .arrow
         icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: tokens.primaryButtonText.ns)
     }
 }
