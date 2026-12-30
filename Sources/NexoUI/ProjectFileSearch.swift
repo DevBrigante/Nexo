@@ -1,0 +1,260 @@
+import Foundation
+import NexoCanvas
+import NexoProtocol
+import Synchronization
+
+/// A single pass over names. No query, index or list of paths survives the panel.
+struct ProjectFileSearch: Sendable {
+    struct Scope: Equatable, Sendable {
+        let folder: String
+        let name: String
+        let report: WorktreeReport
+        var readFailed = false
+    }
+
+    struct File: Equatable, Sendable {
+        let path: String
+        let name: String
+        let worktree: String
+        let relative: String
+    }
+
+    struct Results: Sendable {
+        var files: [File] = []
+        var unreadable = false
+        var limited = false
+    }
+
+    struct Limits: Sendable {
+        var entries = 250_000
+        var bytes = 32 << 20
+        var results = 64
+        var depth = 64
+        var timeout: Duration = .seconds(8)
+    }
+
+    var limits = Limits()
+    var home = NSHomeDirectory()
+    var gitPaths = [
+        "/var/db/xcode_select_link/usr/bin", "/Library/Developer/CommandLineTools/usr/bin",
+        "/Applications/Xcode.app/Contents/Developer/usr/bin", "/opt/homebrew/bin",
+    ]
+
+    // Serialize blocking disk work, even if the previous panel closed while the disk was busy.
+    private static let queue = DispatchQueue(label: "nexo.file-search", qos: .userInitiated)
+
+    func search(_ query: String, in scope: Scope) async -> Results {
+        let stop = Mutex(false)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                Self.queue.async {
+                    let scan = Scan(self, query: query, cancelled: { stop.withLock { $0 } })
+                    continuation.resume(returning: scan.search(scope))
+                }
+            }
+        } onCancel: {
+            stop.withLock { $0 = true }
+        }
+    }
+
+    /// Confined to the disk queue. Only the best matches, one partial Git record and the directory stack are kept.
+    private final class Scan {
+        let settings: ProjectFileSearch
+        let query: ProjectSearch.Query
+        let cancelled: () -> Bool
+        let deadline: ContinuousClock.Instant
+        var entriesLeft: Int
+        var bytesLeft: Int
+        var result = Results()
+        var matches: [(rank: ProjectSearch.Rank, file: File)] = []
+        static let pathLimit = 1024
+
+        init(_ settings: ProjectFileSearch, query: String, cancelled: @escaping () -> Bool) {
+            self.settings = settings
+            self.query = ProjectSearch.Query(query)
+            self.cancelled = cancelled
+            deadline = .now + settings.limits.timeout
+            entriesLeft = settings.limits.entries
+            bytesLeft = settings.limits.bytes
+        }
+
+        var stopped: Bool {
+            if cancelled() { return true }
+            if entriesLeft < 0 || bytesLeft < 0 || ContinuousClock.now >= deadline {
+                result.limited = true
+                return true
+            }
+            return false
+        }
+
+        func search(_ scope: Scope) -> Results {
+            guard !query.isEmpty, !stopped else { return result }
+            result.unreadable = scope.readFailed
+            switch scope.report {
+            case .repository(let trees, let extent):
+                guard let git = SystemAgentCLIRunner(baseEnvironment: [:]).findExecutable(named: "git", in: settings.gitPaths) else {
+                    return Results(unreadable: true)
+                }
+                result.limited = extent == .truncated
+                if extent == .partial || trees.isEmpty { result.unreadable = true }
+                for tree in trees {
+                    if stopped { break }
+                    guard tree.folder == .ready, tree.creation == .done, validRoot(tree.path) else {
+                        result.unreadable = true
+                        continue
+                    }
+                    readGit(git, root: tree.path, title: CleanName.withoutControls(tree.title))
+                }
+            case .noRepository, .unreadable:
+                // A Mac without Git also reports an unreadable list. Never fall back to walking a repository.
+                guard validRoot(scope.folder), outsideGit(scope.folder) else { return Results(unreadable: true) }
+                let fd = open(scope.folder, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+                walk(fd, root: scope.folder, title: CleanName.withoutControls(scope.name), prefix: "", depth: 0)
+            }
+            result.files = matches.map(\.file)
+            return result
+        }
+
+        private func validRoot(_ path: String) -> Bool {
+            path.hasPrefix("/") && !path.utf8.contains(0) && path.utf8.count <= Self.pathLimit
+        }
+
+        private func outsideGit(_ folder: String) -> Bool {
+            var path = URL(filePath: folder, directoryHint: .isDirectory).resolvingSymlinksInPath()
+            while !stopped {
+                var info = stat()
+                guard lstat(path.appending(path: ".git").path, &info) != 0, errno == ENOENT else { return false }
+                if path.pathComponents.count <= 1 { return true }
+                path.deleteLastPathComponent()
+            }
+            return false
+        }
+
+        private func consider(_ relative: String, root: String, title: String, fromGit: Bool) {
+            entriesLeft -= 1
+            guard !stopped else { return }
+            let path = (root == "/" ? "/" : root + "/") + relative
+            guard path.utf8.count <= Self.pathLimit else { result.limited = true; return }
+            let clean = relative.utf8.allSatisfy { (32...126).contains($0) } ? relative : CleanName.withoutControls(relative)
+            let bytes = clean.utf8
+            let name = bytes.lastIndex(of: UInt8(ascii: "/")).map {
+                String(decoding: bytes[bytes.index(after: $0)...], as: UTF8.self)
+            } ?? clean
+            guard let rank = query.rank(name: name, context: clean) else { return }
+            if matches.count == settings.limits.results, let last = matches.last, rank >= last.rank {
+                result.limited = true
+                return
+            }
+            if fromGit {
+                // Index entries can be absent on disk, or refer to submodules.
+                var info = stat()
+                guard lstat(path, &info) == 0 else {
+                    if errno != ENOENT && errno != ENOTDIR { result.unreadable = true }
+                    return
+                }
+                guard info.st_mode & S_IFMT == S_IFREG || info.st_mode & S_IFMT == S_IFLNK else { return }
+            }
+            guard !matches.contains(where: { $0.file.path.utf8.elementsEqual(path.utf8) }) else { return }
+            let file = File(path: path, name: name.isEmpty ? "Arquivo" : name, worktree: title, relative: clean)
+            let index = matches.firstIndex { rank < $0.rank } ?? matches.count
+            matches.insert((rank, file), at: index)
+            if matches.count > settings.limits.results {
+                result.limited = true
+                matches.removeLast()
+            }
+        }
+
+        /// Each child directory is opened relative to the parent descriptor. A link swapped in after the stat cannot be followed.
+        private func walk(_ fd: Int32, root: String, title: String, prefix: String, depth: Int) {
+            guard fd >= 0 else { result.unreadable = true; return }
+            guard let directory = fdopendir(fd) else { close(fd); result.unreadable = true; return }
+            defer { closedir(directory) }
+            while !stopped {
+                errno = 0
+                guard let entry = readdir(directory) else {
+                    if errno != 0 { result.unreadable = true }
+                    return
+                }
+                let name = withUnsafeBytes(of: entry.pointee.d_name) {
+                    String(validating: $0.prefix { $0 != 0 }, as: UTF8.self)
+                }
+                guard let name else { result.unreadable = true; entriesLeft -= 1; continue }
+                if name == "." || name == ".." || name.lowercased() == ".git" { continue }
+                let relative = prefix + name
+                var info = stat()
+                if fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) != 0 {
+                    result.unreadable = true
+                    entriesLeft -= 1
+                } else if info.st_mode & S_IFMT == S_IFREG {
+                    consider(relative, root: root, title: title, fromGit: false)
+                } else {
+                    entriesLeft -= 1
+                    guard info.st_mode & S_IFMT == S_IFDIR, !stopped else { continue }
+                    guard depth < settings.limits.depth, relative.utf8.count < Self.pathLimit else {
+                        result.limited = true
+                        continue
+                    }
+                    let child = openat(fd, name, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW)
+                    walk(child, root: root, title: title, prefix: relative + "/", depth: depth + 1)
+                }
+            }
+        }
+
+        private static func validRelativePath(_ record: [UInt8]) -> Bool {
+            !record.isEmpty && record.split(separator: UInt8(ascii: "/"), omittingEmptySubsequences: false).allSatisfy {
+                !$0.isEmpty && !$0.elementsEqual(".".utf8) && !$0.elementsEqual("..".utf8) && !$0.elementsEqual(".git".utf8)
+            }
+        }
+
+        private func readGit(_ git: String, root: String, title: String) {
+            var record: [UInt8] = []
+            // Match GitCommand's read-only protections. Listing names needs no filters, content or user-supplied arguments.
+            let fixedSettings = [
+                "core.fsmonitor=false", "safe.bareRepository=explicit", "core.hooksPath=/dev/null",
+                "core.protectHFS=true", "core.protectNTFS=true", "advice.graftFileDeprecated=false",
+                "checkout.workers=1", "submodule.recurse=false", "core.splitIndex=false",
+                "core.pager=cat", "core.editor=false", "diff.external=", "diff.submodule=short",
+                "diff.suppressBlankEmpty=false", "commit.gpgSign=false", "gpg.program=false",
+                "gpg.ssh.program=false", "gpg.x509.program=false",
+            ]
+            let arguments = ["-C", root, "--git-dir=.git", "--work-tree=."] + fixedSettings.flatMap { ["-c", $0] }
+                + ["ls-files", "--cached", "--others", "--exclude-standard", "--deduplicate", "-z", "--"]
+            let outcome = SystemAgentCLIRunner.runSynchronously(
+                executable: git, arguments: arguments, environment: [
+                    "HOME": self.settings.home, "LC_ALL": "C", "GIT_OPTIONAL_LOCKS": "0", "GIT_TERMINAL_PROMPT": "0",
+                    "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "none", "GIT_NO_REPLACE_OBJECTS": "1",
+                    "GIT_GRAFT_FILE": "/dev/null", "GIT_PAGER": "cat", "GIT_EDITOR": "false", "GIT_EXTERNAL_DIFF": "",
+                    "GIT_SSH_COMMAND": "false", "GIT_ASKPASS": "false",
+                ], workingDirectory: nil, timeout: deadline - .now, outputLimit: bytesLeft,
+                killProcessGroupOnExit: true, isCancelled: { self.stopped }
+            ) { bytes, isError in
+                self.bytesLeft -= bytes.count
+                // Even a successful ls-files may warn that it skipped a directory.
+                if isError { self.result.unreadable = true; return }
+                for byte in bytes {
+                    if byte != 0 {
+                        if record.count <= Self.pathLimit { record.append(byte) }
+                        continue
+                    }
+                    defer { record.removeAll(keepingCapacity: true) }
+                    if self.stopped { return }
+                    if record.count > Self.pathLimit { self.result.limited = true; continue }
+                    // An untracked nested repository is reported as a directory.
+                    if record.last == UInt8(ascii: "/") { continue }
+                    guard let relative = String(validating: record, as: UTF8.self), Self.validRelativePath(record)
+                    else { self.result.unreadable = true; continue }
+                    self.consider(relative, root: root, title: title, fromGit: true)
+                }
+            }
+            switch outcome {
+            case .completed(let answer):
+                if answer.exitCode != 0 || !record.isEmpty { result.unreadable = true }
+            case .failed(.outputLimitExceeded, _):
+                bytesLeft = -1
+                result.limited = true
+            case .failed(.timedOut, _): result.limited = true
+            case .failed: if !stopped { result.unreadable = true }
+            }
+        }
+    }
+}

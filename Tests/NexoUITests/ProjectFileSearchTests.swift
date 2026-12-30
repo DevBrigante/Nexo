@@ -1,0 +1,156 @@
+import Foundation
+import NexoProtocol
+import NexoTestSupport
+import Testing
+@testable import NexoUI
+
+@Suite(.timeLimit(.minutes(2)))
+struct ProjectFileSearchTests {
+    private typealias Search = ProjectFileSearch
+
+    private let manager = FileManager.default
+
+    private func folder() throws -> String {
+        let root = TestFolder.new("search").path
+        try manager.createDirectory(atPath: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private func write(_ path: String, _ text: String = "") throws {
+        try Data(text.utf8).write(to: URL(filePath: path))
+    }
+
+    private func search(in root: String) -> Search {
+        var search = Search(home: root)
+        #if os(Linux)
+        search.gitPaths = ["/usr/bin"]
+        #endif
+        return search
+    }
+
+    @Test func plainFolder() async throws {
+        let root = try folder(), other = try folder()
+        for name in ["src", "src/.git"] { try manager.createDirectory(atPath: root + "/" + name, withIntermediateDirectories: true) }
+        let name = "-re\u{202E}lato\u{0301}rio\n 'a';.md"
+        try write(root + "/src/" + name, "content-only")
+        try write(root + "/src/.git/report.md")
+        try write(other + "/outside.md")
+        try manager.createSymbolicLink(atPath: root + "/sub", withDestinationPath: other)
+        try manager.createSymbolicLink(atPath: root + "/link.md", withDestinationPath: other + "/outside.md")
+        try manager.createSymbolicLink(atPath: root + "/src/loop", withDestinationPath: root)
+
+        let scope = Search.Scope(folder: root, name: "app\u{2069}", report: .noRepository)
+        let search = search(in: root)
+        for query in [".md", "SRC/ RELATORIO", "src/-relatório"] {
+            let answer = await search.search(query, in: scope)
+            #expect(answer.files == [.init(
+                path: root + "/src/" + name, name: "-relatório 'a';.md", worktree: "app", relative: "src/-relatório 'a';.md"
+            )])
+            #expect(!answer.unreadable && !answer.limited)
+        }
+        #expect(await search.search("content-only", in: scope).files.isEmpty)
+        #expect(await search.search("  ", in: scope).files.isEmpty)
+    }
+
+    @Test func boundedFolderAndMissingRoot() async throws {
+        let root = try folder()
+        for name in ["item", "my-item", "items"] { try write(root + "/" + name) }
+        let scope = Search.Scope(folder: root, name: "app", report: .noRepository)
+        var search = search(in: root)
+        search.limits.results = 1
+        let answer = await search.search("item", in: scope)
+        #expect(answer.files.map(\.name) == ["item"] && answer.limited)
+        search.limits.entries = 1
+        #expect(await search.search("absent", in: scope).limited)
+        search.limits.timeout = .zero
+        #expect(await search.search("item", in: scope).limited)
+        try manager.removeItem(atPath: root)
+        let missing = await self.search(in: root).search("item", in: scope)
+        #expect(missing.files.isEmpty && missing.unreadable)
+    }
+
+    @Test func interruptedGitKeepsOnlyWholeSafeNames() async throws {
+        let root = try folder()
+        let tool = root + "/git"
+        try write(root + "/visible")
+        try write(root + "/visible-incomplete")
+        try write(tool, """
+        #!/bin/sh
+        printf 'visible\\000../visible\\000visible-incomplete'
+        echo warning >&2
+        """)
+        try #require(chmod(tool, 0o700) == 0)
+        let tree = Worktree(path: root, branch: "feature", commit: "")
+        let scope = Search.Scope(folder: root, name: "app", report: .repository([tree], .complete))
+        let search = Search(home: root, gitPaths: [root])
+        let answer = await search.search("visible", in: scope)
+        #expect(answer.files.map(\.name) == ["visible"] && answer.unreadable)
+
+        try write(tool, """
+        #!/bin/sh
+        touch "$HOME/started"
+        while :; do :; done
+        """)
+        try #require(chmod(tool, 0o700) == 0)
+        let task = Task { await search.search("file", in: scope) }
+        defer { task.cancel() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !manager.fileExists(atPath: root + "/started"), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        try #require(manager.fileExists(atPath: root + "/started"))
+        task.cancel()
+        let cancelled = await task.value
+        #expect(!cancelled.limited && cancelled.files.isEmpty)
+    }
+
+    @Test func gitNamesOnly() async throws {
+        let home = try folder(), root = home + "/app", second = home + "/other"
+        var search = search(in: home)
+        let git = try #require(SystemAgentCLIRunner().findExecutable(named: "git", in: search.gitPaths))
+        func run(_ arguments: String...) throws {
+            let result = SystemAgentCLIRunner.runSynchronously(
+                executable: git, arguments: ["-C", home] + arguments, environment: ["HOME": home, "GIT_CONFIG_NOSYSTEM": "1"],
+                workingDirectory: nil, timeout: .seconds(10), outputLimit: 64 << 10, killProcessGroupOnExit: true
+            )
+            guard case .completed(let answer) = result, answer.exitCode == 0 else {
+                Issue.record("Could not prepare the temporary repository")
+                return
+            }
+        }
+        try run("init", "-b", "main", "app")
+        try write(root + "/tracked.txt")
+        try write(root + "/gone.txt")
+        try run("-C", "app", "add", "--", "tracked.txt", "gone.txt")
+        try run("-C", "app", "-c", "user.name=Test", "-c", "user.email=test", "commit", "-m", "initial")
+        try run("-C", "app", "worktree", "add", "-b", "feature", second)
+        try manager.removeItem(atPath: root + "/gone.txt")
+        try write(root + "/.gitignore", "tracked.txt\nignored.txt\n")
+        try write(root + "/ignored.txt")
+        try write(second + "/-new\nfile.txt")
+        let marker = root + "/ran"
+        try write(root + "/probe", "#!/bin/sh\ntouch ran\n")
+        try #require(chmod(root + "/probe", 0o700) == 0)
+        try run("-C", "app", "config", "core.fsmonitor", "./probe")
+        try run("-C", "app", "config", "filter.probe.clean", "./probe")
+        try write(root + "/.gitattributes", "*.txt filter=probe\n")
+
+        let main = Worktree(path: root, branch: "main", commit: "", isMain: true, isCurrent: true)
+        let other = Worktree(path: second, branch: "feature", commit: "")
+        let scope = Search.Scope(folder: root, name: "app", report: .repository([main, other], .complete))
+        let answer = await search.search("txt", in: scope)
+        #expect(!manager.fileExists(atPath: marker))
+        #expect(!answer.unreadable && !answer.limited)
+        #expect(Set(answer.files.map(\.path)) == [
+            root + "/tracked.txt", second + "/tracked.txt", second + "/gone.txt", second + "/-new\nfile.txt",
+        ])
+        #expect(answer.files.filter { $0.name == "tracked.txt" }.map(\.worktree) == ["main", "feature"])
+        let stale = Search.Scope(folder: root, name: "app", report: .noRepository)
+        let fallback = await search.search("ignored", in: stale)
+        #expect(fallback.files.isEmpty && fallback.unreadable)
+        let partial = Search.Scope(folder: root, name: "app", report: .repository([main], .truncated))
+        #expect(await search.search("txt", in: partial).limited)
+        search.limits.bytes = 1
+        #expect(await search.search("txt", in: scope).limited)
+    }
+}
