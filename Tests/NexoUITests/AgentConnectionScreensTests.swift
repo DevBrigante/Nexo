@@ -306,10 +306,106 @@ struct AgentConnectionScreensTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
 
-        // Close and reopen: last outcome persists until the next action.
+        // Reopening after `.ready` runs a fresh discover (not sticky `justInstalled: true`).
         scene.controller.closeAgentConnectionPanel()
         #expect(scene.controller.openAgentConnectionPanel())
-        #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: false)
+        })
+    }
+
+    @Test func `sticky outcome keeps failed command across reopen, yields to newer version or missing CLI, and gives priority to post-install refusal`() async throws {
+        let tempHome = TestFolder.new("home")
+        try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
+        let tempBase = TestFolder.new("base")
+        let claudeDir = AgentTextSanitizer.stripTrailingSlash(
+            tempBase.appending(path: "plugins/claude", directoryHint: .isDirectory).path(percentEncoded: false)
+        )
+        let settingsFile = tempHome.appending(path: ".claude/settings.json", directoryHint: .notDirectory)
+
+        let versionString = Mutex("2.1.358\n")
+        let failInstall = Mutex(true)
+        let runner = ScriptedRunner(executables: ["claude": "/fake/claude"]) { _, arguments in
+            if arguments == ["--version"] {
+                return AgentCLIRunResult(exitCode: 0, stdout: versionString.withLock { $0 }, stderr: "")
+            }
+            if failInstall.withLock({ $0 }) {
+                return AgentCLIRunResult(exitCode: 1, stdout: "", stderr: "permission denied")
+            }
+            if arguments.first == "plugin", arguments.dropFirst().first == "marketplace" {
+                try? FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let json = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(claudeDir)\"}}}}\n"
+                try? Data(json.utf8).write(to: settingsFile)
+                return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+            }
+            if arguments.first == "plugin", arguments.dropFirst().first == "install" {
+                let json = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(claudeDir)\"}}},\"enabledPlugins\":{\"nexo@nexo-local\":true}}\n"
+                try? Data(json.utf8).write(to: settingsFile)
+                return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+            }
+            return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+        }
+
+        let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
+        scene.controller.environment.agentCLIRunner = runner
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .notInstalled()
+        })
+
+        // 1. Trigger install that fails -> `.installFailed` stays sticky when reopening with accepted version.
+        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        #expect(await waitUntil(.seconds(10)) { scene.canvas.dialog != nil })
+        scene.canvas.dialog?.buttons[1].onClick?()
+        #expect(await waitUntil(.seconds(10)) {
+            if case .installFailed = scene.canvas.agentConnectionPanel?.model.entries.first?.status { return true }
+            return false
+        })
+
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        try await Task.sleep(for: .milliseconds(50))
+        guard case .installFailed = scene.canvas.agentConnectionPanel?.model.entries.first?.status else {
+            Issue.record("expected failed install to stay sticky across reopen with accepted version")
+            return
+        }
+
+        // 2. If CLI version becomes unrecognized (3.0.0) on reopen -> fresh version state overrides sticky outcome.
+        versionString.withLock { $0 = "3.0.0\n" }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .versionUnrecognized(isInstalled: false)
+        })
+
+        // 3. Back to accepted version and succeed install -> refusal arriving AFTER install wins over "Vale quando abrir de novo.".
+        versionString.withLock { $0 = "2.1.358\n" }
+        failInstall.withLock { $0 = false }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            switch scene.canvas.agentConnectionPanel?.model.entries.first?.status {
+            case .notInstalled, .installFailed: true
+            default: false
+            }
+        })
+        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        #expect(await waitUntil(.seconds(10)) { scene.canvas.dialog != nil })
+        scene.canvas.dialog?.buttons[1].onClick?()
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true)
+        })
+        #expect(scene.canvas.agentConnectionPanel?.model.presentations.first?.noteText == "Vale quando o Claude Code abrir de novo.")
+
+        let date = try #require(Calendar.current.date(bySettingHour: 14, minute: 42, second: 0, of: .now))
+        scene.controller.agentConnection.record(
+            HandoffRefusal(terminal: TerminalID(), from: [.codex], to: .claudeCode, reason: .unknown),
+            at: date
+        )
+        #expect(scene.canvas.agentConnectionPanel?.model.presentations.first?.noteText == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
     }
 
     // MARK: Review Item 10 — Focus Ring Guard on Space/Return & Retry on Removal
@@ -373,6 +469,43 @@ struct AgentConnectionScreensTests {
         scene.window.appearance = NSAppearance(named: .darkAqua)
         scene.canvas.viewDidChangeEffectiveAppearance()
         #expect(model.theme == .dark)
+    }
+
+    @Test func `losing focused action clears focus ring so a second return cannot act on another CLI`() {
+        let scene = Scene()
+        let paths = samplePaths()
+        var triggered: [(AgentRowAction, AgentCLIKind)] = []
+        let model = AgentConnectionPanelModel(
+            theme: .light,
+            paths: paths,
+            entries: [
+                AgentEntryState(agent: .claudeCode, executablePath: "/fake/claude", status: .notInstalled()),
+                AgentEntryState(
+                    agent: .antigravity,
+                    executablePath: "/fake/agy",
+                    status: .antigravityPartialRemove(folderPath: "/tmp/sample-user/.gemini/config/plugins/nexo", detail: "err")
+                ),
+            ],
+            onAction: { triggered.append(($0, $1)) },
+            onClose: {}
+        )
+        let host = AgentConnectionPanelHostView(model: model)
+        scene.canvas.show(agentConnectionPanel: host)
+        scene.window.layoutIfNeeded()
+
+        // Focus Claude's "Instalar…" with Tab and press Return.
+        scene.key("\t")
+        #expect(model.showsFocusRing && model.focus == .action(.claudeCode))
+        scene.key("\r")
+        #expect(triggered.count == 1 && triggered[0] == (.install, .claudeCode))
+
+        // Row transitions to `.preparing` (button disappears): focus ring MUST clear.
+        model.entries[0].status = .preparing
+        #expect(!model.showsFocusRing)
+
+        // A second Return must NOT accidentally trigger Antigravity's action.
+        scene.key("\r")
+        #expect(triggered.count == 1)
     }
 
     // MARK: Review Item 11 — Preparing State, Double-Click Coalescing, Abort on Panel Close or Other Modal

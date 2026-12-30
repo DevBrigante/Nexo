@@ -214,7 +214,6 @@ enum AgentTextSanitizer {
 /// Real process runner using `posix_spawn` in its own session (`POSIX_SPAWN_SETSID`), with explicit working directory,
 /// bounded output, timeout with process-group cleanup, and immediate exit detection even if a grandchild holds the pipe.
 struct SystemAgentCLIRunner: AgentCLIRunning {
-    private static let defaultShellProbeTimeout = Duration.seconds(3)
     private static let shellProbeOutputLimit = 64 << 10
     private static let terminationGrace = Duration.seconds(1)
     private static let pollSliceMilliseconds: Int32 = 50
@@ -225,13 +224,13 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
     /// Optional fixed search paths used in tests so the real login shell is never spawned.
     private let fixedSearchPaths: [String]?
     private let shellPathOverride: String?
-    private let shellProbeTimeout: Duration
+    let shellProbeTimeout: Duration
     private let baseEnvironment: [String: String]
 
     init(
         fixedSearchPaths: [String]? = nil,
         shellPathOverride: String? = nil,
-        shellProbeTimeout: Duration = Duration.seconds(3),
+        shellProbeTimeout: Duration = Duration.seconds(8),
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.fixedSearchPaths = fixedSearchPaths
@@ -283,7 +282,8 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             environment: environment,
             workingDirectory: workingDirectory,
             timeout: timeout,
-            outputLimit: outputLimit
+            outputLimit: outputLimit,
+            killProcessGroupOnExit: false
         )
         switch outcome {
         case .completed(let result): return result
@@ -297,7 +297,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         paths: [String],
         temporaryDirectory: String = NSTemporaryDirectory()
     ) -> [String: String] {
-        let account = accountIdentity(fallbackHome: home)
+        let account = accountIdentity()
         let absolutePaths = paths
             .map(AgentTextSanitizer.stripTrailingSlash)
             .filter { $0.hasPrefix("/") }
@@ -338,7 +338,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
 
     private func readLoginShellPATH(home: String) async -> String? {
         let cleanHome = AgentTextSanitizer.stripTrailingSlash(home)
-        let account = Self.accountIdentity(fallbackHome: cleanHome)
+        let account = Self.accountIdentity()
         let shell = shellPathOverride.flatMap { $0.isEmpty ? nil : $0 } ?? account.shell
         guard access(shell, X_OK) == 0 else { return nil }
         let shellName = URL(filePath: shell).lastPathComponent
@@ -369,20 +369,21 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             environment: environment,
             workingDirectory: cleanHome,
             timeout: shellProbeTimeout,
-            outputLimit: Self.shellProbeOutputLimit
+            outputLimit: Self.shellProbeOutputLimit,
+            killProcessGroupOnExit: true
         )
         switch outcome {
         case .completed(let result):
             return Self.extractMarkedPATH(from: result.stdout)
-        case .failed(.timedOut, let partialStdout):
-            // Interactive startup may hang after emitting PATH; still salvage what was printed between markers.
+        case .failed(.timedOut, let partialStdout), .failed(.outputLimitExceeded, let partialStdout):
+            // Interactive startup may hang or emit noisy output past 64 KB after printing PATH; salvage what is between markers.
             return Self.extractMarkedPATH(from: partialStdout)
         case .failed:
             return nil
         }
     }
 
-    private static func accountIdentity(fallbackHome: String) -> (user: String, shell: String) {
+    private static func accountIdentity() -> (user: String, shell: String) {
         var user = NSUserName()
         var shell = "/bin/zsh"
         if let account = getpwuid(getuid())?.pointee {
@@ -421,7 +422,8 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         environment: [String: String],
         workingDirectory: String?,
         timeout: Duration,
-        outputLimit: Int
+        outputLimit: Int,
+        killProcessGroupOnExit: Bool
     ) async -> SpawnOutcome {
         let cleanExecutable = AgentTextSanitizer.stripTrailingSlash(executable)
         guard cleanExecutable.hasPrefix("/"), access(cleanExecutable, X_OK) == 0 else {
@@ -440,10 +442,18 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
                     environment: environment,
                     workingDirectory: workDir,
                     timeout: timeout,
-                    outputLimit: outputLimit
+                    outputLimit: outputLimit,
+                    killProcessGroupOnExit: killProcessGroupOnExit
                 ))
             }
         }
+    }
+
+    private static func createCloexecPipe(_ fds: inout [Int32]) -> Bool {
+        guard pipe(&fds) == 0 else { return false }
+        _ = fcntl(fds[0], F_SETFD, FD_CLOEXEC)
+        _ = fcntl(fds[1], F_SETFD, FD_CLOEXEC)
+        return true
     }
 
     private static func runSynchronously(
@@ -452,23 +462,21 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         environment: [String: String],
         workingDirectory: String?,
         timeout: Duration,
-        outputLimit: Int
+        outputLimit: Int,
+        killProcessGroupOnExit: Bool
     ) -> SpawnOutcome {
         let deadline = ContinuousClock.now + timeout
 
         var outFDs: [Int32] = [-1, -1]
         var errFDs: [Int32] = [-1, -1]
-        guard pipe(&outFDs) == 0 else { return .failed(.notStarted, partialStdout: "") }
-        guard pipe(&errFDs) == 0 else {
+        guard createCloexecPipe(&outFDs) else { return .failed(.notStarted, partialStdout: "") }
+        guard createCloexecPipe(&errFDs) else {
             _ = close(outFDs[0])
             _ = close(outFDs[1])
             return .failed(.notStarted, partialStdout: "")
         }
         let outRead = outFDs[0], outWrite = outFDs[1]
         let errRead = errFDs[0], errWrite = errFDs[1]
-        for fd in [outRead, outWrite, errRead, errWrite] {
-            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
-        }
 
         #if canImport(Darwin)
         var actions: posix_spawn_file_actions_t?
@@ -505,12 +513,22 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             }
         }
 
-        // Start in a new session (own process group, no controlling terminal).
+        // Start in a new session with default signal dispositions and empty signal mask (matching CNexoPosix.c).
         #if canImport(Darwin)
-        let spawnFlags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        var allSignals: sigset_t = ~sigset_t(0)
+        var noSignals: sigset_t = 0
+        let spawnFlags = Int16(
+            POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK
+        )
         #else
-        let spawnFlags = Int16(0x80) // POSIX_SPAWN_SETSID in glibc <spawn.h>
+        var allSignals = sigset_t()
+        var noSignals = sigset_t()
+        _ = sigfillset(&allSignals)
+        _ = sigemptyset(&noSignals)
+        let spawnFlags = Int16(0x80 | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK)
         #endif
+        _ = posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        _ = posix_spawnattr_setsigmask(&attributes, &noSignals)
         _ = posix_spawnattr_setflags(&attributes, spawnFlags)
 
         var argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
@@ -521,7 +539,17 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         }
 
         var pid: pid_t = 0
-        let spawnResult = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
+        var spawnResult: Int32 = 0
+        // Retry EINTR and transient ETXTBSY (a sibling thread's posix_spawn clone may briefly hold an O_CLOEXEC FD before execve).
+        for attempt in 0..<6 {
+            spawnResult = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
+            if spawnResult == EINTR { continue }
+            if spawnResult == ETXTBSY && attempt < 5 {
+                usleep(5_000)
+                continue
+            }
+            break
+        }
         // Parent never writes to these ends.
         _ = close(outWrite)
         _ = close(errWrite)
@@ -548,30 +576,31 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         var chunk = [UInt8](repeating: 0, count: readBufferBytes)
         var exitStatus: Int32?
 
-        func pollWaitNoHang() -> Bool {
+        /// Polls whether the direct child has exited WITHOUT reaping it, keeping `pid` (and pgid `-pid`) pinned.
+        func hasChildExitedUnreaped() -> Bool {
             if exitStatus != nil { return true }
+            var info = siginfo_t()
+            let waited = waitid(P_PID, id_t(pid), &info, WEXITED | WNOHANG | WNOWAIT)
+            return waited == 0 && info.si_signo == SIGCHLD
+        }
+
+        func reapChild() {
+            guard exitStatus == nil else { return }
             var status: Int32 = 0
-            let waited = waitpid(pid, &status, WNOHANG)
-            if waited == pid {
-                exitStatus = status
-                return true
-            }
-            return false
+            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            exitStatus = status
         }
 
         func terminateSession() {
-            if pollWaitNoHang() { return }
             _ = kill(-pid, SIGINT)
             let graceDeadline = ContinuousClock.now + terminationGrace
-            while !pollWaitNoHang(), ContinuousClock.now < graceDeadline {
+            while !hasChildExitedUnreaped(), ContinuousClock.now < graceDeadline {
                 usleep(20_000)
             }
-            if !pollWaitNoHang() {
-                _ = kill(-pid, SIGKILL)
-                var status: Int32 = 0
-                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
-                exitStatus = status
-            }
+            // Leader is still unreaped, so pgid `pid` strictly belongs to this session.
+            // Kill the entire group even if the leader exited during grace, so descendants never linger.
+            _ = kill(-pid, SIGKILL)
+            reapChild()
         }
 
         func drainReadyBytes() -> Bool {
@@ -608,16 +637,22 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
                 return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
             }
 
-            if pollWaitNoHang() {
+            if hasChildExitedUnreaped() {
                 // Direct child has exited; drain any bytes already buffered in the pipe and return its exit code
                 // without waiting for a detached grandchild that may still hold stdout/stderr open.
                 var drainPoll = sources
                 if drainPoll.contains(where: { $0.fd >= 0 }) {
                     _ = poll(&drainPoll, nfds_t(drainPoll.count), 10)
                     if !drainReadyBytes() {
+                        terminateSession()
                         return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
                     }
                 }
+                if killProcessGroupOnExit {
+                    // Terminate only the session Nexo created for this probe before reaping `pid`.
+                    _ = kill(-pid, SIGKILL)
+                }
+                reapChild()
                 break
             }
 

@@ -133,6 +133,7 @@ final class AgentConnectionPanelModel {
     private func syncFocus() {
         let stops = focusOrder
         if !stops.contains(focus) {
+            showsFocusRing = false
             focus = stops.first ?? .close
         }
     }
