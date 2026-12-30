@@ -90,6 +90,65 @@ struct AnswerOrderTests {
         #expect(changes.all == [false, false])
     }
 
+    @Test(arguments: [Session.Previous.ok, .unreadable, .newerVersion], [true, false])
+    func `a retry counts only the terminals still alive when the reply arrives`(
+        previous: Session.Previous, exits: Bool
+    ) async throws {
+        let terminal = TerminalState(
+            id: TerminalID(), project: Scene.project, pid: 1, folder: Scene.home, branch: nil, shell: "zsh", agent: nil,
+            program: nil, grid: Grid(columns: 62, rows: 13)
+        )
+        service.script.withLock {
+            $0.previous = previous
+            $0.terminals = [terminal]
+        }
+        let scene = Scene(connect: service.connect)
+        defer { scene.controller.shutDown() }
+        await scene.controller.start()
+        let connection = scene.controller.connection
+        try #require(connection.terminals == [terminal])
+        connection.openings.retry(Scene.project, including: [terminal.id])
+        if exits {
+            service.script.withLock {
+                $0.aheadOfList = [.ended(terminal.id)]
+                $0.terminals = []
+            }
+        }
+        // With no terminal left, only a readable session proves that the empty list is complete.
+        let succeeds = !exits || previous == .ok
+        #expect(await connection.restoreKept() == succeeds)
+        #expect((connection.client != nil) == succeeds)
+        #expect(connection.terminals == (exits ? [] : [terminal]))
+    }
+
+    @Test func `a retry with an unreadable previous session succeeds when one kept shell exits and another remains`() async throws {
+        let first = TerminalState(
+            id: TerminalID(), project: Scene.project, pid: 1, folder: Scene.home, branch: nil, shell: "zsh", agent: nil,
+            program: nil, grid: Grid(columns: 62, rows: 13)
+        )
+        let second = TerminalState(
+            id: TerminalID(), project: Scene.project, pid: 2, folder: Scene.home, branch: nil, shell: "zsh", agent: nil,
+            program: nil, grid: Grid(columns: 62, rows: 13)
+        )
+        service.script.withLock {
+            $0.previous = .unreadable
+            $0.terminals = [first, second]
+        }
+        let scene = Scene(connect: service.connect)
+        defer { scene.controller.shutDown() }
+        await scene.controller.start()
+        let connection = scene.controller.connection
+        try #require(connection.terminals == [first, second])
+        connection.openings.retry(Scene.project, including: [first.id, second.id])
+        service.script.withLock {
+            $0.aheadOfList = [.ended(first.id)]
+            $0.terminals = [second]
+        }
+        #expect(await connection.restoreKept())
+        #expect(connection.client != nil)
+        #expect(connection.terminals == [second])
+    }
+
     /// Out of view nothing else asks the service about it, and it would count as open for as long as the window lives.
     @Test(arguments: [true, false])
     func `a terminal that exits right behind its opening leaves nothing`(isInView: Bool) async throws {

@@ -126,12 +126,16 @@ final class WorkspaceController {
             self?.questions.onAvailable?()
         }
         notices.onAction = { [weak self] in self?.act(on: $0) }
+        notices.onShow = { [weak self] notice in
+            if case .update(.available(let version)) = notice { self?.updates?.availabilityShown(version) }
+        }
         notices.onTemporaryGone = { [weak self] notice in
             if case .update(.done) = notice { self?.updates?.updateNoticeDismissed() }
             self?.active.tellFailureLater()
         }
         if let updates {
             updates.window = self
+            updates.isChoosingRestore = { [weak self] in self?.active.awaitingRestoreChoice == true }
             questions.updates = updates
         }
         active.takeCanvas()
@@ -245,13 +249,11 @@ final class WorkspaceController {
     func start() async {
         canvasView.isOpeningData = true
         guard await openData(clock: environment.silenceClock) else { return }
+        connection.openings.read()
         canvasView.isOpeningData = false
         defer {
-            if let updates, !questions.isClosed {
-                questions.onAvailable = { [weak self] in self?.resumeUpdates() }
-                updates.opened()
-                resumeUpdates()
-            }
+            questions.onAvailable = { [weak self] in self?.resumeOpeningOrUpdates() }
+            resumeOpeningOrUpdates()
         }
         file.removeLeftovers()
         layoutFile(of: firstProject).removeLeftovers()
@@ -293,6 +295,16 @@ final class WorkspaceController {
         }
     }
 
+    private func resumeOpeningOrUpdates() {
+        guard questions.canAsk, !isPicking else { return }
+        if active.awaitingRestoreChoice {
+            active.resumeRestoreChoice()
+            return
+        }
+        updates?.opened()
+        resumeUpdates()
+    }
+
     /// False when the app is leaving instead.
     private func openInitial(_ workspace: Workspace) async -> Bool {
         isShowingProject = true
@@ -326,7 +338,7 @@ final class WorkspaceController {
     private func settle() async {
         let canvas = active, workspace = canvas.workspace, earlier = lastReading
         var showedTerminals = false
-        if !canvas.isSettled {
+        if !canvas.isSettled, !canvas.awaitingRestoreChoice {
             let isAlive = hasLiveTerminals(workspace.id)
             func isWaiting() -> Bool { isShowingProject && canvas === active && !canvas.isSettled }
             guard let report = await (isAlive ? inspect(workspace, .presence) : look(at: workspace) { isWaiting() }),
@@ -345,6 +357,7 @@ final class WorkspaceController {
 
     /// The window is about to close, and the terminals stay in the service. Whatever had to be saved or ended was `quit`.
     func shutDown() {
+        connection.openings.leave()
         updates?.leave()
         // Whoever waits for the service hears that it is gone, and has nobody to tell.
         questions.isClosed = true
@@ -417,10 +430,12 @@ final class WorkspaceController {
         canvasView.show(welcome: nil)
         isShowingProject = true
         // All in the same turn: no key and no text arrives in between.
-        active.deactivate()
-        active = canvas(of: workspace)
-        active.activate()
-        active.showTerminals()
+        notices.batch {
+            active.deactivate()
+            active = canvas(of: workspace)
+            active.activate()
+            active.showTerminals()
+        }
         active.worktrees.refresh()
         change { $0.touch(id) }
         refreshGit(of: id, readAfter: reading)
@@ -486,6 +501,7 @@ final class WorkspaceController {
     @discardableResult
     func openPanel() -> Bool {
         guard canvasView.canSwitchProject else { return false }
+        if canvasView.dialog?.allowsProjectSwitch == true { questions.answer(nil) }
         closeWorktreePanel()
         closeSearchPanel()
         closeMapPanel()
@@ -501,7 +517,8 @@ final class WorkspaceController {
             },
             onOpenFolder: { [weak self] in
                 self?.closePanel()
-                Task { await self?.chooseFolder() }
+                // Start picking before the uncovered canvas can bring its question back.
+                Task.immediate { await self?.chooseFolder() }
             },
             onClose: { [weak self] in
                 self?.closePanel()
@@ -575,6 +592,7 @@ final class WorkspaceController {
     /// A folder that opened before says nothing about a shell that failed later. With the panel open, the row of the project
     /// waits for another reading.
     private func terminalsChanged() {
+        active.updateRecoveryNotice()
         let failed = Set(connection.terminals.filter { $0.situation == .shellFailed }.map(\.id))
         let new = failed.subtracting(failedShells)
         failedShells = failed
@@ -978,6 +996,7 @@ final class WorkspaceController {
     private func finishWorkspaceChange(of choice: Int) {
         guard choice == self.choice else { return }
         canvasView.isChangingWorkspace = false
+        active.resumeRestoreChoice()
         active.resumeMissingReopen()
     }
 
@@ -1402,6 +1421,7 @@ final class WorkspaceController {
 
     private func quitOnSystemExit<C: Clock>(clock: C) async -> Bool where C.Duration == Duration {
         let deadline = clock.now.advanced(by: environment.systemExitLimit)
+        connection.openings.leave()
         updates?.leave()
         if let save = updates?.pendingSave {
             let remaining = clock.now.duration(to: deadline)
@@ -1509,6 +1529,7 @@ final class WorkspaceController {
     }
 
     private func finishSaving() {
+        connection.openings.leave()
         // The app is going, and whatever still arrives has nobody to be told to.
         questions.isClosed = true
         openingData?.cancel()
@@ -1655,6 +1676,7 @@ final class WorkspaceController {
                 await connection.retry()
                 if isShowingProject { await settle() }
             }
+        case .withoutTerminals: active.retryRestore()
         case .layoutNotSaved: active.savePending()
         case .otherLayoutNotSaved(let project): canvases[project.id]?.savePending()
         case .listNotSaved: saveList()
@@ -1697,7 +1719,7 @@ extension WorkspaceController: UpdateWindow {
     }
 
     var canReviewUpdate: Bool {
-        guard dataAccess != nil, !canvasView.isOpeningData,
+        guard dataAccess != nil, !canvasView.isOpeningData, !active.awaitingRestoreChoice,
               questions.canAsk, !isPicking, !isChoosingLayout, !canvasView.isBusy, projectsAreIdle,
               canvasView.window?.attachedSheet == nil, canvasView.loading == nil, canvasView.openingView == nil,
               canvasView.workspacePanel == nil, canvasView.worktreePanel == nil, canvasView.searchPanel == nil
@@ -1799,6 +1821,8 @@ extension WorkspaceController: UpdateWindow {
             }
         }
         guard saveEverything() else { return .failed }
+        // The opening record is best effort, just as on a normal exit.
+        connection.openings.stable()
         let result = await connection.endForUpdate(
             approved, within: environment.timeout, canEnd: { self.projectsAreIdle && self.updates?.state != .leaving }
         ) { self.conflictsForUpdate() }

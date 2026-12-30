@@ -195,6 +195,30 @@ struct UpdateFlowTests {
         #expect(next.state.notice == nil && engine.steps == [.search, .search])
     }
 
+    @Test func `an automatic update is recorded as announced only after it is shown`() async throws {
+        let engine = TestUpdater(), window = ReviewWindow()
+        defer { engine.clean() }
+        engine.history.automatic = true
+        let flow = engine.flow
+        flow.window = window
+        flow.opened()
+        try #require(await waitUntil { flow.state.notice == .available("1.2") })
+        #expect(flow.history.announced == nil)
+
+        let reopened = UpdateFlow(engine: engine, current: "1.1", folder: "Apps", history: engine.history)
+        reopened.window = window
+        reopened.opened()
+        try #require(await waitUntil { reopened.state.notice == .available("1.2") })
+        reopened.availabilityShown("1.2")
+        #expect(reopened.history.announced == "1.2")
+
+        let afterShown = UpdateFlow(engine: engine, current: "1.1", folder: "Apps", history: engine.history)
+        afterShown.window = window
+        afterShown.opened()
+        try #require(await waitUntil { afterShown.menuTitle == "Atualizar para o Nexo 1.2…" })
+        #expect(afterShown.state.notice == nil)
+    }
+
     @Test(arguments: [true, false])
     func `search results and failures are silent only for automatic checks`(automatic: Bool) async throws {
         let engine = TestUpdater(), window = ReviewWindow()

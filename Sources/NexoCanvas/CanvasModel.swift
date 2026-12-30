@@ -77,6 +77,7 @@ public final class CanvasModel {
     /// The place of a terminal the service could not bring back for now. It is not on the canvas.
     private struct Waiting {
         var node: CanvasNode
+        var isSetAside: Bool
         /// What it is right in front of, which may be another that waits. `nil` behind everything.
         var above: UUID?
     }
@@ -182,6 +183,7 @@ public final class CanvasModel {
     /// Also a place that waits: the terminal is not coming back.
     @discardableResult
     public func remove(_ id: UUID) -> Bool {
+        guard !waiting.contains(where: { $0.isSetAside && $0.node.id == id }) else { return false }
         let saved = savedDocument.nodes
         guard let place = saved.firstIndex(where: { $0.id == id && element(of: $0) != nil }) else { return false }
         // What waits in front of it is now in front of what was behind it.
@@ -341,7 +343,7 @@ public final class CanvasModel {
                     document.areas[i].folder = worktree.folder
                     document.areas[i].branch = worktree.title
                     document.areas[i].identity = worktree.identity
-                    if worktree.isCurrent, isComplete { mergeIntoProject(at: i) }
+                    if worktree.isCurrent, isComplete, !hasKeptPlaces(in: area.id) { mergeIntoProject(at: i) }
                     continue
                 }
                 // It may still be the one of this area.
@@ -362,11 +364,15 @@ public final class CanvasModel {
         return savedDocument != before
     }
 
+    private func hasKeptPlaces(in area: UUID) -> Bool {
+        waiting.contains { $0.isSetAside && $0.node.area == area }
+    }
+
     /// The worktree of this area is gone, with its folder. A terminal that ended has already left, and any that is still here,
     /// or that waits for the service, stays where it is and is of the project. `false` when there is no such area.
     @discardableResult
     public func removeArea(_ id: UUID) -> Bool {
-        guard let i = document.areas.firstIndex(where: { $0.id == id }) else { return false }
+        guard !hasKeptPlaces(in: id), let i = document.areas.firstIndex(where: { $0.id == id }) else { return false }
         mergeIntoProject(at: i)
         return true
     }
@@ -501,7 +507,7 @@ public final class CanvasModel {
     @discardableResult
     public func reconcile(
         alive: [(id: UUID, size: CGSize)], visibleArea: CGRect, folders: [UUID: String] = [:], project: String? = nil,
-        keepingPlaces: Bool = false
+        keepingPlaces: Bool = false, settingAside: Set<UUID> = []
     ) -> Bool {
         let existing = Set(alive.map(\.id))
         let before = savedDocument
@@ -516,8 +522,10 @@ public final class CanvasModel {
         for i in known.indices where existing.contains(known[i].id) { known[i].kind = .terminal }
         let absent = known.filter { !isHere($0) }
         document.nodes = known.filter(isHere)
-        waiting = !keepingPlaces ? [] : known.indices.filter { !isHere(known[$0]) }.map {
-            Waiting(node: known[$0], above: $0 > 0 ? known[$0 - 1].id : nil)
+        let retained = known.filter { isHere($0) || keepingPlaces || settingAside.contains($0.id) }
+        waiting = retained.indices.filter { !isHere(retained[$0]) }.map {
+            Waiting(node: retained[$0], isSetAside: settingAside.contains(retained[$0].id),
+                    above: $0 > 0 ? retained[$0 - 1].id : nil)
         }
         // As when each one closes, so that no step to undo is left about a terminal that did not come back.
         for node in absent {
@@ -525,8 +533,23 @@ public final class CanvasModel {
             history.forget(node.id)
             leave(node)
         }
+        let reservedPlaces = waiting.filter(\.isSetAside).map { $0.node.frame }
         for (terminal, size) in alive where !document.nodes.contains(where: { $0.id == terminal }) {
-            let frame = Self.freeSpot(of: size, among: document.nodes.map(\.frame), visibleArea: area)
+            let occupied = document.nodes.map(\.frame) + reservedPlaces
+            var frame = Self.freeSpot(of: size, among: occupied, visibleArea: area)
+            // When even the cascade overlaps a hidden terminal, extend the canvas instead.
+            if reservedPlaces.contains(where: { Self.overlaps($0, frame) }), let bounds = Self.union(occupied) {
+                let candidates = [CGPoint(x: bounds.maxX + gap, y: top), CGPoint(x: left, y: bounds.maxY + gap),
+                                  CGPoint(x: bounds.minX - gap - size.width, y: top), CGPoint(x: left, y: bounds.minY - gap - size.height)]
+                if let place = candidates.map({ CGRect(origin: $0, size: size) }).first(where: CanvasMetrics.accepts) {
+                    frame = place
+                } else {
+                    // The occupied bounds can span all four limits without filling the space between them.
+                    let limit = CanvasMetrics.positionLimit
+                    let canvas = CGRect(x: -limit, y: -limit, width: 2 * limit + size.width, height: 2 * limit + size.height)
+                    frame = Self.scan(size, reservedPlaces, area: canvas, margin: 0, overflow: 0) ?? frame
+                }
+            }
             add(terminal, at: frame, in: folders[terminal].flatMap { innermostArea(with: $0, project: project) })
         }
         return savedDocument != before

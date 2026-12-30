@@ -80,6 +80,7 @@ final class UpdateFlow {
     private let engine: any UpdateEngine
     weak var window: (any UpdateWindow)?
     var menuChanged: () -> Void = {}
+    var isChoosingRestore: () -> Bool = { false }
     var now: () -> ContinuousClock.Instant = { .now }
     var installClock: any Clock<Duration> = ContinuousClock()
     let installLimit: Duration = .seconds(5)
@@ -152,17 +153,21 @@ final class UpdateFlow {
     }
 
     var canRunMenu: Bool {
-        switch state {
+        guard !isChoosingRestore() else { return false }
+        return switch state {
         case .ask, .found, .confirm, .saving, .notSaved, .details, .installing, .leaving, .finished: false
         default: true
         }
     }
 
     func runMenu() {
+        guard !isChoosingRestore() else { return }
         switch state {
         case .opening, .updated, .idle: search(automatic: false)
         case .searching, .downloading, .checking, .waiting, .reviewing: cancel()
-        case .available(let offer, _): state = .found(offer)
+        case .available(let offer, _):
+            history.announced = offer.release.version
+            state = .found(offer)
         case .ready(var package):
             package.retained = true
             check(package, .requested)
@@ -171,8 +176,13 @@ final class UpdateFlow {
         }
     }
 
+    func availabilityShown(_ version: String) {
+        guard case .available(let offer, announce: true) = state, offer.release.version == version else { return }
+        if history.announced != version { history.announced = version }
+    }
+
     func search(automatic: Bool) {
-        guard !automatic || history.automatic == true else { return }
+        guard !isChoosingRestore(), !automatic || history.automatic == true else { return }
         switch state {
         case .opening, .updated, .installationFailed:
             if !automatic || startupSearch == nil { startupSearch = automatic ? .automatic : .manual }
@@ -193,9 +203,7 @@ final class UpdateFlow {
                 }
                 let offer = Offer(release: release)
                 if automatic {
-                    let announce = history.announced != release.version
-                    history.announced = release.version
-                    state = .available(offer, announce: announce)
+                    state = .available(offer, announce: history.announced != release.version)
                 } else {
                     state = .found(offer)
                 }

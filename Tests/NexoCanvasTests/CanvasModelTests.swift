@@ -60,6 +60,25 @@ private func model(_ frames: [CGRect] = []) -> CanvasModel {
         }
     }
 
+    @Test func protectedPlacesSurviveChangesToOtherTerminalsAndTheirWorktree() throws {
+        let area = CanvasArea(folder: "/tmp/topic", branch: "topic", frame: screen)
+        let kept = CanvasNode(terminal: UUID(), frame: screen, area: area.id)
+        let canvas = CanvasModel(document: CanvasDocument(id: UUID(), nodes: [kept], areas: [area]))
+        let fresh = UUID(), drawn = UUID(), stroke = terminalRect(30, 90)
+        canvas.reconcile(alive: [(fresh, defaultSize)], visibleArea: screen, settingAside: [kept.id])
+        let placed = try #require(canvas.document.nodes.first)
+        #expect(!placed.frame.intersects(kept.frame))
+        #expect(!canvas.removeArea(area.id))
+        #expect(!canvas.remove(kept.id))
+        canvas.add(drawn, at: stroke)
+        #expect(canvas.apply([fresh: terminalRect(300, 300)], as: .move) != nil)
+        #expect(canvas.remove(fresh))
+        #expect(canvas.savedDocument.areas == [area])
+        #expect(canvas.savedDocument.nodes == [kept, CanvasNode(terminal: drawn, frame: stroke)])
+        canvas.reconcile(alive: [(drawn, defaultSize), (kept.id, defaultSize)], visibleArea: screen)
+        #expect(canvas.document.nodes == [kept, CanvasNode(terminal: drawn, frame: stroke)])
+    }
+
     @Test func addDoesNotDuplicate() {
         let m = model()
         let terminal = UUID()

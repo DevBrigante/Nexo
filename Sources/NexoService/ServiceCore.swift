@@ -204,7 +204,7 @@ public actor ServiceCore {
                 guard let call = try? Message.readCall(frame.body) else { break }
                 respond(call, window)
             } else if frame.kind == .input, let (id, bytes) = frame.terminal {
-                if !window.versionMismatch, let terminal = terminals[id], let process = terminal.process {
+                if !window.versionMismatch, let terminal = terminals[id], terminal.kept == nil, let process = terminal.process {
                     if !Self.isFocusReport(bytes) {
                         terminal.isUntouched = false
                         // What is typed before the prompt waits for it, and the shell is still opening.
@@ -260,8 +260,8 @@ public actor ServiceCore {
             send(.success(clock), call.n, window)
         case .systemExit:
             send(end(saving: true, keepingExited: true), call.n, window)
-        case .list:
-            restoreSession()
+        case .list, .listKeeping:
+            restoreSession(for: request, from: window)
             let opening = startOpening()
             let (folders, answered) = AsyncStream.makeStream(of: Void.self)
             let recovery = Task { await maker.recover() }
@@ -294,7 +294,7 @@ public actor ServiceCore {
                 didFinishOpening(opening)
             }
         case .attach(let id):
-            guard let terminal = terminals[id] else {
+            guard let terminal = terminals[id], terminal.kept == nil else {
                 return send(Result<TerminalState, NexoError>.failure(.unknownTerminal), call.n, window)
             }
             send(.success(terminal.state), call.n, window)
@@ -552,6 +552,12 @@ public actor ServiceCore {
         private(set) var emulator: TerminalEmulator!
         var state: TerminalState
         var origin: TerminalStore.Origin?
+        /// While set aside, even an exit from the shell must not discard the saved session.
+        var kept: TerminalStore.Entry?
+        var needsText = false
+        var entry: TerminalStore.Entry {
+            kept ?? TerminalStore.Entry(id: state.id, project: state.project, folder: state.folder, grid: state.grid, origin: origin)
+        }
         var checkScheduled = false
         /// There was more output while the check waited.
         var needsAnotherCheck = false
@@ -595,7 +601,12 @@ public actor ServiceCore {
             let before = state
             switch process.foreground() {
             case .shell:
-                state.program = nil
+                // A hidden shell has no frame. Its warning also has to account for background jobs.
+                if kept != nil, case .program(let name, _) = process.background() {
+                    state.program = name ?? ""
+                } else {
+                    state.program = nil
+                }
                 state.agent = nil
             case .program(let name, let agent):
                 state.program = name ?? ""
@@ -738,7 +749,32 @@ public actor ServiceCore {
 
     /// Only when the first window asks for the terminals. By then the theme has arrived, and a shell that asks for the
     /// colors gets them. The shells come with `startWaitingShells`.
-    private func restoreSession() {
+    private func restoreSession(for request: Request? = nil, from window: Window? = nil) {
+        guard phase == .pending || request != nil else { return }
+        loadSession()
+        // One window may hide a terminal without taking it away from another window using it.
+        let inUse = Set(windows.values.filter { $0 !== window }.flatMap(\.attached))
+        for terminal in terminals.values {
+            let state = terminal.state
+            if case .listKeeping(let projects, let ids)? = request, !inUse.contains(state.id),
+               projects.contains(state.project) || ids[state.project]?.contains(state.id) == true {
+                terminal.kept = terminal.entry
+                terminal.textSave?.cancel()
+                terminal.textSave = nil
+            } else {
+                if terminal.kept != nil {
+                    terminal.kept = nil
+                    scheduleSave(terminal)
+                }
+                if terminal.needsText {
+                    showAlone(store?.text(state.id), in: terminal)
+                    terminal.needsText = false
+                }
+            }
+        }
+    }
+
+    private func loadSession() {
         guard phase == .pending else { return }
         phase = .loaded
         guard let store else { return }
@@ -754,7 +790,7 @@ public actor ServiceCore {
         for entry in loaded.entries {
             let terminal = add(entry)
             terminals[entry.id] = terminal
-            showAlone(store.text(entry.id), in: terminal)
+            terminal.needsText = true
             // Until its folder answers.
             terminal.state.situation = .folderMissing
         }
@@ -783,7 +819,7 @@ public actor ServiceCore {
     /// Those that wait for their folder, which may be back. A stuck disk holds only the terminals that are in it, and one
     /// that answers late still gets its shells.
     private func startWaitingShells() async {
-        let waiting = inOrder.filter { $0.state.situation == .folderMissing }
+        let waiting = inOrder.filter { $0.kept == nil && $0.state.situation == .folderMissing }
         await withTaskGroup(of: (Place, (Occupant, WorktreeMaker.FreePlace)?).self) { group in
             for place in Set(waiting.map { Place(folder: $0.state.folder, origin: $0.origin) }) {
                 group.addTask { (place, await self.occupant(of: place)) }
@@ -791,7 +827,7 @@ public actor ServiceCore {
             for await (place, found) in group where phase != .ending {
                 guard let (occupant, free) = found, occupant != .other, maker.isStillFree(free) else { continue }
                 // Meanwhile one may have been closed, or got its shell in another way.
-                for terminal in inOrder where terminal.state.situation == .folderMissing
+                for terminal in inOrder where terminal.kept == nil && terminal.state.situation == .folderMissing
                     && terminal.state.folder == place.folder && terminal.origin == place.origin {
                     if occupant == .same { startShell(terminal) } else { leaveWithoutShell(terminal, .shellFailed) }
                 }
@@ -839,7 +875,7 @@ public actor ServiceCore {
     /// mouse, goes to the next shell.
     private func shellExited(_ id: TerminalID) {
         guard let terminal = terminals[id] else { return }
-        guard terminal.isUntouched else { return remove(id, terminating: false) }
+        guard terminal.isUntouched || terminal.kept != nil else { return remove(id, terminating: false) }
         linger(terminal)
         terminal.isUntouched = false
         terminal.process = nil
@@ -847,7 +883,7 @@ public actor ServiceCore {
         terminal.state.program = nil
         terminal.state.agent = nil
         terminal.state.hidesInput = false
-        terminal.state.situation = .shellFailed
+        terminal.state.situation = terminal.kept == nil ? .shellFailed : .folderMissing
         let text = terminal.emulator.savedText(limit: TerminalStore.textLimit)
         terminal.resetEmulator(palette)
         showAlone(text, in: terminal)
@@ -878,14 +914,14 @@ public actor ServiceCore {
     /// Without `isChosen`, the shell only opens where the worktree is, also in another folder: the person may have shown only
     /// where the one of the project is.
     private func reopen(_ id: TerminalID, _ folder: String, _ isChosen: Bool) async -> Result<TerminalState, NexoError> {
-        guard let known = terminals[id] else { return .failure(.unknownTerminal) }
+        guard let known = terminals[id], known.kept == nil else { return .failure(.unknownTerminal) }
         // The panel of macOS may leave a slash at the end.
         let folder = FolderPlace.normal(folder), before = known.state.folder, previous = known.origin
         guard let place = await presence(of: folder) else { return .failure(.invalidFolder) }
         let origin = await moved(previous, from: before, to: folder)
         let occupant = await self.occupant(of: folder, origin)
         guard phase != .ending else { return .failure(.serviceUnavailable) }
-        guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
+        guard let terminal = terminals[id], terminal.kept == nil else { return .failure(.unknownTerminal) }
         guard terminal.process == nil else { return .success(terminal.state) }
         // Another request took it somewhere else meanwhile, and what was found is not of that place.
         guard terminal.state.folder == before, terminal.origin == previous else { return .failure(.shellFailedToOpen) }
@@ -1046,7 +1082,7 @@ public actor ServiceCore {
     }
 
     private func resize(_ id: TerminalID, _ grid: Grid) -> Result<TerminalState, NexoError> {
-        guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
+        guard let terminal = terminals[id], terminal.kept == nil else { return .failure(.unknownTerminal) }
         guard grid.isValid else { return .failure(.invalidGrid) }
         if grid != terminal.state.grid {
             terminal.process?.resize(grid)
@@ -1066,7 +1102,7 @@ public actor ServiceCore {
     }
 
     private func close(_ id: TerminalID, _ evenIfRunning: Bool) -> Result<CloseResult, NexoError> {
-        guard let terminal = terminals[id] else { return .failure(.unknownTerminal) }
+        guard let terminal = terminals[id], terminal.kept == nil else { return .failure(.unknownTerminal) }
         if !evenIfRunning {
             check([id])
             if let program = programToEnd(in: terminal) {
@@ -1242,11 +1278,7 @@ public actor ServiceCore {
     private var storageFailing = false
 
     private var entries: [TerminalStore.Entry] {
-        (Array(terminals.values) + Array(exited.values)).sorted { $0.order < $1.order }.map {
-            TerminalStore.Entry(
-                id: $0.state.id, project: $0.state.project, folder: $0.state.folder, grid: $0.state.grid, origin: $0.origin
-            )
-        }
+        (Array(terminals.values) + Array(exited.values)).sorted { $0.order < $1.order }.map(\.entry)
     }
 
     private func saveList() {
@@ -1292,7 +1324,7 @@ public actor ServiceCore {
 
     /// Nothing runs while a terminal is still.
     private func scheduleSave(_ terminal: LiveTerminal) {
-        guard persists, terminal.textSave == nil, terminal.savedRevision != terminal.textRevision else { return }
+        guard persists, terminal.kept == nil, terminal.textSave == nil, terminal.savedRevision != terminal.textRevision else { return }
         let elapsed = terminal.lastSave.map { ContinuousClock.now - $0 }
         let delay = terminal.saveFailed
             ? timing.retry : max(timing.firstSave, elapsed.map { timing.saveInterval - $0 } ?? .zero)
@@ -1384,7 +1416,11 @@ public actor ServiceCore {
     /// Waits for the disk. False when something could not be saved, and then it is tried again as usual.
     private func saveEverything() -> Bool {
         guard persists, let store else { return true }
-        let unsaved = (Array(terminals.values) + Array(exited.values)).filter { $0.savedRevision != $0.textRevision }
+        // A live process may have printed before or after it was set aside. Flush it here, without ever
+        // replacing a text we have not loaded with the contents of an empty emulator.
+        let unsaved = (Array(terminals.values) + Array(exited.values)).filter {
+            !$0.needsText && $0.savedRevision != $0.textRevision
+        }
         let texts = unsaved.map { ($0.state.id, $0.emulator.savedText(limit: TerminalStore.textLimit)) }
         defer { if store.takeLateTextToRemove() { didFailToRemoveText() } }
         do {

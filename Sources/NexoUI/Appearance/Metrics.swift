@@ -243,6 +243,9 @@ enum Metrics {
         static let buttonRadius: CGFloat = 8
         static let cancelWidth: CGFloat = 111
         static let closeWidth: CGFloat = 157
+        static let recoveryLines = 2
+        static let continueWithoutWidth: CGFloat = 208
+        static let retryOpeningWidth: CGFloat = 139
         static let alertBackWidth: CGFloat = 110
         static let alertPrimaryWidth: CGFloat = 204
         static let quitCancelWidth: CGFloat = 100

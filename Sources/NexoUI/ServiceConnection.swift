@@ -26,6 +26,9 @@ final class ServiceConnection {
     }
 
     private let environment: () -> WindowEnvironment
+    lazy var openings = OpeningHistory(
+        base: environment().base, boot: environment().bootSession(), clock: environment().openingClock
+    )
     private let theme: () -> Theme
     private let notices: NoticeBoard
     private let questions: QuestionBoard
@@ -135,6 +138,45 @@ final class ServiceConnection {
         onTerminalsChange?()
     }
 
+    @MainActor
+    private final class RestoreReply {
+        var accepted = false
+    }
+
+    /// Retry through the same session listing as a fresh opening. Its events and reply must be applied in wire order.
+    func restoreKept() async -> Bool {
+        guard let client else { return false }
+        beginReopen()
+        defer { endReopen() }
+        await waitForAutomaticReopen(cancelling: true)
+        guard self.client === client, let project = openings.retrying else { return false }
+        let request = openings.list, restoring = openings.restoring
+        let restored = await Self.race(environment().timeout) {
+            let reply = RestoreReply()
+            _ = try? await client.request(request, as: Session.self, isCancellable: true) {
+                @MainActor [weak self] session in
+                guard let self, self.client === client, self.openings.retrying == project else { return }
+                // An exit ahead of this reply already removed its terminal. The status of the previous
+                // session only matters when no known terminal remains to verify the list against.
+                let expected = restoring.intersection(self.terminals.filter { $0.project == project }.map(\.id))
+                guard expected.isEmpty ? session.previous == .ok
+                    : expected.isSubset(of: session.terminals.filter { $0.project == project }.map(\.id))
+                else { return }
+                reply.accepted = true
+                self.terminals = session.terminals
+                self.tell(session.stranded)
+                self.onTerminalsChange?()
+            }
+            return reply.accepted
+        }
+        guard self.client === client, openings.retrying == project else { return false }
+        guard restored == true else {
+            lost()
+            return false
+        }
+        return true
+    }
+
     /// Fetches the current list of terminals from the service, if connected. A terminal whose folder came back gets a shell.
     /// One that is getting it in another folder goes first, or it could open in what came to the place of the old one.
     func refreshTerminals(while shouldRefresh: () -> Bool) async {
@@ -146,7 +188,7 @@ final class ServiceConnection {
             }
             // An event right behind the list is newer than it. Each shell also comes in an event of its own, and nobody has to
             // wait for the list to know of it.
-            _ = try? await client.request(.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
+            _ = try? await client.request(openings.list, as: Session.self, isCancellable: true) { @MainActor [weak self] session in
                 guard let self, self.client === client else { return }
                 self.terminals = session.terminals
                 self.tell(session.stranded)
@@ -286,14 +328,14 @@ final class ServiceConnection {
         let generation = generation
         let openChannel = environment().connect
         let receive: @Sendable (ServiceNotice) async -> Void = { [weak self] notice in await self?.receive(notice, generation) }
-        let theme = theme()
+        let theme = theme(), list = openings.list
 
         let found = await Self.withTimeout(environment().timeout) { [weak self] in
             while true {
                 let client = NexoClient(channel: try await openChannel(), receive: receive)
                 do {
                     let greeting = try await withTaskCancellationHandler {
-                        try await Self.handshake(client, theme)
+                        try await Self.handshake(client, theme, list)
                     } onCancel: {
                         client.close()
                     }
@@ -413,11 +455,11 @@ final class ServiceConnection {
 
     /// Nothing else is asked of a service of another version, nor of one of another build with the same version. To end it,
     /// `OtherService` asks what its version understands.
-    private static func handshake(_ client: NexoClient, _ theme: Theme) async throws -> Greeting {
+    private static func handshake(_ client: NexoClient, _ theme: Theme, _ list: Request) async throws -> Greeting {
         let hello = try await client.hello()
         guard client.otherProcess == nil, hello.version == protocolVersion else { return .otherVersion(hello) }
         _ = try await client.request(.appearance(TerminalPalette.of(theme)), as: Done.self)
-        return .session(try await client.request(.list, as: Session.self))
+        return .session(try await client.request(list, as: Session.self))
     }
 
     // MARK: Service of another version
@@ -625,6 +667,8 @@ final class ServiceConnection {
 
     /// Looks for the next service, which brings the terminals of all the projects back.
     private func recover() {
+        let interruptedRestore = openings.retrying != nil
+        openings.interrupted()
         onLost?()
         notices.dismiss {
             switch $0 {
@@ -633,7 +677,7 @@ final class ServiceConnection {
             }
         }
         isRecovering = true
-        if let lastRecovery, .now - lastRecovery < environment().relapse {
+        if interruptedRestore || lastRecovery.map({ ContinuousClock.now - $0 < environment().relapse }) == true {
             state = .noService
             return notices.notify(.noService)
         }
