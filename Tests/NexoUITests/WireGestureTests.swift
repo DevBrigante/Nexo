@@ -241,12 +241,12 @@ struct WireGestureTests {
         #expect(scene.wiring.overlay.target != nil)
         scene.service.shells[0].exit()
         try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
-        #expect(scene.showsNothing && !scene.canvas.isBusy)
+        #expect(scene.showsNothing)
         // The rest of the press is for nobody.
         scene.mouse(.leftMouseDragged, point.x + 4, point.y)
         #expect(scene.showsNothing)
         scene.release(point)
-        #expect(drops.pairs.isEmpty && b.frame == trio[1])
+        #expect(drops.pairs.isEmpty && b.frame == trio[1] && !scene.canvas.isBusy)
     }
 
     @Test func `without the terminal below it, it goes on, and there is nobody to join`() async throws {
