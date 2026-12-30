@@ -439,6 +439,8 @@ struct AgentConnectionScreensTests {
             channel: .production, dataBase: tempBase, home: tempHome.path(percentEncoded: false),
             mcpHelperPath: "/tmp/sample-user/nexo-mcp", appVersion: "1.0.0"
         )
+        // It comes before the plugin: with the folder already there it would not write the list of projects.
+        let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
         let plugin = paths.claudePluginPath
         let settings = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(plugin)\"}}},"
             + "\"enabledPlugins\":{\"nexo@nexo-local\":true}}"
@@ -450,7 +452,6 @@ struct AgentConnectionScreensTests {
         let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks", directoryHint: .notDirectory)
         try Data("x".utf8).write(to: hooks)
 
-        let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
         scene.controller.environment.agentCLIRunner = runner
         scene.controller.environment.channel = .production
         await scene.controller.start()
