@@ -307,7 +307,7 @@ final class WireInteraction {
     /// Where the line of the group is going to be.
     private func show(from source: ElementFrameView, to node: GroupNodeView) {
         let end = CanvasGroup.path(from: source.frame, to: node.frame).end
-        show(from: source, to: end, on: canvas.shown(node.frame), radius: Metrics.Group.radius)
+        show(from: source, to: end, on: canvas.shown(node.frame), radius: Metrics.GroupNode.height / 2)
     }
 
     /// `end` and `radius` are in the document, and `area` is on the canvas.
@@ -356,26 +356,43 @@ final class WireOverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         typealias W = Metrics.Wire
-        tokens.blue.ns.setStroke()
+        typealias L = Metrics.WireLook
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let color = tokens.wire
         if let target {
-            let outside = W.targetDistance, radius = target.radius + W.targetRadius
-            let outline = NSBezierPath(
-                roundedRect: target.area.insetBy(dx: -outside, dy: -outside), xRadius: radius, yRadius: radius
-            )
-            tokens.wireTargetFill.ns.setFill()
-            outline.fill()
-            outline.lineWidth = Metrics.border
-            outline.stroke()
+            let outside = W.targetDistance, area = target.area.insetBy(dx: -outside, dy: -outside)
+            context.addPath(Surface.path(area, radius: target.radius + outside))
+            context.setFillColor(tokens.wireTargetFill.ns.cgColor)
+            context.fillPath()
+            context.addPath(Surface.path(area, radius: target.radius + outside))
+            context.setStrokeColor(tokens.accent.ns.cgColor)
+            context.setLineWidth(Metrics.focus)
+            context.strokePath()
         }
         if let line {
-            let path = Self.path(of: line)
-            path.lineWidth = W.previewThickness
-            path.setLineDash(W.previewDash, count: W.previewDash.count, phase: 0)
-            path.stroke()
+            // As a wire that the person has not confirmed.
+            let path = Self.path(of: line).cgPath
+            context.setLineCap(.round)
+            if !DisplayOptions.reducesTransparency {
+                context.addPath(path)
+                context.setStrokeColor(color.ns(L.haloOpacity).cgColor)
+                context.setLineWidth(L.halo)
+                context.strokePath()
+            }
+            context.addPath(path)
+            context.setStrokeColor(color.ns.cgColor)
+            context.setLineWidth(L.thickness)
+            context.setLineDash(phase: 0, lengths: L.dash)
+            context.strokePath()
+            context.setLineDash(phase: 0, lengths: [])
         }
-        for port in ports { drawDot(at: port, side: W.port, fill: tokens.toolbarBackground, border: tokens.blue) }
-        if let line, line.isJoined {
-            drawDot(at: line.end, side: W.targetDot, fill: tokens.primaryButtonBackground, border: tokens.primaryButtonText)
+        for port in ports + (line.flatMap { $0.isJoined ? [$0.end] : nil } ?? []) {
+            let dot = CGRect(x: port.x - L.end / 2, y: port.y - L.end / 2, width: L.end, height: L.end)
+            context.setFillColor(color.ns.cgColor)
+            context.fillEllipse(in: dot)
+            context.setStrokeColor(tokens.canvas.ns.cgColor)
+            context.setLineWidth(L.endRing)
+            context.strokeEllipse(in: dot)
         }
     }
 
@@ -392,17 +409,5 @@ final class WireOverlayView: NSView {
             controlPoint2: CGPoint(x: end.x - way * W.previewEnd.width * share, y: end.y + W.previewEnd.height * share)
         )
         return path
-    }
-
-    private func drawDot(at middle: CGPoint, side: CGFloat, fill: ColorValue, border: ColorValue) {
-        // The line is centered on the path, so half of it goes inside.
-        let inner = side - Metrics.border
-        let dot = NSBezierPath(ovalIn: CGRect(x: middle.x - inner / 2, y: middle.y - inner / 2, width: inner, height: inner))
-        fill.ns.setFill()
-        dot.fill()
-        border.ns.setStroke()
-        dot.lineWidth = Metrics.border
-        dot.stroke()
-        tokens.blue.ns.setStroke()
     }
 }

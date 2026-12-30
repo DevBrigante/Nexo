@@ -402,27 +402,16 @@ enum Metrics {
 
     /// What joins two terminals, and what pulling one shows.
     enum Wire {
-        /// In the document, as the rest of the wire.
-        static let thickness: CGFloat = 3
-        static let inactiveDash: [CGFloat] = [6, 6]
-        /// The circle with the direction, and the arrow in it.
-        static let sign: CGFloat = 28
-        static let arrow: CGFloat = 16
         /// To each side of the line, on the screen.
         static let clickDistance: CGFloat = 8
 
-        static let port: CGFloat = 13
-        /// How far from its middle it takes a press.
+        /// How far from the middle of the circle where a wire starts it takes a press.
         static let portTarget: CGFloat = 10
         /// From the top of the frame, in the document. The same for where the preview touches the other terminal.
         static let portOffset: CGFloat = 142
         static let targetOffset: CGFloat = 116
-        static let targetDot: CGFloat = 15
-        /// From the other frame to its outline, and what the corners have more than the ones of the frame.
+        /// From the other frame to its outline.
         static let targetDistance: CGFloat = 2
-        static let targetRadius: CGFloat = 1
-        static let previewThickness: CGFloat = 2
-        static let previewDash: [CGFloat] = [5, 4]
         /// From each end to the point that pulls the curve there.
         static let previewStart = CGSize(width: 10, height: 64)
         static let previewEnd = CGSize(width: 16, height: 40)
@@ -430,7 +419,7 @@ enum Metrics {
         static let previewReach: CGFloat = 105
     }
 
-    /// Of a wire in the new look. `Wire` has the ones in use until the wires change. In the document, as the rest of it.
+    /// How a wire looks, in the document as the rest of it. `Wire` has where it goes and what takes a press.
     enum WireLook {
         static let thickness: CGFloat = 2.2
         /// The light along the line.
@@ -499,24 +488,18 @@ enum Metrics {
         static let branchLetters = 28
     }
 
-    /// The node of a group, in the document. Its lines are as thick as a wire, and the sign is the same.
-    enum Group {
-        static let height: CGFloat = 32
-        static let radius: CGFloat = 16
+    /// The node of a group, a capsule in the document. Its lines are the ones of a wire, and the sign is the same.
+    enum GroupNode {
+        static let height: CGFloat = 42
         /// To each side of the text.
-        static let margin: CGFloat = 14
+        static let padding: CGFloat = 20
+        /// Around it, of the color of what is behind.
+        static let ring: CGFloat = 4
         /// Of the name. A longer one ends in "…".
         static let nameWidth: CGFloat = 220
         /// Of each press of an arrow, in the document, and with Shift.
         static let step: CGFloat = 10
         static let longStep: CGFloat = 50
-    }
-
-    /// A group on the canvas in the new look, a capsule. `Group` has the ones in use until the groups change.
-    enum GroupNode {
-        static let height: CGFloat = 42
-        static let padding: CGFloat = 20
-        static let ring: CGFloat = 4
     }
 
     /// What is only of a group. The rest is as in `WirePanel`, and the advances too.

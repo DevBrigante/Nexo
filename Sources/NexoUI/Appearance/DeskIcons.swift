@@ -9,6 +9,8 @@ enum DeskIcon: String, CaseIterable, Sendable {
     case plus, minus, down, back, folder, branch, fit
     /// Of the notes: the bell of an option is in two tones, and the others are of a single line.
     case tasks, bell, ringing, dots, clock, check, close, pencil, save, trash
+    /// In the middle of a wire. The first two point to the right, and the wire turns them.
+    case arrow, bothWays, pause
 
     struct Part {
         let path: CGPath
@@ -115,6 +117,10 @@ enum DeskIcon: String, CaseIterable, Sendable {
             [Part(path: Self.lines(
                 [(5, 7), (19, 7)], [(9.5, 7), (9.5, 4.5), (14.5, 4.5), (14.5, 7)], [(7, 7), (7.8, 19.5), (16.2, 19.5), (17, 7)]
             ), thickness: 1.6)]
+        case .arrow: [Part(path: Self.lines([(5, 12), (19, 12)], [(13, 6), (19, 12), (13, 18)]), thickness: 2.4)]
+        case .bothWays:
+            [Part(path: Self.lines([(4, 12), (20, 12)], [(8, 8), (4, 12), (8, 16)], [(16, 8), (20, 12), (16, 16)]), thickness: 2.4)]
+        case .pause: [Part(path: Self.lines([(8.5, 6), (8.5, 18)], [(15.5, 6), (15.5, 18)]), thickness: 2.6)]
         }
     }
 

@@ -2241,8 +2241,8 @@ final class CanvasController {
     private func handle(_ key: CanvasKey) {
         let viewport = canvasView.bounds.size
         switch key {
-        case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.Group.step)
-        case .push(let direction): nudge(direction, by: Metrics.Group.longStep)
+        case .choose(let direction) where canvasView.focusedGroup != nil: nudge(direction, by: Metrics.GroupNode.step)
+        case .push(let direction): nudge(direction, by: Metrics.GroupNode.longStep)
         case .enlarge where canvasView.focusedGroup != nil:
             if let group = canvasView.focusedGroup { canvasView.onGroupClick?(group) }
         case .choose(let direction): choose(model.neighbor(of: current, to: direction, viewport: viewport))

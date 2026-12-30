@@ -298,29 +298,27 @@ struct GroupCanvasTests {
         let team = try await Team(), scene = team.scene, node = try await team.make(), id = node.group.id
         scene.window.appearance = NSAppearance(named: theme == .light ? .aqua : .darkAqua)
         let tokens = Tokens.of(theme)
-        /// Beside the text, and on the border.
+        /// Beside the text, and above it.
         func colors() throws -> [ColorValue] {
             let image = try scene.screenshot(pixelsPerPoint: 2), area = node.frame
-            return [image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)), image.color(Int(area.midX * 2), Int(area.minY * 2))]
+            return [image.color(Int(area.minX * 2) + 14, Int(area.midY * 2)), image.color(Int(area.midX * 2), Int(area.minY * 2) + 6)]
         }
-        func isClose(_ colors: [ColorValue], _ background: ColorValue) -> Bool {
-            colors[0].isClose(background) && colors[1].isClose(tokens.wireSignBorder)
-        }
+        func isClose(_ colors: [ColorValue], _ background: ColorValue) -> Bool { colors.allSatisfy { $0.isClose(background) } }
         let width = node.frame.width
-        #expect(isClose(try colors(), ColorValue(0x2456FA)))
+        #expect(isClose(try colors(), tokens.wire))
         team.groups.change(id) { $0.isPaused = true }
-        #expect(isClose(try colors(), ColorValue(0x616573)) && node.group.suffix == " · Em pausa" && node.frame.width == width)
+        #expect(isClose(try colors(), tokens.wirePaused) && node.group.suffix == " · Em pausa" && node.frame.width == width)
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: false) })
         #expect(node.accessibilityLabel() == "Grupo Filtros, 2 terminais, em pausa")
         team.groups.ledger = GroupLedger()
-        #expect(isClose(try colors(), ColorValue(0x616573)) && team.looks == [.inactive] && node.group.suffix == " · 2")
+        #expect(isClose(try colors(), tokens.wirePaused) && team.looks == [.inactive] && node.group.suffix == " · 2")
         #expect(team.canvas.groupWires.allSatisfy { $0.style == .init(isBlue: false, isDashed: true) })
     }
 
     @Test func `a long name ends in three dots in the node, and VoiceOver reads all of it`() async throws {
         let name = String(repeating: "Filtros da vitrine ", count: 4) + "x"
         let team = try await Team([.claudeCode, .claudeCode]), node = try await team.make(named: name)
-        let widest = Metrics.Group.nameWidth + Metrics.Group.margin * 2
+        let widest = Metrics.GroupNode.nameWidth + Metrics.GroupNode.padding * 2
         #expect(node.frame.width > widest && node.frame.width < widest + 100)
         #expect(node.accessibilityLabel() == "Grupo \(name), 2 terminais")
     }

@@ -119,7 +119,7 @@ enum Fonts {
     /// Of each of the two texts that are compared.
     static var versionName: NSFont { inter(15.5, weight: 600) }
     /// In the node of a group.
-    static var groupName: NSFont { inter(13, weight: 600) }
+    static var groupName: NSFont { inter(15, weight: 600) }
 
     /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
     static func naturalLineHeight(of font: NSFont) -> CGFloat {
