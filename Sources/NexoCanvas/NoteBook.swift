@@ -104,7 +104,7 @@ public final class NoteBook {
         guard let note = note(id) else {
             guard problems[id] == .damaged else { return nil }
             problems[id] = nil
-            if !isClosed { folder.setAside(id) }
+            if !isClosed { folder.remove(id) }
             return nil
         }
         notes[id] = nil

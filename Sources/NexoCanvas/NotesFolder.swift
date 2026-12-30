@@ -37,7 +37,6 @@ public struct NotesFolder: Sendable {
     private static let current = ".json", previous = ".json.previous"
     private func current(_ id: UUID) -> String { id.uuidString.lowercased() + Self.current }
     private func previous(_ id: UUID) -> String { id.uuidString.lowercased() + Self.previous }
-    private func corrupted(_ id: UUID) -> String { current(id) + ".corrupted" }
 
     /// All the ones with something to read. `nil` when the system refuses to tell.
     public func ids() -> Set<UUID>? {
@@ -58,6 +57,14 @@ public struct NotesFolder: Sendable {
         case damaged(Data?)
         case newer
         case valid(Note, Data)
+
+        /// Nexo knows all that is in it, and may put something else in its place.
+        var isUsable: Bool {
+            switch self {
+            case .missing, .valid: true
+            case .unreadable, .damaged, .newer: false
+            }
+        }
     }
 
     /// Changes nothing on the disk.
@@ -117,7 +124,7 @@ public struct NotesFolder: Sendable {
 
     // MARK: Writing
 
-    /// A damaged file does not get lost when another takes its place: it stays next to it, as `.corrupted`.
+    /// A file that Nexo cannot use does not get lost when another takes its place: it stays next to it, as `.corrupted`.
     public func write(_ note: Note) throws(NotSaved) {
         let body = Body(
             version: StorageFileVersion.notes, id: note.id, kind: note.kind, text: note.text,
@@ -126,17 +133,26 @@ public struct NotesFolder: Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted]
         guard let encoded = try? encoder.encode(body), encoded.count <= readLimit else { throw NotSaved() }
-        let existing = examine(current(note.id), of: note.id)
-        if case .newer = examine(previous(note.id), of: note.id) { throw NotSaved() }
+        let existing = examine(current(note.id), of: note.id), older = examine(previous(note.id), of: note.id)
         do {
             switch existing {
-            case .missing: break
             // A read failure does not prove damage: the file stays where it is.
             case .unreadable, .newer: throw NotSaved()
-            case .valid(_, let bytes): try folder.write(previous(note.id), bytes)
-            // A copy: without space on the disk, nothing leaves its place.
-            case .damaged(let bytes?): try folder.write(corrupted(note.id), bytes)
-            case .damaged(nil): folder.setAside(current(note.id))
+            case .valid(_, let bytes):
+                if !older.isUsable { try setAside(previous(note.id)) }
+                try folder.write(previous(note.id), bytes)
+            case .missing, .damaged:
+                // It may be all there is of the note.
+                switch older {
+                case .unreadable, .newer: throw NotSaved()
+                case .missing, .damaged, .valid: break
+                }
+                // A copy: without space on the disk, nothing leaves its place.
+                if case .damaged(let bytes?) = existing {
+                    try copyAside(current(note.id), bytes)
+                } else if case .damaged(nil) = existing {
+                    try setAside(current(note.id))
+                }
             }
             try folder.write(current(note.id), encoded)
         } catch {
@@ -144,17 +160,40 @@ public struct NotesFolder: Sendable {
         }
     }
 
-    /// The person took it off the canvas. False when something of it is still there.
+    /// The person took it off the canvas. What Nexo cannot read is not of the note they saw, and stays with another name.
+    /// False when the note may still come back.
     @discardableResult
     public func remove(_ id: UUID) -> Bool {
         // Without the older one first, it would come back in the place of the other.
-        folder.remove(previous(id)) && folder.remove(current(id))
+        [previous(id), current(id)].allSatisfy { name in
+            examine(name, of: id).isUsable ? folder.remove(name) : (try? setAside(name)) != nil
+        }
     }
 
-    /// The same, for one that nobody could read. The file stays, with another name.
-    public func setAside(_ id: UUID) {
-        folder.setAside(current(id))
-        if case .damaged = examine(previous(id), of: id) { folder.setAside(previous(id)) }
+    // MARK: Aside
+
+    private static let aside = ".corrupted"
+
+    /// Nothing that was already there loses its place.
+    private func freeName(for name: String) throws(NotSaved) -> String {
+        guard let taken = folder.readNames().map(Set.init) else { throw NotSaved() }
+        var free = name + Self.aside, count = 1
+        while taken.contains(free) {
+            count += 1
+            free = "\(name)\(Self.aside)-\(count)"
+        }
+        return free
+    }
+
+    private func setAside(_ name: String) throws(NotSaved) {
+        guard folder.setAside(name, as: try freeName(for: name)) else { throw NotSaved() }
+    }
+
+    /// Only once, also when what comes after it fails and is tried again.
+    private func copyAside(_ name: String, _ bytes: Data) throws {
+        let copies = (folder.readNames() ?? []).filter { $0.hasPrefix(name + Self.aside) }
+        guard !copies.contains(where: { folder.read($0, limit: readLimit) == .data(bytes) }) else { return }
+        try folder.write(try freeName(for: name), bytes)
     }
 
     /// What an interrupted write left behind. Call it only before this window writes anything.

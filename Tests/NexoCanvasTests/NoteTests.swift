@@ -270,6 +270,47 @@ private struct Files {
         #expect(files.folder.read(files.id) == .current(files.note("a")))
     }
 
+    private func previousThatStays(_ change: (Files) throws -> Void) throws {
+        let files = Files(), newer = "{\"version\":2,\"cards\":[]}"
+        try files.folder.write(files.note("um"))
+        for (contents, isUnreadable) in [(newer, false), ("{", false), ("dois", true)] {
+            try? FileManager.default.removeItem(at: files.previous)
+            try files.put(contents, in: files.previous)
+            if isUnreadable { chmod(files.previous.path, 0) }
+            #expect(files.folder.read(files.id) == .current(files.note("um")))
+            try change(files)
+            let kept = try FileManager.default.contentsOfDirectory(at: files.place, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.contains(".previous.corrupted") }
+            kept.forEach { chmod($0.path, 0o600) }
+            #expect(kept.contains { files.text($0) == contents }, "\(contents)")
+            // Not one of them took the place of another.
+            #expect(Set(kept.compactMap(files.text)).count == kept.count)
+            try files.folder.write(files.note("um"))
+        }
+    }
+
+    @Test(.enabled(if: getuid() != 0)) func `an older copy that Nexo cannot use stays when the note is written`() throws {
+        try previousThatStays { files in
+            try files.folder.write(files.note("três"))
+            #expect(files.folder.read(files.id) == .current(files.note("três")))
+            #expect(files.folder.remove(files.id))
+        }
+    }
+
+    @Test(.enabled(if: getuid() != 0)) func `an older copy that Nexo cannot use stays when the note is taken away`() throws {
+        try previousThatStays { files in #expect(files.folder.remove(files.id) && files.folder.ids() == []) }
+    }
+
+    @Test func `a damaged file never takes the place of another`() throws {
+        let files = Files()
+        for damage in ["{", "[", "["] {
+            try files.put(damage, in: files.current)
+            try files.folder.write(files.note("a"))
+        }
+        #expect(files.text(files.corrupted) == "{" && files.text(URL(filePath: files.corrupted.path + "-2")) == "[")
+        #expect(files.text(URL(filePath: files.corrupted.path + "-3")) == nil)
+    }
+
     @Test func `a note that was taken away leaves no text behind`() throws {
         let files = Files()
         try files.folder.write(files.note("um"))
