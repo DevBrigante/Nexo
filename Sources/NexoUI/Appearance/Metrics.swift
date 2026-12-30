@@ -378,6 +378,15 @@ enum Metrics {
 
     /// What joins two terminals, and what pulling one shows.
     enum Wire {
+        /// In the document, as the rest of the wire.
+        static let thickness: CGFloat = 3
+        static let inactiveDash: [CGFloat] = [6, 6]
+        /// The circle with the direction, and the arrow in it.
+        static let sign: CGFloat = 28
+        static let arrow: CGFloat = 16
+        /// To each side of the line, on the screen.
+        static let clickDistance: CGFloat = 8
+
         static let port: CGFloat = 13
         /// How far from its middle it takes a press.
         static let portTarget: CGFloat = 10

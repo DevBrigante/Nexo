@@ -443,7 +443,7 @@ final class CanvasController {
         canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
-        canvasView.wiring.onConsider = { [weak self] in self?.present($0) }
+        canvasView.wiring.onConsider = { [weak self] in self?.present($0, note: $1 ? "já conectado" : nil) }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
         canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
@@ -2120,10 +2120,10 @@ final class CanvasController {
     }
 
     /// The person got to this element without the mouse.
-    private func present(_ element: UUID) {
+    private func present(_ element: UUID, note: String? = nil) {
         guard let frameView = canvasView.elementView(element) else { return }
         reveal(frameView.frame)
-        environment().announce(frameView.spokenName)
+        environment().announce([frameView.spokenName, note].compactMap(\.self).joined(separator: ", "))
     }
 
     private func reorder() {
@@ -2153,12 +2153,12 @@ final class CanvasController {
 
     /// Whether the terminal in use may be joined to another.
     var canConnectTerminal: Bool {
-        canvasView.takesCommands && current.map { !canvasView.wiring.targets(from: $0).isEmpty } == true
+        canvasView.takesCommands && current.map { !canvasView.wiring.choices(from: $0).isEmpty } == true
     }
 
     /// The person picks the other one with the keyboard.
     func connectTerminal() {
-        if canConnectTerminal, let current { _ = canvasView.wiring.choose(from: current) }
+        if canConnectTerminal, let current { canvasView.wiring.choose(from: current) }
     }
 
     var canReturnFocusToCanvas: Bool {

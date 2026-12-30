@@ -97,7 +97,7 @@ public struct WireCurve: Codable, Equatable, Sendable {
     }
 
     /// The same while its sides still face each other. Otherwise the wire would go behind the frames.
-    func fitted(from source: CGRect, to target: CGRect) -> WireCurve {
+    public func fitted(from source: CGRect, to target: CGRect) -> WireCurve {
         let sides = Self.sides(from: source, to: target)
         return sides == (start.side, end.side) ? self : WireCurve(from: source, to: target)
     }

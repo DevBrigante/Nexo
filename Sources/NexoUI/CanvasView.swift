@@ -61,6 +61,8 @@ final class CanvasView: NSView {
     var onInput: (() -> Void)?
     /// A key while the canvas has the keyboard.
     var onKey: ((CanvasKey) -> Void)?
+    /// The person clicked this wire.
+    var onWireClick: ((UUID) -> Void)?
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
@@ -93,6 +95,7 @@ final class CanvasView: NSView {
     private(set) var mapPanel: MapPanelHostView?
     private(set) var agentConnectionPanel: AgentConnectionPanelHostView?
     private(set) var areaViews: [AreaView] = []
+    private(set) var wireViews: [WireView] = []
     private(set) var welcomeView: WelcomeHostView?
     private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
@@ -109,6 +112,8 @@ final class CanvasView: NSView {
     private var allFrames: [ElementFrameView] = []
     /// Area labels and empty boxes stay behind all frames.
     private let areasLayer = WorldView()
+    /// Between terminals, and behind them.
+    private let wiresLayer = WorldView()
     /// Only frames, so that reordering them does not disturb what sits above.
     private let framesLayer = WorldView()
     private let previewLayer = WorldView()
@@ -141,8 +146,8 @@ final class CanvasView: NSView {
         addSubview(emptyCanvasView)
         // From the bottom to the top.
         for layerView in [
-            areasLayer, framesLayer, previewLayer, arrange.overlay, wiring.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
-            panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
+            areasLayer, wiresLayer, framesLayer, previewLayer, arrange.overlay, wiring.overlay, overlayLayer, welcomeLayer,
+            noticeLayer, loadingLayer, panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -201,6 +206,7 @@ final class CanvasView: NSView {
                 view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
             }
             hideOtherFrames()
+            placeWires()
             updateChromeVisibility()
             contentChanged()
             updateShowItems()
@@ -228,6 +234,7 @@ final class CanvasView: NSView {
         for view in elementViews {
             if let frame = frames[view.elementID] { view.frame = frame }
         }
+        placeWires()
         onFramesPlaced?()
         contentChanged()
         // The X may still be under the pointer, in another place.
@@ -250,6 +257,39 @@ final class CanvasView: NSView {
         areasLayer.subviews = updated
         updateChromeVisibility()
         updateShowItems()
+    }
+
+    /// Updates the wires between the terminals.
+    func show(wires: [WireDisplay]) {
+        guard wires != wireViews.map(\.display) else { return }
+        let existing = Dictionary(uniqueKeysWithValues: wireViews.map { ($0.display.wire.id, $0) })
+        wireViews = wires.map { display in
+            if let view = existing[display.wire.id] {
+                view.update(display)
+                return view
+            }
+            let view = WireView(display, theme: theme)
+            view.onClick = { [weak self] in self?.onWireClick?(display.wire.id) }
+            view.isCovered = { [weak self] in self?.isCovered != false }
+            return view
+        }
+        wiresLayer.subviews = wireViews
+        placeWires()
+        contentChanged()
+    }
+
+    /// Each one goes where its two frames are now, also in the middle of a gesture.
+    private func placeWires() {
+        guard !wireViews.isEmpty else { return }
+        let frames = Dictionary(uniqueKeysWithValues: elementViews.map { ($0.elementID, documentFrame(of: $0)) })
+        for view in wireViews {
+            let wire = view.display.wire
+            guard let source = frames[wire.source], let target = frames[wire.target] else {
+                view.place(nil, scale: camera.scale)
+                continue
+            }
+            view.place(wire.curve.fitted(from: source, to: target).path(from: source, to: target), scale: camera.scale)
+        }
     }
 
     /// Where a frame is in the document, also while the element takes the whole canvas.
@@ -305,6 +345,7 @@ final class CanvasView: NSView {
         cancelArranging()
         deactivateTool()
         show(areas: [])
+        show(wires: [])
         elementViews = []
         show(selection: [], canUndo: false)
     }
@@ -365,6 +406,7 @@ final class CanvasView: NSView {
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = !showCanvasChrome
         areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
+        wiresLayer.isHidden = areasLayer.isHidden
         zoomControls.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
@@ -413,6 +455,7 @@ final class CanvasView: NSView {
     func show(_ camera: Camera) {
         self.camera = camera
         applyCamera()
+        placeWires()
         zoomControls.show(scale: camera.scale)
         contentChanged()
         // The X is still under the pointer, in another place.
@@ -421,7 +464,7 @@ final class CanvasView: NSView {
     }
 
     private func applyCamera() {
-        [areasLayer, framesLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
+        [areasLayer, wiresLayer, framesLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
         modal?.needsLayout = true
         needsDisplay = true
     }
@@ -1628,7 +1671,8 @@ final class CanvasView: NSView {
         guard !isCovered, !isOpeningData, enlarged == nil, !isToolActive, !isControl(point) else { return false }
         if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
         guard let found = view(at: point), !(found is IconButton) else { return false }
-        return found === self || found.isDescendant(of: framesLayer)
+        // Another wire may leave from right there.
+        return found === self || found is WireView || found.isDescendant(of: framesLayer)
     }
 
     /// The element that has one of its bars here, also when a view inside the frame draws them.
@@ -1873,6 +1917,7 @@ final class CanvasView: NSView {
         exitButton.apply(newTheme)
         enlargedLabel?.apply(newTheme)
         areaViews.forEach { $0.apply(newTheme) }
+        wireViews.forEach { $0.apply(newTheme) }
         elementViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         arrange.apply(newTheme)

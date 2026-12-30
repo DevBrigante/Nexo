@@ -55,6 +55,8 @@ struct Tokens: Sendable {
     let groupFill, lassoFill: AlphaColor
     /// Over the terminal a wire may go to.
     let wireTargetFill: AlphaColor
+    /// Around the sign in the middle of a wire.
+    let wireSignBorder: ColorValue
 
     static func of(_ theme: Theme) -> Tokens {
         // Inlined, each color becomes a branch, and with so many in a row the compiler never finishes the release build.
@@ -121,7 +123,8 @@ struct Tokens: Sendable {
             previousPlaceFill: AlphaColor(color: areaFill, alpha: 0.02),
             groupFill: AlphaColor(color: areaFill, alpha: 0.024),
             lassoFill: AlphaColor(color: areaFill, alpha: 0.086),
-            wireTargetFill: AlphaColor(color: areaFill, alpha: 0.031)
+            wireTargetFill: AlphaColor(color: areaFill, alpha: 0.031),
+            wireSignBorder: color(0xFFFFFF, 0x141518)
         )
     }
 }

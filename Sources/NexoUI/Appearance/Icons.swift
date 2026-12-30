@@ -2,7 +2,7 @@ import AppKit
 
 /// Drawings from the design study, in a 20×20 box with y pointing down.
 enum Icon: String, CaseIterable, Sendable {
-    case terminal, folder, close, minus, plus, expand, side, down, arrow, branch, find, map, check, clock
+    case terminal, folder, close, minus, plus, expand, side, down, arrow, bothWays, branch, find, map, check, clock
     /// The X of the frame of a terminal, which is a little wider than the one of the panels.
     case frameClose
 
@@ -60,6 +60,10 @@ enum Icon: String, CaseIterable, Sendable {
         case .arrow:
             move(3, 10); line(17, 10)
             move(11, 4); line(17, 10); line(11, 16)
+        case .bothWays:
+            move(3, 10); line(17, 10)
+            move(12, 5); line(17, 10); line(12, 15)
+            move(8, 5); line(3, 10); line(8, 15)
         case .branch:
             move(5, 6); line(5, 14)
             move(5, 13); drawing.addCurve(to: point(15, 6), control1: point(5, 8), control2: point(15, 13), transform: t)
