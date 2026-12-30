@@ -275,6 +275,7 @@ final class AgentConnectionController {
             }
             switch prepared {
             case .blocked(let status):
+                self.lookForQuestionHook(of: host)
                 self.updateStatus(status, for: agent)
                 self.announceOutcome(status, for: agent)
             case .confirm(let request):
@@ -413,7 +414,7 @@ final class AgentConnectionController {
 
     /// A command that failed may have left the plugin as it was.
     private func lookForQuestionHook(of host: AgentPluginHost) {
-        guard let index = entries.firstIndex(where: { $0.agent == host.cli }), entries[index].lacksQuestionHook else { return }
+        guard let index = entries.firstIndex(where: { $0.agent == host.cli }) else { return }
         entries[index].lacksQuestionHook = !AgentDiskInspector.inspect(host, paths: channelPaths).hasQuestionHook
     }
 

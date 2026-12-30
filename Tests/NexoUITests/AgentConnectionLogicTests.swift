@@ -907,6 +907,58 @@ struct AgentConnectionLogicTests {
         #expect(try #require(await service.discover().first).lacksQuestionHook == false)
     }
 
+    @Test func `the disk says whether the hook is missing, whatever the CLI answers`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        let script = box.binDir.appending(path: "claude")
+        func answer(_ body: String) throws { try box.installScript(named: "claude", body: body) }
+        func row(_ entry: AgentEntryState) -> String? {
+            AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value
+        }
+        /// When the panel opens, and when the person asks for the version again.
+        func looks() async throws -> [AgentEntryState] {
+            [try #require(await service.discover().first), await service.recheckAgent(.claudeCode)]
+        }
+        let silent = "exit 1", known = "printf '2.1.358\\n'", unknown = "printf '3.0.0\\n'"
+
+        // Not installed, there is nothing to install again.
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && !$0.lacksQuestionHook })
+
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Depois de reinstalar" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy {
+            $0.status == .versionUnrecognized(isInstalled: true) && $0.lacksQuestionHook && row($0) == "Em pausa"
+        })
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .claudeOutdated && row($0) == "Depois de reinstalar" })
+        try FileManager.default.removeItem(at: script)
+        let missing = await service.recheckAgent(.claudeCode)
+        #expect(missing.status == .cliMissing && row(missing) == "Depois de reinstalar")
+
+        // Turned off by the person, or with a file of the Claude Code that nobody can read.
+        try answer(known)
+        try box.writeClaudeInstalledFiles(paths: paths, enabled: false)
+        #expect(try await looks().allSatisfy { $0.lacksQuestionHook && row($0) == "Em pausa" })
+        try box.writeFile(paths.claudeSettingsFile, text: "{")
+        #expect(try await looks().allSatisfy { row($0) == "Depois de reinstalar" })
+        try box.writeClaudeInstalledFiles(paths: paths)
+
+        // Nexo only puts the hook there for a version that it wakes, and takes it away from one that it does not.
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Disponível" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy { !$0.lacksQuestionHook && row($0) == "Em pausa" })
+
+        // Without its folder the plugin has no hook either.
+        try FileManager.default.removeItem(at: paths.claudePluginDirectory)
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .pluginFolderMissing && row($0) == "Depois de reinstalar" })
+    }
+
     @Test func `only a Claude Code that a hook wakes takes questions`() {
         func takes(_ agent: AgentCLIKind, _ patch: Int) -> Bool {
             AgentVersionPolicy.takesQuestions(agent, AgentCLIVersion(major: 2, minor: 1, patch: patch))

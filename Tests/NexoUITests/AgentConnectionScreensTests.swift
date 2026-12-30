@@ -430,10 +430,10 @@ struct AgentConnectionScreensTests {
     @Test func `installing again that fails leaves the questions for after it, until the hook is there`() async throws {
         let tempHome = TestFolder.new("home"), tempBase = TestFolder.new("base")
         // What the panel finds of the other CLI tells that it looked again.
-        let codexAnswers = Mutex(false)
+        let codexAnswers = Mutex(false), claudeAnswers = Mutex(true)
         let runner = ScriptedRunner(executables: ["claude": "/fake/claude", "codex": "/fake/codex"]) { executable, arguments in
-            let answers = arguments == ["--version"] && (executable == "/fake/claude" || codexAnswers.withLock { $0 })
-            return AgentCLIRunResult(exitCode: answers ? 0 : 1, stdout: "2.1.358\n", stderr: "")
+            let answers = executable == "/fake/claude" ? claudeAnswers.withLock { $0 } : codexAnswers.withLock { $0 }
+            return AgentCLIRunResult(exitCode: answers && arguments == ["--version"] ? 0 : 1, stdout: "2.1.358\n", stderr: "")
         }
         let paths = AgentChannelPaths(
             channel: .production, dataBase: tempBase, home: tempHome.path(percentEncoded: false),
@@ -483,6 +483,22 @@ struct AgentConnectionScreensTests {
         #expect(scene.controller.openAgentConnectionPanel())
         try #require(await waitUntil(.seconds(10)) { status(of: .codex).map { $0 != .versionCheckFailed } == true })
         #expect(hasFailed && receives == "Depois de reinstalar")
+
+        // Nor does a Claude Code that does not say its version change it, when the panel opens or the person asks again.
+        func askVersion() { scene.canvas.agentConnectionPanel?.model.onAction(.retryVersionCheck(.claudeCode)) }
+        claudeAnswers.withLock { $0 = false }
+        scene.controller.closeAgentConnectionPanel()
+        #expect(scene.controller.openAgentConnectionPanel())
+        try #require(await waitUntil(.seconds(10)) { status == .versionCheckFailed })
+        #expect(receives == "Depois de reinstalar")
+        askVersion()
+        #expect(status == .preparing && receives == "Depois de reinstalar")
+        try #require(await waitUntil(.seconds(10)) { status == .versionCheckFailed })
+        #expect(receives == "Depois de reinstalar")
+        claudeAnswers.withLock { $0 = true }
+        askVersion()
+        try #require(await waitUntil(.seconds(10)) { status == .claudeOutdated })
+        #expect(receives == "Depois de reinstalar")
 
         try FileManager.default.removeItem(at: hooks)
         try await installAgain()
