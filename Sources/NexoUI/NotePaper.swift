@@ -1,0 +1,355 @@
+import AppKit
+import NexoCanvas
+import NexoProtocol
+
+/// What is inside a note: the text, the boxes of the tasks beside it, and what goes at the bottom.
+final class NotePaper: NSView {
+    var onSetDone: ((_ isDone: Bool, _ line: Int) -> Void)?
+    /// The person clicked the time of the reminder.
+    var onReminder: (() -> Void)?
+
+    let text: NoteTextView
+    let scrollView = NSScrollView()
+    /// Why the text does not show.
+    let message: TextLabel
+    let reminder: NoteLineButton
+    let addButton: NoteLineButton
+    let count: TextLabel
+    /// Of the lines in view.
+    private(set) var boxes: [TaskBox] = []
+    let placeholder: TextLabel
+    private let line = LineView()
+    /// Owns the text view. See `NoteTextView.init`.
+    private let storage = NSTextStorage()
+    private var theme: Theme
+    private var note: Note?
+    private var isList: Bool { note?.kind == .tasks && message.isHidden }
+
+    init(theme: Theme) {
+        typealias N = Metrics.Note
+        let tokens = Tokens.of(theme)
+        self.theme = theme
+        text = NoteTextView(storage: storage, theme: theme)
+        message = TextLabel(font: Fonts.noteText, color: tokens.noteText.ns, lines: 5)
+        reminder = NoteLineButton(.clock, size: N.clock, x: N.clockX, textX: N.reminderX, font: Fonts.noteReminder, theme: theme)
+        addButton = NoteLineButton(.plus, size: N.plus, x: N.plusX, textX: N.addX, font: Fonts.noteAction, theme: theme)
+        count = TextLabel(font: Fonts.noteCount, color: tokens.noteAccent.ns)
+        placeholder = TextLabel("Escreva uma nota…", font: Fonts.notePlaceholder, color: tokens.noteFaint.ns)
+        super.init(frame: .zero)
+        scrollView.drawsBackground = false
+        scrollView.hasVerticalScroller = true
+        scrollView.scrollerStyle = .overlay
+        scrollView.documentView = text
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(scrolled), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
+        for view in [scrollView, placeholder, message, line, reminder, addButton, count] { addSubview(view) }
+        // The text says it.
+        placeholder.setAccessibilityElement(false)
+        addButton.text = "Adicionar item"
+        addButton.onClick = { [weak self] in self?.text.addLine() }
+        reminder.onClick = { [weak self] in self?.onReminder?() }
+        line.color = tokens.noteLine.ns
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func show(_ note: Note, problem: NoteBook.Problem?) {
+        self.note = note
+        message.text = switch problem {
+        case .damaged: "O arquivo desta nota está danificado. Ele foi guardado como estava."
+        case .unreadable: "O Mac não deixou ler esta nota. Nada foi apagado."
+        case .newerVersion: "Esta nota é de uma versão mais nova do Nexo. Nada foi alterado."
+        case nil: ""
+        }
+        message.isHidden = problem == nil
+        text.isEditable = problem == nil
+        text.show(note.text)
+        text.show(isList: note.kind == .tasks, done: note.done)
+        placeholder.isHidden = problem != nil || !text.string.isEmpty
+        let progress = note.progress
+        count.text = progress.total > 0 ? "\(progress.done) / \(progress.total)" : ""
+        count.accessibleText = progress.total > 0 ? "\(progress.done) de \(progress.total) concluídas" : nil
+        needsLayout = true
+        placeBoxes()
+    }
+
+    func apply(_ theme: Theme) {
+        self.theme = theme
+        let tokens = Tokens.of(theme)
+        text.apply(theme)
+        message.color = tokens.noteText.ns
+        count.color = tokens.noteAccent.ns
+        placeholder.color = tokens.noteFaint.ns
+        line.color = tokens.noteLine.ns
+        [reminder, addButton].forEach { $0.apply(theme) }
+        boxes.forEach { $0.apply(theme) }
+    }
+
+    var buttons: [Clickable] { boxes + [reminder, addButton] }
+
+    /// Where the text sets the cursor by itself.
+    func isText(at point: CGPoint) -> Bool { message.isHidden && scrollView.frame.contains(point) }
+
+    // MARK: Scroll
+
+    func scroll(by height: CGFloat) {
+        let clip = scrollView.contentView
+        var area = clip.bounds
+        area.origin.y -= height
+        clip.scroll(to: clip.constrainBoundsRect(area).origin)
+        scrollView.reflectScrolledClipView(clip)
+    }
+
+    @objc private func scrolled() { placeBoxes() }
+
+    // MARK: Layout
+
+    override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        typealias N = Metrics.Note
+        var bottom = bounds.height
+        let showsList = isList && bottom - N.listBar >= N.minText
+        if showsList { bottom -= N.listBar }
+        for view in [line, addButton, count] { view.isHidden = !showsList }
+        let end = bounds.width - N.textX, listMiddle = bottom + N.listMiddle
+        line.frame = CGRect(x: N.lineInset, y: bottom, width: max(0, bounds.width - N.lineInset * 2), height: Metrics.border)
+        let countWidth = count.naturalWidth
+        count.place(x: end - countWidth, midY: listMiddle, width: countWidth)
+        addButton.place(midY: listMiddle, end: end - countWidth)
+
+        let reminderBar = showsList ? N.reminderMiddle * 2 : N.reminderBar
+        let showsReminder = note?.reminder != nil && message.isHidden && bottom - reminderBar >= N.minText
+        if showsReminder { bottom -= reminderBar }
+        reminder.isHidden = !showsReminder
+        reminder.place(midY: bottom + N.reminderMiddle, end: end)
+
+        scrollView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: bottom)
+        // A click under the last line is for the text too.
+        text.minSize = CGSize(width: 0, height: bottom)
+        text.setFrameSize(CGSize(width: bounds.width, height: max(bottom, text.frame.height)))
+        text.sizeToFit()
+        let width = max(0, bounds.width - N.textX * 2)
+        placeholder.place(x: N.textX, midY: N.textTop + Fonts.naturalLineHeight(of: Fonts.noteTitle) / 2, width: width)
+        message.frame = CGRect(x: N.textX, y: N.textTop, width: width, height: message.height(forWidth: width))
+        placeBoxes()
+    }
+
+    /// One beside each task in view, and beside the empty line where the next one is about to be written.
+    func placeBoxes() {
+        typealias N = Metrics.Note
+        let rows = !isList ? [] : text.visibleRows().filter { row in
+            row.line > 0 && (!text.isBlank(row.line) || (row.line == text.currentLine && window?.firstResponder === text))
+        }
+        while boxes.count > rows.count { boxes.removeLast().removeFromSuperview() }
+        while boxes.count < rows.count {
+            let box = TaskBox(theme: theme)
+            text.addSubview(box)
+            boxes.append(box)
+        }
+        let half = Fonts.naturalLineHeight(of: Fonts.noteText) / 2
+        for (box, row) in zip(boxes, rows) {
+            let isBlank = text.isBlank(row.line), isDone = note?.done.contains(row.line) == true
+            box.show(isDone: isDone, isEnabled: !isBlank, name: isBlank ? "Nova tarefa" : text.text(of: row.line))
+            box.onClick = { [weak self] in self?.onSetDone?(!isDone, row.line) }
+            let size = N.boxTarget
+            box.frame = CGRect(
+                x: N.boxMiddle - size.width / 2, y: row.row.minY + half - size.height / 2, width: size.width, height: size.height
+            )
+        }
+    }
+}
+
+/// The box of a task. What it is about is beside it.
+final class TaskBox: Clickable {
+    private(set) var isDone = false
+    private var tokens: Tokens
+
+    init(theme: Theme) {
+        tokens = .of(theme)
+        super.init(label: "")
+        setAccessibilityRole(.checkBox)
+    }
+
+    func show(isDone: Bool, isEnabled: Bool, name: String) {
+        self.isEnabled = isEnabled
+        self.isDone = isDone
+        setAccessibilityLabel(CleanName.clean(name))
+        setAccessibilityValue(NSNumber(value: isDone))
+        needsDisplay = true
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        typealias N = Metrics.Note
+        let area = CGRect(x: (bounds.width - N.box) / 2, y: (bounds.height - N.box) / 2, width: N.box, height: N.box)
+        drawCard(
+            area, radius: N.boxRadius, background: (isDone ? tokens.noteAccent : tokens.noteBox).ns,
+            border: (isEnabled ? tokens.noteAccent : tokens.noteFaint).ns
+        )
+        if isDone { Icon.check.draw(in: area, color: tokens.noteCheck.ns) }
+    }
+}
+
+/// An icon and a few words at the bottom of a note, which do something.
+final class NoteLineButton: Clickable {
+    let label: TextLabel
+    private let icon: Icon
+    private let size: CGFloat
+    /// From the left edge of the note.
+    private let x: CGFloat
+    private let textX: CGFloat
+    private var tokens: Tokens
+
+    init(_ icon: Icon, size: CGFloat, x: CGFloat, textX: CGFloat, font: NSFont, theme: Theme) {
+        self.icon = icon
+        self.size = size
+        self.x = x
+        self.textX = textX
+        tokens = .of(theme)
+        label = TextLabel(font: font, color: tokens.noteAccent.ns)
+        super.init(label: "")
+        label.setAccessibilityElement(false)
+        addSubview(label)
+    }
+
+    var text: String {
+        get { label.text }
+        set {
+            label.text = newValue
+            setAccessibilityLabel(newValue)
+        }
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        label.color = tokens.noteAccent.ns
+        needsDisplay = true
+    }
+
+    func place(midY: CGFloat, end: CGFloat) {
+        let margin = Metrics.Note.addMargin, height = Metrics.TerminalFrame.highlight.height
+        let width = min(label.naturalWidth, max(0, end - textX - margin))
+        frame = CGRect(x: x - margin, y: midY - height / 2, width: textX - x + width + margin * 2, height: height)
+        label.place(x: textX - x + margin, midY: height / 2, width: width)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if isHovered {
+            tokens.closeHighlight.ns.setFill()
+            let radius = Metrics.TerminalFrame.highlightRadius
+            NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
+        }
+        icon.draw(
+            in: CGRect(x: Metrics.Note.addMargin, y: (bounds.height - size) / 2, width: size, height: size),
+            color: tokens.noteAccent.ns
+        )
+    }
+}
+
+/// Under the note in use, to choose what it is.
+final class NoteTools: NSView {
+    var onPick: ((Note.Kind) -> Void)?
+    var kind = Note.Kind.text { didSet { for button in buttons { button.isActive = button.kind == kind } } }
+    let buttons: [NoteKindButton]
+    private var tokens: Tokens
+
+    init(theme: Theme) {
+        typealias T = Metrics.NoteTools
+        tokens = .of(theme)
+        buttons = [
+            NoteKindButton(.text, title: "Texto", theme: theme), NoteKindButton(.tasks, title: "Tarefas", theme: theme),
+            NoteKindButton(.reminder, title: "Lembrete", theme: theme),
+        ]
+        super.init(frame: CGRect(origin: .zero, size: T.size))
+        applyShadow(tokens, T.shadow)
+        setAccessibilityElement(true)
+        setAccessibilityRole(.toolbar)
+        setAccessibilityLabel("Ferramentas da nota")
+        for (i, button) in buttons.enumerated() {
+            let x = T.inset + CGFloat(i) * T.step, isLast = i == buttons.count - 1
+            button.frame = CGRect(
+                x: x, y: T.inset, width: isLast ? T.size.width - T.inset - x : T.step, height: T.size.height - T.inset * 2
+            )
+            button.isActive = button.kind == kind
+            button.onClick = { [weak self] in self?.onPick?(button.kind) }
+            addSubview(button)
+        }
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        applyShadow(tokens, Metrics.NoteTools.shadow)
+        buttons.forEach { $0.apply(theme) }
+        needsDisplay = true
+    }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        drawCard(
+            bounds, radius: Metrics.NoteTools.radius, background: tokens.toolbarBackground.ns, border: tokens.frameBorder.ns
+        )
+    }
+}
+
+final class NoteKindButton: Clickable {
+    let kind: Note.Kind
+    var isActive = false {
+        didSet {
+            setAccessibilityValue(isActive ? 1 : 0)
+            showColors()
+        }
+    }
+    private let label: TextLabel
+    private var tokens: Tokens
+
+    init(_ kind: Note.Kind, title: String, theme: Theme) {
+        self.kind = kind
+        tokens = .of(theme)
+        label = TextLabel(title, font: Fonts.noteAction, color: tokens.text.ns)
+        super.init(label: title)
+        setAccessibilitySubrole(.toggle)
+        label.setAccessibilityElement(false)
+        addSubview(label)
+    }
+
+    func apply(_ theme: Theme) {
+        tokens = .of(theme)
+        showColors()
+    }
+
+    private func showColors() {
+        label.color = (isActive ? tokens.blue : tokens.text).ns
+        needsDisplay = true
+    }
+
+    override func layout() {
+        super.layout()
+        let x = Metrics.NoteTools.textX
+        label.place(x: x, midY: bounds.midY, width: max(0, bounds.width - x))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        typealias T = Metrics.NoteTools
+        if isHovered {
+            tokens.closeHighlight.ns.setFill()
+            NSBezierPath(roundedRect: bounds, xRadius: T.radius - T.inset, yRadius: T.radius - T.inset).fill()
+        }
+        kind.icon.draw(
+            in: CGRect(x: T.iconX, y: (bounds.height - T.icon) / 2, width: T.icon, height: T.icon),
+            color: (isActive ? tokens.blue : tokens.secondary).ns
+        )
+    }
+}
