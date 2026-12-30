@@ -111,9 +111,12 @@ class ElementFrameView: NSView {
     }
     /// Whether the canvas shows it too small for the details of its edge.
     private var isFar = false { didSet { if isFar != oldValue { lookChanged() } } }
+    private var shownScale: CGFloat?
 
     /// The canvas shows it at this scale from now on.
     func show(scale: CGFloat) {
+        guard scale != shownScale else { return }
+        shownScale = scale
         isFar = scale < Metrics.TerminalFrame.solidEdgeScale
         if isLit { castAround() }
     }
@@ -130,8 +133,8 @@ class ElementFrameView: NSView {
         layer.shadowColor = shade.color.color.ns.cgColor
         layer.shadowOpacity = Float(shade.color.alpha)
         layer.shadowRadius = shade.blur / 2 * scale
-        // The layer of a view with y pointing down also goes down with positive values.
-        layer.shadowOffset = CGSize(width: 0, height: shade.y * scale)
+        // Core Animation shadow offsets point up on macOS even in a flipped view, so downward shadows use a negative y.
+        layer.shadowOffset = CGSize(width: 0, height: -shade.y * scale)
         layer.shadowPath = Surface.path(area, radius: radius * scale)
     }
 

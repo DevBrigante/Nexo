@@ -785,6 +785,15 @@ extension Surface {
     func paints(_ color: ColorValue, over background: ColorValue = ColorValue(0xFFFFFF)) -> Bool {
         colors(over: background).contains { $0.isNear(color) }
     }
+
+    /// Whether the background, tinted by `glow` at `distance` points outside its piece, has this color somewhere.
+    func paints(
+        _ color: ColorValue, with glow: Surface.Shade?, at distance: CGFloat, over background: ColorValue = ColorValue(0xFFFFFF)
+    ) -> Bool {
+        guard let glow else { return paints(color, over: background) }
+        let tint = AlphaColor(color: glow.color.color, alpha: glow.color.alpha * shadeShare(at: distance, blur: glow.blur))
+        return colors(over: background).contains { tint.over($0).isNear(color) }
+    }
 }
 
 extension DialogView {

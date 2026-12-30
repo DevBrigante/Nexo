@@ -362,7 +362,8 @@ struct ScreenPolishTests {
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.buttons[1])
         let focused = try scene.screenshot()
-        #expect(Surface.of(.menu, theme).paints(focused.color(Int(primary.midX), Int(primary.minY) - 1)))
+        let glow = Surface.of(.primary, theme, options: .current).glow
+        #expect(Surface.of(.menu, theme).paints(focused.color(Int(primary.midX), Int(primary.minY) - 1), with: glow, at: 0.5))
         #expect(focused.color(Int(primary.midX), Int(primary.minY) - 3).isClose(tokens.accent))
     }
 

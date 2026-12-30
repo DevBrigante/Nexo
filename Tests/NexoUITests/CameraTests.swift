@@ -267,7 +267,9 @@ struct ScaledContentTests {
             return (200..<300).map { image.color($0, 410) }
         }
         let before = try desk()
-        #expect(Set(before.map { "\($0)" }).count == 1)
+        // The desk well has a vertical gradient that Core Graphics dithers by at most one step per channel across a row.
+        #expect(before.allSatisfy { $0.isClose(before[0]) })
+        #expect(Surface.of(.well, scene.canvas.theme).paints(before[0]))
         scene.scroll(7, 3)
         scene.pinch(to: 1.56, at: CGPoint(x: 600, y: 400))
         #expect(try desk() == before)

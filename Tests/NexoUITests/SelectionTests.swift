@@ -389,9 +389,9 @@ struct GroupTests {
         let image = try scene.screenshot(pixelsPerPoint: 2), box = try #require(scene.box)
         for handle in ResizeHandle.allCases {
             let point = try scene.groupHandle(handle), x = Int(point.x * 2), y = Int(point.y * 2)
-            #expect(image.color(x, y).isClose(Surface.solid(.raised, theme)), "\(handle)")
+            #expect(image.color(x, y).isNear(Surface.solid(.raised, theme), 3), "\(handle)")
             // Nine points wide: the line goes from 2.5 to 4.5 points of the middle.
-            #expect(image.color(x + 7, y).isClose(tokens.accent), "\(handle)")
+            #expect(image.color(x + 7, y).isNear(tokens.accent, 3), "\(handle)")
             #expect(!image.color(x + 11, y + 4).isClose(tokens.accent), "\(handle)")
         }
         // Dashes, along the top, after the round corner.

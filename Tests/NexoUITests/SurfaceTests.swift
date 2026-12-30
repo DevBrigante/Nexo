@@ -231,7 +231,7 @@ struct SurfacePaintingTests {
 
     @Test func `a shadow always comes with its path, and follows the size`() throws {
         let menu = view(.menu, CGSize(width: 200, height: 120), radius: 26), layer = try #require(menu.layer)
-        #expect(layer.shadowOpacity > 0 && covers(layer.shadowPath, menu.bounds))
+        #expect(layer.shadowOpacity > 0 && layer.shadowOffset.height < 0 && covers(layer.shadowPath, menu.bounds))
         menu.setFrameSize(CGSize(width: 300, height: 90))
         #expect(covers(layer.shadowPath, CGRect(x: 0, y: 0, width: 300, height: 90)))
         // Only the frame in use casts one.
@@ -239,13 +239,20 @@ struct SurfacePaintingTests {
         #expect(frame.layer?.shadowOpacity == 0)
         frame.kind = .focusedFrame
         #expect(covers(frame.layer?.shadowPath, frame.bounds))
-        #expect(frame.layer?.shadowOpacity == 0.17)
+        #expect(frame.layer?.shadowOpacity == 0.17 && (frame.layer?.shadowOffset.height ?? 0) < 0)
         frame.kind = .frame
         #expect(frame.layer?.shadowOpacity == 0)
         let card = DialogCard(theme: .light)
         card.frame = CGRect(x: 0, y: 0, width: 460, height: 222)
         #expect(covers(card.layer?.shadowPath, card.bounds))
-        #expect(card.layer?.shadowOpacity == 0.24)
+        #expect(card.layer?.shadowOpacity == 0.24 && (card.layer?.shadowOffset.height ?? 0) < 0)
+        // Downward shadows darken below the piece rather than above it.
+        let scene = Scene(), piece = view(.menu, CGSize(width: 200, height: 60), radius: 16, theme: .light)
+        piece.frame.origin = CGPoint(x: 150, y: 200)
+        scene.canvas.addSubview(piece)
+        defer { piece.removeFromSuperview() }
+        let image = try scene.screenshot()
+        #expect(Int(image.color(250, 280).r) + 10 < Int(image.color(250, 180).r))
     }
 
     @Test func `pieces with the same corners share one picture of the glow`() throws {

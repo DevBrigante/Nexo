@@ -855,7 +855,9 @@ struct FolderDialogTests {
             #expect(Surface.of(.primary, theme, options: .current).paints(image.color(Int(frame.minX) + 10, Int(frame.midY))))
             return image.color(Int(frame.midX), Int(frame.minY) - 3)
         }
-        #expect(Surface.of(.menu, theme).paints(try ring()))
+        let glow = Surface.of(.primary, theme, options: .current).glow
+        let before = try ring()
+        #expect(Surface.of(.menu, theme).paints(before, with: glow, at: 2.5) && !before.isClose(tokens.accent))
         scene.key("\t", code: 48)
         #expect(scene.window.firstResponder === dialog.confirmButton)
         #expect(try ring().isClose(tokens.accent))

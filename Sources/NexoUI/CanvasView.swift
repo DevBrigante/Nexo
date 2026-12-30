@@ -921,7 +921,7 @@ final class CanvasView: NSView {
         takeLostKeyboard()
         restoreWelcomeFocus()
         contentChanged()
-        if hadCard, !hasCard, mapPanel == nil { onUncover?() }
+        if hadCard, !hasCard { onUncover?() }
     }
 
     private func restoreWelcomeFocus() {

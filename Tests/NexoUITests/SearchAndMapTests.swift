@@ -76,6 +76,60 @@ private actor CloseRelay {
     }
 }
 
+/// Stands between the window and the service so a test can hold a `.createWorktree` request and fail it while the Create menu
+/// covers the canvas over an open map.
+private actor CreateWorktreeRelay {
+    private var held: (n: Int, channel: Channel)?
+
+    var hasHeld: Bool { held != nil }
+
+    func failCreate() throws {
+        let pending = try #require(held)
+        held = nil
+        send(WorktreeOutcome.failed(.tooSlow, leavesWorktree: false), pending.n, pending.channel)
+    }
+
+    func connect(to service: TestService) throws -> Channel {
+        let (windowSide, near) = try TestService.pair()
+        let far = try service.connect()
+        Task {
+            while let frame = try? await near.next() {
+                if frame.kind == .control, let call = try? Message.readCall(frame.body) {
+                    switch call.request {
+                    case .checkWorktree:
+                        send(WorktreeCheck(problem: nil), call.n, near)
+                        continue
+                    case .branches:
+                        send(
+                            BranchReport.branches(
+                                [Branch(name: "main", isInUse: true, worktree: projectFolder)], isTruncated: false
+                            ),
+                            call.n, near
+                        )
+                        continue
+                    case .createWorktree:
+                        held = (call.n, near)
+                        continue
+                    default:
+                        break
+                    }
+                }
+                far.send(frame)
+            }
+            far.close()
+        }
+        Task {
+            while let frame = try? await far.next() { near.send(frame) }
+            near.close()
+        }
+        return windowSide
+    }
+
+    private func send(_ answer: some Encodable, _ n: Int, _ channel: Channel) {
+        if let frame = try? Message.encode(Result<_, NexoError>.success(answer), n: n) { channel.send(frame) }
+    }
+}
+
 @MainActor
 private extension Scene {
     var project: CanvasController { window.controller! }
@@ -963,6 +1017,56 @@ struct SearchAndMapTests {
         #expect(scene.canvas.modal is WorktreeFormView)
         scene.esc()
         try #require(scene.canvas.modal == nil)
+    }
+
+    @Test func `Esc closing Create menu over open map keeps focus out of terminal and still shows a pending failure`() async throws {
+        let git = MapSearchGit()
+        let wtMain = Worktree(path: projectFolder, branch: "main", commit: sampleCommit, isMain: true, isCurrent: true)
+        git.set(.repository([wtMain], .complete), for: projectFolder)
+        let relay = CreateWorktreeRelay(), service = git.service()
+        let scene = Scene(service: service) { try await relay.connect(to: service) }
+        scene.controller.environment.typingPause = .zero
+        await scene.controller.start()
+        try await scene.settleWorktrees()
+
+        let terminal = try await scene.open(in: CGRect(x: 100, y: 120, width: 320, height: 220))
+        try #require(terminal.isFocused)
+
+        // Start a worktree creation and hold its reply until the map and Create menu are open.
+        scene.project.creator.open()
+        let form = try #require(scene.canvas.modal as? WorktreeFormView)
+        form.branch.onChange?("feat/nova")
+        try #require(await waitUntil { form.confirmButton.isEnabled })
+        scene.click(form.confirmButton)
+        try #require(await waitUntil { await relay.hasHeld })
+        try #require(scene.canvas.modal == nil)
+
+        // Open the map (taking focus out of the terminal), then open the Create menu over it.
+        scene.click(scene.canvas.toolbar.mapButton)
+        let map = try #require(scene.canvas.mapPanel)
+        #expect(!terminal.isFocused)
+        scene.click(scene.canvas.createButton)
+        try #require(scene.canvas.createMenu != nil && scene.canvas.mapPanel === map)
+
+        // Closing the Create menu with Esc while no failure is waiting leaves the map open and the terminal unfocused.
+        scene.esc()
+        #expect(scene.canvas.createMenu == nil && scene.canvas.mapPanel === map && !terminal.isFocused)
+
+        // Reopen the Create menu over the map, deliver the failure while the menu covers the canvas, then dismiss with Esc.
+        scene.click(scene.canvas.createButton)
+        try #require(scene.canvas.createMenu != nil && scene.canvas.mapPanel === map)
+        try await relay.failCreate()
+        try #require(await waitUntil { !scene.project.creator.isMaking && scene.project.nextTurn != nil })
+        #expect(scene.canvas.dialog == nil)
+
+        scene.esc()
+        #expect(scene.canvas.createMenu == nil && scene.canvas.mapPanel === map && !terminal.isFocused)
+        await scene.project.finishTelling()
+        let dialog = try #require(scene.canvas.dialog)
+        #expect(dialog.title.text == "A worktree não foi criada")
+        #expect(!terminal.isFocused)
+        _ = try await scene.controller.connection.client?.request(.clock, as: Int.self)
+        #expect(scene.service.shells[0].typed.isEmpty)
     }
 
     @Test func `creating a new worktree remains accessible from the Worktrees panel after closing search or map`() async throws {

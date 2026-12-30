@@ -96,8 +96,8 @@ extension NSView {
         layer.shadowColor = shade.color.color.ns.cgColor
         layer.shadowOpacity = Float(shade.color.alpha)
         layer.shadowRadius = shade.blur / 2
-        // The layer of a view with y pointing down also goes down with positive values.
-        layer.shadowOffset = CGSize(width: 0, height: shade.y)
+        // Core Animation shadow offsets point up on macOS even in a flipped view, so downward shadows use a negative y.
+        layer.shadowOffset = CGSize(width: 0, height: -shade.y)
         layer.shadowPath = Surface.path(bounds, radius: radius)
     }
 }

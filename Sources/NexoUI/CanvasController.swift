@@ -467,7 +467,7 @@ final class CanvasController {
             self?.canvasView.focusedGroup = nil
         }
         canvasView.onUncover = { [weak self] in
-            self?.giveKeyboardBack()
+            if self?.canvasView.mapPanel == nil { self?.giveKeyboardBack() }
             self?.tellFailureLater()
         }
         canvasView.onWorktreePanelGone = { [weak self] in self?.remover.cancel() }

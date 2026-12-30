@@ -32,9 +32,16 @@ final class TextLabel: NSView {
         self.centered = centered
         self.truncation = truncation
         super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         setAccessibilityElement(true)
         setAccessibilityRole(.staticText)
         setAccessibilityValue(text)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
     }
 
     @available(*, unavailable)
@@ -312,6 +319,13 @@ final class IconButton: Clickable {
         self.size = size
         tokens = .of(theme)
         super.init(label: label)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
     }
 
     func apply(_ theme: Theme) {
@@ -354,7 +368,7 @@ final class RoundButton: Clickable {
         face = SurfaceView(Self.kind(style, isRaised: false), theme: theme)
         super.init(label: label)
         focusOutline.isHidden = true
-        for view in [focusOutline, face, drawing] { addSubview(view) }
+        for view in [face, drawing, focusOutline] { addSubview(view) }
     }
 
     static func side(_ style: Style) -> CGFloat {
@@ -487,7 +501,7 @@ final class ActionButton: Clickable {
         face = style.surface.map { SurfaceView($0, theme: theme) }
         super.init(label: text)
         focusOutline.isHidden = true
-        for case let view? in [focusOutline, face, label] as [NSView?] { addSubview(view) }
+        for case let view? in [face, label, focusOutline] as [NSView?] { addSubview(view) }
     }
 
     private static func font(_ style: Style) -> NSFont {
@@ -617,10 +631,17 @@ final class FaceView: NSView {
     init(_ content: @escaping () -> Void) {
         self.content = content
         super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError() }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
+    }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }

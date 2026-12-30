@@ -43,9 +43,16 @@ final class FrameFooter: NSView {
         self.folder = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         self.branch = TextLabel(font: Fonts.footer, color: tokens.frameFooterText.ns)
         super.init(frame: .zero)
+        layerContentsRedrawPolicy = .onSetNeedsDisplay
         addSubview(self.folder)
         addSubview(self.branch)
         update(folder: folder, branch: branch)
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let changed = newSize != frame.size
+        super.setFrameSize(newSize)
+        if changed { needsDisplay = true }
     }
 
     @available(*, unavailable)
