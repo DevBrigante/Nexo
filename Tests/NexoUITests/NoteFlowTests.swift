@@ -404,6 +404,38 @@ struct NoteFlowTests {
         }
     }
 
+    @Test func `among tasks that say the same, the mark stays with the one it was put on, there and back`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), history = try #require(note.text.undoManager)
+        func pause() { while history.groupingLevel > 0 { history.endUndoGrouping() } }
+        desk.write("T\nx\nx", in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        try #require(note.paper.boxes.first).onClick?()
+        try #require(note.note.done == [1])
+        desk.scene.clipboard.text = "x\nx\n"
+        let changes: [(place: NSRange, does: () -> Void, text: String, done: Set<Int>)] = [
+            (NSRange(location: 2, length: 2), { note.text.deleteBackward(nil) }, "T\nx", []),
+            (NSRange(location: 4, length: 1), { note.text.deleteBackward(nil) }, "T\nx\n", [1]),
+            (NSRange(location: 2, length: 0), { note.text.insertNewline(nil) }, "T\n\nx\nx", [2]),
+            (NSRange(location: 2, length: 0), { note.text.paste(nil) }, "T\nx\nx\nx\nx", [3]),
+            (NSRange(location: 4, length: 0), { note.text.paste(nil) }, "T\nx\nx\nx\nx", [1]),
+        ]
+        for change in changes {
+            pause()
+            note.text.setSelectedRange(change.place)
+            change.does()
+            #expect(note.note.text == change.text && note.note.done == change.done)
+            pause()
+            history.undo()
+            #expect(note.note.text == "T\nx\nx" && note.note.done == [1])
+            pause()
+            history.redo()
+            #expect(note.note.text == change.text && note.note.done == change.done)
+            pause()
+            history.undo()
+            #expect(note.note.text == "T\nx\nx" && note.note.done == [1])
+        }
+    }
+
     enum WayIn: CaseIterable { case newLine, text, click }
 
     @Test(arguments: WayIn.allCases)

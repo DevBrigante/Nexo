@@ -38,25 +38,98 @@ public struct Note: Equatable, Sendable, Identifiable {
 
     // MARK: Writing
 
+    /// These letters took the place of `range`, in UTF-16, of the text that was there.
+    public struct Edit: Equatable, Sendable {
+        public let range: NSRange
+        public let letters: String
+
+        public init(_ range: NSRange, _ letters: String) {
+            self.range = range
+            self.letters = letters
+        }
+    }
+
     /// A line that did not change keeps its mark, wherever it is now, and one that was rewritten keeps it too. In one that was
-    /// emptied the next thing written is another task.
-    public mutating func write(_ new: String) {
+    /// emptied the next thing written is another task. Only `edits`, all of them of the text before, tell apart two lines that
+    /// say the same. Without them, or if they lead to something else, the two texts are compared.
+    public mutating func write(_ new: String, edits: [Edit] = []) {
         guard new != text else { return }
         defer { text = new }
         guard !done.isEmpty else { return }
-        let written = Self.lines(of: new), before = Array(lines.dropFirst()), after = Array(written.dropFirst())
+        done = Self.tasks(moved(by: edits, to: new) ?? compared(with: new), in: Self.lines(of: new))
+    }
+
+    private struct Line {
+        var text: Substring
+        var isDone = false
+    }
+
+    private func moved(by edits: [Edit], to new: String) -> Set<Int>? {
+        guard !edits.isEmpty else { return nil }
+        var result: [Line] = [], starts: [Int] = [], length = 0
+        for (i, line) in lines.enumerated() {
+            result.append(Line(text: line, isDone: done.contains(i)))
+            starts.append(length)
+            length += line.utf16.count + 1
+        }
+        func line(at place: Int) -> Int {
+            var low = 0, high = starts.count
+            while low + 1 < high {
+                let middle = (low + high) / 2
+                if starts[middle] <= place { low = middle } else { high = middle }
+            }
+            return low
+        }
+        // From the end, so that the places of the ones to come stay where they are.
+        for edit in edits.sorted(by: { $0.range.location > $1.range.location }) {
+            let start = edit.range.location
+            guard (0..<length).contains(start), (0..<length - start).contains(edit.range.length) else { return nil }
+            let end = start + edit.range.length
+            let first = line(at: start), last = line(at: end)
+            guard last < result.count else { return nil }
+            let head = Substring(result[first].text.utf16.prefix(start - starts[first]))
+            let tail = Substring(result[last].text.utf16.dropFirst(end - starts[last]))
+            result.replaceSubrange(first...last, with: Self.lines(
+                of: edit.letters, after: head, before: tail, wasDone: (result[first].isDone, result[last].isDone),
+                inOneLine: first == last
+            ))
+        }
+        guard result.map(\.text).joined(separator: "\n") == new else { return nil }
+        return Set(result.indices.filter { result[$0].isDone })
+    }
+
+    /// The lines where these letters went, with what was left of the first and of the last one that they touched. A mark goes
+    /// with what was left of its line, and in two lines that became one the first says.
+    private static func lines(
+        of letters: String, after head: Substring, before tail: Substring, wasDone: (first: Bool, last: Bool), inOneLine: Bool
+    ) -> [Line] {
+        var new = lines(of: letters).map { Line(text: $0) }
+        let end = new.count - 1, hasHead = !head.allSatisfy(\.isWhitespace), hasTail = !tail.allSatisfy(\.isWhitespace)
+        if inOneLine, end == 0 || hasHead {
+            new[0].isDone = wasDone.first
+        } else {
+            if hasTail { new[end].isDone = wasDone.last }
+            if hasHead { new[0].isDone = wasDone.first }
+        }
+        new[0].text = head + new[0].text
+        new[end].text += tail
+        return new
+    }
+
+    private func compared(with new: String) -> Set<Int> {
+        let before = Array(lines.dropFirst()), after = Array(Self.lines(of: new).dropFirst())
         let shortest = min(before.count, after.count)
         var start = 0, end = 0
         while start < shortest, before[start] == after[start] { start += 1 }
         while end < shortest - start, before[before.count - 1 - end] == after[after.count - 1 - end] { end += 1 }
         let shift = after.count - before.count, lastRewritten = after.count - end
         // Counting from the title, which is line 0.
-        done = Self.tasks(Set(done.compactMap { line in
+        return Set(done.compactMap { line in
             let i = line - 1
             if i < start { return line }
             if i >= before.count - end { return line + shift }
             return i < lastRewritten ? line : nil
-        }), in: written)
+        })
     }
 
     private static func lines(of text: String) -> [Substring] { text.split(separator: "\n", omittingEmptySubsequences: false) }

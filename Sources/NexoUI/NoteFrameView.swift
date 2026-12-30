@@ -11,7 +11,7 @@ final class NoteFrameView: ElementFrameView {
     ) { NoteFrameView($0, $1) }
 
     enum Action: Equatable {
-        case write(String)
+        case write(String, [Note.Edit] = [])
         case setDone(Bool, line: Int)
         /// The marks as they were, when what was written is taken back.
         case restoreDone(Set<Int>)
@@ -82,7 +82,7 @@ final class NoteFrameView: ElementFrameView {
         text.onTyping = { [weak self] in self?.onTyping?() }
         text.onSelect = { [weak self] in self?.paper.placeBoxes() }
         text.accepts = { [weak self] in self?.note.accepts($0) ?? false }
-        text.onWrite = { [weak self] in self?.onAction?(.write($0)) }
+        text.onWrite = { [weak self] in self?.onAction?(.write($0, $1)) }
         text.onFull = { [weak self] in self?.onAction?(.full) }
         text.onOpenLink = { [weak self] in self?.onAction?(.open($0)) }
         text.onToggleTask = { [weak self] line in

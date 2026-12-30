@@ -191,10 +191,10 @@ final class NoteFlow {
         guard isOpen else { return }
         let id = view.elementID
         switch action {
-        case .write(let text):
+        case .write(let text, let edits):
             // The marks that could come back were of other lines.
             if case .tasksDone? = offered { dropOffer() }
-            return change(id, of: project) { $0.write(text) }
+            return change(id, of: project) { $0.write(text, edits: edits) }
         case .restoreDone(let marks): return change(id, of: project) { $0.restoreDone(marks) }
         case .full: return tell(.full)
         default: break

@@ -6,7 +6,7 @@ import NexoCanvas
 final class NoteTextView: NSTextView {
     var clipboard: (any Clipboard)?
     /// It has other letters.
-    var onWrite: ((String) -> Void)?
+    var onWrite: ((String, [Note.Edit]) -> Void)?
     /// Whether the text may become this one.
     var accepts: ((String) -> Bool)?
     /// Something was not written, because it would not fit.
@@ -28,6 +28,8 @@ final class NoteTextView: NSTextView {
     private var tokens: Tokens
     private var isList = false
     private var done: Set<Int> = []
+    /// What the change going on does to the text. Nothing when nobody told.
+    private var edits: [Note.Edit] = []
     /// What the last change wrote. `nil` when nobody told, and then all of the text gets its look again.
     private var written: NSRange?
     /// Written while a word was being composed, which has a look of its own.
@@ -232,6 +234,7 @@ final class NoteTextView: NSTextView {
             onLoseMarks?()
         }
         guard super.shouldChangeText(inRanges: ranges, replacementStrings: replacementStrings) else { return false }
+        edits = zip(ranges, replacementStrings).map { Note.Edit($0.rangeValue, $1) }
         if ranges.count == 1 {
             written = NSRange(location: ranges[0].rangeValue.location, length: (replacementStrings[0] as NSString).length)
         }
@@ -267,7 +270,8 @@ final class NoteTextView: NSTextView {
         let range = if let written, let waiting { NSUnionRange(written, waiting) } else { written ?? waiting }
         written = nil
         lines = TextLines(string)
-        onWrite?(string)
+        onWrite?(string, edits)
+        edits = []
         if hasMarkedText() {
             waiting = range ?? NSRange(location: 0, length: (string as NSString).length)
         } else {

@@ -48,6 +48,44 @@ import Testing
         #expect(note.text == after && note.done == done)
     }
 
+    /// Three tasks that say the same. Only where the person wrote tells which of them is which.
+    @Test(arguments: [
+        // The first one goes, with the break after it or the one before it, and the others stay as they were.
+        ([1], [(2, 2, "")], []), ([2], [(2, 2, "")], [1]), ([1], [(3, 2, "")], [1]), ([2], [(3, 2, "")], []),
+        ([1, 3], [(2, 2, "")], [2]), ([2, 3], [(4, 3, "")], []), ([3], [(2, 4, "")], [1]),
+        // A new line above the task, below it, and in the one of the title.
+        ([1], [(2, 0, "\n")], [2]), ([1], [(3, 0, "\n")], [1]), ([1], [(1, 0, "\n")], [2]), ([1], [(0, 0, "\n")], [2]),
+        // Several lines pasted: before, after, in the place of one and of two.
+        ([2], [(4, 0, "x\nx\n")], [4]), ([2], [(5, 0, "\nx\nx")], [2]), ([2, 3], [(4, 2, "x\nx\n")], [4]),
+        ([1, 3], [(2, 3, "x\nx\nx")], [4]), ([2], [(4, 1, "x\nx")], []),
+        // Written again, joined with the next one, and all of it with one letter.
+        ([2], [(4, 1, "x!")], [2]), ([1], [(3, 1, "")], [1]), ([2], [(3, 1, "")], []), ([1, 2, 3], [(0, 7, "x")], []),
+        // Two places at once.
+        ([1, 3], [(2, 2, ""), (6, 1, "x!")], [2]), ([2], [(2, 0, "\n"), (4, 0, "\n")], [4]),
+    ] as [(Set<Int>, [(Int, Int, String)], Set<Int>)])
+    func `the mark stays with its task among others that say the same`(
+        done: Set<Int>, places: [(Int, Int, String)], after: Set<Int>
+    ) {
+        var note = note("T\nx\nx\nx", done: done)
+        let edits = places.map { Note.Edit(NSRange(location: $0.0, length: $0.1), $0.2) }
+        let text = NSMutableString(string: note.text)
+        for edit in edits.reversed() { text.replaceCharacters(in: edit.range, with: edit.letters) }
+        note.write(text as String, edits: edits)
+        #expect(note.text == text as String && note.done == after)
+    }
+
+    @Test func `the place of a change is counted as AppKit does, and one that is not true counts for nothing`() {
+        var note = note("👩‍👧 é\nx\nx", done: [2])
+        let start = ("👩‍👧 é\n" as NSString).length
+        note.write("👩‍👧 é\nx", edits: [Note.Edit(NSRange(location: start, length: 2), "")])
+        #expect(note.done == [1])
+        for (place, length) in [(0, 0), (900, 3), (NSNotFound, 1), (2, NSNotFound), (-1, 1)] {
+            var same = self.note("T\na\nb", done: [2])
+            same.write("T\nnew\na\nb", edits: [Note.Edit(NSRange(location: place, length: length), "")])
+            #expect(same.done == [3])
+        }
+    }
+
     @Test(arguments: ["", "  ", "\t"]) func `a task that was emptied is another one when something is written in it`(blank: String) {
         var note = note("T\na\nb", done: [1, 2])
         let before = note
