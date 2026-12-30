@@ -1,0 +1,437 @@
+import CNexoPosix
+import Foundation
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoService
+import NexoTestSupport
+import Testing
+
+private let hasSocket: Bool = {
+    // On CI it is never skipped.
+    if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+    let address = ServiceAddress(base: TestFolder.newForSocket())
+    defer { try? FileManager.default.removeItem(at: address.base) }
+    return !address.refusesSocket
+}()
+
+private let first = "0198a4c2-1111-7000-8000-0123456789ab", second = "0198a4c2-2222-7000-8000-0123456789ab"
+
+/// The real `nexo codex`, in terminals of the real service, with a program that stands for Codex.
+@Suite(.serialized, .timeLimit(.minutes(5)), .enabled(if: hasPTY && hasSocket, "the system refused a PTY or the Unix socket"))
+final class CodexInTerminalTests {
+    private static let call =
+        #"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"previous_context","arguments":{}}}"#
+    /// What was said in the conversations. Nothing else shows it.
+    private let said = UUID().uuidString.lowercased(), saidLater = UUID().uuidString.lowercased()
+
+    private let agents: FakeAgents
+    private let home: String
+    /// Of the fake Codex. The real one is never in the `PATH` of these terminals.
+    private let bin: String, codexHome: String
+    private let service: RealService
+    private let window: Connection
+    private let helper: URL
+    private var address: ServiceAddress { ServiceAddress(base: service.base) }
+
+    init() throws {
+        agents = try FakeAgents()
+        home = try temporaryFolder()
+        bin = home + "/fake bin"
+        codexHome = home + "/codex"
+        let files = FileManager.default
+        for folder in [bin, codexHome + "/sessions", codexHome + "/tmp"] {
+            try files.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        try files.copyItem(atPath: try #require(builtProgram("fake-codex")).path, toPath: bin + "/codex")
+        helper = try #require(builtProgram("nexo-mcp"))
+        try #require(builtProgram("nexo-cli") != nil)
+        let (windowSide, serviceSide) = try socketPair()
+        service = try RealService(channels: [serviceSide], options: ["--agents", home])
+        window = Connection(windowSide)
+    }
+
+    deinit {
+        // Whatever a failed test left.
+        for run in log("server") + log("command") + log("reader") where kill(run, 0) == 0 { kill(run, SIGKILL) }
+        try? FileManager.default.removeItem(atPath: home)
+    }
+
+    // MARK: What the test does
+
+    private func set(_ settings: [String: Any]) throws {
+        try JSONSerialization.data(withJSONObject: settings).write(to: URL(filePath: codexHome + "/fake.json"), options: .atomic)
+    }
+
+    private var lines: [[String]] {
+        let text = (try? String(contentsOfFile: codexHome + "/tmp/log", encoding: .utf8)) ?? ""
+        return text.split(separator: "\n").map { $0.split(separator: " ", maxSplits: 2).map(String.init) }
+    }
+
+    /// The processes with this part.
+    private func log(_ part: String) -> [pid_t] { lines.filter { $0.first == part }.compactMap { $0.count > 1 ? pid_t($0[1]) : nil } }
+
+    @discardableResult private func open(_ terminal: TerminalID = TerminalID(), hasCodex: Bool = true) async throws -> TerminalID {
+        _ = try await window.client.request(.list, as: Session.self)
+        _ = try await window.client.request(
+            .open(id: terminal, project: UUID(), folder: home, expectedBranch: nil, grid: Grid(columns: 400, rows: 30)),
+            as: TerminalState.self
+        )
+        try await window.attach(terminal)
+        try await window.setPrompt(terminal)
+        let path = hasCodex ? "PATH='\(bin)':$PATH" : ""
+        _ = try await window.run(terminal, "export \(path) CODEX_HOME='\(codexHome)' NEXO_HOME='\(service.base.path)'")
+        return terminal
+    }
+
+    private func isInFront(_ agent: Agent?, of terminal: TerminalID) async throws -> Bool {
+        try await waitUntil {
+            try await window.client.request(.list, as: Session.self).terminals.contains { $0.id == terminal && $0.agent == agent }
+        }
+    }
+
+    private func count(_ mark: String, in terminal: TerminalID) async -> Int {
+        await window.text(terminal).components(separatedBy: mark).count - 1
+    }
+
+    /// Opens it, and returns when it reads what is typed.
+    private func startCodex(in terminal: TerminalID, _ command: String = "nexo codex", isLinked: Bool = true) async throws {
+        let mark = isLinked ? "=LINKED=" : "=PLAIN=", before = await count(mark, in: terminal)
+        window.sendInput(terminal, command + "\n")
+        try #require(await waitUntil { await count(mark, in: terminal) == before + 1 }, "Codex did not open")
+        try #require(try await isInFront(.codex, of: terminal))
+    }
+
+    /// One thing for the fake Codex to do, until it is done.
+    private func codex(_ order: String, in terminal: TerminalID) async throws {
+        let mark = "=DONE= \(order.split(separator: " ")[0])", before = await count(mark, in: terminal)
+        window.sendInput(terminal, order + "\n")
+        try #require(await waitUntil { await count(mark, in: terminal) == before + 1 }, "\(order)")
+    }
+
+    /// Says something in a conversation, and waits until the service knows that it is there.
+    private func talk(_ text: String, in id: String, of terminal: TerminalID) async throws {
+        try await codex("new \(id)", in: terminal)
+        try await codex("say \(text)", in: terminal)
+        try #require(await waitUntil { lines.contains(["turns", id, "short 1"]) })
+        // From the answer to the list of the service.
+        try await Task.sleep(for: .milliseconds(500))
+    }
+
+    private func leaveCodex(_ terminal: TerminalID) async throws {
+        window.sendInput(terminal, "exit 0\n")
+        try #require(try await isInFront(nil, of: terminal))
+    }
+
+    /// Claude Code asks for the earlier work, through the real helper.
+    private func askAsClaude(in terminal: TerminalID) async throws {
+        window.sendInput(terminal, "'\(agents.bin)/claude' --child '\(helper.path)'\n")
+        try #require(try await isInFront(.claudeCode, of: terminal))
+        window.sendInput(terminal, Self.call + "\n")
+    }
+
+    /// Claude Code runs for a while and says which conversation it is in, as the real one does.
+    private func runClaude(in terminal: TerminalID, saying text: String) async throws {
+        let id = UUID().uuidString.lowercased(), shell = try await shell(of: terminal)
+        window.sendInput(terminal, "'\(agents.bin)/claude'\n")
+        try #require(try await isInFront(.claudeCode, of: terminal))
+        let run = try #require(ProcessRecord.read(Foreground.jobs(of: shell)?.first ?? 0)?.run)
+        let settings = home + "/.claude", project = settings + "/projects/" + ClaudeSession.projectName(home)
+        for folder in [settings + "/sessions", project] {
+            try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
+        }
+        let line: [String: Any] = [
+            "type": "user", "uuid": UUID().uuidString, "parentUuid": NSNull(), "isSidechain": false, "promptSource": "typed",
+            "origin": ["kind": "human"], "message": ["role": "user", "content": text],
+        ]
+        try JSONSerialization.data(withJSONObject: line).write(to: URL(filePath: "\(project)/\(id).jsonl"))
+        let record: [String: Any] = ["pid": Int(run.pid), "sessionId": id, "cwd": home, "procStart": String(run.seconds)]
+        try JSONSerialization.data(withJSONObject: record)
+            .write(to: URL(filePath: "\(settings)/sessions/\(run.pid).json"), options: .atomic)
+        let known = service.base.appending(path: "service/known")
+        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(run.pid)\n" })
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+    }
+
+    private func shell(of terminal: TerminalID) async throws -> pid_t {
+        try #require(try await window.client.request(.list, as: Session.self).terminals.first { $0.id == terminal }).pid
+    }
+
+    private func question(in terminal: TerminalID) async throws -> HandoffQuestion {
+        var asked: HandoffQuestion?
+        _ = await waitUntil {
+            for case .handoffAsked(let question) in await window.inbox.events where question.terminal == terminal { asked = question }
+            return asked != nil
+        }
+        return try #require(asked)
+    }
+
+    private func notices() async -> [CodexNotice] {
+        await window.inbox.events.compactMap { if case .codex(let notice) = $0 { notice } else { nil } }
+    }
+
+    private func parent(of pid: pid_t) -> pid_t { ProcessRecord.read(pid)?.parent ?? 0 }
+
+    /// No server, nor what it was running, nor who watched over it, nor a file of them.
+    private func hasNothingLeft(_ keepers: [pid_t]) async -> Bool {
+        await waitUntil(.seconds(30)) {
+            let runs = log("server") + log("command") + log("reader") + keepers
+            return !runs.contains { ProcessRecord.read($0) != nil } && CodexSocket.all(in: address.codexFolder).isEmpty
+        }
+    }
+
+    // MARK: Opening
+
+    @Test func `the command is the last one in the PATH, and only of the terminals`() async throws {
+        let terminal = try await open(hasCodex: false)
+        let folder = try await window.run(terminal, "echo ${PATH##*:}; ls -l =nexo | wc -l")
+        #expect(folder.contains(service.base.appending(path: "bin").path) && folder.contains("1"))
+        // Whatever this Mac has installed, only the folder of Nexo is looked at.
+        let missing = try await window.run(terminal, "(PATH=${PATH##*:}; nexo codex); echo code-$?")
+        #expect(missing.contains("não foi encontrado neste terminal") && missing.contains("code-127"))
+        let usage = try await window.run(terminal, "nexo; echo code-$?; nexo claude; echo code-$?")
+        #expect(usage.components(separatedBy: "code-64").count == 3)
+        #expect(lines.isEmpty)
+    }
+
+    @Test func `what was typed gets to Codex as it was, and its exit code comes back`() async throws {
+        let terminal = try await open()
+        let typed = #"'a b' -c 'x="é"' '' $'\xff' -- --profile '' 'exec'"#
+        let bytes = ["a b", "-c", #"x="é""#, ""].map { Array($0.utf8) } + [[0xFF]] + ["--", "--profile", "", "exec"].map { Array($0.utf8) }
+        let hex = bytes.map { $0.map { String(format: "%02x", $0) }.joined() }.joined(separator: ",")
+        try await startCodex(in: terminal, "nexo codex \(typed); echo code-$?")
+        let linked = try #require(lines.last { $0.first == "interface" })
+        #expect(linked[2].hasPrefix("linked [") && linked[2].hasSuffix(",\(hex)]"))
+        // The folder of the shell, which the server also starts in.
+        #expect(lines.contains { $0.first == "server" && $0[2] == home })
+        let keeper = parent(of: try #require(log("server").last))
+        window.sendInput(terminal, "exit 7\n")
+        #expect(await window.saw(terminal, "code-7"))
+        #expect(await hasNothingLeft([keeper]))
+
+        try await startCodex(in: terminal, "nexo codex --profile \(typed); echo code-$?", isLinked: false)
+        #expect(await window.text(terminal).contains("Esta opção abre o Codex comum, que não fica ligado ao Nexo."))
+        #expect(lines.last { $0.first == "interface" }?[2] == "plain [\(Array("--profile".utf8).map { String(format: "%02x", $0) }.joined()),\(hex)]")
+        window.sendInput(terminal, "\u{03}")
+        #expect(await window.saw(terminal, "code-130"))
+        #expect(log("server").count == 1)
+    }
+
+    @Test func `the plain codex is not touched`() async throws {
+        let terminal = try await open()
+        let before = try FileManager.default.subpathsOfDirectory(atPath: codexHome).sorted()
+        try await startCodex(in: terminal, "codex 'a b'", isLinked: false)
+        #expect(lines.map { $0[0] } == ["interface"] && lines[0][2] == "plain [612062]")
+        try await leaveCodex(terminal)
+        try await startCodex(in: terminal)
+        try await leaveCodex(terminal)
+        // Only what the fake one writes by itself.
+        #expect(try FileManager.default.subpathsOfDirectory(atPath: codexHome).filter { $0 != "tmp/log" }.sorted() == before)
+    }
+
+    @Test(arguments: [["version": "0.179.4"], ["version": "1.0.0"], ["lacks": "thread/turns/list"], ["mute": "yes"]])
+    func `a version that was not checked opens the plain one, and whoever asks about it hears that`(settings: [String: String]) async throws {
+        try set(settings)
+        let terminal = try await open()
+        try await startCodex(in: terminal, isLinked: false)
+        let text = await window.text(terminal)
+        #expect(text.contains("Esta versão do Codex ainda não foi conferida. Abrindo o Codex comum, que não fica ligado ao Nexo."))
+        #expect(await hasNothingLeft([]))
+        // Long enough not to be only a command.
+        try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
+        try await leaveCodex(terminal)
+        try await askAsClaude(in: terminal)
+        #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: false)] })
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    @Test func `outside the terminals nobody is linked`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        let server = try #require(log("server").first), name = try #require(CodexSocket.all(in: address.codexFolder).first).name
+        let door = AgentDoorClient(address: address, service: CodeHash.ofFile(try #require(RealService.executable)))
+        for request in [CodexRequest.open, .serve(name: name, server: server), .giveUp(name: name), .serve(name: name, server: getpid())] {
+            #expect(await door.ask(request, within: .seconds(20)) == .success(.refused(.unrecognized)))
+        }
+        // From the terminal next to it, with the name of this one.
+        let neighbor = try await open()
+        _ = try await window.run(neighbor, "nexo keep-codex \(name) '\(bin)/codex' app-server --listen unix://\(home)/none.sock 3>/dev/null; echo done")
+        // The first one still is.
+        try await talk(said, in: first, of: terminal)
+        try await leaveCodex(terminal)
+        try await askAsClaude(in: terminal)
+        #expect(try await question(in: terminal).from == [.codex])
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    // MARK: What goes from one to the other
+
+    @Test func `Codex gets the work of the agent before it, with a yes`() async throws {
+        let terminal = try await open()
+        try await runClaude(in: terminal, saying: said)
+        try await startCodex(in: terminal)
+        window.sendInput(terminal, "ask\n")
+        let question = try await question(in: terminal)
+        #expect(question.from == [.claudeCode] && question.to == .codex)
+        let isEarly = await window.text(terminal).contains(said)
+        #expect(!isEarly)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, said))
+        try await leaveCodex(terminal)
+        #expect(await notices().isEmpty)
+    }
+
+    /// After it left, a server that only reads does it, and can do nothing else.
+    @Test func `the last conversation of Codex goes to the next agent, after Codex left`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        try await talk(said, in: first, of: terminal)
+        try await talk(saidLater, in: second, of: terminal)
+        try await leaveCodex(terminal)
+        #expect(await hasNothingLeft([]))
+        try await askAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(question.from == [.codex] && question.to == .claudeCode)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        // What was typed for the fake one is on the screen too.
+        let counts = await [count(saidLater, in: terminal), count(said, in: terminal)]
+        #expect(counts == [2, 1])
+        #expect(log("reader").count == 1)
+        #expect(await hasNothingLeft([]))
+        let tried = Set(lines.compactMap(\.first))
+        #expect(tried.isSuperset(of: ["no-config", "wrote-database", "no-network"]), "\(tried)")
+        #expect(!FileManager.default.fileExists(atPath: codexHome + "/config.toml"))
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    @Test func `a Codex that is stopped answers by itself, and two in the same folder do not mix`() async throws {
+        let terminal = try await open(), neighbor = try await open()
+        try await startCodex(in: terminal)
+        try await startCodex(in: neighbor)
+        try await talk(said, in: first, of: terminal)
+        try await talk(saidLater, in: second, of: neighbor)
+        window.sendInput(terminal, "\u{1A}")
+        try #require(try await isInFront(nil, of: terminal))
+        // Someone else writes the title of the one next to it.
+        _ = try await window.run(terminal, "printf '\\e]0;\(second.prefix(29))...\\a'")
+        try await askAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        let counts = await [count(said, in: terminal), count(saidLater, in: terminal)]
+        #expect(counts == [2, 0])
+        #expect(log("reader").isEmpty)
+        // The connection of Nexo does not say that it is another Codex.
+        #expect(Set(lines.filter { $0.first == "hello" }.map { $0[1] }) == ["codex-tui", CodexConnection.discreetName])
+        for one in [terminal, neighbor] { _ = try await window.client.request(.close(one, evenIfRunning: true), as: CloseResult.self) }
+        #expect(await hasNothingLeft([]))
+    }
+
+    @Test func `a title of a conversation that its server does not have is a refusal`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        try await talk(said, in: first, of: terminal)
+        try await codex("title \(second)", in: terminal)
+        try await Task.sleep(for: .seconds(2))
+        try await leaveCodex(terminal)
+        try await askAsClaude(in: terminal)
+        #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)] })
+        #expect(!lines.contains { $0.count > 2 && $0[2].hasPrefix("full") })
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    @Test func `the person hears once that a plain Codex could go on with the work`() async throws {
+        let terminal = try await open()
+        try await runClaude(in: terminal, saying: said)
+        for _ in 0..<2 {
+            try await startCodex(in: terminal, "codex", isLinked: false)
+            #expect(await waitUntil { await notices() == [.canContinue(terminal, from: .claudeCode)] })
+            try await Task.sleep(for: AgentTrail.settling + .seconds(1))
+            try await leaveCodex(terminal)
+        }
+        #expect(await notices().count == 1)
+    }
+
+    // MARK: Leaving
+
+    @Test func `closing the terminal during a turn leaves nothing`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        try await codex("turn", in: terminal)
+        let server = try #require(log("server").first), keeper = parent(of: server)
+        #expect(ProcessRecord.read(server)?.terminal == nil && ProcessRecord.read(keeper)?.terminal == nil)
+        #expect(log("command").count == 1 && parent(of: keeper) == log("interface").first)
+        _ = try await window.client.request(.close(terminal, evenIfRunning: true), as: CloseResult.self)
+        #expect(await hasNothingLeft([keeper]))
+    }
+
+    @Test func `Codex that is killed leaves nothing`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        try await codex("turn", in: terminal)
+        let keeper = parent(of: try #require(log("server").first))
+        kill(try #require(log("interface").last), SIGKILL)
+        #expect(await hasNothingLeft([keeper]))
+    }
+
+    @Test func `a server that is killed gets another one, still linked`() async throws {
+        let terminal = try await open()
+        try await runClaude(in: terminal, saying: said)
+        try await startCodex(in: terminal)
+        let server = try #require(log("server").first), keeper = parent(of: server)
+        kill(server, SIGKILL)
+        try #require(await waitUntil { log("server").count == 2 })
+        // The service still has to hear of the new one.
+        try await Task.sleep(for: .seconds(2))
+        window.sendInput(terminal, "ask\n")
+        let question = try await question(in: terminal)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, said))
+        try await leaveCodex(terminal)
+        #expect(await hasNothingLeft([keeper]))
+    }
+
+    @Test func `with who watches over it killed, Codex goes on, and the service ends the server`() async throws {
+        let terminal = try await open()
+        try await startCodex(in: terminal)
+        let server = try #require(log("server").first), keeper = parent(of: server)
+        kill(keeper, SIGKILL)
+        try await talk(said, in: first, of: terminal)
+        #expect(ProcessRecord.read(server) != nil)
+        try await leaveCodex(terminal)
+        #expect(await hasNothingLeft([keeper]))
+    }
+}
+
+@Suite struct CommandLinkTests {
+    @Test func `the command stays in the same place, and leads to the last app that was opened`() throws {
+        let address = ServiceAddress(base: TestFolder.new("link")), files = FileManager.default
+        try address.prepareFolder()
+        defer { try? files.removeItem(at: address.base) }
+        #expect(CommandLink.place(in: address, to: address.base.appending(path: "none")) == nil)
+        let programs = ["/usr/bin/true", "/usr/bin/false"].map { URL(filePath: $0) }
+        let places = programs.map { CommandLink.place(in: address, to: $0) }
+        let place = try #require(places[0])
+        #expect(places[1] == place && place == address.base.appending(path: "bin").path)
+        #expect(try files.destinationOfSymbolicLink(atPath: place + "/nexo") == "/usr/bin/false")
+        #expect(try files.contentsOfDirectory(atPath: place) == ["nexo"])
+        #expect(try files.attributesOfItem(atPath: place)[.posixPermissions] as? Int == 0o700)
+
+        let shell = UserShell(path: "/bin/zsh", environment: ["PATH": "/usr/bin:/bin"])
+        #expect(shell.finding(commandsIn: place).environment["PATH"] == "/usr/bin:/bin:\(place)")
+        #expect(shell.finding(commandsIn: nil).environment["PATH"] == "/usr/bin:/bin")
+    }
+
+    @Test func `a folder that someone else put there, or that would break the PATH, is not used`() throws {
+        let address = ServiceAddress(base: TestFolder.new("link")), files = FileManager.default
+        try address.prepareFolder()
+        defer { try? files.removeItem(at: address.base) }
+        try files.createSymbolicLink(atPath: address.base.appending(path: "bin").path, withDestinationPath: "/tmp")
+        #expect(CommandLink.place(in: address, to: URL(filePath: "/usr/bin/true")) == nil)
+        let odd = ServiceAddress(base: TestFolder.new("a:b"))
+        try odd.prepareFolder()
+        defer { try? files.removeItem(at: odd.base) }
+        #expect(CommandLink.place(in: odd, to: URL(filePath: "/usr/bin/true")) == nil)
+    }
+}

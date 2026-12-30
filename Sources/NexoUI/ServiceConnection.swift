@@ -82,6 +82,8 @@ final class ServiceConnection {
     var onHandoffsChange: (() -> Void)?
     /// An agent asked, and got nothing without a question. Already in `handoffRefusals`.
     var onHandoffRefused: ((HandoffRefusal) -> Void)?
+    /// About a Codex that is not linked to its terminal.
+    var onCodexNotice: ((CodexNotice) -> Void)?
     /// The service is gone. The terminals come back with the next one.
     var onLost: (() -> Void)?
     /// After `onLost`, there is another one.
@@ -672,6 +674,7 @@ final class ServiceConnection {
         case .handoffRefused(let refusal):
             handoffRefusals[refusal.to] = (refusal, .now)
             onHandoffRefused?(refusal)
+        case .codex(let notice): onCodexNotice?(notice)
         }
     }
 

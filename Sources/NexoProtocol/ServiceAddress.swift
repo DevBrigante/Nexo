@@ -51,6 +51,15 @@ public struct ServiceAddress: Sendable {
     /// Opens the socket of the agents.
     public func connectAsAgent() throws(NexoError) -> Int32 { try connect(to: agentSocketFile) }
 
+    /// Any other socket of this user, by the path it really has.
+    public static func connect(toPath path: String) throws(NexoError) -> Int32 {
+        do {
+            return try openSocket(URL(filePath: path)) { descriptor, address, size in Darwin.connect(descriptor, address, size) }
+        } catch {
+            throw .serviceUnavailable
+        }
+    }
+
     private func connect(to file: URL) throws(NexoError) -> Int32 {
         do {
             return try Self.openSocket(file) { descriptor, address, size in Darwin.connect(descriptor, address, size) }

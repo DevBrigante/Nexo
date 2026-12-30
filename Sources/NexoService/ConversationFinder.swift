@@ -8,13 +8,17 @@ typealias ConversationFinding = @Sendable (SeenAgent) async -> AgentTrail.Readin
 
 /// Finds the conversations of the agents in the disk, and never looks at what was said in them.
 ///
-/// Only Claude Code tells which one it is in. Of the others nothing is known, and a request about them is refused.
+/// Claude Code tells which one it is in, and Codex only when it was opened with `nexo codex`: then its own server is who has the
+/// conversation. Of the others nothing is known, and a request about them is refused.
 struct ConversationFinder: Sendable {
     /// Of the account. A variable of the terminal could say another one.
     let home: URL
+    var codex: CodexServers?
 
-    static func ofAccount() -> ConversationFinder {
-        ConversationFinder(home: URL(filePath: UserShell.fromAccount().environment["HOME"] ?? NSHomeDirectory(), directoryHint: .isDirectory))
+    static func ofAccount(codex: CodexServers? = nil) -> ConversationFinder {
+        ConversationFinder(
+            home: URL(filePath: UserShell.fromAccount().environment["HOME"] ?? NSHomeDirectory(), directoryHint: .isDirectory), codex: codex
+        )
     }
 
     func current() -> ConversationFinding {
@@ -45,6 +49,14 @@ struct ConversationFinder: Sendable {
     func sources(of conversations: [PastConversation]) throws(AgentFailure) -> [ConversationSource] {
         var sources: [ConversationSource] = []
         for conversation in conversations {
+            if conversation.agent == .codex, let codex, let link = conversation.codex {
+                // The server does not answer about one where nothing was said.
+                guard conversation.hasStarted else { continue }
+                sources.append(ConversationSource(
+                    agent: .codex, id: conversation.id, content: codex.content(of: conversation.id, in: link), began: conversation.began
+                ))
+                continue
+            }
             guard conversation.agent == .claudeCode else { throw AgentFailure(.conversationUnknown, agent: conversation.agent) }
             let file: URL?
             do throws(ClaudeSession.Failure) {

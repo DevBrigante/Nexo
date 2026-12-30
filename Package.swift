@@ -8,6 +8,8 @@ let package = Package(
         .executable(name: "Nexo", targets: ["Nexo"]),
         .executable(name: "nexo-service", targets: ["nexo-service"]),
         .executable(name: "nexo-mcp", targets: ["nexo-mcp"]),
+        // The terminals know it as `nexo`. In the app that name is the one of the window: most disks do not tell the two apart.
+        .executable(name: "nexo-cli", targets: ["nexo-cli"]),
     ],
     dependencies: [
         // The 1.99.6 with a fix. `Vendor/SwiftTerm/UPSTREAM.txt` tells why, and how to go back to the official one.
@@ -26,6 +28,7 @@ let package = Package(
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
         .target(name: "NexoMCP", dependencies: ["NexoProtocol"]),
+        .target(name: "NexoCodex", dependencies: ["CNexoPosix", "NexoProtocol", "NexoProcess"]),
         .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
@@ -43,20 +46,24 @@ let package = Package(
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
         .executableTarget(name: "nexo-mcp", dependencies: ["NexoMCP"]),
+        .executableTarget(name: "nexo-cli", dependencies: ["NexoCodex"]),
         .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
         .testTarget(name: "NexoHandoffTests", dependencies: ["NexoHandoff"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
+        // Stands for Codex, with its server.
+        .executableTarget(name: "fake-codex"),
         // Stands for the window or the service in the tests of the check between them, and never goes into the app either.
         .executableTarget(name: "fake-peer", dependencies: ["NexoProtocol"]),
         .target(name: "NexoTestSupport", dependencies: ["CNexoPosix", "NexoProtocol", "NexoService"], path: "Tests/NexoTestSupport"),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol", "NexoTestSupport", "fake-peer"]),
         .testTarget(name: "NexoMCPTests", dependencies: ["NexoMCP", "NexoProtocol", "NexoTestSupport", "nexo-mcp"]),
+        .testTarget(name: "NexoCodexTests", dependencies: ["NexoCodex", "NexoProtocol", "NexoProcess", "NexoTestSupport"]),
         .testTarget(
             name: "NexoServiceTests",
             dependencies: [
                 "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
-                "nexo-mcp", "fake-agent", "fake-peer",
+                "nexo-mcp", "nexo-cli", "fake-agent", "fake-codex", "fake-peer",
             ],
             resources: [.copy("V1")]
         ),

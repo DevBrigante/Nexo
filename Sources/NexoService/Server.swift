@@ -26,8 +26,12 @@ public enum Server {
     static func listen(expecting window: CodeHash?) -> Int32 {
         guard let address = ServiceAddress.given() else { return EX_USAGE }
         if let failure = takeLock(address) { return failure }
+        let codex = CodexServers(folder: address.codexFolder)
+        let commands = programBeside("nexo-cli").flatMap { CommandLink.place(in: address, to: $0) }
         let core = ServiceCore(
-            store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder)
+            shell: { .fromAccount().finding(commandsIn: commands) },
+            store: TerminalStore(folder: address.folder), onFinish: { exit(0) }, power: MacPower(), maker: maker(in: address.folder),
+            codex: codex
         )
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
         // Before the socket: whoever finds the service may already ask it to end.
@@ -36,8 +40,10 @@ public enum Server {
         accept(from: listener) { await reception.receive($0) }
         // The terminals do not depend on it.
         if let listener = try? address.startListeningToAgents() {
-            let door = AgentDoor(core: core, writer: ConversationWriter())
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(.ofAccount(codex: codex)))
             accept(from: listener) { await door.receive($0) }
+            // Only the service with the lock gets here, so nobody is starting one now.
+            Thread.detachNewThread { codex.cleanAbandoned() }
         }
         Task { await core.start() }
         dispatchMain()
@@ -65,13 +71,15 @@ public enum Server {
     }
 
     /// The `Nexo` in the same folder, as it is now. A later change there does not change who this service answers to.
-    private static func windowBeside() -> CodeHash? {
+    private static func windowBeside() -> CodeHash? { programBeside("Nexo").flatMap { .ofFile($0) } }
+
+    static func programBeside(_ name: String) -> URL? {
         var size: UInt32 = 0
         _NSGetExecutablePath(nil, &size)
         var path = [CChar](repeating: 0, count: Int(size))
         guard _NSGetExecutablePath(&path, &size) == 0 else { return nil }
         let executable = URL(filePath: String(decoding: path.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self))
-        return .ofFile(executable.resolvingSymlinksInPath().deletingLastPathComponent().appending(path: "Nexo"))
+        return executable.resolvingSymlinksInPath().deletingLastPathComponent().appending(path: name)
     }
 
     private static let serviceLock = Mutex<FileHandle?>(nil)

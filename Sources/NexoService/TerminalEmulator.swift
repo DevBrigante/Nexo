@@ -16,6 +16,8 @@ final class TerminalEmulator {
     private var alternate: SwiftTerm.Terminal?
     private let responses: Responses
     private let onResponse: (Data) -> Void
+    /// What a program calls its window. Nexo shows it nowhere.
+    var onTitle: ((String) -> Void)?
     private var splitter = SequenceSplitter()
     private var textLimit = CellTextLimit()
     private var modes = ModeTracker()
@@ -242,6 +244,9 @@ final class TerminalEmulator {
     }
 
     private func interpret(_ content: ArraySlice<UInt8>, _ terminator: [UInt8], _ forWindows: inout Data) {
+        if content.starts(with: "0;".utf8) || content.starts(with: "2;".utf8) {
+            onTitle?(String(decoding: content.dropFirst(2), as: UTF8.self))
+        }
         let before = colors?.changeCount
         for response in colors?.interpret(osc: content) ?? [] {
             onResponse(Data("\u{1B}]\(response)".utf8) + terminator)

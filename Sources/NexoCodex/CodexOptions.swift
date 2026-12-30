@@ -1,0 +1,136 @@
+import Foundation
+
+/// What the options of the person ask of Codex, only as far as it matters to link it. They reach Codex exactly as they were typed,
+/// and Codex is who complains of a wrong one.
+///
+/// From the command line of Codex 0.180. An option missing from here passes for one without a value.
+public struct CodexOptions: Equatable, Sendable {
+    public enum Opening: Equatable, Sendable {
+        case linked
+        /// One of the options does not work with a server of its own, and the person is told.
+        case plain
+        /// There is no conversation in the terminal to link, as in `codex login`.
+        case unrelated
+    }
+
+    public let opening: Opening
+    /// The person chose the folder. Otherwise Codex has to be told, because with a server it does not look for itself.
+    public let hasFolder: Bool
+    /// The settings that the server needs too: Codex does not send them to it, and says nothing about it.
+    public let settings: [String]
+
+    private static let takingValue: Set<String> = [
+        "--config", "--enable", "--disable", "--remote", "--remote-auth-token-env", "--model", "--local-provider", "--profile",
+        "--sandbox", "--cd", "--add-dir", "--env", "--ask-for-approval", "--approvals-reviewer",
+    ]
+    private static let long: [Character: String] = [
+        "c": "--config", "i": "--image", "m": "--model", "p": "--profile", "s": "--sandbox", "C": "--cd", "a": "--ask-for-approval",
+        "h": "--help", "V": "--version",
+    ]
+    /// Codex refuses these with a server, or does something else with them.
+    private static let unlinking: Set<String> = [
+        "--add-dir", "--worktree", "--profile", "--remote", "--remote-auth-token-env", "--cloud", "--env", "--oss",
+        "--local-provider", "--no-daemon",
+    ]
+    private static let settingServer: Set<String> = ["--config", "--enable", "--disable"]
+    /// The ones that open a conversation in the terminal.
+    private static let conversations: Set<String> = ["resume", "fork"]
+    private static let commands: Set<String> = [
+        "exec", "e", "review", "login", "logout", "mcp", "plugin", "app-server", "remote-control", "app", "completion", "update",
+        "doctor", "sandbox", "debug", "execpolicy", "queue", "archive", "delete", "unarchive", "migrate-rollouts", "migrate-nfs-db",
+        "responses-api-proxy", "exec-server", "features", "tcp-tunnel", "git-credential", "help", "cloud", "cloud-tasks", "apply", "a",
+    ]
+
+    public init(_ arguments: [String]) {
+        var command: String?, hasPrompt = false, found: Set<String> = [], settings: [String] = []
+        var rest = arguments[...]
+        while let argument = rest.popFirst() {
+            if argument == "--" { break }
+            guard argument.hasPrefix("-"), argument != "-" else {
+                // Only the first one may be a command. After it comes the conversation, or what to say.
+                if command == nil, !hasPrompt {
+                    if Self.commands.contains(argument) || Self.conversations.contains(argument) || argument == "agents" {
+                        command = argument
+                    } else {
+                        hasPrompt = true
+                    }
+                }
+                continue
+            }
+            var (name, value) = Self.split(argument)
+            if name == "--image" {
+                // It takes everything up to the next option.
+                if value == nil { rest = rest.drop { !$0.hasPrefix("-") || $0 == "-" } }
+            } else if value == nil, Self.takingValue.contains(name) {
+                value = rest.popFirst()
+            }
+            found.insert(name)
+            if Self.settingServer.contains(name), let value { settings += [name, value] }
+        }
+        hasFolder = found.contains("--cd")
+        self.settings = settings
+        let approvesOnResume = command == "resume" && !found.isDisjoint(with: ["--approve-for-me", "--not-so-yolo"])
+        opening = if !found.isDisjoint(with: ["--help", "--version"]) || command.map(Self.commands.contains) == true {
+            .unrelated
+        } else if !found.isDisjoint(with: Self.unlinking) || command == "agents" || approvesOnResume {
+            .plain
+        } else {
+            .linked
+        }
+    }
+
+    /// The long name, and the value that comes in the same argument.
+    private static func split(_ argument: String) -> (name: String, value: String?) {
+        if argument.hasPrefix("--") {
+            guard let equals = argument.firstIndex(of: "=") else { return (argument, nil) }
+            return (String(argument[..<equals]), String(argument[argument.index(after: equals)...]))
+        }
+        let letters = argument.dropFirst(), value = letters.dropFirst()
+        guard let letter = letters.first, let name = long[letter] else { return (argument, nil) }
+        return (name, value.isEmpty ? nil : String(value.first == "=" ? value.dropFirst() : value))
+    }
+}
+
+/// How Codex and its server are started. Everything here is for that run alone, and nothing is written in the folder of Codex.
+public enum CodexLaunch {
+    /// A name of our own: over a server of the person with the same name, Codex would mix the settings of the two.
+    static let helperName = "nexo_terminal"
+    /// The person has 140 seconds to answer, and the reading comes before.
+    static let toolSeconds = 180
+    /// The start of the title says which conversation is on the screen, and the person never sees it: Nexo shows no title.
+    static let title = #"tui.terminal_title=["thread-id"]"#
+
+    /// Before the options of the person, and without the name of the program. `folder` is `nil` when they chose one.
+    static func interface(address: String, folder: String?) -> [String] {
+        ["--remote", address, "-c", title] + (folder.map { ["-C", $0] } ?? [])
+    }
+
+    /// The tool is there, and the person is asked before it is used the first time: nothing here approves it for them.
+    static func server(address: String, settings: [String], helper: String, home: String?) -> [String] {
+        var own = ["command=\(quoted(helper))", "tool_timeout_sec=\(toolSeconds)"]
+        if let home { own.append("env.NEXO_HOME=\(quoted(home))") }
+        return settings + own.flatMap { ["-c", "mcp_servers.\(helperName).\($0)"] } + ["app-server", "--listen", address]
+    }
+
+    /// As TOML writes a text.
+    static func quoted(_ text: String) -> String {
+        "\"" + text.unicodeScalars.map { scalar in
+            switch scalar {
+            case "\"", "\\": "\\\(scalar)"
+            case _ where scalar.value < 0x20 || scalar.value == 0x7F: String(format: "\\u%04X", scalar.value)
+            default: String(scalar)
+            }
+        }.joined() + "\""
+    }
+
+    /// The first `codex` of the `PATH`, as a shell finds it.
+    static func find(_ name: String = "codex", in path: String?, from folder: String) -> String? {
+        for part in (path ?? "").split(separator: ":", omittingEmptySubsequences: false) {
+            let place = part.isEmpty ? folder : part.hasPrefix("/") ? String(part) : "\(folder)/\(part)"
+            let program = place.hasSuffix("/") ? place + name : "\(place)/\(name)"
+            var info = stat()
+            if stat(program, &info) == 0, info.st_mode & S_IFMT == S_IFREG, access(program, X_OK) == 0 { return program }
+        }
+        return nil
+    }
+}

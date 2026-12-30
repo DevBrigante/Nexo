@@ -58,17 +58,8 @@ public struct AgentCaller: Equatable, Sendable {
     static func find(
         _ caller: pid_t, among shells: [Shell], of service: pid_t, read: (pid_t) -> ProcessRecord?, agent: (pid_t) -> Agent?
     ) throws(Refusal) -> AgentCaller {
-        let terminals = Dictionary(shells.map { ($0.pid, $0.terminal) }) { first, _ in first }
-        guard let asking = read(caller) else { throw .exited }
-        var records = [asking], last = asking
-        while terminals[last.run.pid] == nil {
-            guard last.parent > 1, records.count < maxDepth else { throw .outside }
-            guard let next = read(last.parent) else { throw .exited }
-            records.append(next)
-            last = next
-        }
-        let shell = last
-        guard let terminal = terminals[shell.run.pid], shell.parent == service else { throw .outside }
+        let (terminal, records) = try climb(from: caller, among: shells, of: service, read: read)
+        guard let asking = records.first, let shell = records.last else { throw .exited }
         guard let device = shell.terminal, asking.terminal == device else { throw .otherTerminal }
 
         // Not who asked, which is no agent whatever its name is. The shell too: `exec` may have put the agent in its place.
@@ -85,5 +76,22 @@ public struct AgentCaller: Equatable, Sendable {
         return AgentCaller(
             terminal: terminal, shell: shell.run, agent: found.agent, run: found.record.run, chain: records.map(\.run)
         )
+    }
+
+    /// From this process up to one of the shells, which `service` started.
+    static func climb(
+        from caller: pid_t, among shells: [Shell], of service: pid_t, read: (pid_t) -> ProcessRecord?
+    ) throws(Refusal) -> (terminal: TerminalID, records: [ProcessRecord]) {
+        let terminals = Dictionary(shells.map { ($0.pid, $0.terminal) }) { first, _ in first }
+        guard var last = read(caller) else { throw .exited }
+        var records = [last]
+        while terminals[last.run.pid] == nil {
+            guard last.parent > 1, records.count < maxDepth else { throw .outside }
+            guard let next = read(last.parent) else { throw .exited }
+            records.append(next)
+            last = next
+        }
+        guard let terminal = terminals[last.run.pid], last.parent == service else { throw .outside }
+        return (terminal, records)
     }
 }

@@ -145,6 +145,14 @@ final class WorkspaceController {
         }
         handoffs.window = self
         handoffs.onRefused = { [weak self] in self?.agentConnection.record($0) }
+        connection.onCodexNotice = { [weak self] notice in
+            switch notice {
+            case .canContinue(let terminal, let agent): self?.handoffs.offerCodex(in: terminal, from: agent)
+            case .notRecognized(let terminal, let asker, let isChecked):
+                self?.agentConnection.record(HandoffRefusal(terminal: terminal, from: [.codex], to: asker, reason: .unknown))
+                self?.handoffs.codexNotRecognized(in: terminal, askedBy: asker, isChecked: isChecked)
+            }
+        }
         if let updates {
             updates.window = self
             updates.isChoosingRestore = { [weak self] in self?.active.awaitingRestoreChoice == true }

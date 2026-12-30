@@ -4,9 +4,9 @@ import Observation
 import SwiftUI
 
 extension AgentCLIKind {
-    var icon: Icon {
+    var agent: Agent {
         switch self {
-        case .claudeCode: .claude
+        case .claudeCode: .claudeCode
         case .codex: .codex
         case .antigravity: .antigravity
         }
@@ -347,11 +347,10 @@ private struct AgentConnectionPanelView: View {
     }
 
     private func agentSection(_ row: AgentRowPresentation) -> some View {
-        let iconColor = row.agent == .claudeCode ? tokens.claude : tokens.blue
         let noteSpacing = Fonts.lineSpacing(for: Fonts.agentPanelBody, pitch: P.noteLineHeight)
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 0) {
-                SwiftUIIcon(icon: row.agent.icon, size: P.iconSize, color: iconColor)
+                AgentIconView(agent: row.agent.agent, size: P.iconSize, theme: model.theme, fallbackColor: tokens.frameIcons)
                     .padding(.trailing, P.iconToText)
                 Text(row.name)
                     .font(Fonts.frameTitle.swiftUI)

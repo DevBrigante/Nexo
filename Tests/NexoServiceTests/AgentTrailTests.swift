@@ -48,6 +48,39 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(earlier[1].began == day && earlier[1].hasStarted)
     }
 
+    @Test func `a conversation that Codex left is a doubt until the next one is known`() throws {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, found(1), to: &trail)
+        trail.leftConversation(of: run(1)) { $0 == id(1) }
+        #expect(try trail.conversations(before: [run(9)]).map(\.id) == [id(1)])
+        trail.leftConversation(of: run(1)) { $0 == id(2) }
+        #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try trail.conversations(before: [run(9)]) }
+        trail.know(found(2), of: run(1))
+        #expect(try trail.conversations(before: [run(9)]).map(\.id) == [id(2)])
+        // Of one that is not there, there is nothing to leave.
+        trail.leftConversation(of: run(5)) { _ in false }
+        #expect(try trail.conversations(before: [run(9)]).count == 1)
+    }
+
+    @Test func `there is work to go on with only after another agent did some, and for who came to stay`() {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, nil, to: &trail)
+        #expect(trail.work(before: run(1)) == nil)
+        add(.claudeCode, 2, at: 100, found(1, hasStarted: false), to: &trail)
+        add(.codex, 3, at: 200, nil, to: &trail)
+        #expect(trail.work(before: run(3)) == nil)
+        add(.claudeCode, 4, at: 300, found(2), to: &trail)
+        // As `codex --version`.
+        add(.codex, 5, at: 400, for: 1, nil, to: &trail)
+        #expect(trail.work(before: run(5)) == nil)
+        add(.codex, 6, at: 500, for: 2, nil, to: &trail)
+        #expect(trail.work(before: run(6)) == .claudeCode && trail.work(before: run(9)) == nil)
+        // Nothing tells what Antigravity did, and a while is enough.
+        add(.antigravity, 7, at: 600, nil, to: &trail)
+        add(.codex, 8, at: 700, nil, to: &trail)
+        #expect(trail.work(before: run(8)) == .antigravity)
+    }
+
     @Test func `whoever asks does not get its own conversation back`() throws {
         var trail = AgentTrail()
         add(.claudeCode, 1, at: 0, found(1), to: &trail)
