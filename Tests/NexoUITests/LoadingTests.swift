@@ -291,7 +291,7 @@ struct LoadingTests {
         scene.window.layoutIfNeeded()
 
         // `TextPositionTests` checks the texts.
-        #expect(loading.progressBar.frame == CGRect(x: 399, y: 391, width: 322, height: 4))
+        #expect(loading.progressBar.frame == CGRect(x: 399, y: 386, width: 322, height: 8))
         #expect(scene.canvas.isTitleBar(CGPoint(x: 300, y: 20)))
 
         let tokens = Tokens.of(theme)
@@ -299,8 +299,12 @@ struct LoadingTests {
         #expect(image.color(10, 410).isClose(tokens.canvas))
         // The loading screen hides the toolbar behind it, as in restoreLoading.
         #expect(image.color(550, 15).isClose(tokens.canvas))
-        #expect(image.color(450, 393).isClose(tokens.blue))
-        #expect(image.color(710, 393).isClose(tokens.progressTrack))
+        // The part that is done has a gradient of its own.
+        let done = CGRect(x: 0, y: 0, width: 232, height: 8)
+        for x in [20, 200] {
+            #expect(image.color(399 + x, 390).isClose(Surface.progressFill.color(at: CGPoint(x: CGFloat(x) + 0.5, y: 4), in: done).color))
+        }
+        #expect(image.color(710, 390).isClose(tokens.progressTrack))
 
         // VoiceOver sees only the loading view and its progress indicator, nothing behind it.
         #expect(scene.canvas.accessibilityChildren()?.count == 1)
@@ -386,7 +390,7 @@ struct ScreenPolishTests {
         let version = DialogView(.otherVersion(HelloResponse(version: 4, terminals: []), home: "/"), theme: .light) { _ in }
         version.frame = CGRect(origin: .zero, size: Metrics.window)
         version.layout()
-        #expect(abs(version.card.frame.width - 619) <= 2, "\(version.card.frame.width)")
+        #expect(abs(version.card.frame.width - 615) <= 2, "\(version.card.frame.width)")
         // The ones on the canvas are lighter.
         for style in [ActionButton.Style.canvas, .canvasPrimary] {
             #expect(ActionButton("a", style: style, theme: .light).label.font == Fonts.inter(13, weight: 400))

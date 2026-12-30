@@ -604,6 +604,7 @@ final class NoticeView: NSView {
     private var tokens: Tokens
     private let face: SurfaceView
     private lazy var icon = FaceView { [unowned self] in drawIcon() }
+    private var isArriving = false
 
     init(_ notice: CanvasNotice, theme: Theme, onAction: @escaping () -> Void) {
         self.notice = notice
@@ -668,7 +669,7 @@ final class NoticeView: NSView {
         return button.map { A.actionGap + $0.label.naturalWidth + Metrics.Button.smallPadding * 2 + A.actionEnd } ?? A.padding
     }
 
-    func place(in area: CGRect, bottomInset: CGFloat = Metrics.Notice.bottomInset) {
+    func place(in area: CGRect, bottomInset: CGFloat? = nil) {
         typealias A = Metrics.Notice
         text.text = notice.text
         let limit = min(A.maxWidth, area.width - A.margin * 2)
@@ -678,7 +679,10 @@ final class NoticeView: NSView {
             text.font = font
             if wanted() <= limit { break }
         }
-        let width = min(wanted(), limit)
+        let width = min(wanted(), limit), side = (area.width - width) / 2
+        // The bars in the corners of the canvas stay in reach.
+        let isBetweenBars = side >= Metrics.ZoomControls.size.width + Metrics.ZoomControls.margin + A.aboveZoomControls
+        let bottomInset = bottomInset ?? (isBetweenBars ? A.bottomInset : A.aboveBars)
         frame = CGRect(
             x: (area.midX - width / 2).rounded(), y: area.maxY - bottomInset - A.height,
             width: width, height: A.height
@@ -688,8 +692,29 @@ final class NoticeView: NSView {
 
     override var isFlipped: Bool { true }
 
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        isArriving = window != nil
+    }
+
+    /// Once, with its layer alone: nothing is drawn again.
+    private func arrive() {
+        guard isArriving, !bounds.isEmpty else { return }
+        isArriving = false
+        let isStill = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        func animate(_ path: String, from start: CGFloat) {
+            let animation = CABasicAnimation(keyPath: path)
+            animation.fromValue = start
+            animation.duration = isStill ? Metrics.Motion.reduced : Metrics.Motion.notice
+            layer?.add(animation, forKey: path)
+        }
+        animate("opacity", from: 0)
+        if !isStill { animate("transform.translation.y", from: Metrics.Notice.rise) }
+    }
+
     override func layout() {
         super.layout()
+        arrive()
         typealias A = Metrics.Notice
         face.frame = bounds
         icon.frame = CGRect(x: A.padding, y: (bounds.height - A.icon) / 2, width: A.icon, height: A.icon)

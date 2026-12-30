@@ -16,10 +16,14 @@ final class LoadingView: NSView {
         view.title.text = "Preparando a atualização"
         view.subtitle.text = "Salvando os terminais…"
         view.progressBar.removeFromSuperview()
-        let activity = NSHostingView(rootView: IndeterminateBar(tokens: .of(theme), maxWidth: Metrics.Loading.barWidth))
+        let activity = NSHostingView(rootView: bar(.of(theme)))
         view.activity = activity
         view.addSubview(activity)
         return view
+    }
+
+    private static func bar(_ tokens: Tokens) -> IndeterminateBar {
+        IndeterminateBar(tokens: tokens, maxWidth: Metrics.Loading.barWidth, height: Metrics.Progress.height)
     }
 
     var progress: Double {
@@ -30,9 +34,9 @@ final class LoadingView: NSView {
     init(project: String, progress: Double, theme: Theme) {
         let tokens = Tokens.of(theme), text = "Reabrindo \(CleanName.clean(project))"
         self.tokens = tokens
-        title = TextLabel(text, font: Fonts.loadingTitle, color: tokens.text.ns, centered: true)
+        title = TextLabel(text, font: Fonts.heading, color: tokens.text.ns, centered: true)
         progressBar = ProgressBarView(label: text, progress: progress, theme: theme)
-        subtitle = TextLabel("Carregando posições…", font: Fonts.secondaryText, color: tokens.secondary.ns, centered: true)
+        subtitle = TextLabel("Carregando posições…", font: Fonts.body, color: tokens.secondary.ns, centered: true)
         super.init(frame: .zero)
         for view in [title, progressBar, subtitle] { addSubview(view) }
         setAccessibilityElement(false)
@@ -46,7 +50,7 @@ final class LoadingView: NSView {
         tokens = .of(theme)
         title.color = tokens.text.ns
         progressBar.apply(theme)
-        activity?.rootView = IndeterminateBar(tokens: tokens, maxWidth: Metrics.Loading.barWidth)
+        activity?.rootView = Self.bar(tokens)
         subtitle.color = tokens.secondary.ns
         needsDisplay = true
     }
@@ -66,8 +70,8 @@ final class LoadingView: NSView {
         let textX = ((bounds.width - textWidth) / 2).rounded()
         title.place(x: textX, midY: bounds.midY + L.titleOffsetY, width: textWidth)
         progressBar.frame = CGRect(
-            x: ((bounds.width - barWidth) / 2).rounded(), y: (bounds.midY + L.barOffsetY).rounded(),
-            width: barWidth, height: L.barHeight
+            x: ((bounds.width - barWidth) / 2).rounded(), y: (bounds.midY - Metrics.Progress.height / 2).rounded(),
+            width: barWidth, height: Metrics.Progress.height
         )
         activity?.frame = progressBar.frame
         subtitle.place(x: textX, midY: bounds.midY + L.subtitleOffsetY, width: textWidth)
@@ -117,12 +121,13 @@ final class ProgressBarView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func draw(_ dirtyRect: NSRect) {
-        let radius = Metrics.Loading.barRadius
+        let radius = bounds.height / 2
         tokens.progressTrack.ns.setFill()
         NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius).fill()
         let filled = (bounds.width * CGFloat(progress)).rounded()
         guard filled > 0 else { return }
-        tokens.blue.ns.setFill()
-        NSBezierPath(roundedRect: CGRect(x: 0, y: 0, width: filled, height: bounds.height), xRadius: radius, yRadius: radius).fill()
+        guard let context = NSGraphicsContext.current?.cgContext else { return }
+        let done = CGRect(x: 0, y: 0, width: filled, height: bounds.height)
+        Surface(fill: .linear(Surface.progressFill)).draw(in: done, radius: radius, context: context)
     }
 }
