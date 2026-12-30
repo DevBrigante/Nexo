@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 @testable import NexoProcess
 @testable import NexoProtocol
 @testable import NexoService
@@ -118,6 +119,86 @@ struct TerminalSurfaceTests {
             x: Metrics.Terminal.margin + CGFloat(columns.lowerBound) * width, y: Metrics.Terminal.topMargin + CGFloat(row) * height,
             width: CGFloat(columns.count) * width, height: height
         ).insetBy(dx: 1, dy: 1)
+    }
+
+    // MARK: Fonts
+
+    /// The faces SwiftTerm draws with, which it keeps to itself, each with the fonts it asks after its own.
+    private func faces() throws -> [(style: String, font: NSFont)] {
+        let all = try #require(Mirror(reflecting: screen).superclassMirror?.descendant("fontSet"))
+        return try ["normal", "bold", "italic", "boldItalic"].map { style in
+            (style, try #require(Mirror(reflecting: all).descendant(style) as? NSFont))
+        }
+    }
+
+    /// The font macOS picks for a symbol in one of those faces, and how far the symbol goes.
+    private func pick(_ symbol: Character, _ face: NSFont) throws -> (font: NSFont, file: String?, width: Double) {
+        // As SwiftTerm does, what may also be an emoji asks for its form of text.
+        let isBoth = symbol.unicodeScalars.contains { $0.properties.isEmoji && !$0.properties.isEmojiPresentation }
+        let text = NSAttributedString(string: String(symbol) + (isBoth ? "\u{FE0E}" : ""), attributes: [.font: face])
+        let line = CTLineCreateWithAttributedString(text)
+        let run = try #require((CTLineGetGlyphRuns(line) as? [CTRun])?.first)
+        let font = try #require((CTRunGetAttributes(run) as NSDictionary)[kCTFontAttributeName as String] as? NSFont)
+        let file = CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL
+        return (font, file?.lastPathComponent, CTLineGetTypographicBounds(line, nil, nil, nil))
+    }
+
+    @Test func `a symbol comes from the font of the design, then from the reserve, and only then from macOS`() throws {
+        for (style, face) in try faces() {
+            for (symbols, file) in [
+                ("aÇ│╭█▌●○•↑↓←→↳↵", Fonts.monoFile),
+                ("❯✶✓✗⌘⌥⌃⎋◯◉◆◇■□▸▹►∴≡\u{E0A0}\u{E0B0}\u{E0B2}", Fonts.reserveFile),
+            ] {
+                for symbol in symbols {
+                    let found = try pick(symbol, face)
+                    #expect(found.file == file && found.font.pointSize == Fonts.terminal.pointSize, "\(symbol) \(style)")
+                    #expect(abs(found.width - 8.1) < 0.001, "\(symbol) \(style): \(found.width)")
+                }
+            }
+            for symbol in "⏺✻✢✳✽⎿⏵⏸✔✘◐☐☒☑ℹ★☆⠋" {
+                let file = try pick(symbol, face).file
+                #expect(file != nil && !Fonts.files.contains(file ?? ""), "\(symbol) \(style)")
+            }
+        }
+        // The reserve is as bold as the letters around it.
+        let all = try faces()
+        #expect(try pick("✓", all[0].font).font != pick("✓", all[1].font).font)
+    }
+
+    @Test func `no font of the terminal is taller than its line`() {
+        for font in [Fonts.terminal, Fonts.terminalReserve] {
+            #expect(Fonts.naturalLineHeight(of: font) <= Metrics.Terminal.lineHeight)
+        }
+        // The library measures the cell by the first one alone.
+        #expect(screen.fallbackFonts == [Fonts.terminalReserve] && screen.caretFrame.size == CGSize(width: 8, height: 19))
+    }
+
+    /// In all the four styles.
+    @Test(arguments: ["0", "1", "3", "1;3"])
+    func `a symbol from any font stays in its cell, and the letters after it in their columns`(style: String) throws {
+        // Of the font of the design, of the reserve and of macOS, side by side.
+        let symbols = Array("❯⏺│⠋●✓✗✶◆■✻⎿☐⚠⌘⏸✳\u{E0B0}"), last = symbols.count * 2
+        // The last line has the letter alone, to compare with the one after the symbols.
+        show("\u{1B}[?25l\u{1B}[\(style)m\r\n" + symbols.map { "\($0) " }.joined() + "g\r\n\r\ng")
+        let row = cells()[1]
+        #expect(symbols.indices.allSatisfy { row[$0 * 2].text == String(symbols[$0]) && row[$0 * 2].width == 1 })
+        #expect(row[last].text == "g")
+
+        let image = try self.image(), paper = TerminalPalette.of(.light).background
+        func ink(_ area: CGRect) -> [Int] {
+            (Int(area.minY)..<Int(area.maxY)).flatMap { y in
+                (Int(area.minX)..<Int(area.maxX)).map { x in Int(paper.r) - image.red(x, y, over: paper) }
+            }
+        }
+        func isBlank(_ area: CGRect) -> Bool { ink(area).allSatisfy { abs($0) < 24 } }
+        for (index, symbol) in symbols.enumerated() {
+            #expect(!isBlank(area(row: 1, columns: index * 2..<index * 2 + 1)), "\(symbol) shows")
+            #expect(isBlank(area(row: 1, columns: index * 2 + 1..<index * 2 + 2)), "\(symbol) goes into the next cell")
+        }
+        for row in [0, 2] { #expect(isBlank(area(row: row, columns: 0..<last)), "nothing goes into line \(row)") }
+        // The same letter, in the same place of its cell: neither the column nor the line it sits on moved.
+        let after = ink(area(row: 1, columns: last..<last + 1)), alone = ink(area(row: 3, columns: 0..<1))
+        #expect(!alone.allSatisfy { abs($0) < 24 } && after == alone)
     }
 
     // MARK: Grid

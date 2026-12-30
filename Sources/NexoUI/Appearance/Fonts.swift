@@ -3,10 +3,12 @@ import CoreText
 
 @MainActor
 enum Fonts {
-    nonisolated static let sansFile = "InterVariable.ttf"
-    nonisolated static let monoFile = "JetBrainsMono-Variable.ttf"
-    nonisolated static let files = [sansFile, monoFile]
-    nonisolated static let licenses = ["Inter-LICENSE.txt", "JetBrainsMono-LICENSE.txt"]
+    nonisolated static let sansFile = "InstrumentSans.ttf"
+    nonisolated static let monoFile = "GeistMono.ttf"
+    /// See `terminalReserve`.
+    nonisolated static let reserveFile = "JetBrainsMono-Variable.ttf"
+    nonisolated static let files = [sansFile, monoFile, reserveFile]
+    nonisolated static let licenses = ["InstrumentSans-LICENSE.txt", "GeistMono-LICENSE.txt", "JetBrainsMono-LICENSE.txt"]
     /// Of the text of the design, from the largest to the smallest.
     static var display: NSFont { inter(42, weight: 600) }
     static var heading: NSFont { inter(23, weight: 600) }
@@ -19,21 +21,27 @@ enum Fonts {
     static var caption: NSFont { inter(13, weight: 400) }
     static var strongCaption: NSFont { inter(13, weight: 500) }
 
-    static var frameTitle: NSFont { inter(14, weight: 600) }
-    static var footer: NSFont { mono(11) }
+    static var frameTitle: NSFont { inter(16, weight: 600) }
+    static var footer: NSFont { inter(12.5, weight: 400) }
     /// SwiftTerm asks macOS for the bold of this font, and macOS only finds it when the font was found by name. The name
     /// may lead to a copy installed on this Mac, and then the one from the app file stays, without bold.
     ///
     /// The app carries no italic of this font. SwiftTerm writes italic with the one installed on this Mac, if there is
     /// one, and upright otherwise.
-    static let terminal: NSFont = {
-        let font = mono(13.5) as CTFont
+    static let terminal = terminalFont(monoFile)
+    /// Has some of the symbols the agents write that the other one does not, such as `❯`, `✓` and `◆`, with a cell of the same
+    /// width. What neither has comes from macOS.
+    static let terminalReserve = terminalFont(reserveFile)
+
+    private static func terminalFont(_ name: String) -> NSFont {
+        let font = mono(13.5, file: name) as CTFont
         let named = CTFontCreateWithName(CTFontCopyPostScriptName(font), CTFontGetSize(font), nil)
         func file(_ font: CTFont) -> URL? { CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL }
         guard file(named) == file(font) else { return font }
         let descriptor = CTFontDescriptorCreateWithAttributes([kCTFontFeatureSettingsAttribute: withoutLigatures] as CFDictionary)
         return CTFontCreateCopyWithAttributes(named, CTFontGetSize(font), nil, descriptor)
-    }()
+    }
+
     /// What makes the line of the terminal font as tall as in the design. SwiftTerm rounds the line up to a whole point:
     /// aiming at the middle of the last one, no rounding error adds another.
     static var terminalLineSpacing: CGFloat {
@@ -163,14 +171,15 @@ enum Fonts {
         failures
     }
 
+    /// The text of the interface. The name is the one of the font it had first.
     static func inter(_ size: CGFloat, weight: CGFloat) -> NSFont {
         font(Key(file: sansFile, size: size, weight: weight)) {
             .systemFont(ofSize: size, weight: systemWeight(weight))
         }
     }
 
-    static func mono(_ size: CGFloat, weight: CGFloat = 400) -> NSFont {
-        font(Key(file: monoFile, size: size, weight: weight)) {
+    static func mono(_ size: CGFloat, weight: CGFloat = 400, file: String = monoFile) -> NSFont {
+        font(Key(file: file, size: size, weight: weight)) {
             .monospacedSystemFont(ofSize: size, weight: systemWeight(weight))
         }
     }
@@ -189,15 +198,9 @@ enum Fonts {
               let base = list.first
         else { return nil }
 
-        var axes: [NSNumber: NSNumber] = [axis("wght"): NSNumber(value: Double(key.weight))]
         var attributes: [CFString: Any] = [:]
-        if key.file == sansFile {
-            // Optical size follows the point size, as in the design study (CoreText clamps it to the axis range).
-            axes[axis("opsz")] = NSNumber(value: Double(key.size))
-        } else {
-            attributes[kCTFontFeatureSettingsAttribute] = withoutLigatures
-        }
-        attributes[kCTFontVariationAttribute] = axes
+        if key.file != sansFile { attributes[kCTFontFeatureSettingsAttribute] = withoutLigatures }
+        attributes[kCTFontVariationAttribute] = [axis("wght"): NSNumber(value: Double(key.weight))]
         let descriptor = CTFontDescriptorCreateCopyWithAttributes(base, attributes as CFDictionary)
         return CTFontCreateWithFontDescriptor(descriptor, key.size, nil) as NSFont
     }

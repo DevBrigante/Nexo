@@ -93,12 +93,40 @@ struct SurfaceTests {
             let plain = Surface.of(kind, theme, options: DisplayOptions(reducesTransparency: true))
             #expect(plain.fill == .solid(AlphaColor(color: Surface.solid(kind, theme), alpha: 1)))
             #expect(plain.glow == nil && plain.spot == nil)
-            #expect(Contrast.ratio(Surface.textColor(on: kind, theme), Surface.solid(kind, theme)) >= 4.5, "\(kind)")
+            for state in Surface.State.allCases {
+                let solid = Surface.solid(kind, theme), overlay = Surface.of(kind, theme, state: state).overlay
+                #expect(Contrast.ratio(Surface.textColor(on: kind, theme), overlay?.over(solid) ?? solid) >= 4.5, "\(kind) \(state)")
+            }
         }
         for kind in [Surface.Kind.field, .subtle, .primary, .menu, .frame] {
             let edge = try #require(Surface.of(kind, theme, options: DisplayOptions(increasesContrast: true)).edge)
             #expect(edge.width >= 1 && edge.gradient.stops.allSatisfy { $0.color.alpha == 1 && $0.color.color == strong.secondary })
         }
+        // The one with the keyboard still stands out among the others.
+        let focused = try #require(Surface.of(.focusedFrame, theme, options: DisplayOptions(increasesContrast: true)).edge)
+        #expect(focused.width == 2 && focused.gradient.stops.allSatisfy { $0.color == AlphaColor(color: strong.accent, alpha: 1) })
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `a switch that is off shows its track on a dialog and on the window`(theme: Theme) throws {
+        let off = Surface.of(.switchOff, theme), line = try #require(off.edge?.gradient.stops.first).color.color
+        #expect(off.edge?.width == 1 && off.fill == .solid(AlphaColor(color: Tokens.of(theme).progressTrack, alpha: 1)))
+        for background in Self.ends(of: .menu, theme) + Self.ends(of: .window, theme) {
+            #expect(Contrast.ratio(line, background) >= 3, "\(background)")
+        }
+    }
+
+    @Test(arguments: Theme.allCases)
+    func `an icon of the rail and the name of a project read well, whatever the pointer does`(theme: Theme) {
+        let t = Tokens.of(theme), well = Self.ends(of: .well, theme)
+        for state in Surface.State.allCases {
+            let raised = Self.ends(of: .raised, theme).map { Surface.of(.raised, theme, state: state).overlay?.over($0) ?? $0 }
+            #expect(raised.allSatisfy { Contrast.ratio(t.text, $0) >= 4.5 && Contrast.ratio(t.blue, $0) >= 3 }, "\(state)")
+        }
+        for color in Surface.activeItemText(theme).stops.map(\.color.color) {
+            #expect(Self.ends(of: .raised, theme).allSatisfy { Contrast.ratio(color, $0) >= 4.5 })
+        }
+        #expect(well.allSatisfy { Contrast.ratio(t.secondary, Surface.pointer(.hovered, theme)?.over($0) ?? $0) >= 4.5 })
     }
 
     @Test(arguments: Theme.allCases)
@@ -285,10 +313,17 @@ struct SurfacePaintingTests {
         scene.key(" ", code: 49)
         #expect(clicks == 1 && button.isAccessibilityFocused())
         let closed = try scene.screenshot(button).color(8, 26)
+        // Pressed it rises, darker than the one that is open.
+        let press = scene.pointer(.mouseMoved, CGPoint(x: 326, y: 326))
+        button.mouseDown(with: press)
+        let pressed = try scene.screenshot(button).color(8, 26)
+        button.mouseUp(with: press)
         button.isOpen = true
-        #expect(try scene.screenshot(button).color(8, 26) != closed)
+        let open = try scene.screenshot(button).color(8, 26)
+        #expect(open != closed && pressed != closed && pressed != open)
+        let before = clicks
         button.isEnabled = false
-        #expect(!button.accessibilityPerformPress() && clicks == 1)
+        #expect(!button.accessibilityPerformPress() && clicks == before)
     }
 
     @Test func `the longest notices fit in the smallest window`() {

@@ -143,40 +143,35 @@ struct Surface: Sendable, Equatable {
     ) -> Surface {
         var surface = base(kind, theme)
         surface.overlay = overlay(kind, theme, state)
-        // Lighter than this, the text of the button would be hard to read. Its glow answers instead.
-        if kind == .primary, state == .hovered, let glow = surface.glow {
-            surface.glow = Shade(color: AlphaColor(color: glow.color.color, alpha: hoveredGlow), y: glow.y, blur: glow.blur)
-        }
         if options.reducesTransparency {
             surface.fill = .solid(AlphaColor(color: solid(kind, theme), alpha: 1))
             surface.spot = nil
             surface.glow = nil
         }
         if options.increasesContrast, kind != .window {
-            let line = AlphaColor(color: Tokens.of(theme, strong: true).secondary, alpha: 1)
-            surface.edge = Edge(gradient: SurfaceGradient(180, [(line, 0), (line, 1)]), width: max(1, surface.edge?.width ?? 1))
+            let tokens = Tokens.of(theme, strong: true), isInFocus = kind == .focusedFrame
+            let line = AlphaColor(color: isInFocus ? tokens.accent : tokens.secondary, alpha: 1)
+            surface.edge = Edge(
+                gradient: SurfaceGradient(180, [(line, 0), (line, 1)]), width: isInFocus ? Metrics.focus : max(1, surface.edge?.width ?? 1)
+            )
         }
         return surface
     }
 
-    private static let hoveredGlow: CGFloat = 0.7
-
     private static func overlay(_ kind: Kind, _ theme: Theme, _ state: State) -> AlphaColor? {
-        // Those with a strong color of their own do not follow the theme.
-        let isStrong = [.primary, .destructive, .create].contains(kind)
-        switch state {
-        case .normal: return nil
-        case .hovered where kind == .primary: return nil
-        case .hovered where isStrong: return AlphaColor(0xFFFFFF, 0.10)
-        case .hovered: return pointer(.hovered, theme)
-        // As dark as the others, it would leave the red letters of the light theme hard to read.
-        case .pressed where kind == .destructive && theme == .light: return AlphaColor(0x000000, 0.05)
-        case .pressed where isStrong: return AlphaColor(0x000000, 0.16)
-        case .pressed: return pointer(.pressed, theme)
+        // As dark as anything else, it would leave the red letters of the light theme hard to read.
+        if kind == .destructive, theme == .light, state == .pressed { return AlphaColor(0x19285A, 0.08) }
+        // The blue ones are the same in both themes, and so is what the pointer does to them.
+        guard [.primary, .create].contains(kind) else { return pointer(state, theme) }
+        return switch state {
+        case .normal: nil
+        // The design has 0.05, and with it white letters on the violet end would be just below 4.5.
+        case .hovered: AlphaColor(0xFFFFFF, kind == .primary ? 0.04 : 0.05)
+        case .pressed: AlphaColor(0x000000, 0.16)
         }
     }
 
-    /// What the pointer puts over anything without a strong color, also where there is no surface.
+    /// What the pointer puts over anything but the blue buttons, also where there is no surface.
     static func pointer(_ state: State, _ theme: Theme) -> AlphaColor? {
         switch (state, theme) {
         case (.normal, _): nil
@@ -211,7 +206,7 @@ struct Surface: Sendable, Equatable {
     /// The color that stands for the edge of a frame while the canvas shows it at less than half of its size.
     static func solidEdge(ofFrameInFocus isInFocus: Bool, _ theme: Theme) -> ColorValue {
         switch theme {
-        case .light: ColorValue(isInFocus ? 0x5E93F2 : 0xD3D8E4)
+        case .light: ColorValue(isInFocus ? 0x2261F0 : 0xD3D8E4)
         case .dark: ColorValue(isInFocus ? 0x5C86C9 : 0x33353C)
         }
     }
@@ -280,19 +275,19 @@ struct Surface: Sendable, Equatable {
             let edge = isLight
                 ? SurfaceGradient(160, [(AlphaColor(0xFFFFFF), 0), (AlphaColor(0x19285A, 0.12), 0.4), (AlphaColor(0x19285A, 0.10), 1)])
                 : SurfaceGradient(160, [(AlphaColor(0xFFFFFF, 0.26), 0), (AlphaColor(0xFFFFFF, 0.05), 0.34), (AlphaColor(0xFFFFFF, 0.04), 1)])
-            return Surface(fill: header(0x1F2025), edge: Edge(gradient: edge, width: 1))
+            return Surface(fill: header(0x22232A), edge: Edge(gradient: edge, width: 1))
         case .focusedFrame:
             let edge = isLight
                 ? SurfaceGradient(150, [
-                    (AlphaColor(0x3781FC, 0.85), 0), (AlphaColor(0x19285A, 0.10), 0.3), (AlphaColor(0x19285A, 0.10), 0.74),
-                    (AlphaColor(0x6E5AFF, 0.55), 1),
+                    (AlphaColor(0x2261F0), 0), (AlphaColor(0x2261F0, 0.42), 0.34), (AlphaColor(0x5A5AF5, 0.36), 0.7),
+                    (AlphaColor(0x6E5AFF), 1),
                 ])
                 : SurfaceGradient(150, [
                     (AlphaColor(0x82B4FF, 0.8), 0), (AlphaColor(0xFFFFFF, 0.08), 0.3), (AlphaColor(0xFFFFFF, 0.05), 0.74),
                     (AlphaColor(0x5A6EFF, 0.5), 1),
                 ])
             return Surface(
-                fill: header(0x22242B), edge: Edge(gradient: edge, width: 1),
+                fill: header(0x262932), edge: Edge(gradient: edge, width: 1),
                 shadow: isLight ? Shade(color: AlphaColor(0x283C78, 0.17), y: 22, blur: 50) : Shade(color: AlphaColor(0, 0.5), y: 24, blur: 60)
             )
         case .menu:
@@ -313,7 +308,10 @@ struct Surface: Sendable, Equatable {
                 inner: [isLight ? Shade(color: AlphaColor(0x19285A, 0.13), y: 1, blur: 4) : Shade(color: AlphaColor(0, 0.5), y: 2, blur: 6)],
                 shadow: Shade(color: AlphaColor(0xFFFFFF, isLight ? 1 : 0.07), y: 1)
             )
-        case .key, .switchOff: return Surface(fill: .solid(plain))
+        case .key: return Surface(fill: .solid(plain))
+        case .switchOff:
+            let line = AlphaColor(color: Tokens.of(theme, strong: false).trackBorder, alpha: 1)
+            return Surface(fill: .solid(plain), edge: Edge(gradient: SurfaceGradient(180, [(line, 0), (line, 1)]), width: 1))
         case .disc:
             return Surface(
                 fill: down((0xFFFFFF, 0xEFF2F8), (0x2B2D34, 0x1D1E22)), edge: isLight ? line(0.09, 0) : nil, inner: [topLight(0.14)],
@@ -323,7 +321,7 @@ struct Surface: Sendable, Equatable {
         case .primary:
             return Surface(
                 fill: .linear(SurfaceGradient(115, [
-                    (AlphaColor(0x54B4FF), -0.14), (AlphaColor(0x2A68FB), 0.14), (AlphaColor(0x2456FA), 0.48), (AlphaColor(0x7E52F6), 1),
+                    (AlphaColor(0x3B88F6), 0), (AlphaColor(0x225CEE), 0.14), (AlphaColor(0x2456FA), 0.48), (AlphaColor(0x7E52F6), 1),
                 ], leadLimit: primaryLead)),
                 inner: [Shade(color: AlphaColor(0xFFFFFF, 0.6), y: 1, blur: 1)],
                 glow: Shade(color: AlphaColor(0x376EFC, 0.42), blur: 22)
@@ -359,6 +357,13 @@ struct Surface: Sendable, Equatable {
 
     /// Along the gradient of the main button: its lightest part ends here, and white letters start after it.
     static let primaryLead: CGFloat = 16
+    /// The letters of the name of the project on the screen.
+    static func activeItemText(_ theme: Theme) -> SurfaceGradient {
+        let (first, last, end): (UInt32, UInt32, CGFloat) = theme == .light ? (0x1A49BC, 0x14161D, 0.7) : (0x8CC4FF, 0xFFFFFF, 0.6)
+        return SurfaceGradient(90, [(AlphaColor(first), 0), (AlphaColor(last), end)])
+    }
+    /// What shows how much is done, over its track.
+    static let progressFill = SurfaceGradient(90, ColorValue(0x4AA5FF), ColorValue(0x2456FA))
     /// How far the gradient of a frame goes down.
     static let frameHeader: CGFloat = 56
 }

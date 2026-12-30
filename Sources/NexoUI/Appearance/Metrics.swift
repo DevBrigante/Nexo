@@ -441,7 +441,7 @@ enum Metrics {
         /// Past the frames it aligns.
         static let guideOverhang: CGFloat = 24
         static let previousPlaceDash: [CGFloat] = [5, 4]
-        static let previousPlaceThickness: CGFloat = 1
+        static let previousPlaceThickness: CGFloat = 1.5
     }
 
     /// A label right under what it is about.
@@ -510,6 +510,22 @@ enum Metrics {
         static let reconnectBottom: CGFloat = 24
     }
 
+    /// Of a wire in the new look. `Wire` has the ones in use until the wires change. In the document, as the rest of it.
+    enum WireLook {
+        static let thickness: CGFloat = 2.2
+        /// The light along the line.
+        static let halo: CGFloat = 7
+        static let haloOpacity: CGFloat = 0.16
+        static let dash: [CGFloat] = [2, 7]
+        /// The circle where it leaves a terminal, and the ring that sets it apart from what is behind.
+        static let end: CGFloat = 13
+        static let endRing: CGFloat = 3
+        /// The same, of the circle in the middle, with its icon.
+        static let mark: CGFloat = 32
+        static let markRing: CGFloat = 4
+        static let markIcon: CGFloat = 18
+    }
+
     /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of
     /// a line to the top of what comes next.
     enum WirePanel {
@@ -572,6 +588,13 @@ enum Metrics {
         /// Of each press of an arrow, in the document, and with Shift.
         static let step: CGFloat = 10
         static let longStep: CGFloat = 50
+    }
+
+    /// A group on the canvas in the new look, a capsule. `Group` has the ones in use until the groups change.
+    enum GroupNode {
+        static let height: CGFloat = 42
+        static let padding: CGFloat = 20
+        static let ring: CGFloat = 4
     }
 
     /// What is only of a group. The rest is as in `WirePanel`, and the advances too.
@@ -1164,6 +1187,28 @@ enum Metrics {
         static let footerHeight: CGFloat = 46
         static let footerLeading: CGFloat = 32
         static let emptyTitleLines = 2
+    }
+
+    /// The card of the map in the new look, in the corner of the canvas. `MapPanel` has the ones in use until the map changes.
+    enum Map {
+        static let width: CGFloat = 300
+        static let radius: CGFloat = 26
+        static let padding: CGFloat = 14
+        /// To the right and to the bottom of the window.
+        static let margin: CGFloat = 34
+        static let mini = CGSize(width: 272, height: 150)
+        static let miniRadius: CGFloat = 16
+        /// The outline of what the canvas shows.
+        static let viewBorder: CGFloat = 2
+        static let viewRadius: CGFloat = 10
+        static let zoomRow: CGFloat = 44
+        static let zoomTop: CGFloat = 8
+        static let zoomButton: CGFloat = 36
+        static let zoomValue: CGFloat = 52
+        /// Of each branch in the list, a capsule.
+        static let row: CGFloat = 40
+        static let rowPadding: CGFloat = 12
+        static let rowIconGap: CGFloat = 10
     }
 
     enum MapPanel {
