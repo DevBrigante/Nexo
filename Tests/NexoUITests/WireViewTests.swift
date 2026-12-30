@@ -36,6 +36,9 @@ struct WireViewTests {
         let view = try scene.showWire(from: frames[0], to: frames[1])
         #expect(!view.isHidden && view.path?.start == CGPoint(x: 534, y: 225) && view.path?.end == CGPoint(x: 637, y: 269))
         #expect(view.path?.control == CGPoint(x: 579, y: 315))
+        // With the camera at the origin the desk clips the line without moving the sign.
+        let sign = try #require(view.path?.middle)
+        #expect(scene.canvas.convert(sign, from: view.superview) == CGPoint(x: 582.25, y: 281))
         for theme in [NSAppearance.Name.aqua, .darkAqua] {
             scene.window.appearance = NSAppearance(named: theme)
             try scene.showWire(from: frames[0], to: frames[1])

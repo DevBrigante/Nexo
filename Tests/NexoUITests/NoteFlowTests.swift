@@ -423,7 +423,7 @@ struct NoteFlowTests {
         // These would go over the ones of the selection.
         #expect(note.text.linkTextAttributes?[.foregroundColor] == nil && selected[.underlineStyle] == nil)
         let link = storage.attributes(at: 4, effectiveRange: nil)
-        #expect(link[.foregroundColor] as? NSColor == tokens.blue.ns)
+        #expect(link[.foregroundColor] as? NSColor == tokens.noteLink.ns)
         #expect(link[.underlineStyle] as? Int == NSUnderlineStyle.single.rawValue)
         #expect(storage.attribute(.underlineStyle, at: 0, effectiveRange: nil) == nil)
     }
@@ -627,8 +627,13 @@ struct NoteFlowTests {
 
     @Test func `an empty note has its hint beside the insertion point`() async throws {
         let desk = await NoteDesk(), note = try desk.draw(), hint = note.paper.placeholder
-        // Around 61 from the top of the note, which puts the letters on this line.
-        #expect(hint.frame.minX == 29 && abs(note.paper.frame.minY + hint.baseline - 66.4) <= 0.5)
+        // The first line is a title. The smaller hint is centered beside its insertion point.
+        let start = note.paper.convert(note.text.textContainerOrigin, from: note.text)
+        let font = try #require(note.text.typingAttributes[.font] as? NSFont)
+        let middle = hint.baseline - (hint.font.ascender + hint.font.descender) / 2
+        #expect(hint.frame.minX == 29 && hint.frame.minX - start.x == 9)
+        #expect(abs(middle - start.y - Fonts.naturalLineHeight(of: font) / 2) <= 0.5)
+        #expect(abs(note.paper.frame.minY + hint.baseline - 66.4) <= 0.5)
     }
 
     // MARK: Out of the canvas

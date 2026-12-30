@@ -95,6 +95,8 @@ final class NoteTextView: NSTextView {
         inlinePredictionType = .no
         writingToolsBehavior = .none
         showColors()
+        // An empty note has no change of text to give the insertion point its font.
+        styleTyping()
     }
 
     @available(*, unavailable)

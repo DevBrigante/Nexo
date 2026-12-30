@@ -69,6 +69,19 @@ private struct Pair {
 }
 
 @MainActor
+extension Scene {
+    /// Once the messages are in place, check the fixed rows in the same frame, at two pixels per point for the letters.
+    func expectPause(in panel: SidePanelHostView, reason: Int, divider: Int) throws {
+        let shot = try screenshot(pixelsPerPoint: 2), tokens = Tokens.of(.light)
+        let x = Int(panel.frame.minX) * 2, y = Int(panel.frame.minY) * 2
+        let line = [30, 200, 400].map { shot.color(x + $0 * 2, y + divider * 2) }
+        #expect(line.allSatisfy { $0.isClose(tokens.dialogBorder) }, "\(panel.frame), row \(divider): \(line)")
+        let title = CGRect(x: x + 26 * 2, y: y + reason * 2, width: (404 - 26) * 2, height: 18 * 2)
+        #expect(shot.has(tokens.warning, in: title), "\(panel.frame), row \(reason)")
+    }
+}
+
+@MainActor
 @Suite(.serialized, .timeLimit(.minutes(3)))
 struct WireScreensTests {
     @Test func `without a service a saved wire stays in the file, and nothing of it shows`() async throws {
@@ -755,14 +768,18 @@ struct WireScreensTests {
             let besideLeft = primaryLeft - Int(Metrics.WirePanel.buttonGap + look.besideWidth)
             let besideMidX = besideLeft + Int(look.besideWidth / 2)
             let shot = try pair.scene.screenshot(), card = shot.color(Int(frame.minX) + 34, midY)
+            let options = DisplayOptions.current
+            let menu = Surface.of(.menu, tokens.theme, options: options)
+            let primary = Surface.of(.primary, tokens.theme, options: options)
+            let subtle = Surface.of(.subtle, tokens.theme, options: options)
             // "Continuar", and "Desconectar" beside it, sampled inside the capsule away from the centered label.
-            #expect(Surface.of(.menu, tokens.theme).paints(card))
-            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(primaryLeft + 12, midY)))
-            #expect(Surface.of(.subtle, tokens.theme).paints(shot.color(besideLeft + 8, midY), over: card))
+            #expect(menu.paints(card))
+            #expect(primary.paints(shot.color(primaryLeft + 12, midY)))
+            #expect(subtle.paints(shot.color(besideLeft + 8, midY), over: card))
             // How far they are from the bottom; the subtle button has no glow below it.
-            #expect(Surface.of(.primary, tokens.theme).paints(shot.color(primaryMidX, end - 3)), "\(theme.rawValue) \(size)")
-            #expect(Surface.of(.subtle, tokens.theme).paints(shot.color(besideMidX, end - 3), over: card), "\(theme.rawValue) \(size)")
-            #expect(Surface.of(.menu, tokens.theme).paints(shot.color(besideMidX, end + 3)), "\(theme.rawValue) \(size)")
+            #expect(primary.paints(shot.color(primaryMidX, end - 3)), "\(theme.rawValue) \(size)")
+            #expect(subtle.paints(shot.color(besideMidX, end - 3), over: card), "\(theme.rawValue) \(size)")
+            #expect(menu.paints(shot.color(besideMidX, end + 3)), "\(theme.rawValue) \(size)")
             pair.scene.esc()
         }
     }
@@ -848,7 +865,7 @@ struct WireScreensTests {
     }
 
     @Test func `why a wire is paused stays in view with a long conversation`() async throws {
-        let pair = try await Pair(), wire = try await pair.connect(), tokens = Tokens.of(.light)
+        let pair = try await Pair(), wire = try await pair.connect()
         let questions: [AgentQuestion] = (1...12).map {
             .sample(
                 pair.claude.id, $0 == 12 ? .waiting(.paused) : .answered("Sim.", at: AgentQuestion.at(14, 38), isLate: false), number: $0, wire: wire
@@ -859,21 +876,14 @@ struct WireScreensTests {
         for (size, reason, divider) in [(Metrics.window, 173, 236), (Metrics.minWindow, 73, 128)] as [(CGSize, Int, Int)] {
             pair.scene.window.setContentSize(size)
             pair.scene.controller.wires.open(wire)
-            let panel = try #require(pair.canvas.wirePanel).frame
-            func isDivider(_ y: Int, _ shot: NSBitmapImageRep) -> Bool {
-                [30, 200, 400].allSatisfy { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(tokens.dialogBorder) }
-            }
-            func isReason(_ y: Int, _ shot: NSBitmapImageRep) -> Bool {
-                (26..<404).contains { shot.color(Int(panel.minX) + $0, Int(panel.minY) + y).isClose(tokens.warning) }
-            }
-            let isInPlace = await waitUntil {
-                guard let shot = try? pair.scene.screenshot() else { return false }
-                return isDivider(divider, shot) && (reason..<reason + 18).contains { isReason($0, shot) }
-            }
-            // Where they are, for when it is not there.
-            let shot = try pair.scene.screenshot(), rows = 0..<divider + 40
-            let dividers = rows.filter { isDivider($0, shot) }, reasons = rows.filter { isReason($0, shot) }
-            #expect(isInPlace, "\(size) \(panel): dividers at \(dividers), the color of the reason at \(reasons)")
+            let panel = try #require(pair.canvas.wirePanel)
+            try #require(await waitUntil {
+                pair.scene.window.layoutIfNeeded()
+                guard let list = Self.list(in: panel), let document = list.documentView else { return false }
+                let shown = list.documentVisibleRect
+                return shown.height > 0 && shown.minY > 0 && shown.maxY >= document.frame.height - 1
+            })
+            try pair.scene.expectPause(in: panel, reason: reason, divider: divider)
             pair.scene.esc()
         }
     }
@@ -881,7 +891,7 @@ struct WireScreensTests {
     /// In the smallest window the content is short of room, and what goes on below fades out.
     @Test func `the notice about the other company shows whole in the smallest window`() async throws {
         let (scene, _) = try await openScene(pair, Camera()), name = Agent.claudeCode.displayName
-        let menu = Surface.of(.menu, .light)
+        let menu = Surface.of(.menu, .light, options: .current)
         typealias W = Metrics.WirePanel
         let compact = W.compact
         // Between the divider below the names and the first line.
@@ -944,8 +954,8 @@ struct WireScreensTests {
         pair.scene.window.layoutIfNeeded()
         let tokens = Tokens.of(.light), before = try pair.scene.screenshot(), card = before.color(660, 657)
         // Sampled inside the left margin of each capsule, clear of the centered label.
-        #expect(Surface.of(.primary, .light).paints(before.color(910, 657)))
-        #expect(Surface.of(.subtle, .light).paints(before.color(775, 657), over: card))
+        #expect(Surface.of(.primary, .light, options: .current).paints(before.color(910, 657)))
+        #expect(Surface.of(.subtle, .light, options: .current).paints(before.color(775, 657), over: card))
         try pair.act(.toggleAnsweringBack)
         // The box of the other way.
         #expect(await waitUntil {
@@ -960,11 +970,11 @@ struct WireScreensTests {
         try pair.open()
         #expect(pair.form?.canConnect == false && pair.canvas.wirePanel?.frame.height == 636)
         let shot = try pair.scene.screenshot(), cardAfter = shot.color(660, 657)
-        let subtle = try #require(Surface.of(.subtle, .light).colors(over: cardAfter).first)
+        let subtle = try #require(Surface.of(.subtle, .light, options: .current).colors(over: cardAfter).first)
         let faded = AlphaColor(color: subtle, alpha: Surface.disabledOpacity).over(cardAfter)
         #expect(shot.color(910, 657).isNear(faded))
         // "Remover cabo", beside it.
-        #expect(Surface.of(.subtle, .light).paints(shot.color(758, 657), over: cardAfter))
+        #expect(Surface.of(.subtle, .light, options: .current).paints(shot.color(758, 657), over: cardAfter))
     }
 
     // MARK: Texts
