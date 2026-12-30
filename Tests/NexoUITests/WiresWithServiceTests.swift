@@ -67,7 +67,14 @@ private struct House {
 
     static func useWires(in scene: Scene) {
         scene.controller.environment.wires = { ConnectedWires($0, limit: .seconds(60)) }
+        scene.controller.environment.groups = { ConnectedGroups($0, limit: .seconds(60)) }
         scene.controller.wires.start()
+        scene.controller.groups.start()
+    }
+
+    /// The groups of this agent, with whom it may ask in each.
+    static func groups(of caller: AgentCaller, _ service: TestService) async -> [ConnectedGroup] {
+        (try? await service.core.connectedAgents(to: caller).groups) ?? []
     }
 
     /// Whom the service lets this agent talk to.
@@ -79,7 +86,11 @@ private struct House {
     var core: ServiceCore { service.core }
 
     func ask(_ text: String) -> Task<AskedQuestion, any Error> {
-        Task { [core, callers] in try await core.ask(callers[0], wire: nil, text) }
+        Task { [core, callers] in try await core.ask(callers[0], to: nil, text) }
+    }
+
+    func askAll(_ group: UUID, _ text: String) -> Task<[AskedQuestion]?, any Error> {
+        Task { [core, callers] in try await core.askAll(callers[0], AgentTag(of: group), text) }
     }
 
     /// As the hook at the end of a turn. Returns the question that it gets.
@@ -124,7 +135,7 @@ struct WiresWithServiceTests {
         try await scene.connectBoth()
         let connected = await House.connections(of: house.callers[0], house.service)
         #expect(connected.map(\.mayAsk) == [true] && connected.map(\.mayBeAsked) == [false])
-        #expect(scene.savedWires.map(\.id) == connected.map(\.id))
+        #expect(connected.map(\.id) == scene.savedWires.map { AgentTag(of: $0.id) })
 
         try scene.openWire()
         #expect(scene.conversation?.messages.isEmpty == true)
@@ -187,7 +198,7 @@ struct WiresWithServiceTests {
         #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
         try scene.act(.connect)
         #expect(await waitUntil { scene.looks == [.active] })
-        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [wire.id])
+        #expect(await House.connections(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: wire.id)])
         #expect(scene.savedWires.map(\.id) == [wire.id])
     }
 
@@ -223,14 +234,14 @@ struct WiresWithServiceTests {
         house.agents[1].end()
         try #require(await waitUntil { !house.agents[1].run.isAlive })
         house.service.shells[1].putInFront(nil)
-        #expect(await waitUntil { scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."] })
+        #expect(await waitUntil { scene.notes == ["Não entregue. O outro Claude Code foi fechado antes da entrega."] })
         #expect(scene.looks == [.idle] && scene.conversation?.access == .over(canConnect: false))
         await #expect(throws: AgentFailure.self) { try await asking.value }
 
         let next = try FakeAgent()
         house.service.shells[1].putInFront(SeenAgent(agent: .claudeCode, run: next.run))
         #expect(await waitUntil { scene.conversation?.access == .over(canConnect: true) })
-        #expect(scene.notes == ["Não entregue. O outro Claude Code não está mais aberto."])
+        #expect(scene.notes == ["Não entregue. O outro Claude Code foi fechado antes da entrega."])
         #expect(await House.connections(of: house.callers[0], house.service).isEmpty)
         // The service has nothing of it anymore, and the window forgets it too.
         try scene.act(.disconnect)
@@ -249,6 +260,172 @@ struct WiresWithServiceTests {
         try #require(await waitUntil { scene.notice?.hasSuffix("O cabo entre os dois Claude Code está em pausa.") == true })
         scene.click(try #require(scene.canvas.notice?.button))
         #expect(await waitUntil { scene.looks == [.active] })
+    }
+}
+
+@MainActor
+private extension Scene {
+    var groupLooks: [GroupDisplay.Look] { canvas.groupNodes.map(\.group.look) }
+    var members: GroupMembers? { if case .members(let members) = canvas.groupPanel?.model.page { members } else { nil } }
+    var talk: GroupConversation? { if case .conversation(let talk) = canvas.groupPanel?.model.page { talk } else { nil } }
+    var savedGroups: [CanvasGroup] { if case .current(let document) = layoutFile.read() { document.groups } else { [] } }
+
+    func actInGroup(_ action: GroupAction) throws { try #require(canvas.groupPanel).model.onAction(action) }
+
+    func groupBoth() async throws -> UUID {
+        controller.groups.propose(canvas.frameViews.map(\.elementID))
+        try actInGroup(.create)
+        try #require(await waitUntil { groupLooks == [.active] && canvas.groupPanel == nil })
+        return try #require(canvas.groupNodes.first).group.id
+    }
+}
+
+@MainActor
+@Suite(.serialized, .timeLimit(.minutes(3)))
+struct GroupsWithServiceTests {
+    @Test func `a question to the group goes to the other one, and nothing is left of a group that the person ends`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        let known = await House.groups(of: house.callers[0], house.service)
+        #expect(known.map(\.id) == [AgentTag(of: group)] && known.first?.name == "Grupo 1" && known.first?.agents.count == 1)
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.showConversation)
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { scene.talk?.messages.first?.notes.first?.canCancel == true })
+        let question = try await house.receive()
+        try #require(await waitUntil { scene.talk?.messages.first?.notes.first?.text.hasSuffix("Esperando a resposta.") == true })
+        try await house.core.answer(house.callers[1], question, "Não.")
+        #expect(await waitUntil { scene.talk?.messages.map(\.text) == ["Alguém mexeu?", "Não."] })
+        #expect(try await asking.value?.count == 1)
+
+        try scene.actInGroup(.showTerminals)
+        try scene.actInGroup(.dissolve)
+        scene.click(try #require(scene.canvas.dialog).buttons[1])
+        #expect(await waitUntil { scene.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty })
+        #expect(await House.groups(of: house.callers[0], house.service).isEmpty)
+        #expect(scene.controller.connection.groups == GroupLedger() && scene.controller.groups.keptConversations.isEmpty)
+        #expect(scene.canvas.frameViews.count == 2)
+    }
+
+    @Test func `a cancelled question does not go`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.showConversation)
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { scene.talk?.messages.first?.notes.first?.canCancel == true })
+        try scene.actInGroup(.cancel(try #require(scene.talk?.messages.first).id.question))
+        #expect(try await asking.value?.map(\.state) == [.notDelivered(.canceled)])
+        #expect(await waitUntil { scene.talk?.messages.first?.notes.map(\.text) == ["Não entregue. Você cancelou."] })
+    }
+
+    @Test func `with the service still running, the group is as it was when the window comes back`() async throws {
+        let house = try await House(), group = try await house.scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { house.scene.controller.connection.groups.active[group]?.questions.count == 1 })
+        let frame = try #require(house.scene.canvas.groupNodes.first).frame
+        house.scene.controller.shutDown()
+        let scene = await house.scene.reopen()
+        try #require(await waitUntil { scene.canvas.frameViews.count == 2 })
+        House.useWires(in: scene)
+        #expect(await waitUntil { scene.groupLooks == [.active] })
+        #expect(scene.canvas.groupNodes.map(\.frame) == [frame] && scene.savedGroups.map(\.id) == [group])
+        scene.controller.groups.open(group)
+        try scene.actInGroup(.showConversation)
+        #expect(await waitUntil { scene.talk?.messages.map(\.text) == ["Alguém mexeu?"] })
+        try scene.actInGroup(.cancel(try #require(scene.talk?.messages.first).id.question))
+        #expect(try await asking.value?.count == 1)
+    }
+
+    @Test func `a connection that is lost leaves the group and its question in the service`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { scene.controller.connection.groups.active[group]?.questions.count == 1 })
+        let before = scene.controller.connection.client
+        house.service.crash()
+        try #require(await waitUntil {
+            let client = scene.controller.connection.client
+            return client != nil && client !== before && scene.canvas.frameViews.count == 2
+        })
+        #expect(await waitUntil {
+            scene.groupLooks == [.active] && scene.controller.connection.groups.active[group]?.questions.count == 1
+        })
+        #expect(scene.savedGroups.map(\.id) == [group])
+        asking.cancel()
+        _ = try? await asking.value
+    }
+
+    @Test func `a group that the service does not know waits until the person confirms it`() async throws {
+        let house = try await House(), group = try await house.scene.groupBoth()
+        guard case .current(let document) = house.scene.layoutFile.read() else {
+            Issue.record("the layout is not in its file")
+            return
+        }
+        house.scene.controller.groups.open(group)
+        try house.scene.actInGroup(.dissolve)
+        house.scene.click(try #require(house.scene.canvas.dialog).buttons[1])
+        try #require(await waitUntil { house.scene.savedGroups.isEmpty })
+        #expect(await House.groups(of: house.callers[0], house.service).isEmpty)
+
+        let scene = try await house.scene.reopen(with: document)
+        try #require(await waitUntil { scene.canvas.frameViews.compactMap(\.state.agent).count == 2 })
+        House.useWires(in: scene)
+        #expect(scene.groupLooks == [.inactive])
+        #expect(await House.groups(of: house.callers[0], house.service).isEmpty)
+        scene.controller.groups.open(group)
+        #expect(scene.members?.access == .inactive(canConfirm: true))
+        try scene.actInGroup(.confirmAll)
+        #expect(await waitUntil { scene.groupLooks == [.active] })
+        #expect(await House.groups(of: house.callers[0], house.service).map(\.id) == [AgentTag(of: group)])
+        #expect(scene.savedGroups.map(\.id) == [group])
+    }
+
+    @Test func `another agent in the terminal takes part only after the person confirms it`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        scene.controller.groups.open(group)
+        house.agents[1].end()
+        try #require(await waitUntil { !house.agents[1].run.isAlive })
+        house.service.shells[1].putInFront(nil)
+        #expect(await waitUntil { scene.members?.inside.last?.note == "Sem agente. Quando um abrir, confirme aqui." })
+        let next = try FakeAgent()
+        house.service.shells[1].putInFront(SeenAgent(agent: .claudeCode, run: next.run))
+        try #require(await waitUntil { scene.members?.inside.last?.needsConfirmation == true })
+        let known = await House.groups(of: house.callers[0], house.service)
+        #expect(known.count == 1 && known.first?.agents.isEmpty == true)
+        try scene.actInGroup(.confirm(try #require(scene.members?.inside.last).id))
+        #expect(await waitUntil { scene.members?.isSending == false && scene.members?.inside.last?.needsConfirmation == false })
+        #expect(await House.groups(of: house.callers[0], house.service).first?.agents.count == 1)
+    }
+
+    @Test func `closing the last but one ends the group, and its conversation stays until the person erases it`() async throws {
+        let house = try await House(), scene = house.scene, group = try await scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        try #require(await waitUntil { scene.controller.connection.groups.active[group]?.questions.count == 1 })
+        scene.canvas.frameViews[1].takeKeyboard()
+        try #require(scene.canvas.frameViews[1].isFocused)
+        scene.controller.closeFocused()
+        try #require(await waitUntil { scene.canvas.dialog != nil })
+        #expect(scene.canvas.dialog?.note?.text == "O grupo Grupo 1 será desfeito.")
+        scene.click(try #require(scene.canvas.dialog).confirmButton)
+        #expect(await waitUntil { scene.notice == "Grupo 1 foi desfeito. A conversa ainda está guardada." })
+        #expect(scene.canvas.groupNodes.isEmpty && scene.savedGroups.isEmpty && scene.canvas.frameViews.count == 1)
+        _ = try? await asking.value
+        #expect(scene.controller.groups.keptConversations.map(\.title) == ["Conversa de Grupo 1"])
+        scene.controller.groups.openEnded(group)
+        #expect(scene.talk?.messages.map(\.text) == ["Alguém mexeu?"])
+        try scene.actInGroup(.erase)
+        scene.click(try #require(scene.canvas.dialog).confirmButton)
+        #expect(await waitUntil { scene.controller.groups.keptConversations.isEmpty && scene.canvas.groupPanel == nil })
+    }
+
+    @Test func `after too many messages the group waits for the person`() async throws {
+        let house = try await House(row: 2), scene = house.scene, group = try await scene.groupBoth()
+        let asking = house.askAll(group, "Alguém mexeu?")
+        let question = try await house.receive()
+        try await house.core.answer(house.callers[1], question, "Não.")
+        _ = try await asking.value
+        try #require(await waitUntil { scene.groupLooks == [.paused] })
+        try #require(await waitUntil { scene.notice?.hasSuffix("Grupo 1 está em pausa.") == true })
+        scene.click(try #require(scene.canvas.notice?.button))
+        #expect(await waitUntil { scene.groupLooks == [.active] })
     }
 }
 

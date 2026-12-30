@@ -11,6 +11,8 @@ protocol WireService: AnyObject {
     func role(of terminal: TerminalState) -> WireParty.Role
     /// `nil` for a wire that carries nothing and has nothing to show, as one that came back with the project.
     func state(of wire: UUID) -> WireState?
+    /// Every wire that may let something through, whether or not the canvas has it.
+    var live: [Wire] { get }
     func allow(_ wire: Wire) async -> WireAnswer
     /// Nothing else goes through it. What waited there and what was said are gone, and the two terminals go on. False when it
     /// could not be done.
@@ -131,6 +133,8 @@ final class ConnectedWires: WireService {
 
     func state(of wire: UUID) -> WireState? { connection.wires.states[wire] }
 
+    var live: [Wire] { connection.wires.states.values.filter(\.isAllowed).map(\.wire) }
+
     func allow(_ wire: Wire) async -> WireAnswer {
         var outcome = await connect(wire)
         // One that the canvas does not have, and that would let something through without anybody seeing it. What the person
@@ -166,7 +170,7 @@ final class ConnectedWires: WireService {
     }
 
     func disconnect(_ wire: UUID) async -> Bool {
-        // No wire outlives the connection of the window.
+        // There is nobody to ask. If the service still has it, the canvas shows it again as soon as the service is back.
         guard let client = connection.client else { return true }
         let isDone = await ServiceConnection.race(limit) {
             do {

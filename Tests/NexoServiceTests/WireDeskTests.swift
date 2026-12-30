@@ -74,8 +74,8 @@ import Testing
         try answer(id, by: codex, "o de data")
         #expect(desk.asked(id, by: claude.who, in: "a")?.question.state == .answered("o de data", at: date, isLate: false))
         #expect(desk.asked(id, by: codex.who, in: "a") == nil && desk.received(by: codex.who, in: "a").isEmpty)
-        #expect(desk.others(than: claude.who) == [.init(wire: wire, party: codex, mayAsk: true, mayBeAsked: false)])
-        #expect(desk.others(than: codex.who) == [.init(wire: wire, party: claude, mayAsk: false, mayBeAsked: true)])
+        #expect(desk.others(than: claude.who) == [.init(id: wire, party: codex, mayAsk: true, mayBeAsked: false)])
+        #expect(desk.others(than: codex.who) == [.init(id: wire, party: claude, mayAsk: false, mayBeAsked: true)])
         #expect(desk.others(than: parties[2].who).isEmpty)
     }
 
@@ -252,6 +252,9 @@ import Testing
         #expect(desk.begin(first, in: "a") && !desk.cancel(first))
         desk.arrived(first, on: date)
         #expect(!desk.cancel(first) && !desk.cancel(UUID()) && state(first) == .delivered)
+        #expect(!desk.cancel(first, as: .askerGaveUp) && state(first) == .delivered)
+        let last = try ask(claude)
+        #expect(desk.cancel(last, as: .askerGaveUp) && state(last) == .notDelivered(.askerGaveUp))
     }
 
     @Test func `one that comes back waits again, and one that was lost does not`() throws {
@@ -413,12 +416,12 @@ import Testing
         refusal(.wouldGoAround, .claudeCode) { _ = try ask(codex) }
         try connect(codex, parties[2])
         try connect(parties[2], claude)
-        _ = try ask(codex, wire: desk.others(than: codex.who).last?.wire)
-        refusal(.wouldGoAround, .claudeCode) { _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.wire) }
+        _ = try ask(codex, wire: desk.others(than: codex.who).last?.id)
+        refusal(.wouldGoAround, .claudeCode) { _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.id) }
         deliver(there)
         try answer(there, by: codex)
         // Nobody waits for that one anymore.
-        _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.wire)
+        _ = try ask(parties[2], wire: desk.others(than: parties[2].who).last?.id)
     }
 
     // MARK: The pause

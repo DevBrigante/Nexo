@@ -98,21 +98,24 @@ public enum WireEnding: String, Codable, CaseIterable, Sendable {
     case serviceEnding
 }
 
-/// One question of an agent to another. Only in memory, for as long as the wire.
+/// One question of an agent to another. Only in memory, for as long as the wire. A `GroupQuestion` has these same states.
 public struct AgentQuestion: Codable, Equatable, Sendable {
     public enum Waiting: String, Codable, CaseIterable, Sendable {
         /// The agent is working, or the person is.
         case busy
         /// It cannot be told that something waits: it did not end any turn yet since it opened, or has no helper of Nexo.
         case notListening
-        /// The wire is paused.
+        /// The wire or the group is paused.
         case paused
         /// Its conversation is also open in another terminal, and nobody could tell which of the two would hear it.
         case openElsewhere
     }
 
     public enum Undelivered: String, Codable, CaseIterable, Sendable {
+        /// By the person.
         case canceled
+        /// The agent that asked did not wait for it to go.
+        case askerGaveUp
         /// The half hour went by.
         case timedOut
         /// The person went to another conversation, where it was asked or where it would go.
@@ -121,6 +124,17 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case notAllowed
         /// That agent does not take what Nexo has to say to it.
         case refused
+        // The ones that follow are only of a group, which goes on without one of its terminals. A wire ends then.
+        /// The terminal where it would go closed, or the agent left it.
+        case receiverGone
+        /// The same, of who asked.
+        case askerGone
+        /// One of the other terminals closed, and with only one left there is no group.
+        case groupOver
+        /// In a message to all: this one already waits for who asked, maybe through others.
+        case wouldGoAround
+        /// In a message to all: too many questions wait for this one.
+        case queueFull
     }
 
     public enum Unanswered: String, Codable, CaseIterable, Sendable {
@@ -130,12 +144,14 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
         case conversationChanged
         /// It may not even have arrived.
         case notConfirmed
+        /// Only of a group: one of the two is not in it anymore, and an answer goes nowhere.
+        case cut
     }
 
     public enum State: Codable, Equatable, Sendable {
         case waiting(Waiting)
         case delivered
-        /// It was delivered, and the answer may still come.
+        /// It was delivered, and the answer may still come, except after `cut`.
         case unanswered(Unanswered)
         /// With `isLate`, after the half hour.
         case answered(String, at: Date, isLate: Bool)
@@ -179,10 +195,42 @@ public struct AgentQuestion: Codable, Equatable, Sendable {
 
 // MARK: What the agents hear
 
-/// The agent on the other side, for the one on this side.
+/// What an agent calls another one by, or a whole group: eight digits of a random id. It only means something among the ones that the
+/// agent may ask, and two that look the same there are nobody.
+public struct AgentTag: Hashable, Sendable {
+    public let value: String
+
+    public init(of id: UUID) { value = String(id.uuidString.prefix(8)).lowercased() }
+
+    /// `nil` for anything else.
+    public init?(_ text: String) {
+        guard text.utf8.count == 8, text.utf8.allSatisfy({
+            (0x30...0x39).contains($0) || (0x41...0x46).contains($0) || (0x61...0x66).contains($0)
+        }) else { return nil }
+        value = text.lowercased()
+    }
+}
+
+extension AgentTag: Codable {
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        guard let tag = AgentTag(try container.decode(String.self)) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "not a tag")
+        }
+        self = tag
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(value)
+    }
+}
+
+/// The agent on the other side of a wire, or another one of a group, for the one on this side. One that is on both comes twice, each
+/// time with another `id`.
 public struct ConnectedAgent: Codable, Equatable, Sendable {
-    /// Of the wire, which is all there is to call it by.
-    public var id: UUID
+    /// All there is to call it by. Names repeat.
+    public var id: AgentTag
     public var agent: Agent
     /// Only the name of the folder.
     public var folder: String
@@ -191,7 +239,7 @@ public struct ConnectedAgent: Codable, Equatable, Sendable {
     public var mayAsk: Bool
     public var mayBeAsked: Bool
 
-    public init(id: UUID, agent: Agent, folder: String, branch: String?, mayAsk: Bool, mayBeAsked: Bool) {
+    public init(id: AgentTag, agent: Agent, folder: String, branch: String?, mayAsk: Bool, mayBeAsked: Bool) {
         self.id = id
         self.agent = agent
         self.folder = folder
@@ -211,6 +259,21 @@ public struct ReceivedQuestion: Codable, Equatable, Sendable {
         self.id = id
         self.from = from
         self.text = text
+    }
+}
+
+/// A group that this agent may ask, from inside or from outside.
+public struct ConnectedGroup: Codable, Equatable, Sendable {
+    /// Whoever asks this one asks all the others in it.
+    public var id: AgentTag
+    public var name: String
+    /// Only the ones that may be asked now, and never the one that this is told to.
+    public var agents: [ConnectedAgent]
+
+    public init(id: AgentTag, name: String, agents: [ConnectedAgent]) {
+        self.id = id
+        self.name = name
+        self.agents = agents
     }
 }
 

@@ -40,7 +40,9 @@ import Foundation
 /// `nexo codex` links a Codex to its terminal through that same socket, and `codex` tells of one that is not linked.
 /// 29: `connectWire`, `disconnectWire`, `cancelQuestion` and `continueWire` are of a wire between two terminals. `wire`, `wireEnded`
 /// and `wireQuestion` tell of it and of what goes by, and `TerminalState` has `wireRole`. In the socket of the agents there is how to ask, to answer and to be asked.
-public let protocolVersion = 29
+/// 30: `formGroup`, `joinGroup`, `leaveGroup`, `dissolveGroup`, `continueGroup` and `eraseGroup` are of a group of terminals, and
+/// `group`, `groupEnded`, `groupErased` and `groupQuestion` tell of it. `cancelQuestion` is also of a question in a group.
+public let protocolVersion = 30
 
 /// From this one on, the service tells a window of another build nothing about its terminals.
 public let firstVersionCheckingPeers = 9
@@ -274,6 +276,15 @@ public enum Event: Codable, Equatable, Sendable {
     case wire(LiveWire)
     case wireEnded(UUID, WireEnding)
     case wireQuestion(AgentQuestion)
+    /// A group is there, or changed. This one and the next three go to the same windows as the ones of a wire.
+    case group(LiveGroup)
+    /// To a window that asks for the list, only for as long as there is a conversation to read, and the questions come after it.
+    case groupEnded(EndedGroup)
+    /// The conversation of a group that ended is not there anymore: the person erased it, or newer ones took its place.
+    case groupErased(UUID)
+    /// One is there, or changed. Always whole, with all its receipts. The oldest ones that are over leave without a word when there are
+    /// too many.
+    case groupQuestion(GroupQuestion)
 }
 
 /// Errors travel only as codes: they never carry a path, terminal text or an argument.

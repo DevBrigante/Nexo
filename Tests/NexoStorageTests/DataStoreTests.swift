@@ -102,7 +102,7 @@ private struct DataFixture {
         try f.seed()
         if damagedMarker { try f.folder.write(DataStore.marker, Data([0xff])) }
         let file = f.base.appending(path: path)
-        let version = path.hasPrefix("projects/") ? 5 : 2
+        let version = path.hasPrefix("projects/") ? 6 : 2
         let newer = Data("{\"version\":\(version)}".utf8)
         try PrivateFolder(file.deletingLastPathComponent()).write(file.lastPathComponent, newer)
         let names = f.folder.names()

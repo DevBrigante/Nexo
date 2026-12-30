@@ -32,8 +32,15 @@ struct LayoutHistory {
     /// Both have the next one to take at the end, as it was made.
     private(set) var done: [LayoutChange] = []
     private(set) var undone: [LayoutChange] = []
+    /// The last one was a press of an arrow, and another one goes on from it.
+    private var isNudging = false
 
-    mutating func add(_ change: LayoutChange) {
+    mutating func add(_ change: LayoutChange, isNudge: Bool = false) {
+        defer { isNudging = isNudge }
+        if isNudge, isNudging, let last = done.last, Set(last.after.keys) == Set(change.after.keys) {
+            done[done.count - 1] = LayoutChange(kind: last.kind, before: last.before, after: change.after)
+            return
+        }
         done.append(change)
         if done.count > Self.limit { done.removeFirst() }
         undone = []
@@ -41,12 +48,14 @@ struct LayoutHistory {
 
     /// The step back.
     mutating func undo() -> LayoutChange? {
+        isNudging = false
         guard let change = done.popLast() else { return nil }
         undone.append(change)
         return change.inverted
     }
 
     mutating func redo() -> LayoutChange? {
+        isNudging = false
         guard let change = undone.popLast() else { return nil }
         done.append(change)
         return change

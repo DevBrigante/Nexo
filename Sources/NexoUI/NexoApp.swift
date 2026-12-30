@@ -126,13 +126,15 @@ public enum NexoApp {
             title: "Trocar de projeto…", action: #selector(CanvasWindow.switchProject), keyEquivalent: "o"
         )
         switchProject.keyEquivalentModifierMask = [.command, .shift]
-        menuBar.addItem(submenu("Projeto", [
+        let project = submenu("Projeto", [
             NSMenuItem(title: "Abrir pasta…", action: #selector(CanvasWindow.openFolder), keyEquivalent: "o"),
             switchProject,
             NSMenuItem(title: "Worktrees…", action: #selector(CanvasWindow.toggleWorktreePanel), keyEquivalent: ""),
             .separator(),
             NSMenuItem(title: "Ação do aviso", action: #selector(CanvasWindow.performNoticeAction), keyEquivalent: ""),
-        ]))
+        ])
+        if connectsTerminals { project.submenu?.delegate = ConversationsMenu.shared }
+        menuBar.addItem(project)
         let connect = NSMenuItem(
             title: "Conectar a outro terminal…", action: #selector(CanvasWindow.connectTerminal), keyEquivalent: ""
         )
@@ -153,10 +155,12 @@ public enum NexoApp {
                 NSMenuItem(title: "Abrir Markdown…", action: #selector(CanvasWindow.openMarkdown), keyEquivalent: ""),
             ]))
         }
+        let group = NSMenuItem(title: "Agrupar…", action: #selector(CanvasWindow.groupTerminals), keyEquivalent: "")
         menuBar.addItem(submenu("Editar", [
             NSMenuItem(title: "Desfazer", action: #selector(CanvasWindow.undoLayout), keyEquivalent: "z"),
             redo,
             .separator(),
+        ] + (connectsTerminals ? [group, .separator()] : []) + [
             NSMenuItem(title: "Copiar", action: #selector(TerminalScreenView.copy(_:)), keyEquivalent: "c"),
             NSMenuItem(title: "Colar", action: #selector(TerminalScreenView.paste(_:)), keyEquivalent: "v"),
         ]))
@@ -201,6 +205,7 @@ public enum NexoApp {
                 appVersion: appVersion,
                 connectIfRunning: { try await launcher.connectIfRunning() },
                 wires: { ConnectedWires($0) },
+                groups: { ConnectedGroups($0) },
                 elementTypes: [NoteFrameView.type, MarkdownFrameView.type],
                 openLink: { NSWorkspace.shared.open($0) },
                 macNotifications: SystemNotifications.current(),

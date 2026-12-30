@@ -20,9 +20,12 @@ struct WireDisplay: Equatable {
         var isDashed: Bool { self == .draft || self == .idle }
     }
 
+    /// Without permission, the other way comes back only if the person checks it again.
+    var goesBothWays: Bool { wire.goesBothWays && look != .idle }
+
     /// For VoiceOver.
     var spokenName: String {
-        let ends = wire.goesBothWays ? "Cabo entre \(sourceName) e \(targetName)" : "Cabo de \(sourceName) para \(targetName)"
+        let ends = goesBothWays ? "Cabo entre \(sourceName) e \(targetName)" : "Cabo de \(sourceName) para \(targetName)"
         return switch look {
         case .active: ends
         case .draft, .idle: ends + ", sem permissão"
@@ -31,27 +34,42 @@ struct WireDisplay: Equatable {
     }
 }
 
-/// A wire between two terminals, in document points and behind every frame. It draws only when something about it changes.
-final class WireView: Clickable {
-    private(set) var display: WireDisplay
-    /// In the document. `nil` while one of its terminals is not there.
+/// A line of the canvas, in document points and behind every frame, with a sign in the middle of it or without one. It draws
+/// only when something about it changes.
+class WireLineView: Clickable {
+    struct Style: Equatable {
+        /// Something goes through it, or may as soon as the person says so.
+        var isBlue: Bool
+        var isDashed: Bool
+        var sign: Sign?
+    }
+
+    enum Sign {
+        case arrow, bothWays, pause
+
+        var icon: Icon {
+            switch self {
+            case .arrow: .arrow
+            case .bothWays: .bothWays
+            case .pause: .pause
+            }
+        }
+    }
+
+    var style: Style { didSet { if style != oldValue { needsDisplay = true } } }
+    /// Without this, a press goes through it.
+    var takesPresses = true
+    /// In the document. `nil` while one of its ends is not there.
     private(set) var path: WirePath?
     /// How far from the line a click still counts, in document points.
     private var reach: CGFloat = 0
     private var tokens: Tokens
 
-    init(_ display: WireDisplay, theme: Theme) {
-        self.display = display
+    init(label: String, style: Style, theme: Theme) {
+        self.style = style
         tokens = .of(theme)
-        super.init(label: display.spokenName)
+        super.init(label: label)
         isHidden = true
-    }
-
-    func update(_ replacement: WireDisplay) {
-        guard replacement != display else { return }
-        display = replacement
-        setAccessibilityLabel(display.spokenName)
-        needsDisplay = true
     }
 
     func apply(_ theme: Theme) {
@@ -79,8 +97,8 @@ final class WireView: Clickable {
 
     /// `point` is in the document. Near the ends the edge of the frame has the press, to resize it.
     func takesClick(at point: CGPoint) -> Bool {
-        guard let path else { return false }
-        if hypot(point.x - path.middle.x, point.y - path.middle.y) <= Metrics.Wire.sign / 2 { return true }
+        guard let path, takesPresses else { return false }
+        if style.sign != nil, hypot(point.x - path.middle.x, point.y - path.middle.y) <= Metrics.Wire.sign / 2 { return true }
         let isAtEnd = [path.start, path.end].contains { hypot(point.x - $0.x, point.y - $0.y) <= reach }
         return !isAtEnd && path.isNear(point, within: reach)
     }
@@ -104,22 +122,24 @@ final class WireView: Clickable {
         }
         line.curve(to: end, controlPoint1: toward(start), controlPoint2: toward(end))
         line.lineWidth = W.thickness
-        if display.look.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
-        (display.look.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
+        line.lineCapStyle = .round
+        if style.isDashed { line.setLineDash(W.inactiveDash, count: W.inactiveDash.count, phase: 0) }
+        (style.isBlue ? tokens.blue : tokens.secondary).ns.setStroke()
         line.stroke()
 
+        guard let mark = style.sign else { return }
         let place = Self.sign(of: path), corner = inside(place.origin)
         let sign = CGRect(origin: corner, size: place.size), half = Metrics.border / 2
         let circle = NSBezierPath(ovalIn: sign.insetBy(dx: half, dy: half))
-        (display.look.isBlue ? tokens.primaryButtonBackground : tokens.wireSignIdle).ns.setFill()
+        (style.isBlue ? tokens.primaryButtonBackground : tokens.wireSignIdle).ns.setFill()
         circle.fill()
         tokens.wireSignBorder.ns.setStroke()
         circle.lineWidth = Metrics.border
         circle.stroke()
-        drawIcon(toward: path.heading, in: sign)
+        drawIcon(mark, toward: path.heading, in: sign)
     }
 
-    private func drawIcon(toward heading: WirePort.Side, in sign: CGRect) {
+    private func drawIcon(_ mark: Sign, toward heading: WirePort.Side, in sign: CGRect) {
         guard let context = NSGraphicsContext.current?.cgContext else { return }
         context.saveGState()
         defer { context.restoreGState() }
@@ -131,10 +151,30 @@ final class WireView: Clickable {
         case .left: .pi
         case .top: -.pi / 2
         }
-        let isPaused = display.look == .paused
-        if !isPaused { context.rotate(by: turn) }
+        if mark != .pause { context.rotate(by: turn) }
         let side = Metrics.Wire.arrow
-        let icon: Icon = isPaused ? .pause : display.wire.goesBothWays ? .bothWays : .arrow
-        icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: tokens.primaryButtonText.ns)
+        mark.icon.draw(in: CGRect(x: -side / 2, y: -side / 2, width: side, height: side), color: tokens.primaryButtonText.ns)
+    }
+}
+
+/// A wire between two terminals.
+final class WireView: WireLineView {
+    private(set) var display: WireDisplay
+
+    init(_ display: WireDisplay, theme: Theme) {
+        self.display = display
+        super.init(label: display.spokenName, style: WireView.style(of: display), theme: theme)
+    }
+
+    func update(_ replacement: WireDisplay) {
+        guard replacement != display else { return }
+        display = replacement
+        setAccessibilityLabel(display.spokenName)
+        style = WireView.style(of: display)
+    }
+
+    private static func style(of display: WireDisplay) -> Style {
+        let sign: Sign = display.look == .paused ? .pause : display.goesBothWays ? .bothWays : .arrow
+        return Style(isBlue: display.look.isBlue, isDashed: display.look.isDashed, sign: sign)
     }
 }

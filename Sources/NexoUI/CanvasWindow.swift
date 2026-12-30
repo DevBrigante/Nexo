@@ -253,6 +253,14 @@ class CanvasWindow: NSWindow {
     /// While the person writes in a note.
     private var noteText: NoteTextView? { firstResponder as? NoteTextView }
 
+    @objc func groupTerminals(_ sender: Any?) { run { $0.groupSelection() } }
+
+    @objc func openConversation(_ sender: Any?) {
+        canvasView.shortcutUsed()
+        guard let id = (sender as? NSMenuItem)?.representedObject as? UUID, canvasView.canOpenAgentConnectionPanel else { return }
+        canvasView.onOpenConversation?(id)
+    }
+
     @objc func toggleWorktreePanel(_ sender: Any?) {
         canvasView.shortcutUsed()
         if canvasView.canOpenWorktreePanel { canvasView.onToggleWorktreePanel?() }
@@ -294,6 +302,10 @@ class CanvasWindow: NSWindow {
             return noteText?.isInTask == true
         case #selector(connectTerminal):
             return controller?.canConnectTerminal == true
+        case #selector(groupTerminals):
+            return controller?.canGroupSelection == true
+        case #selector(openConversation):
+            return canvasView.canOpenAgentConnectionPanel
         case #selector(undoLayout):
             return noteHistory?.canUndo ?? (controller?.canUndoLayout == true)
         case #selector(redoLayout):

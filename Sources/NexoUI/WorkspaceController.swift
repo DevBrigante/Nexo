@@ -31,8 +31,14 @@ final class WorkspaceController {
     private(set) lazy var handoffs = HandoffFlow(
         connection: connection, questions: questions, notices: notices, clipboard: { [shared] in shared.environment.clipboard }
     )
+    private lazy var pauses = PauseNotices(canvasView: canvasView, notices: notices)
     private(set) lazy var wires = WireFlow(
-        canvasView: canvasView, connection: connection, questions: questions, notices: notices, environment: settings
+        canvasView: canvasView, connection: connection, questions: questions, notices: notices, pauses: pauses,
+        environment: settings
+    )
+    private(set) lazy var groups = GroupFlow(
+        canvasView: canvasView, connection: connection, questions: questions, notices: notices, pauses: pauses,
+        environment: settings
     )
     /// What is written in the notes, and the reminders of every project.
     private(set) lazy var notes = NoteFlow(
@@ -124,8 +130,20 @@ final class WorkspaceController {
         canvasView.onToggleAgentConnectionPanel = { [weak self] in self?.toggleAgentConnectionPanel() }
         canvasView.onDismissSidePanel = { [weak self] in
             guard let self else { return }
-            if canvasView.wirePanel != nil { wires.dismissPanel() } else { closeAgentConnectionPanel() }
+            if canvasView.wirePanel != nil {
+                wires.dismissPanel()
+            } else if canvasView.groupPanel != nil {
+                groups.dismissPanel()
+            } else {
+                closeAgentConnectionPanel()
+            }
         }
+        canvasView.onSidePanelGone = { [weak self] in
+            self?.wires.panelGone($0)
+            self?.groups.panelGone($0)
+        }
+        canvasView.keptConversations = { [weak self] in self?.groups.keptConversations ?? [] }
+        canvasView.onOpenConversation = { [weak self] in self?.groups.openEnded($0) }
         canvasView.onPanelGone = { [weak self] in self?.panelReading = nil }
         canvasView.onCancelReading = { [weak self] in self?.cancelReading() }
         canvasView.onInput = { [weak self] in self?.handoffs.personActed() }
@@ -162,6 +180,7 @@ final class WorkspaceController {
         }
         handoffs.window = self
         wires.window = self
+        groups.window = self
         notes.window = self
         notes.files = files
         files.window = self
@@ -293,6 +312,7 @@ final class WorkspaceController {
         connection.openings.read()
         agentConnection.syncInstalledPluginsOnLaunch()
         wires.start()
+        groups.start()
         canvasView.isOpeningData = false
         defer {
             questions.onAvailable = { [weak self] in self?.resumeOpeningOrUpdates() }
@@ -919,7 +939,7 @@ final class WorkspaceController {
         return agentConnection.open()
     }
 
-    /// Or the one of a wire, which goes in the same place.
+    /// Or the one of a wire or of a group, which goes in the same place.
     func closeAgentConnectionPanel() {
         agentConnection.close()
     }
@@ -980,6 +1000,7 @@ final class WorkspaceController {
             syncMapPanel()
         }
         wires.refresh()
+        groups.refresh()
     }
 
     private func syncWorktreeUI() {
@@ -1458,8 +1479,8 @@ final class WorkspaceController {
             syncMapPanel()
             syncSearchPanel()
             wires.refresh()
+            groups.refresh()
         }
-        canvas.onGesture = { [weak self] in self?.wires.personMovedOn() }
         canvas.onShowElement = { [weak self] in
             self?.notes.show($0, of: workspace.id)
             self?.files.show($0, of: workspace.id)
@@ -1476,6 +1497,11 @@ final class WorkspaceController {
             self?.notes.projectLeaves()
             self?.files.projectLeaves(workspace.id)
         }
+        canvas.onGroup = { [weak self] in self?.groups.propose($0) }
+        canvas.onGroupGone = { [weak self, weak canvas] in
+            if let self, active === canvas { groups.gone($0) }
+        }
+        canvas.lostInWires = { [weak self] in self?.wires.lost(closing: $0) }
         canvas.onShowWorktrees = { [weak self] in self?.openWorktreePanel() }
         canvas.projectFolders = { [weak self] in self?.list.workspaces.map(\.folder) ?? [] }
         canvas.isProjectLocating = { [weak self] in self?.isLocating == true }
@@ -1862,6 +1888,7 @@ final class WorkspaceController {
         case .handoffRefused: handoffs.dismiss(notice)
         case .codexCanContinue, .codexUnknown: Task.immediate { await self.handoffs.explain(notice) }
         case _ where notice.isAboutWire: wires.act(on: notice)
+        case _ where notice.isAboutGroup: groups.act(on: notice)
         case .notes(let notice): notes.act(on: notice)
         case .markdown(let notice): files.act(on: notice)
         default: notices.dismiss(notice)

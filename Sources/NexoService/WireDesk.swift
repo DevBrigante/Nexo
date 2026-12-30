@@ -14,21 +14,23 @@ struct WireParty: Hashable, Sendable {
 
 /// The wires and what goes by in them. It only decides: who waits, and how a question gets to an agent, is up to `ServiceCore`.
 ///
-/// Everything here is of two processes that the person connected, and is gone with either of them. Nothing is ever sent again by
-/// itself, and nothing is written anywhere.
+/// Everything in a wire is of two processes that the person connected, and is gone with either of them. The groups are in
+/// `GroupDesk.swift`, and share the queue of each agent. Nothing is ever sent again by itself, and nothing is written anywhere.
 final class WireDesk {
     struct Limits: Sendable {
         var wires = 32
-        /// Of the questions that wait for the same agent. The ones that a pause holds only count in their own wire.
+        /// Of the questions that wait for the same agent. The ones that a pause holds only count in their own wire or group.
         var waiting = 5
-        /// Messages that go by in a wire, questions and answers, without the person. A question counts when it goes, so that what waited
-        /// for the end of a pause also gets to the next one.
+        /// Messages that go by in a wire or in a group, questions and answers, without the person. A question counts when it goes, so
+        /// that what waited for the end of a pause also gets to the next one.
         var row = 10
         /// Of a question, since it was asked, until its answer.
         var time = Duration.seconds(30 * 60)
-        /// What is kept of the ones that are over, in each wire.
+        /// What is kept of the ones that are over, in each wire and in each group.
         var kept = 50
         var keptBytes = 1 << 20
+        /// Groups that are over and whose conversation is kept, in each project.
+        var ended = 16
         /// For each terminal, so that an agent that does not stop leaves the others alone.
         var requests = 60
         var requestPeriod = Duration.seconds(60)
@@ -39,13 +41,20 @@ final class WireDesk {
         case wire(LiveWire)
         case ended(UUID, WireEnding, questions: [UUID])
         case question(AgentQuestion)
+        case group(LiveGroup)
+        case groupEnded(EndedGroup, questions: [UUID])
+        case groupErased(UUID)
+        case groupQuestion(GroupQuestion)
     }
 
     /// Someone on the other side, as seen from one of the two.
     struct Other: Equatable, Sendable {
-        let wire: UUID
+        /// Of the wire, or of the place of that one in the group.
+        let id: UUID
         let party: WireParty
         let mayAsk: Bool, mayBeAsked: Bool
+        /// How it was then, when it is about a question of a group.
+        var speaker: GroupSpeaker?
     }
 
     private struct Line {
@@ -62,7 +71,14 @@ final class WireDesk {
         func other(than who: HandoffAsker) -> WireParty { first.who == who ? second : first }
     }
 
-    private struct Entry {
+    /// A question on its way to one agent, and what comes of it.
+    struct Entry: Sendable {
+        /// Of a question in a group. `from` and `to` are the places there.
+        struct Route: Sendable {
+            let message: UUID, from: UUID, to: UUID
+        }
+
+        /// In a group, `wire` is the group.
         var question: AgentQuestion
         let from: WireParty, to: WireParty
         /// Of all the ones that were asked.
@@ -75,6 +91,8 @@ final class WireDesk {
         var conversation: String?
         /// It is on its way, and nobody can tell yet whether it got there.
         var isLeaving = false
+        /// `nil` in a wire.
+        var route: Route?
 
         var isWaiting: Bool { if case .waiting = question.state { true } else { false } }
         var isOpen: Bool { question.state.isOpen }
@@ -86,10 +104,19 @@ final class WireDesk {
 
     let limits: Limits
     private var lines: [Line] = []
-    private var entries: [UUID: Entry] = [:]
-    private var lastNumber = 0
+    /// Of the wires and of the groups.
+    var entries: [UUID: Entry] = [:]
+    var lastNumber = 0
     private var requests: [TerminalID: [ContinuousClock.Instant]] = [:]
-    private var news: [News] = []
+    var news: [News] = []
+
+    var circles: [Circle] = []
+    /// The ones that are over, from the oldest.
+    var past: [Circle] = []
+    /// The questions of the groups, also of those.
+    var messages: [UUID: Message] = [:]
+    /// The groups that no window shows.
+    var hidden: Set<UUID> = []
 
     init(limits: Limits = Limits()) { self.limits = limits }
 
@@ -103,10 +130,16 @@ final class WireDesk {
 
     var wires: [LiveWire] { lines.map(state) }
     /// Of all the wires, in the order they were asked.
-    var questions: [AgentQuestion] { inOrder.map(\.question) }
-    private var inOrder: [Entry] { entries.values.sorted { $0.number < $1.number } }
+    var questions: [AgentQuestion] { inOrder.filter { $0.route == nil }.map(\.question) }
+    var inOrder: [Entry] { entries.values.sorted { $0.number < $1.number } }
 
-    private func isPaused(_ wire: UUID) -> Bool { lines.contains { $0.wire.id == wire && state($0).isPaused } }
+    /// Waits for the person. The rest of a message that already went to someone does not: it counted, once.
+    private func isPaused(_ entry: Entry) -> Bool {
+        if let route = entry.route {
+            return messages[route.message]?.isCounted != true && circles.contains { $0.id == entry.question.wire && $0.row >= limits.row }
+        }
+        return lines.contains { $0.wire.id == entry.question.wire && state($0).isPaused }
+    }
     private func state(_ line: Line) -> LiveWire { LiveWire(wire: line.wire, isPaused: line.row >= limits.row) }
 
     /// The two are the ones of `wire`, as the service found them now.
@@ -163,6 +196,7 @@ final class WireDesk {
         for index in lines.indices where [lines[index].first, lines[index].second].contains(where: { $0.who.terminal == terminal }) {
             restart(index)
         }
+        for index in circles.indices where circles[index].seats.contains(where: { $0.terminal == terminal }) { restart(circle: index) }
     }
 
     /// False when the wire is gone.
@@ -178,8 +212,17 @@ final class WireDesk {
         if wasPaused { tellPause(index) }
     }
 
-    private func countMessage(in wire: UUID) {
-        guard let index = lines.firstIndex(where: { $0.wire.id == wire }) else { return }
+    /// With `isAnswer`, one more. A question to several counts once, when it first goes.
+    private func count(_ entry: Entry, isAnswer: Bool) {
+        if let route = entry.route {
+            if !isAnswer {
+                guard messages[route.message]?.isCounted == false else { return }
+                messages[route.message]?.isCounted = true
+            }
+            if let index = circles.firstIndex(where: { $0.id == entry.question.wire }) { countMessage(circle: index) }
+            return
+        }
+        guard let index = lines.firstIndex(where: { $0.wire.id == entry.question.wire }) else { return }
         let wasPaused = state(lines[index]).isPaused
         lines[index].row += 1
         if state(lines[index]).isPaused != wasPaused { tellPause(index) }
@@ -191,12 +234,11 @@ final class WireDesk {
         tellReason(in: live.wire.id)
     }
 
-    /// What waits in a paused wire waits for the person, and after that for the agent again.
-    private func tellReason(in wire: UUID) {
-        let isPaused = isPaused(wire)
-        for entry in inOrder where entry.question.wire == wire && entry.isWaiting && !entry.isLeaving
-            && (entry.question.state == .waiting(.paused)) != isPaused {
-            settle(entry.question.id, .waiting(isPaused ? .paused : .busy))
+    /// What waits in a paused wire or group waits for the person, and after that for the agent again.
+    func tellReason(in place: UUID) {
+        for entry in inOrder where entry.question.wire == place && entry.isWaiting && !entry.isLeaving {
+            let isPaused = isPaused(entry)
+            if (entry.question.state == .waiting(.paused)) != isPaused { settle(entry.question.id, .waiting(isPaused ? .paused : .busy)) }
         }
     }
 
@@ -212,7 +254,7 @@ final class WireDesk {
     func others(than who: HandoffAsker) -> [Other] {
         lines.filter { $0.has(who) }.map { line in
             let other = line.other(than: who)
-            return Other(wire: line.wire.id, party: other, mayAsk: line.isAllowed(who), mayBeAsked: line.isAllowed(other.who))
+            return Other(id: line.wire.id, party: other, mayAsk: line.isAllowed(who), mayBeAsked: line.isAllowed(other.who))
         }
     }
 
@@ -221,19 +263,20 @@ final class WireDesk {
         inOrder.filter {
             $0.to.who == who && !$0.isWaiting && !$0.isAnswered && $0.question.deliveredAt != nil && Self.isSame($0.conversation, conversation)
         }.compactMap { entry in
-            others(than: who).first { $0.wire == entry.question.wire }.map { (entry.question, $0) }
+            let from = entry.route == nil ? others(than: who).first { $0.id == entry.question.wire } : asker(of: entry)
+            return from.map { (entry.question, $0) }
         }
     }
 
     /// A question that this one asked, in the conversation that it is in.
     func asked(_ id: UUID, by who: HandoffAsker, in conversation: String?) -> (question: AgentQuestion, to: Other)? {
-        guard let entry = entries[id], entry.from.who == who, Self.isSame(entry.asker, conversation),
-              let other = others(than: who).first(where: { $0.wire == entry.question.wire }) else { return nil }
+        guard let entry = entries[id], entry.route == nil, entry.from.who == who, Self.isSame(entry.asker, conversation),
+              let other = others(than: who).first(where: { $0.id == entry.question.wire }) else { return nil }
         return (entry.question, other)
     }
 
     /// Codex only shows how the id of its conversation starts. One that is not known is not the same as any.
-    private static func isSame(_ one: String?, _ other: String?) -> Bool {
+    static func isSame(_ one: String?, _ other: String?) -> Bool {
         guard let one, let other, !one.isEmpty, !other.isEmpty else { return false }
         return one.hasPrefix(other) || other.hasPrefix(one)
     }
@@ -261,10 +304,7 @@ final class WireDesk {
         guard !text.isEmpty else { throw AgentFailure(.textEmpty) }
         guard text.utf8.count <= AgentRequest.maxText else { throw AgentFailure(.textTooLong) }
         guard !waits(other.who, for: who) else { throw AgentFailure(.wouldGoAround, agent: other.agent) }
-        let waiting = entries.values.count {
-            $0.to.who == other.who && $0.isWaiting && ($0.question.wire == line.wire.id || $0.question.state != .waiting(.paused))
-        }
-        guard waiting < limits.waiting else { throw AgentFailure(.queueFull, agent: other.agent) }
+        guard !isFull(other.who, in: line.wire.id) else { throw AgentFailure(.queueFull, agent: other.agent) }
         lastNumber += 1
         let question = AgentQuestion(
             id: UUID(), wire: line.wire.id, number: line.lastNumber + 1, from: who.terminal, text: text, askedAt: date,
@@ -282,8 +322,16 @@ final class WireDesk {
         return question.id
     }
 
-    /// Whether `one` expects an answer that only comes after `other` does something, also through the ones in between.
-    private func waits(_ one: HandoffAsker, for other: HandoffAsker) -> Bool {
+    /// Whether too many wait for this one already, for one more of this wire or group.
+    func isFull(_ who: HandoffAsker, in place: UUID) -> Bool {
+        entries.values.count {
+            $0.to.who == who && $0.isWaiting && ($0.question.wire == place || $0.question.state != .waiting(.paused))
+        } >= limits.waiting
+    }
+
+    /// Whether `one` expects an answer that only comes after `other` does something, also through the ones in between, by wires and by
+    /// groups.
+    func waits(_ one: HandoffAsker, for other: HandoffAsker) -> Bool {
         var seen: Set<HandoffAsker> = [], next = [one]
         while let who = next.popLast() {
             if who == other { return true }
@@ -308,14 +356,15 @@ final class WireDesk {
         entries[id]?.isLeaving = false
         settle(id, .answered(text, at: date, isLate: now >= entry.end))
         // Nobody had said yet that the question got there.
-        if entry.isLeaving { countMessage(in: entry.question.wire) }
-        countMessage(in: entry.question.wire)
+        if entry.isLeaving { count(entry, isAnswer: false) }
+        count(entry, isAnswer: true)
     }
 
-    /// Only while it waits. False when it went, or is on its way.
-    func cancel(_ id: UUID) -> Bool {
-        guard let entry = entries[id], entry.isWaiting, !entry.isLeaving else { return false }
-        settle(id, .notDelivered(.canceled))
+    /// Only while it waits. False when it went, or is on its way. `reason` says who did it, and without it that is the person.
+    func cancel(_ id: UUID, as reason: AgentQuestion.Undelivered = .canceled) -> Bool {
+        if isOfGroup(id) { return cancel(message: id, as: reason) }
+        guard let entry = entries[id], entry.route == nil, entry.isWaiting, !entry.isLeaving else { return false }
+        settle(id, .notDelivered(reason))
         return true
     }
 
@@ -330,16 +379,17 @@ final class WireDesk {
     /// Whether this one has a question and may still answer it in the same turn.
     func isAnswering(_ who: HandoffAsker) -> Bool { entries.values.contains { $0.to.who == who && $0.question.state == .delivered } }
 
-    /// What goes to this one now: one question at a time, in the order they were asked. The ones of a paused wire let the others by.
+    /// What goes to this one now: one question at a time, in the order they were asked. The ones of a paused wire or
+    /// group let the others by, and so do the ones that no window would show.
     func next(for who: HandoffAsker) -> (question: AgentQuestion, from: WireParty)? {
         guard !isAnswering(who), !entries.values.contains(where: { $0.to.who == who && $0.isLeaving }) else { return nil }
-        return inOrder.first { $0.to.who == who && $0.isWaiting && !isPaused($0.question.wire) }.map { ($0.question, $0.from) }
+        return inOrder.first { $0.to.who == who && $0.isWaiting && !isPaused($0) && !hidden.contains($0.question.wire) }.map { ($0.question, $0.from) }
     }
 
     /// Why nothing gets to this one now. What waits for the person says that instead.
     func hold(for who: HandoffAsker, _ reason: AgentQuestion.Waiting) {
         for (id, entry) in entries where entry.to.who == who && entry.isWaiting && !entry.isLeaving && entry.question.state != .waiting(reason)
-            && !isPaused(entry.question.wire) {
+            && !isPaused(entry) {
             settle(id, .waiting(reason))
         }
     }
@@ -357,6 +407,8 @@ final class WireDesk {
     func leaving(to who: HandoffAsker) -> UUID? { entries.values.first { $0.to.who == who && $0.isLeaving }?.question.id }
 
     func isLeaving(_ id: UUID) -> Bool { entries[id]?.isLeaving == true }
+    /// The last look, right before it leaves. False when it was cut meanwhile, or when nobody would see it.
+    func mayGo(_ id: UUID) -> Bool { entries[id].map { $0.isLeaving && !hidden.contains($0.question.wire) } == true }
 
     func arrived(_ id: UUID, on date: Date) { finish(id, .delivered, date) }
     /// It may have got there, and nobody can tell.
@@ -375,7 +427,7 @@ final class WireDesk {
         entries[id]?.isLeaving = false
         entries[id]?.question.deliveredAt = date
         settle(id, state)
-        countMessage(in: entry.question.wire)
+        count(entry, isAnswer: false)
     }
 
     /// It did not go, for sure, and waits again.
@@ -415,15 +467,17 @@ final class WireDesk {
     }
 
     private func dropIfNotAllowed(_ id: UUID) {
-        guard let entry = entries[id], entry.isWaiting, !entry.isLeaving,
+        // In a group, what is not allowed anymore is cut right then.
+        guard let entry = entries[id], entry.route == nil, entry.isWaiting, !entry.isLeaving,
               lines.first(where: { $0.wire.id == entry.question.wire })?.isAllowed(entry.from.who) != true else { return }
         settle(id, .notDelivered(.notAllowed))
     }
 
-    private func settle(_ id: UUID, _ state: AgentQuestion.State) {
+    func settle(_ id: UUID, _ state: AgentQuestion.State) {
         guard entries[id] != nil else { return }
         entries[id]?.question.state = state
         if let entry = entries[id] {
+            if let route = entry.route { return settled(entry, route) }
             news.append(.question(entry.question))
             trim(entry.question.wire, except: id)
         }

@@ -28,6 +28,9 @@ class SidePanelHostView: NSView {
 
     func apply(_ theme: Theme) { keys.theme = theme }
 
+    /// What is typed goes to a field in it.
+    var isEditingText: Bool { false }
+
     /// `(670, 70, 430, 636)` at `1120 × 780` and `(190, 62, 430, 352)` at `640 × 480`.
     func frame(fitting area: CGRect, endingBefore end: CGFloat? = nil) -> CGRect {
         typealias P = Metrics.AgentPanel

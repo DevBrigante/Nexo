@@ -131,6 +131,8 @@ enum Fonts {
     static var noFiles: NSFont { inter(16, weight: 600) }
     static var reminderHelp: NSFont { inter(13, weight: 500) }
     static var dueTitle: NSFont { inter(15, weight: 400) }
+    /// In the node of a group.
+    static var groupName: NSFont { inter(13, weight: 600) }
 
     /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
     static func naturalLineHeight(of font: NSFont) -> CGFloat {

@@ -28,19 +28,16 @@ enum WirePage: Equatable {
 @Observable
 @MainActor
 final class WirePanelModel: SidePanelModel {
-    struct ScrollRequest: Equatable {
-        fileprivate(set) var count = 0
-        fileprivate(set) var target: WireAction?
-    }
-
     var theme: Theme
     var route: WireRoute
     var page: WirePage { didSet { if page != oldValue { syncFocus() } } }
     var showsFocusRing = false
+    /// In a short window, what is around the content takes less room.
+    var isShort = false
     /// The content goes on below what shows.
     var showsBottomFade = false
     private(set) var focus = WireAction.close
-    private(set) var scroll = ScrollRequest()
+    private(set) var scroll = ScrollRequest<WireAction>()
 
     @ObservationIgnored var onAnnounce: (String) -> Void = { _ in }
     @ObservationIgnored let onAction: (WireAction) -> Void
@@ -73,6 +70,9 @@ final class WirePanelModel: SidePanelModel {
         }
     }
 
+    /// What the form says of them. The whole of it has to fit in a short panel, and there the arrow already says which one asks.
+    var wording: WireRoute { isShort ? route.withoutPlaces : route }
+
     func isAvailable(_ button: WireButton) -> Bool {
         guard case .form(let form) = page else { return true }
         return button.action == .connect ? form.canConnect : button.action == .close || !form.isSending
@@ -93,7 +93,7 @@ final class WirePanelModel: SidePanelModel {
             if form.obstacle == nil, form.canGoBothWays {
                 stops.append(Stop(
                     action: .toggleAnsweringBack,
-                    spokenName: "\(route.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
+                    spokenName: "\(wording.targetAsks), \(form.goesBothWays ? "marcado" : "desmarcado")"
                 ))
             }
         case .conversation(let conversation):
@@ -115,8 +115,7 @@ final class WirePanelModel: SidePanelModel {
             focus = step >= 0 ? order[0] : order[order.count - 1]
         }
         showsFocusRing = true
-        scroll.count += 1
-        scroll.target = focus
+        scroll.ask(for: focus)
         if let stop = stops.first(where: { $0.action == focus }) { onAnnounce(stop.spokenName) }
     }
 
@@ -146,105 +145,61 @@ final class WirePanelHostView: SidePanelHostView {
     }
 }
 
-private extension View {
-    /// From the top of this text to the top of what comes next.
-    func advance(_ distance: CGFloat, _ font: NSFont) -> some View {
-        padding(.bottom, max(0, distance - Fonts.naturalLineHeight(of: font)))
-    }
-
-    func text(_ font: NSFont, _ color: ColorValue, pitch: CGFloat? = nil) -> some View {
-        self.font(font.swiftUI).foregroundStyle(color.swiftUI)
-            .lineSpacing(pitch.map { Fonts.lineSpacing(for: font, pitch: $0) } ?? 0)
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
 private struct WirePanelView: View {
     private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
-    /// In a short window, what is around the content takes less room.
-    @State private var isShort = false
+    private var isShort: Bool { model.isShort }
     private var tokens: Tokens { Tokens.of(model.theme) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            header
-            PanelDivider(color: tokens.frameBorder)
-            content
-            footer
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .onGeometryChange(for: Bool.self) { $0.size.height < W.shortHeight } action: { isShort = $0 }
-        .cardChrome(
-            radius: P.radius, background: tokens.dialogBackground, border: tokens.dialogBorder, shadow: P.shadow, tokens: tokens
-        )
-    }
-
-    private var header: some View {
-        HStack(spacing: 0) {
-            Text(model.page.title)
-                .font(Fonts.agentPanelTitle.swiftUI)
-                .foregroundStyle(tokens.text.swiftUI)
-                .lineLimit(1)
-                .accessibilityAddTraits(.isHeader)
-            Spacer()
-            Button { act(.close) } label: {
-                SwiftUIIcon(icon: .close, size: P.closeSize, color: tokens.frameIcons)
-                    .frame(width: P.closeHit, height: P.closeHit)
-                    .contentShape(Rectangle())
+        SidePanelCard(
+            title: model.page.title, startsAtEnd: isConversation, isCloseFocused: model.isFocused(.close), scroll: model.scroll,
+            showsBottomFade: $model.showsBottomFade, isShort: $model.isShort, tokens: tokens, onClose: { act(.close) }
+        ) {
+            if isPaused { fixedTop }
+        } content: {
+            if !isPaused || isShort {
+                route
+                PanelDivider(color: tokens.frameBorder)
             }
-            .buttonStyle(.clickable)
-            .focusOutline(model.isFocused(.close), radius: Metrics.TerminalFrame.highlightRadius, tokens: tokens)
-            .accessibilityLabel("Fechar")
-        }
-        .padding(.leading, P.headerLeading)
-        .padding(.trailing, P.closeTrailing)
-        .padding(.top, P.headerDrop * 2)
-        .frame(height: P.header)
-    }
-
-    private var content: some View {
-        ScrollViewReader { proxy in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    route
-                    PanelDivider(color: tokens.frameBorder)
-                    page
+            page
+        } buttons: {
+            ForEach(model.buttons, id: \.action) { button in
+                SwiftUIButton(title: button.title, style: style(of: button), tokens: tokens, width: width(of: button)) {
+                    act(button.action)
                 }
-                .padding(.leading, P.contentLeading)
-                .padding(.trailing, P.contentTrailing)
-                .padding(.bottom, W.contentTop)
-            }
-            .scrollIndicators(.never)
-            // The newest is at the end of a conversation.
-            .defaultScrollAnchor(isConversation ? .bottom : .top, for: .initialOffset)
-            .defaultScrollAnchor(isConversation ? .bottom : .top, for: .sizeChanges)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.visibleRect.height < geometry.contentSize.height - Metrics.border
-            } action: { _, hasMore in
-                model.showsBottomFade = hasMore
-            }
-            .onChange(of: model.scroll) { _, request in
-                if let target = request.target { proxy.scrollTo(target, anchor: .center) }
-            }
-        }
-        .overlay(alignment: .bottom) {
-            if model.showsBottomFade {
-                LinearGradient(
-                    colors: [tokens.dialogBackground.swiftUI.opacity(0), tokens.dialogBackground.swiftUI],
-                    startPoint: .top, endPoint: .bottom
+                .focusOutline(
+                    model.isFocused(button.action) && button.action != .close, radius: Metrics.Dialog.buttonRadius,
+                    gap: button == model.primary ? Metrics.border : 0, tokens: tokens
                 )
-                .frame(height: isShort ? W.shortFade : W.fade)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
             }
         }
-        // Another page starts from its own top or end.
-        .id(model.page.title)
     }
 
     private var isConversation: Bool { if case .conversation = model.page { true } else { false } }
+
+    private var isPaused: Bool {
+        if case .conversation(let conversation) = model.page { conversation.access == .paused } else { false }
+    }
+
+    /// Why nothing goes by is always in view, and the messages go by below its line. With room, so are the names.
+    private var fixedTop: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if !isShort {
+                route
+                PanelDivider(color: tokens.frameBorder)
+            }
+            Text(WireText.paused)
+                .text(Fonts.wireAgent, tokens.warning)
+                .advance(W.titleAdvance, Fonts.wireAgent)
+                .padding(.top, isShort ? W.routeTop : W.contentTop)
+            Text(WireText.howToGoOn)
+                .text(Fonts.wireNote, tokens.secondary)
+                .advance(W.optionNoteAdvance, Fonts.wireNote)
+            PanelDivider(color: tokens.frameBorder)
+        }
+    }
 
     private var route: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -258,11 +213,12 @@ private struct WirePanelView: View {
             .advance(W.nameAdvance, Fonts.wireAgent)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(model.route.spokenName)
-            Text(verbatim: model.route.place)
+            Text(verbatim: model.route.fittedPlace(within: P.width - P.contentLeading - P.contentTrailing, Fonts.wirePlace))
                 .text(Fonts.wirePlace, tokens.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(model.route.place)
+                .accessibilityLabel(model.route.place)
                 .advance(W.placeAdvance - (isShort ? W.shortCut : 0), Fonts.wirePlace)
         }
         .padding(.top, W.routeTop - (isShort ? W.shortTopCut : 0))
@@ -294,7 +250,7 @@ private struct WirePanelView: View {
                 if let reason = form.reason {
                     Text(reason).text(Fonts.wireAgent, tokens.text).advance(W.reasonAdvance, Fonts.wireAgent)
                 }
-                Text(model.route.sourceAsks)
+                Text(model.wording.sourceAsks)
                     .text(Fonts.wireText, tokens.text, pitch: W.textPitch)
                     .advance(W.introAdvance, Fonts.wireText)
                 Text(WireText.company)
@@ -302,7 +258,7 @@ private struct WirePanelView: View {
                     .advance(W.companyAdvance, Fonts.wireNote)
                 if form.canGoBothWays {
                     option(
-                        model.route.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
+                        model.wording.targetAsks, note: "Os dois perguntam e respondem.", isOn: form.goesBothWays,
                         isEnabled: !form.isSending, action: .toggleAnsweringBack
                     )
                 }
@@ -337,16 +293,6 @@ private struct WirePanelView: View {
 
     @ViewBuilder
     private func conversationContent(_ conversation: WireConversation) -> some View {
-        if conversation.access == .paused {
-            VStack(alignment: .leading, spacing: 0) {
-                Text(WireText.paused).text(Fonts.wireAgent, tokens.warning).advance(W.titleAdvance, Fonts.wireAgent)
-                Text(WireText.howToGoOn)
-                    .text(Fonts.wireNote, tokens.secondary)
-                    .advance(W.optionNoteAdvance, Fonts.wireNote)
-            }
-            .padding(.top, pageTop)
-            PanelDivider(color: tokens.frameBorder)
-        }
         if conversation.messages.isEmpty {
             VStack(alignment: .leading, spacing: 0) {
                 Text("Nenhuma pergunta ainda.").text(Fonts.wireAgent, tokens.text).advance(W.emptyAdvance, Fonts.wireAgent)
@@ -378,7 +324,7 @@ private struct WirePanelView: View {
                 .advance(message.note == nil ? W.textToDivider : W.textToNote, Fonts.wireText)
             if let note = message.note {
                 HStack(alignment: .top, spacing: W.noteGap) {
-                    Text(note).text(Fonts.wireNote, color(of: message.tone), pitch: W.companyPitch)
+                    Text(note).text(Fonts.wireNote, message.tone.color(tokens), pitch: W.companyPitch)
                     Spacer(minLength: 0)
                     if message.canCancel {
                         let action = WireAction.cancel(message.id.question)
@@ -394,34 +340,7 @@ private struct WirePanelView: View {
         }
     }
 
-    private func color(of tone: WireMessage.Tone) -> ColorValue {
-        switch tone {
-        case .neutral: tokens.secondary
-        case .warning: tokens.warning
-        case .failure: tokens.error
-        }
-    }
-
     // MARK: Buttons
-
-    private var footer: some View {
-        HStack(spacing: W.buttonGap) {
-            Spacer(minLength: 0)
-            ForEach(model.buttons, id: \.action) { button in
-                SwiftUIButton(title: button.title, style: style(of: button), tokens: tokens, width: width(of: button)) {
-                    act(button.action)
-                }
-                .focusOutline(
-                    model.isFocused(button.action) && button.action != .close, radius: Metrics.Dialog.buttonRadius,
-                    gap: button == model.primary ? Metrics.border : 0, tokens: tokens
-                )
-            }
-        }
-        .padding(.leading, P.contentLeading)
-        .padding(.trailing, P.contentTrailing)
-        .padding(.top, W.footerTop)
-        .padding(.bottom, isShort ? W.shortFooterBottom : W.footerBottom)
-    }
 
     private func style(of button: WireButton) -> SwiftUIButton.Style {
         guard model.isAvailable(button) else { return .unavailable }
@@ -437,6 +356,20 @@ private struct WirePanelView: View {
     private func act(_ action: WireAction) {
         model.hideFocusRing()
         model.onAction(action)
+    }
+}
+
+extension WireRoute {
+    /// `place` in this width. Each branch is cut in its own middle, with the same room for both, and the arrow between them stays.
+    @MainActor
+    func fittedPlace(within width: CGFloat, _ font: NSFont) -> String {
+        func measure(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width.rounded(.up) }
+        guard let sourcePlace, let targetPlace, sourcePlace != targetPlace, measure(place) > width else { return place }
+        let project = fitMiddle(self.project, width: Metrics.WirePanel.projectWidth, font: font)
+        let room = width - (measure("\(project) / a → a") - measure("aa"))
+        // What a short one does not need is for the other.
+        let first = min(measure(sourcePlace), max((room / 2).rounded(.down), room - measure(targetPlace)))
+        return "\(project) / \(fitMiddle(sourcePlace, width: first, font: font)) → \(fitMiddle(targetPlace, width: room - first, font: font))"
     }
 }
 

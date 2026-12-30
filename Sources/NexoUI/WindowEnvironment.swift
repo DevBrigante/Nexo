@@ -27,6 +27,8 @@ struct WindowEnvironment {
     var connectIfRunning: (@Sendable () async throws -> Channel)?
     /// Carries what the terminals ask each other. `nil` while nothing does, and then no wire can be made or seen.
     var wires: (@MainActor (ServiceConnection) -> any WireService)?
+    /// The same for the groups.
+    var groups: (@MainActor (ServiceConnection) -> any GroupService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
     /// Opens an address the person clicked in a note. False when nothing took it.
