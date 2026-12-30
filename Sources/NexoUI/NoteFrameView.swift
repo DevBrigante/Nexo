@@ -132,6 +132,17 @@ final class NoteFrameView: ElementFrameView {
         return [note.kind.name, title.isEmpty ? "sem título" : title, count, time].compactMap(\.self).joined(separator: ", ")
     }
 
+    override func searchItem(in place: String?) -> SearchItem? {
+        let title = CleanName.clean(note.title)
+        return SearchItem(
+            target: .element(elementID), kind: .element, icon: .symbol(note.kind.icon),
+            title: problem != nil ? spokenName : title.isEmpty ? "Nota sem título" : title,
+            subtitleLeading: place, subtitleTrailing: "",
+            // Each letter typed goes through all of this, in every note.
+            searchableContext: note.isBlank ? nil : String(note.text.prefix(4000)), action: .element(elementID)
+        )
+    }
+
     override func updateAccessibility() {
         super.updateAccessibility()
         text.setAccessibilityLabel(spokenName)
