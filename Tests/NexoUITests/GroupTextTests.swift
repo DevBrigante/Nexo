@@ -265,6 +265,10 @@ private let home = "/tmp/sample-user"
         #expect(buttons(conversation(.active(isPaused: false))) == ["Ver terminais 148"])
         #expect(buttons(conversation(.active(isPaused: true))) == ["Ver terminais 148", "Continuar 161*"])
         #expect(buttons(conversation(.outside(name: "Antigravity"))) == ["Desconectar 148"])
+        for canConfirm in [true, false] {
+            let page = conversation(.cutOff(name: "Antigravity", canConfirm: canConfirm))
+            #expect(buttons(page) == ["Remover cabo 148", "Ver terminais 161*"])
+        }
         #expect(buttons(conversation(.ended(at: "14:52"))) == ["Apagar conversa 148"])
     }
 

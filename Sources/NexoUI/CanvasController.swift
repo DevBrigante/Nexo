@@ -23,6 +23,8 @@ final class CanvasController {
     var onWorktreesChange: (() -> Void)?
     /// What the person loses in the wires of this terminal when it closes.
     var lostInWires: ((TerminalID) -> String?)?
+    /// Something was said in this group, and it stays when the group ends because a terminal closed.
+    var keepsConversation: ((UUID) -> Bool)?
     /// This group left the canvas with a terminal, because only one would be in it.
     var onGroupGone: ((CanvasGroup) -> Void)?
     /// The person wants to put these terminals together.
@@ -2361,8 +2363,12 @@ final class CanvasController {
         guard isActive, canvasView.modal == nil, let frameView = canvasView.frameView(id) else { return }
         var content = DialogContent.closing(id, program: program, folder: folder, home: environment().home)
         // With one less, there is no group.
-        let ending = model.group(around: id.value).flatMap { $0.inside.count < 3 ? GroupText.ends($0.name) : nil }
-        let lost = [lostInWires?(id), ending].compactMap(\.self)
+        let inWires = lostInWires?(id)
+        let ending = model.group(around: id.value).flatMap { group in
+            group.inside.count < 3
+                ? GroupText.ends(group.name, sayingItKeeps: inWires != nil && keepsConversation?(group.id) == true) : nil
+        }
+        let lost = [inWires, ending].compactMap(\.self)
         if !lost.isEmpty { content.note = lost.joined(separator: " ") }
         questions.show(content, over: frameView) { [weak self] answer in
             guard answer == 1 else { return }
