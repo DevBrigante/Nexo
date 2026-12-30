@@ -1014,66 +1014,98 @@ enum Metrics {
         static let compactFooterToButtons: CGFloat = 20
     }
 
+    /// The card of the search. It is as tall as what it holds.
     enum SearchPanel {
-        static let width: CGFloat = 568
-        static let minHeight: CGFloat = 359
-        static let maxHeight: CGFloat = 520
+        /// What a low window has smaller.
+        struct Layout: Equatable, Sendable {
+            let isCompact: Bool
+            let width, radius, padding: CGFloat
+            let field, fieldIcon: CGFloat
+            /// Above the first row and below the last one.
+            let listTop, listBottom: CGFloat
+            let row, rowRadius, rowPadding, rowIcon, rowAgentIcon, rowIconGap: CGFloat
+            /// Of the name of a row and of what is below it.
+            let rowTitleLine, rowDetailLine: CGFloat
+            /// Of "Itens recentes": above it, its line, and below it.
+            let sectionTop, sectionLine, sectionBottom: CGFloat
+            /// Of what is said when there are no rows: to the sides, above and below, and each line.
+            let emptySide, emptyTop, emptyBottom, emptyTitleLine, emptyTextLine, emptyButtonTop: CGFloat
+            let progressTop, progressBottom: CGFloat
+            /// Of the notice about the files: above its line, and then above, along and below its text.
+            let noticeGap, noticeTop, noticeLine, noticeBottom, noticeIcon: CGFloat
+            /// Of the keys at the bottom. `footerSide` is also to the sides of the notice.
+            let legendTop, legendLine, legendBottom, legendGap, footerSide: CGFloat
+            /// How much of the end of a list that goes on fades.
+            let fade: CGFloat
+
+            var sectionHeight: CGFloat { sectionTop + sectionLine + sectionBottom }
+            var noticeHeight: CGFloat { noticeGap + Metrics.border + noticeTop + noticeLine + noticeBottom }
+            var legendHeight: CGFloat { legendTop + legendLine + legendBottom }
+            /// Of the card without what is between the field and the notice.
+            var frameHeight: CGFloat { padding * 2 + field + listTop + listBottom + legendHeight }
+            /// With a title of this many lines, a text and a button.
+            func emptyHeight(titleLines: Int) -> CGFloat {
+                emptyTop + CGFloat(titleLines) * emptyTitleLine + SearchPanel.emptyTextGap + emptyTextLine + emptyButtonTop
+                    + Button.smallHeight + emptyBottom
+            }
+            /// With a title, a text and the bar.
+            var loadingHeight: CGFloat {
+                emptyTop + emptyTitleLine + SearchPanel.emptyTextGap + emptyTextLine + progressTop + Opening.barHeight
+                    + progressBottom
+            }
+            /// With "Itens recentes" and what to type, when nothing was opened yet.
+            var hintHeight: CGFloat { sectionHeight + emptyTextLine + emptyBottom }
+
+            static let regular = Layout(
+                isCompact: false, width: 640, radius: Radius.dialog, padding: 14, field: 56, fieldIcon: 21,
+                listTop: 10, listBottom: 4,
+                row: 60, rowRadius: 24, rowPadding: 18, rowIcon: 22, rowAgentIcon: 24, rowIconGap: 15,
+                rowTitleLine: 20, rowDetailLine: 18,
+                sectionTop: 8, sectionLine: 20, sectionBottom: 6,
+                emptySide: 18, emptyTop: 18, emptyBottom: 20, emptyTitleLine: 26, emptyTextLine: 22, emptyButtonTop: 16,
+                progressTop: 20, progressBottom: 22,
+                noticeGap: 0, noticeTop: 13, noticeLine: 21, noticeBottom: 5, noticeIcon: 17,
+                legendTop: 10, legendLine: 20, legendBottom: 4, legendGap: 22, footerSide: 18, fade: 40
+            )
+            static let compact = Layout(
+                isCompact: true, width: 560, radius: Radius.menu, padding: 10, field: 46, fieldIcon: 20,
+                listTop: 8, listBottom: 2,
+                row: 48, rowRadius: 20, rowPadding: 16, rowIcon: 20, rowAgentIcon: 22, rowIconGap: 13,
+                rowTitleLine: 19, rowDetailLine: 16,
+                sectionTop: 4, sectionLine: 19, sectionBottom: 6,
+                emptySide: 16, emptyTop: 12, emptyBottom: 12, emptyTitleLine: 24, emptyTextLine: 22, emptyButtonTop: 13,
+                progressTop: 14, progressBottom: 14,
+                noticeGap: 4, noticeTop: 9, noticeLine: 20, noticeBottom: 3, noticeIcon: 16,
+                legendTop: 8, legendLine: 19, legendBottom: 3, legendGap: 20, footerSide: 14, fade: 26
+            )
+        }
+
+        /// A window lower than this has the compact card.
+        static let lowWindow: CGFloat = 600
+        static func layout(windowHeight: CGFloat) -> Layout { windowHeight < lowWindow ? .compact : .regular }
+
+        /// With seven rows of the usual height. More than that scrolls.
+        static let maxHeight: CGFloat = 552
         static let top: CGFloat = 126
-        /// In a low window. Above it are the buttons of the window.
-        static let minTop: CGFloat = 52
+        /// In a low window. Above it are the buttons of the window, and it keeps `bottomMargin` from them.
+        static let minTop: CGFloat = 48
         static let bottomMargin: CGFloat = 12
         /// To the sides of the window.
-        static let margin: CGFloat = 16
-        static let radius: CGFloat = 17
-        static let shadow: CGFloat = 30
-        static let header: CGFloat = 56
-        static let headerLeading: CGFloat = 22
-        static let headerDrop: CGFloat = 1
-        static let closeSize: CGFloat = 18
-        static let closeHit: CGFloat = 32
-        static let closeTrailing: CGFloat = 13
-        static let contentHorizontal: CGFloat = 20
-        static let fieldTop: CGFloat = 17
-        static let fieldHeight: CGFloat = 38
-        static let fieldRadius: CGFloat = 8
-        static let fieldIcon: CGFloat = 18
-        static let fieldIconLeading: CGFloat = 12
-        static let fieldIconGap: CGFloat = 12
-        static let fieldTrailing: CGFloat = 12
-        static let listTop: CGFloat = 16
-        static let listBottom: CGFloat = 8
-        static let rowHeight: CGFloat = 57
-        static let rowSpacing: CGFloat = 3
-        static let rowRadius: CGFloat = 8
-        static let rowLeading: CGFloat = 12
-        static let rowTrailing: CGFloat = 15
-        static let rowIcon: CGFloat = 21
-        static let rowIconGap: CGFloat = 13
-        static let rowTextGap: CGFloat = 5
-        static let rowLift: CGFloat = 1
-        static let rowArrow: CGFloat = 16
-        static let rowArrowGap: CGFloat = 12
-        static let recentRowLeading: CGFloat = 22
-        static let recentRowWidth: CGFloat = 480
-        static let sectionLeading: CGFloat = 12
-        static let sectionTop: CGFloat = 31
-        static let sectionHintGap: CGFloat = 9
-        static let recentHeaderHeight: CGFloat = 75
-        static let progressWidth: CGFloat = 482
-        static let progressTop: CGFloat = 32
-        static let progressRatio: CGFloat = 0.54
-        static let noticeTop: CGFloat = 11
-        static let noticeTextHeight: CGFloat = 16
-        static let noticeBottom: CGFloat = 4
-        static let noticeHeight = Metrics.border + noticeTop + noticeTextHeight + noticeBottom
-        static let recentListTop: CGFloat = 21
-        static let clearButtonTop: CGFloat = 41
-        static let clearButtonWidth: CGFloat = 136
-        static let footerTop: CGFloat = 9
-        static let footerBottom: CGFloat = 21
-        static let footerHeight: CGFloat = 46
-        static let footerLeading: CGFloat = 32
+        static let margin: CGFloat = 40
+        static let fieldPadding: CGFloat = 18
+        static let fieldIconGap: CGFloat = 10
+        static let emptyTextGap: CGFloat = 3
         static let emptyTitleLines = 2
+        static let progressRatio: CGFloat = 0.54
+        static let noticeIconGap: CGFloat = 9
+        /// Around "Esc  Fechar", which closes the card: what takes its click, at the least.
+        static let closeHit: CGFloat = 32
+        static let closePadding: CGFloat = 10
+        /// The bar that shows how far down a list is.
+        static let scroller: CGFloat = 4
+        static let scrollerInset: CGFloat = 2
+        static let scrollerMinHeight: CGFloat = 24
+        static let scrollerOpacity: CGFloat = 0.5
     }
 
     /// The card of the map in the new look, in the corner of the canvas. `MapPanel` has the ones in use until the map changes.

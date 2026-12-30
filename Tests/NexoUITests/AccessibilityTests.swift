@@ -564,9 +564,10 @@ struct KeyboardAccessibilityTests {
         return areas(panel).map { panel.convert($0.bounds, from: $0) }
     }
 
-    /// Whether the ring is drawn at the left of this button.
+    /// Whether the ring is drawn at the left of this button, next to it or with the gap of the buttons in between.
     private func hasRing(_ scene: Scene, _ panel: NSView, _ button: CGRect) throws -> Bool {
-        let strip = CGRect(x: button.minX - Metrics.focus, y: button.midY - 4, width: Metrics.focus, height: 8)
+        let reach = Metrics.Button.ringGap + Metrics.focus
+        let strip = CGRect(x: button.minX - reach, y: button.midY - 4, width: reach, height: 8)
         return try scene.screenshot(panel).has(Tokens.of(.light).accent, in: strip)
     }
 
@@ -590,7 +591,8 @@ struct KeyboardAccessibilityTests {
         for letter in "fea" { scene.key(String(letter)) }
         await settle(scene)
         try #require(model.query == "fea" && model.results.count == 2)
-        let close = try #require(buttons(in: panel).min { $0.minY < $1.minY })
+        // The button that closes is the last thing in the card, below the rows.
+        let close = try #require(buttons(in: panel).max { $0.minY < $1.minY })
 
         scene.key("\t", code: 48)
         await settle(scene)
@@ -628,7 +630,7 @@ struct KeyboardAccessibilityTests {
         scene.key("x")
         await settle(scene)
         try #require(model.results.isEmpty)
-        let clear = try #require(buttons(in: panel).max { $0.minY < $1.minY })
+        let clear = try #require(buttons(in: panel).min { $0.minY < $1.minY })
         scene.key("\t", code: 48)
         await settle(scene)
         #expect(scene.window.firstResponder === panel)
@@ -1337,8 +1339,8 @@ struct KeyboardAccessibilityTests {
         #expect(shell.typed.isEmpty)
 
         // Click inside card hides focus ring; Shift+Tab brings it back on Close; Space activates Close.
-        scene.click(at: CGPoint(x: panel.cardFrame.midX, y: panel.cardFrame.midY))
-        #expect(!model.showsFocusRing)
+        scene.click(at: CGPoint(x: panel.cardFrame.midX, y: panel.cardFrame.maxY - model.layout.padding / 2))
+        #expect(!model.showsFocusRing && opened.isEmpty && closed == 0)
         scene.key("\t", .shift, code: 48)
         #expect(model.focus == .close && model.showsFocusRing)
         scene.key(" ", code: 49)
