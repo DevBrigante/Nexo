@@ -20,6 +20,8 @@ final class AgentDoor: Sendable {
         var refusal = Duration.seconds(1)
         /// To find the files of the conversations.
         var search = Duration.seconds(2)
+        /// For a server of Codex to open and to tell whose the time was that nobody followed.
+        var unfollowed = Duration.seconds(5)
         /// To ask Git, and then to have the whole text.
         var git = Duration.seconds(5)
         var writing = Duration.seconds(15)
@@ -38,6 +40,10 @@ final class AgentDoor: Sendable {
         var conversations: @Sendable ([PastConversation], [SilentSession]) -> Result<[ConversationSource], AgentFailure>
         var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
             -> Result<FolderChanges, AgentFailure>
+        /// The conversations that each one was in.
+        var unfollowed: @Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> Result<[Set<String>], AgentFailure> = { _, _, _ in
+            .failure(AgentFailure(.conversationUnknown, agent: .codex))
+        }
 
         static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
             Sources(
@@ -60,6 +66,14 @@ final class AgentDoor: Sendable {
                     do throws(AgentFailure) {
                         guard let git = GitCommand() else { throw AgentFailure(.filesUnreadable) }
                         return .success(try ChangedFiles(git: git, stop: stop).list(in: folder, since: start, until: deadline))
+                    } catch {
+                        return .failure(error)
+                    }
+                },
+                unfollowed: { passages, deadline, stop in
+                    do throws(AgentFailure) {
+                        guard let codex = finder.codex else { throw AgentFailure(.conversationUnknown, agent: .codex) }
+                        return .success(try codex.conversations(of: passages, until: deadline, stop: stop))
                     } catch {
                         return .failure(error)
                     }
@@ -223,9 +237,11 @@ final class AgentDoor: Sendable {
         _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting, _ earlier: inout [Agent]
     ) async throws(AgentFailure) -> HandoffPackage? {
         let work = try await core.earlierWork(for: caller, asker)
-        guard !work.conversations.isEmpty || !work.silent.isEmpty else { return nil }
-        earlier = work.conversations.map(\.agent)
-        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(work.conversations, work.silent) }
+        guard !work.conversations.isEmpty || !work.silent.isEmpty || !work.unfollowed.isEmpty else { return nil }
+        earlier = work.conversations.map(\.agent) + work.unfollowed.map { _ in .codex }
+        let past = try await follow(work)
+        guard !past.isEmpty || !work.silent.isEmpty else { return nil }
+        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(past, work.silent) }
         guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
         let conversations = try (found ?? .failure(AgentFailure(.notGathered))).get()
         earlier = conversations.map(\.agent)
@@ -257,6 +273,17 @@ final class AgentDoor: Sendable {
         // One where nothing was said is no work of anyone.
         earlier = conversations.indices.filter { !package.emptySources.contains($0) }.map { conversations[$0].agent }
         return earlier.isEmpty ? nil : package
+    }
+
+    /// The conversations of the earlier agents, also since when nobody followed the ones of Codex.
+    private func follow(_ work: ServiceCore.EarlierWork) async throws(AgentFailure) -> [PastConversation] {
+        let passages = work.unfollowed
+        guard !passages.isEmpty else { return work.conversations }
+        let stop = GitCommand.Stop(), deadline = GitCommand.Deadline(limits.unfollowed, on: clock)
+        defer { stop.ask() }
+        let found = await onDisk(within: limits.unfollowed) { [sources] in sources.unfollowed(passages, deadline, stop) }
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+        return work.conversations.joining(passages, try (found ?? .failure(AgentFailure(.notGathered))).get())
     }
 
     private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {

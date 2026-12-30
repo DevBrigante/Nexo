@@ -248,7 +248,7 @@ struct CodexServers: Sendable {
     }
 
     /// The server of this link, and no other that took its place.
-    private func open(
+    func open(
         _ link: CodexLink, until deadline: Deadline, stop: Stop
     ) throws(CodexConnection.Failure) -> (CodexConnection, CodexHome) {
         guard link.hasScreen, let server = link.server, let program = link.program,
@@ -363,7 +363,7 @@ struct CodexServers: Sendable {
     private static let ending = DispatchQueue(label: "nexo.codex-ending", attributes: .concurrent)
 
     /// A child of this service.
-    private static func end(_ reader: ProcessRun, _ clean: @escaping @Sendable () -> Void = {}) {
+    static func end(_ reader: ProcessRun, _ clean: @escaping @Sendable () -> Void = {}) {
         ending.async {
             ProcessEnding().end(reader) { waitpid(reader.pid, nil, WNOHANG) }
             clean()
@@ -385,7 +385,7 @@ struct CodexServers: Sendable {
         }
     }
 
-    private func openReader(
+    func openReader(
         _ link: CodexLink, until deadline: Deadline, stop: Stop
     ) throws(CodexConnection.Failure) -> (CodexConnection, ProcessRun) {
         guard let home = link.home else { throw .invalid }

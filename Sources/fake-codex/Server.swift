@@ -121,7 +121,7 @@ final class Server: @unchecked Sendable {
             return .success(["thread": ["id": id, "cwd": one["cwd"] ?? "", "ephemeral": false, "turns": []]])
         case "thread/turns/list":
             guard let one = Home.session(id) else { return .failure(Failure(text: "thread not found: \(id)")) }
-            let said = one["said"] as? [String] ?? [], isWhole = params["itemsView"] as? String == "full"
+            let said = one["said"] as? [String] ?? [], times = one["times"] as? [Int] ?? [], isWhole = params["itemsView"] as? String == "full"
             Home.log("turns \(id) \(isWhole ? "full" : "short") \(said.count)")
             let turns: [[String: Any]] = said.enumerated().reversed().map { index, text in
                 let items: [[String: Any]] = [
@@ -129,19 +129,24 @@ final class Server: @unchecked Sendable {
                     ["type": "agentMessage", "id": "a\(index)", "text": "Feito."],
                 ]
                 return ["id": "t\(index)", "status": "completed", "itemsView": isWhole ? "full" : "notLoaded",
-                        "startedAt": 1_767_032_000 + index, "items": isWhole ? items : []]
+                        "startedAt": times[index], "items": isWhole ? items : []]
             }
             return .success(["data": turns, "nextCursor": NSNull()])
+        case "thread/list":
+            let kept: [[String: Any]] = params["archived"] as? Bool == true ? [] : Home.sessions.compactMap { id in
+                guard let one = Home.session(id), let began = one["began"] as? Int else { return nil }
+                let said = one["said"] as? [String] ?? [], changed = (one["times"] as? [Int])?.last ?? began
+                return ["id": id, "preview": said.first ?? "", "createdAt": began, "updatedAt": changed]
+            }
+            Home.log("list \(getpid()) \(kept.count)")
+            return .success(["data": kept.sorted { $0["updatedAt"] as! Int > $1["updatedAt"] as! Int }, "nextCursor": NSNull()])
         // The rest is between the two parts of the fake one.
         case "fake/open":
-            if Home.session(id) == nil { Home.write(["cwd": params["cwd"] ?? "", "said": []], "sessions/\(id).json") }
+            Home.keep(id, in: params["cwd"] as? String ?? "")
             lock.withLock { if !loaded.contains(id) { loaded.append(id) } }
             return .success([:])
         case "fake/say":
-            guard var one = Home.session(id) else { return .failure(Failure(text: "thread not found")) }
-            one["said"] = (one["said"] as? [String] ?? []) + [params["text"] as? String ?? ""]
-            Home.write(one, "sessions/\(id).json")
-            return .success([:])
+            return Home.say(params["text"] as? String ?? "", in: id) ? .success([:]) : .failure(Failure(text: "thread not found"))
         case "fake/turn":
             lock.withLock { isBusy = true }
             let nothing = open("/dev/null", O_RDWR)

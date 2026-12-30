@@ -1415,6 +1415,8 @@ public actor ServiceCore {
         let conversations: [PastConversation]
         /// Where there may have been one that nobody knows.
         let silent: [SilentSession]
+        /// Of these, the Codex that came later can tell.
+        let unfollowed: [UnfollowedCodex]
         /// There were others before, and nobody remembers them.
         let hasLostOldest: Bool
         let folder: String
@@ -1432,6 +1434,11 @@ public actor ServiceCore {
             conversations: try terminal.trail.conversations(before: caller.chain, shortest: timing.shortestAgent)
                 .map { opened($0, in: terminal) },
             silent: terminal.trail.silent(before: caller.chain, shortest: timing.shortestAgent),
+            unfollowed: terminal.trail.unfollowed(before: caller.chain, shortest: timing.shortestAgent).map { passage in
+                var passage = passage
+                passage.later = passage.later.map { opened($0, in: terminal) }
+                return passage
+            },
             hasLostOldest: terminal.trail.hasLostOldest,
             folder: terminal.state.folder
         )
@@ -1531,6 +1538,8 @@ public actor ServiceCore {
         codexes[name]?.keeper = keeper
         codexes[name]?.server = server
         codexes[name]?.program = program
+        // The person did what they were told to, and hears again of what is still missing.
+        desk.tellAgain(link.terminal)
         // What is there now does work.
         for other in codexes.values where other.terminal == link.terminal { codexes[other.name]?.isUnchecked = false }
         return true

@@ -81,7 +81,11 @@ final class CodexConnection {
     func hasWhatIsNeeded() throws(Failure) -> Bool {
         _ = try loaded()
         let nobody = UUID().uuidString.lowercased()
-        for (method, params) in [("thread/read", ["threadId": nobody]), ("thread/turns/list", Self.turns(of: nobody, limit: 1))] {
+        let asked = [
+            ("thread/list", Self.changed(isArchived: false)), ("thread/read", ["threadId": nobody]),
+            ("thread/turns/list", Self.turns(of: nobody, limit: 1)),
+        ]
+        for (method, params) in asked {
             do throws(Failure) {
                 _ = try call(method, params)
             } catch .refused(let isUnknown) {
@@ -123,6 +127,64 @@ final class CodexConnection {
             // Nothing of it was written yet.
             return false
         }
+    }
+
+    /// The conversations that changed from this second on, and since when each one is there. The server also says how each one
+    /// starts, and that goes nowhere.
+    func changed(since: Int64) throws(Failure) -> [(id: String, began: Int64)] {
+        var found: [(String, Int64)] = []
+        for isArchived in [false, true] {
+            var params = Self.changed(isArchived: isArchived), isOver = false
+            for _ in 0..<20 where !isOver {
+                let page = try call("thread/list", params, limit: CodexServers.largestPage)
+                guard let threads = page["data"] as? [[String: Any]] else { throw .invalid }
+                for thread in threads {
+                    guard let id = thread["id"] as? String, let began = (thread["createdAt"] as? NSNumber)?.int64Value,
+                          let changed = (thread["updatedAt"] as? NSNumber)?.int64Value else { throw .invalid }
+                    // From here on, all of them are older.
+                    guard changed >= since else {
+                        isOver = true
+                        break
+                    }
+                    found.append((id, began))
+                }
+                params["cursor"] = page["nextCursor"] as? String
+                if params["cursor"] == nil { isOver = true }
+            }
+            guard isOver else { throw .tooLarge }
+        }
+        return found
+    }
+
+    /// Of any provider, and of all that a person opens. What one agent asks of another is also in the conversation of the first.
+    private static func changed(isArchived: Bool) -> [String: Any] {
+        [
+            "archived": isArchived, "sortKey": "updated_at", "sortDirection": "desc", "limit": 50, "modelProviders": [String](),
+            "sourceKinds": ["cli", "vscode", "exec", "appServer", "unknown"],
+        ]
+    }
+
+    /// Whether something was asked in this one in these seconds, without looking at what. `nil` when it does not say of all of them
+    /// when they were.
+    func hasWork(in id: String, _ time: ClosedRange<Int64>) throws(Failure) -> Bool? {
+        var params = Self.turns(of: id, limit: 100), isSure = true
+        params["itemsView"] = "notLoaded"
+        for _ in 0..<100 {
+            let page = try call("thread/turns/list", params)
+            guard let turns = page["data"] as? [[String: Any]] else { throw .invalid }
+            for turn in turns {
+                guard let start = (turn["startedAt"] as? NSNumber)?.int64Value else {
+                    isSure = false
+                    continue
+                }
+                if time.contains(start) { return true }
+                // From here on, all of them are older.
+                if start < time.lowerBound { return isSure ? false : nil }
+            }
+            guard let cursor = page["nextCursor"] as? String else { return isSure ? false : nil }
+            params["cursor"] = cursor
+        }
+        throw .tooLarge
     }
 
     /// A part of the conversation, from the newest, as the server gives it.

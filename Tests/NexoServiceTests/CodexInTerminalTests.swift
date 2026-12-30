@@ -118,6 +118,11 @@ final class CodexInTerminalTests {
     private func talk(_ text: String, in id: String, of terminal: TerminalID) async throws {
         try await codex("new \(id)", in: terminal)
         try await codex("say \(text)", in: terminal)
+        try await knows(id, in: terminal)
+    }
+
+    /// The service knows that this one is on the screen, and that something was said in it.
+    private func knows(_ id: String, in terminal: TerminalID) async throws {
         let known = service.base.appending(path: "service/codex-known")
         let isKnown = await waitUntil(.seconds(20)) { (try? String(contentsOf: known, encoding: .utf8)) == "\(id) true\n" }
         try await need(isKnown, in: terminal)
@@ -169,10 +174,26 @@ final class CodexInTerminalTests {
 
     /// Claude Code runs for a while and says which conversation it is in, as the real one does.
     private func runClaude(in terminal: TerminalID, saying text: String) async throws {
-        let id = UUID().uuidString.lowercased(), shell = try await shell(of: terminal)
         window.sendInput(terminal, "'\(agents.bin)/claude'\n")
         try #require(try await isInFront(.claudeCode, of: terminal))
-        let run = try #require(ProcessRecord.read(Foreground.jobs(of: shell)?.first ?? 0)?.run)
+        let run = try await write(claude: UUID().uuidString.lowercased(), saying: text, in: terminal)
+        let known = service.base.appending(path: "service/known")
+        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(run.pid)\n" })
+        window.sendInput(terminal, "\u{03}")
+        try #require(try await isInFront(nil, of: terminal))
+    }
+
+    /// Always in the same conversation, which is its own and goes to nobody.
+    private func askAgainAsClaude(in terminal: TerminalID) async throws {
+        window.sendInput(terminal, "'\(agents.bin)/claude' --child '\(helper.path)'\n")
+        try #require(try await isInFront(.claudeCode, of: terminal))
+        _ = try await write(claude: "11111111-2222-3333-4444-555555555555", saying: "olá", in: terminal)
+        window.sendInput(terminal, Self.call + "\n")
+    }
+
+    /// What Claude Code leaves on the disk.
+    private func write(claude id: String, saying text: String, in terminal: TerminalID) async throws -> ProcessRun {
+        let shell = try await shell(of: terminal), run = try #require(ProcessRecord.read(Foreground.jobs(of: shell)?.first ?? 0)?.run)
         let settings = home + "/.claude", project = settings + "/projects/" + ClaudeSession.projectName(home)
         for folder in [settings + "/sessions", project] {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
@@ -185,10 +206,7 @@ final class CodexInTerminalTests {
         let record: [String: Any] = ["pid": Int(run.pid), "sessionId": id, "cwd": home, "procStart": String(run.seconds)]
         try JSONSerialization.data(withJSONObject: record)
             .write(to: URL(filePath: "\(settings)/sessions/\(run.pid).json"), options: .atomic)
-        let known = service.base.appending(path: "service/known")
-        try #require(await waitUntil { (try? String(contentsOf: known, encoding: .utf8)) == "\(run.pid)\n" })
-        window.sendInput(terminal, "\u{03}")
-        try #require(try await isInFront(nil, of: terminal))
+        return run
     }
 
     private func shell(of terminal: TerminalID) async throws -> pid_t {
@@ -429,6 +447,59 @@ final class CodexInTerminalTests {
         #expect(await waitUntil { await notices() == [.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)] })
         #expect(!lines.contains { $0.count > 2 && $0[2].hasPrefix("full") })
         window.sendInput(terminal, "\u{03}")
+    }
+
+    /// All that the window says to do, for two of them: leave Claude Code, `nexo codex resume`, choose, leave, and open Claude Code
+    /// again. Nothing is sent before the last one was chosen.
+    @Test func `the conversations of plain Codexes go to the next agent once the person went back to each one`() async throws {
+        let terminal = try await open()
+        for (id, text) in [(first, said), (second, saidLater)] {
+            try await startCodex(in: terminal, "codex", isLinked: false)
+            try await codex("new \(id)", in: terminal)
+            try await codex("say \(text)", in: terminal)
+            // Long enough not to be only a command.
+            try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
+            try await leaveCodex(terminal)
+        }
+        let refusal = CodexNotice.notRecognized(terminal, askedBy: .claudeCode, isChecked: true)
+        for (count, id) in [first, second].enumerated() {
+            try await askAgainAsClaude(in: terminal)
+            // Said again for the one that is still missing.
+            let isRefused = await waitUntil(.seconds(20)) { await notices().filter { $0 == refusal }.count == count + 1 }
+            try await need(isRefused, in: terminal)
+            window.sendInput(terminal, "\u{03}")
+            try #require(try await isInFront(nil, of: terminal))
+            try await startCodex(in: terminal, "nexo codex resume")
+            try await codex("new \(id)", in: terminal)
+            try await knows(id, in: terminal)
+            try await leaveCodex(terminal)
+        }
+        try await askAgainAsClaude(in: terminal)
+        let question = try await question(in: terminal)
+        #expect(question.from == [.codex] && question.to == .claudeCode)
+        #expect(try await window.client.answer(question, allow: true))
+        #expect(await window.saw(terminal, "Feito."))
+        // What was typed for the fake one is on the screen too.
+        let counts = await [count(said, in: terminal), count(saidLater, in: terminal)]
+        #expect(counts == [2, 2])
+        window.sendInput(terminal, "\u{03}")
+    }
+
+    /// As the window says when `codex` opens where another agent worked.
+    @Test func `a plain Codex that was open for nothing does not hold the work of the one before it`() async throws {
+        let terminal = try await open()
+        try await runClaude(in: terminal, saying: said)
+        try await startCodex(in: terminal, "codex", isLinked: false)
+        try await Task.sleep(for: AgentTrail.shortest + .seconds(2))
+        try await leaveCodex(terminal)
+        try await startCodex(in: terminal)
+        try await talk(saidLater, in: first, of: terminal)
+        window.sendInput(terminal, "ask\n")
+        let question = try await question(in: terminal)
+        #expect(question.from == [.claudeCode] && question.to == .codex)
+        #expect(try await window.client.answer(question, allow: true))
+        try await gets(said, in: terminal)
+        try await leaveCodex(terminal)
     }
 
     @Test func `the person hears once that a plain Codex could go on with the work`() async throws {

@@ -9,8 +9,8 @@ struct PastConversation: Equatable, Sendable {
     /// Where the agent was.
     let folder: String?
     /// Something was said in it, and there has to be a file.
-    let hasStarted: Bool
-    let began: Date
+    var hasStarted: Bool
+    var began: Date
     /// Of Codex: how it was opened, which is how to read it.
     var codex: CodexLink?
 }
@@ -157,13 +157,14 @@ struct AgentTrail: Sendable {
 
     /// From the oldest to the newest, each conversation once, where it was last used. Without the one of who asks, whose
     /// processes are `chain`, also when it was already open before in this terminal. Throws when it cannot tell all of them:
-    /// what is left out in silence would pass for nothing. The ones of `silent` are not here.
+    /// what is left out in silence would pass for nothing. The ones of `silent` and of `unfollowed` are not here.
     func conversations(before chain: [ProcessRun], shortest: Duration = shortest) throws(AgentFailure) -> [PastConversation] {
         let asking = entries.last { chain.contains($0.run) }
         var found: [PastConversation] = []
         for entry in entries.reversed() where !chain.contains(entry.run) {
             guard let conversation = entry.conversation, !entry.isDoubtful else {
                 if Self.isQuiet(entry), entry.agent == .antigravity || entry.last - entry.first < shortest { continue }
+                if unfollowed(entry) != nil { continue }
                 throw AgentFailure(.conversationUnknown, agent: entry.agent)
             }
             if let asking, asking.agent == entry.agent, asking.conversation?.id == conversation.id { continue }
@@ -191,6 +192,31 @@ struct AgentTrail: Sendable {
         }.map {
             SilentSession(agent: $0.agent, run: $0.run, began: min($0.began, $0.run.start), ended: $0.ended)
         }
+    }
+
+    /// The ones that only a Codex that was linked after them can tell of.
+    func unfollowed(before chain: [ProcessRun], shortest: Duration = shortest) -> [UnfollowedCodex] {
+        entries.filter { entry in
+            !chain.contains(entry.run) && (entry.conversation == nil || entry.isDoubtful)
+                && !(Self.isQuiet(entry) && entry.last - entry.first < shortest)
+        }.compactMap(unfollowed)
+    }
+
+    /// `nil` when there is none after it, or when the clock was set meanwhile: the time would be of something else.
+    private func unfollowed(_ entry: Entry) -> UnfollowedCodex? {
+        guard entry.agent == .codex, let i = entries.firstIndex(where: { $0.run == entry.run }), i + 1 < entries.count else { return nil }
+        let next = entries[i + 1]
+        guard abs(next.began.timeIntervalSince(entry.began) - (next.first - entry.first) / .seconds(1)) < 2 else { return nil }
+        var later: [PastConversation] = []
+        for one in entries[(i + 1)...].reversed() where one.agent == .codex && !one.isDoubtful {
+            guard let known = one.conversation, !later.contains(where: { $0.id == known.id }) else { continue }
+            later.append(PastConversation(agent: .codex, id: known.id, folder: known.folder, hasStarted: known.hasStarted, began: one.began))
+        }
+        guard !later.isEmpty else { return nil }
+        return UnfollowedCodex(
+            began: min(entry.began, entry.run.start), ended: min(entry.ended ?? next.began, next.began), mayHaveHidden: !Self.isQuiet(entry),
+            later: later
+        )
     }
 
     private static func isQuiet(_ entry: Entry) -> Bool { entry.conversation == nil && !entry.isDoubtful && !entry.isTalking }

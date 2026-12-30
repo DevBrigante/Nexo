@@ -129,6 +129,9 @@ import Testing
         #expect(told(unknown, asker(in: TerminalID()), at: 601)?.reason == .unknown)
         desk.forget(terminal)
         #expect(told(unknown, asker(), at: 602) == expected)
+        // The person did what they were told to.
+        desk.tellAgain(terminal)
+        #expect(told(unknown, asker(), at: 603) == expected && told(unknown, asker(), at: 604) == nil)
         // This is about everything that would go.
         let notGathered = HandoffRefusal(terminal: terminal, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)
         #expect(told(AgentFailure(.filesUnreadable), asker(4)) == notGathered && told(AgentFailure(.notGathered), asker(4)) == nil)

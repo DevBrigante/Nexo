@@ -139,6 +139,58 @@ private func id(_ number: Int) -> String { "00000000-0000-0000-0000-00000000000\
         #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { _ = try heard.conversations(before: []) }
     }
 
+    @Test func `a Codex that nobody followed waits for a later one that can tell, and only for that`() throws {
+        var trail = AgentTrail()
+        add(.codex, 1, at: 0, nil, to: &trail)
+        trail.see(nil, at: day.addingTimeInterval(61))
+        add(.claudeCode, 2, at: 100, found(1), to: &trail)
+        let unknown = AgentFailure(.conversationUnknown, agent: .codex)
+        let alone = trail
+        #expect(throws: unknown) { try alone.conversations(before: [run(9)]) }
+        #expect(alone.unfollowed(before: [run(9)]).isEmpty)
+
+        add(.codex, 3, at: 200, found(2), to: &trail)
+        #expect(try trail.conversations(before: [run(9)]).map(\.id) == [id(1), id(2)])
+        let passage = try #require(trail.unfollowed(before: [run(9)]).first)
+        #expect(passage.began == day && passage.ended == day.addingTimeInterval(61) && !passage.mayHaveHidden)
+        #expect(passage.later.map(\.id) == [id(2)])
+        // Also when the later one is who asks.
+        #expect(try trail.conversations(before: [run(3)]).map(\.id) == [id(1)])
+        #expect(trail.unfollowed(before: [run(3)]).map(\.later.count) == [1])
+        // One that comes after it tells nothing of before it, and neither does one that is a doubt.
+        add(.codex, 4, at: 300, nil, to: &trail)
+        let last = trail
+        #expect(throws: unknown) { try last.conversations(before: [run(9)]) }
+        trail.know(.doubtful, of: run(3))
+        #expect(trail.unfollowed(before: [run(9)]).isEmpty)
+    }
+
+    @Test func `with the clock set meanwhile, nobody tells whose the time was`() {
+        var trail = AgentTrail()
+        let seen = SeenAgent(agent: .codex, run: run(1))
+        trail.note(seen, at: day, start)
+        trail.note(seen, at: day, start + .seconds(60))
+        trail.note(SeenAgent(agent: .codex, run: run(2)), at: day.addingTimeInterval(-600), start + .seconds(100))
+        trail.know(found(1), of: run(2))
+        let late = trail
+        #expect(throws: AgentFailure(.conversationUnknown, agent: .codex)) { try late.conversations(before: [run(9)]) }
+        #expect(trail.unfollowed(before: [run(9)]).isEmpty)
+    }
+
+    @Test func `the work in a conversation began with the first Codex that was in it`() {
+        func past(_ number: Int, _ second: Int, _ agent: Agent = .codex) -> PastConversation {
+            PastConversation(agent: agent, id: id(number), folder: nil, hasStarted: false, began: day.addingTimeInterval(Double(second)))
+        }
+        func passage(_ second: Int) -> UnfollowedCodex {
+            UnfollowedCodex(began: day.addingTimeInterval(Double(second)), ended: day, mayHaveHidden: false, later: [])
+        }
+        let all = [past(1, 100), past(2, 200), past(1, 300, .claudeCode)]
+        let joined = all.joining([passage(0), passage(50), passage(70)], [[id(1)], [id(1)], []])
+        let began = [day, day.addingTimeInterval(200), day.addingTimeInterval(300)]
+        #expect(joined.map(\.began) == began)
+        #expect(joined.map(\.hasStarted) == [true, false, false])
+    }
+
     @Test func `a doubt ends with a good reading`() throws {
         var trail = AgentTrail()
         add(.claudeCode, 1, at: 0, .doubtful, to: &trail)

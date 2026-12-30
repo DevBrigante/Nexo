@@ -197,6 +197,9 @@ final class HandoffDesk {
     /// When something here is too old next.
     var nextEnd: ContinuousClock.Instant? { entries.values.map(\.end).min() }
 
+    /// What was refused here is said once more.
+    func tellAgain(_ terminal: TerminalID) { told[terminal] = nil }
+
     func forget(_ terminal: TerminalID) {
         requests[terminal] = nil
         notices[terminal] = nil

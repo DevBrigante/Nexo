@@ -3,7 +3,7 @@ import Foundation
 /// What the person sees of the fake Codex. Each line is something to do:
 ///
 /// `new <id>` goes to another conversation, `say <text>` says something in it, `turn` leaves a command running, `ask` calls the
-/// tool of Nexo, `title <id>` only writes the title, and `exit <code>` leaves.
+/// tool of Nexo, `title <id>` only writes the title, and `exit <code>` leaves. Without a server it keeps the conversations by itself.
 final class Interface {
     private let settings = Settings(arguments)
     private let address: String?
@@ -30,9 +30,13 @@ final class Interface {
             switch words.first {
             case "new":
                 conversation = rest
-                _ = call("fake/open", ["threadId": rest, "cwd": FileManager.default.currentDirectoryPath])
+                let folder = FileManager.default.currentDirectoryPath
+                if address == nil { Home.keep(rest, in: folder) } else { _ = call("fake/open", ["threadId": rest, "cwd": folder]) }
                 writeTitle(rest)
-            case "say": _ = call("fake/say", ["threadId": conversation ?? "", "text": rest])
+            case "say":
+                if address == nil { _ = Home.say(rest, in: conversation ?? "") } else {
+                    _ = call("fake/say", ["threadId": conversation ?? "", "text": rest])
+                }
             case "turn": _ = call("fake/turn")
             case "ask": print("=ANSWER= \(call("fake/ask")?["text"] as? String ?? "none")")
             case "title": writeTitle(rest)

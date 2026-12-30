@@ -127,7 +127,10 @@ extension DialogContent {
             paragraphs = [
                 .support("O Codex não estava ligado ao Nexo, e não dá para saber qual conversa estava neste terminal."),
                 .support(
-                    "Saia do \(name), use este comando e escolha a conversa. Depois, saia do Codex e abra o \(name) de novo."
+                    // Opened again as `codex`, it could not ask.
+                    agent == .codex
+                        ? "Saia do Codex, use este comando e escolha a conversa. Depois, peça de novo a ele."
+                        : "Saia do \(name), use este comando e escolha a conversa. Depois, saia do Codex e abra o \(name) de novo."
                 ),
                 .command(guide.command), .support(inUse),
             ]
