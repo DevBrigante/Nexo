@@ -50,6 +50,9 @@ final class AgentConnectionController {
     private var entries: [AgentEntryState] = []
     private var lastRefusals: [AgentCLIKind: AgentRefusalRecord] = [:]
     private var lastOutcome: [AgentCLIKind: StickyOutcome] = [:]
+    /// Agents that finished installing in this session and should keep "Vale quando abrir de novo."
+    /// across panel reopens until the first refusal, next action, or the plugin stops being `.ready`.
+    private var recentlyInstalled: Set<AgentCLIKind> = []
     private var isDiscovering = false
     private var discoverGeneration = 0
     private var panelSessionID = 0
@@ -119,6 +122,7 @@ final class AgentConnectionController {
     func record(_ refusal: HandoffRefusal, at date: Date = .now) {
         let agent = AgentCLIKind(refusal.to), record = AgentRefusalRecord(refusal, at: date)
         lastRefusals[agent] = record
+        recentlyInstalled.remove(agent)
         if let index = entries.firstIndex(where: { $0.agent == agent }) {
             entries[index].lastRefusal = record
             if entries[index].status == .ready(justInstalled: true) {
@@ -184,6 +188,15 @@ final class AgentConnectionController {
                     lastOutcome.removeValue(forKey: entry.agent)
                 }
             }
+            if entry.status == .ready(justInstalled: false) {
+                if recentlyInstalled.contains(entry.agent), entry.lastRefusal == nil {
+                    entry.status = .ready(justInstalled: true)
+                }
+            } else if entry.status != .ready(justInstalled: true),
+                      inFlight[entry.agent] == nil,
+                      preparing[entry.agent] == nil {
+                recentlyInstalled.remove(entry.agent)
+            }
             merged.append(entry)
         }
         // Keep any entry that currently has an in-flight task even if discovery lagged.
@@ -212,21 +225,25 @@ final class AgentConnectionController {
         case .install, .reinstall, .retryInstall, .connectCodex:
             guard inFlight[agent] == nil, preparing[agent] == nil else { return }
             lastOutcome.removeValue(forKey: agent)
+            recentlyInstalled.remove(agent)
             startInstallPreparation(for: agent)
 
         case .remove, .disconnectCodex:
             guard inFlight[agent] == nil, preparing[agent] == nil else { return }
             lastOutcome.removeValue(forKey: agent)
+            recentlyInstalled.remove(agent)
             askRemovalConfirmation(for: agent)
 
         case .retryRemove:
             guard inFlight[agent] == nil, preparing[agent] == nil else { return }
             lastOutcome.removeValue(forKey: agent)
+            recentlyInstalled.remove(agent)
             startRemoval(for: agent)
 
         case .retryVersionCheck:
             guard inFlight[agent] == nil, preparing[agent] == nil else { return }
             lastOutcome.removeValue(forKey: agent)
+            recentlyInstalled.remove(agent)
             startVersionRecheck(for: agent)
         }
     }
@@ -340,12 +357,15 @@ final class AgentConnectionController {
                 }
             case .finished(let finalStatus):
                 if finalStatus == .ready(justInstalled: true) {
-                    // Clear any pre-install refusal so "Vale quando abrir de novo." shows; a refusal arriving
-                    // after installation via `record(_:at:)` will immediately take priority over it.
+                    // Keep "Vale quando abrir de novo." across panel reopens until a refusal, next action,
+                    // or the plugin stops being ready.
+                    self.recentlyInstalled.insert(agent)
                     self.lastRefusals.removeValue(forKey: agent)
                     if let index = self.entries.firstIndex(where: { $0.agent == agent }) {
                         self.entries[index].lastRefusal = nil
                     }
+                } else {
+                    self.recentlyInstalled.remove(agent)
                 }
                 self.recordStickyOutcome(finalStatus, for: agent)
                 self.updateStatus(finalStatus, for: agent)

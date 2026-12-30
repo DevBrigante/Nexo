@@ -1114,6 +1114,7 @@ struct WorktreeRemovalScreensTests {
         try #require(await waitUntil {
             scene.controller.connection.client == nil && !remover.isRemoving && scene.canvas.notice?.notice == .noService
         })
+        #expect(scene.canvas.modal == nil)
         let quitting = Task { await scene.controller.quit() }
         #expect(await quitting.value)
         await scene.project.finishTelling()
