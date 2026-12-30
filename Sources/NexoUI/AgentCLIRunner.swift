@@ -30,7 +30,7 @@ enum AgentCLIRunFailure: Error, Equatable, Sendable {
 /// Runs external agent CLIs off the main thread with argument lists, timeouts, and output caps.
 /// Tests provide a fake implementation or fake executables in a temporary directory.
 protocol AgentCLIRunning: Sendable {
-    /// Returns the ordered directories where CLIs are looked up for `home`.
+    /// Returns the ordered absolute directories where CLIs are looked up for `home`.
     func searchPaths(home: String) async -> [String]
 
     /// Finds an executable regular file named `name` inside `paths`.
@@ -41,13 +41,42 @@ protocol AgentCLIRunning: Sendable {
         executable: String,
         arguments: [String],
         environment: [String: String],
+        workingDirectory: String?,
         timeout: Duration,
         outputLimit: Int
     ) async throws(AgentCLIRunFailure) -> AgentCLIRunResult
 }
 
-/// Strips ANSI escapes, terminal control characters, and bidi overrides from untrusted CLI output.
+extension AgentCLIRunning {
+    func run(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        timeout: Duration,
+        outputLimit: Int
+    ) async throws(AgentCLIRunFailure) -> AgentCLIRunResult {
+        try await run(
+            executable: executable,
+            arguments: arguments,
+            environment: environment,
+            workingDirectory: environment["HOME"],
+            timeout: timeout,
+            outputLimit: outputLimit
+        )
+    }
+}
+
+/// Strips ANSI escapes, terminal control characters, and bidi overrides from untrusted CLI output,
+/// and formats paths without trailing slashes for commands and dialogs.
 enum AgentTextSanitizer {
+    static func stripTrailingSlash(_ path: String) -> String {
+        var result = path
+        while result.count > 1 && result.hasSuffix("/") {
+            result.removeLast()
+        }
+        return result
+    }
+
     static func sanitize(_ input: String, allowNewlines: Bool = false) -> String {
         let scalars = Array(input.unicodeScalars)
         var output = String.UnicodeScalarView()
@@ -99,9 +128,9 @@ enum AgentTextSanitizer {
             .joined(separator: " ")
     }
 
-    /// Formats a path with `~` for `home` and backslash-escapes spaces and shell metacharacters for display.
+    /// Formats a path without trailing slash, using `~` for `home`, and backslash-escaping spaces/metacharacters for display.
     static func shellDisplayPath(_ path: String, home: String) -> String {
-        let shortened = abbreviateHome(path, home: home)
+        let shortened = abbreviateHome(stripTrailingSlash(path), home: home)
         var escaped = ""
         escaped.reserveCapacity(shortened.count)
         let special = Set(" \t\"'`$\\;&|<>()*?![]{}#")
@@ -112,15 +141,21 @@ enum AgentTextSanitizer {
         return escaped
     }
 
+    /// Wraps a path or literal argument in POSIX single quotes, safely protecting spaces, `$`, backticks, and `'`.
+    static func posixSingleQuoted(_ raw: String) -> String {
+        "'" + raw.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
     /// Shortens a leading `home` prefix to `~` when on a path boundary.
     static func abbreviateHome(_ path: String, home: String) -> String {
-        let cleanHome = home.hasSuffix("/") && home != "/" ? String(home.dropLast()) : home
-        guard !cleanHome.isEmpty else { return path }
-        if path == cleanHome { return "~" }
-        if path.hasPrefix(cleanHome + "/") {
-            return "~" + path.dropFirst(cleanHome.count)
+        let cleanHome = stripTrailingSlash(home)
+        let cleanPath = stripTrailingSlash(path)
+        guard !cleanHome.isEmpty else { return cleanPath }
+        if cleanPath == cleanHome { return "~" }
+        if cleanPath.hasPrefix(cleanHome + "/") {
+            return "~" + cleanPath.dropFirst(cleanHome.count)
         }
-        return path
+        return cleanPath
     }
 
     private static func skipEscape(_ scalars: [UnicodeScalar], from start: Int) -> Int {
@@ -176,31 +211,37 @@ enum AgentTextSanitizer {
     }
 }
 
-/// Real process runner used by the window on macOS (and tested with fake scripts on Linux).
+/// Real process runner using `posix_spawn` in its own session (`POSIX_SPAWN_SETSID`), with explicit working directory,
+/// bounded output, timeout with process-group cleanup, and immediate exit detection even if a grandchild holds the pipe.
 struct SystemAgentCLIRunner: AgentCLIRunning {
-    private static let shellProbeTimeout = Duration.seconds(3)
+    private static let defaultShellProbeTimeout = Duration.seconds(3)
     private static let shellProbeOutputLimit = 64 << 10
     private static let terminationGrace = Duration.seconds(1)
-    private static let pollSliceMilliseconds: Int32 = 100
+    private static let pollSliceMilliseconds: Int32 = 50
     private static let readBufferBytes = 16 << 10
+    static let pathStartMarker = "__NEXO_PATH_START__"
+    static let pathEndMarker = "__NEXO_PATH_END__"
 
     /// Optional fixed search paths used in tests so the real login shell is never spawned.
     private let fixedSearchPaths: [String]?
     private let shellPathOverride: String?
+    private let shellProbeTimeout: Duration
     private let baseEnvironment: [String: String]
 
     init(
         fixedSearchPaths: [String]? = nil,
         shellPathOverride: String? = nil,
+        shellProbeTimeout: Duration = Duration.seconds(3),
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) {
         self.fixedSearchPaths = fixedSearchPaths
         self.shellPathOverride = shellPathOverride
+        self.shellProbeTimeout = shellProbeTimeout
         self.baseEnvironment = baseEnvironment
     }
 
     func searchPaths(home: String) async -> [String] {
-        if let fixedSearchPaths { return deduplicated(fixedSearchPaths) }
+        if let fixedSearchPaths { return normalizeAbsolutePaths(fixedSearchPaths) }
         var combined: [String] = []
         if let shellPATH = await readLoginShellPATH(home: home) {
             combined.append(contentsOf: splitPATH(shellPATH))
@@ -209,7 +250,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
             combined.append(contentsOf: splitPATH(inherited))
         }
         combined.append(contentsOf: Self.fallbackDirectories(home: home))
-        return deduplicated(combined)
+        return normalizeAbsolutePaths(combined)
     }
 
     func findExecutable(named name: String, in paths: [String]) -> String? {
@@ -217,10 +258,9 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
               !name.contains("/"),
               name.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value != 0x7F })
         else { return nil }
-        for directory in paths where !directory.isEmpty {
-            let candidate = URL(filePath: directory, directoryHint: .isDirectory)
-                .appending(path: name, directoryHint: .notDirectory)
-                .path(percentEncoded: false)
+        for directory in paths where directory.hasPrefix("/") {
+            let cleanDir = AgentTextSanitizer.stripTrailingSlash(directory)
+            let candidate = cleanDir == "/" ? "/" + name : cleanDir + "/" + name
             guard access(candidate, X_OK) == 0 else { continue }
             var info = stat()
             guard stat(candidate, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
@@ -233,36 +273,40 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         executable: String,
         arguments: [String],
         environment: [String: String],
+        workingDirectory: String?,
         timeout: Duration,
         outputLimit: Int
     ) async throws(AgentCLIRunFailure) -> AgentCLIRunResult {
-        guard access(executable, X_OK) == 0 else { throw .notFound }
-        var info = stat()
-        guard stat(executable, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { throw .notFound }
-
-        let result: Result<AgentCLIRunResult, AgentCLIRunFailure> = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: Self.runSynchronously(
-                    executable: executable,
-                    arguments: arguments,
-                    environment: environment,
-                    timeout: timeout,
-                    outputLimit: outputLimit
-                ))
-            }
+        let outcome = await runCapturingPartial(
+            executable: executable,
+            arguments: arguments,
+            environment: environment,
+            workingDirectory: workingDirectory,
+            timeout: timeout,
+            outputLimit: outputLimit
+        )
+        switch outcome {
+        case .completed(let result): return result
+        case .failed(let failure, _): throw failure
         }
-        return try result.get()
     }
 
-    /// Builds a clean environment for a CLI command without leaking unrelated window variables.
+    /// Builds a clean environment for a CLI command matching the basic account terminal environment.
     static func commandEnvironment(
         home: String,
         paths: [String],
         temporaryDirectory: String = NSTemporaryDirectory()
     ) -> [String: String] {
-        [
-            "HOME": home,
-            "PATH": paths.joined(separator: ":"),
+        let account = accountIdentity(fallbackHome: home)
+        let absolutePaths = paths
+            .map(AgentTextSanitizer.stripTrailingSlash)
+            .filter { $0.hasPrefix("/") }
+        return [
+            "HOME": AgentTextSanitizer.stripTrailingSlash(home),
+            "USER": account.user,
+            "LOGNAME": account.user,
+            "SHELL": account.shell,
+            "PATH": absolutePaths.joined(separator: ":"),
             "TMPDIR": temporaryDirectory,
             "LANG": "en_US.UTF-8",
             "TERM": "dumb",
@@ -272,7 +316,7 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
     }
 
     static func fallbackDirectories(home: String) -> [String] {
-        let cleanHome = home.hasSuffix("/") && home != "/" ? String(home.dropLast()) : home
+        let cleanHome = AgentTextSanitizer.stripTrailingSlash(home)
         return [
             cleanHome + "/.local/bin",
             "/opt/homebrew/bin",
@@ -282,188 +326,337 @@ struct SystemAgentCLIRunner: AgentCLIRunning {
         ]
     }
 
+    /// Extracts the `PATH` printed between our unique markers, ignoring any shell startup noise before or after.
+    static func extractMarkedPATH(from output: String) -> String? {
+        guard let startRange = output.range(of: pathStartMarker),
+              let endRange = output.range(of: pathEndMarker, range: startRange.upperBound..<output.endIndex)
+        else { return nil }
+        let extracted = String(output[startRange.upperBound..<endRange.lowerBound])
+        let cleaned = AgentTextSanitizer.sanitize(extracted, allowNewlines: false)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
     private func readLoginShellPATH(home: String) async -> String? {
-        let shell = resolveAccountShell()
+        let cleanHome = AgentTextSanitizer.stripTrailingSlash(home)
+        let account = Self.accountIdentity(fallbackHome: cleanHome)
+        let shell = shellPathOverride.flatMap { $0.isEmpty ? nil : $0 } ?? account.shell
         guard access(shell, X_OK) == 0 else { return nil }
         let shellName = URL(filePath: shell).lastPathComponent
+        let start = Self.pathStartMarker
+        let end = Self.pathEndMarker
         let arguments: [String]
         switch shellName {
         case "fish":
-            arguments = ["-l", "-c", "string join : $PATH"]
+            arguments = ["-l", "-i", "-c", "printf '\(start)%s\(end)' (string join : $PATH)"]
         case "csh", "tcsh":
-            arguments = ["-l", "-c", "echo $PATH"]
+            arguments = ["-l", "-i", "-c", "printf '\(start)%s\(end)' \"$PATH\""]
         default:
-            arguments = ["-l", "-c", "printf '%s' \"$PATH\""]
+            arguments = ["-l", "-i", "-c", "printf '\(start)%s\(end)' \"$PATH\""]
         }
         let environment: [String: String] = [
-            "HOME": home,
+            "HOME": cleanHome,
+            "USER": account.user,
+            "LOGNAME": account.user,
             "SHELL": shell,
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin",
+            "TMPDIR": NSTemporaryDirectory(),
+            "LANG": "en_US.UTF-8",
             "TERM": "dumb",
         ]
-        guard let output = try? await run(
+        let outcome = await runCapturingPartial(
             executable: shell,
             arguments: arguments,
             environment: environment,
-            timeout: Self.shellProbeTimeout,
+            workingDirectory: cleanHome,
+            timeout: shellProbeTimeout,
             outputLimit: Self.shellProbeOutputLimit
-        ), output.exitCode == 0 else {
+        )
+        switch outcome {
+        case .completed(let result):
+            return Self.extractMarkedPATH(from: result.stdout)
+        case .failed(.timedOut, let partialStdout):
+            // Interactive startup may hang after emitting PATH; still salvage what was printed between markers.
+            return Self.extractMarkedPATH(from: partialStdout)
+        case .failed:
             return nil
         }
-        let text = AgentTextSanitizer.sanitize(output.stdout, allowNewlines: false)
-        return text.isEmpty ? nil : text
     }
 
-    private func resolveAccountShell() -> String {
-        if let shellPathOverride, !shellPathOverride.isEmpty { return shellPathOverride }
-        if let account = getpwuid(getuid())?.pointee, let rawShell = account.pw_shell, rawShell.pointee != 0 {
-            return String(cString: rawShell)
+    private static func accountIdentity(fallbackHome: String) -> (user: String, shell: String) {
+        var user = NSUserName()
+        var shell = "/bin/zsh"
+        if let account = getpwuid(getuid())?.pointee {
+            if let pwName = account.pw_name, pwName.pointee != 0 { user = String(cString: pwName) }
+            if let pwShell = account.pw_shell, pwShell.pointee != 0 { shell = String(cString: pwShell) }
         }
-        if let envShell = baseEnvironment["SHELL"], !envShell.isEmpty { return envShell }
-        return "/bin/zsh"
+        return (user: user, shell: shell)
     }
 
     private func splitPATH(_ value: String) -> [String] {
-        value.split(separator: ":").map(String.init).filter { !$0.isEmpty }
+        value.split(separator: ":").map(String.init)
     }
 
-    private func deduplicated(_ paths: [String]) -> [String] {
+    private func normalizeAbsolutePaths(_ paths: [String]) -> [String] {
         var seen: Set<String> = []
         var ordered: [String] = []
-        for path in paths where seen.insert(path).inserted {
-            ordered.append(path)
+        for raw in paths {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard trimmed.hasPrefix("/") else { continue }
+            let clean = AgentTextSanitizer.stripTrailingSlash(trimmed)
+            if seen.insert(clean).inserted {
+                ordered.append(clean)
+            }
         }
         return ordered
+    }
+
+    private enum SpawnOutcome: Sendable {
+        case completed(AgentCLIRunResult)
+        case failed(AgentCLIRunFailure, partialStdout: String)
+    }
+
+    private func runCapturingPartial(
+        executable: String,
+        arguments: [String],
+        environment: [String: String],
+        workingDirectory: String?,
+        timeout: Duration,
+        outputLimit: Int
+    ) async -> SpawnOutcome {
+        let cleanExecutable = AgentTextSanitizer.stripTrailingSlash(executable)
+        guard cleanExecutable.hasPrefix("/"), access(cleanExecutable, X_OK) == 0 else {
+            return .failed(.notFound, partialStdout: "")
+        }
+        var info = stat()
+        guard stat(cleanExecutable, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            return .failed(.notFound, partialStdout: "")
+        }
+        let workDir = workingDirectory.map(AgentTextSanitizer.stripTrailingSlash)
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                continuation.resume(returning: Self.runSynchronously(
+                    executable: cleanExecutable,
+                    arguments: arguments,
+                    environment: environment,
+                    workingDirectory: workDir,
+                    timeout: timeout,
+                    outputLimit: outputLimit
+                ))
+            }
+        }
     }
 
     private static func runSynchronously(
         executable: String,
         arguments: [String],
         environment: [String: String],
+        workingDirectory: String?,
         timeout: Duration,
         outputLimit: Int
-    ) -> Result<AgentCLIRunResult, AgentCLIRunFailure> {
+    ) -> SpawnOutcome {
         let deadline = ContinuousClock.now + timeout
-        let process = Process()
-        let stdoutPipe = Pipe()
-        let stderrPipe = Pipe()
-        process.executableURL = URL(filePath: executable)
-        process.arguments = arguments
-        process.environment = environment
-        process.standardInput = FileHandle.nullDevice
-        process.standardOutput = stdoutPipe
-        process.standardError = stderrPipe
 
-        let outFD = stdoutPipe.fileHandleForReading.fileDescriptor
-        let errFD = stderrPipe.fileHandleForReading.fileDescriptor
-        _ = fcntl(outFD, F_SETFD, FD_CLOEXEC)
-        _ = fcntl(errFD, F_SETFD, FD_CLOEXEC)
+        var outFDs: [Int32] = [-1, -1]
+        var errFDs: [Int32] = [-1, -1]
+        guard pipe(&outFDs) == 0 else { return .failed(.notStarted, partialStdout: "") }
+        guard pipe(&errFDs) == 0 else {
+            _ = close(outFDs[0])
+            _ = close(outFDs[1])
+            return .failed(.notStarted, partialStdout: "")
+        }
+        let outRead = outFDs[0], outWrite = outFDs[1]
+        let errRead = errFDs[0], errWrite = errFDs[1]
+        for fd in [outRead, outWrite, errRead, errWrite] {
+            _ = fcntl(fd, F_SETFD, FD_CLOEXEC)
+        }
 
-        let ended = DispatchSemaphore(value: 0)
-        process.terminationHandler = { _ in ended.signal() }
+        #if canImport(Darwin)
+        var actions: posix_spawn_file_actions_t?
+        var attributes: posix_spawnattr_t?
+        #else
+        var actions = posix_spawn_file_actions_t()
+        var attributes = posix_spawnattr_t()
+        #endif
 
-        do {
-            try process.run()
-        } catch {
-            return .failure(.notStarted)
+        guard posix_spawn_file_actions_init(&actions) == 0 else {
+            closeAll([outRead, outWrite, errRead, errWrite])
+            return .failed(.notStarted, partialStdout: "")
+        }
+        defer { _ = posix_spawn_file_actions_destroy(&actions) }
+
+        guard posix_spawnattr_init(&attributes) == 0 else {
+            closeAll([outRead, outWrite, errRead, errWrite])
+            return .failed(.notStarted, partialStdout: "")
+        }
+        defer { _ = posix_spawnattr_destroy(&attributes) }
+
+        _ = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0)
+        _ = posix_spawn_file_actions_adddup2(&actions, outWrite, STDOUT_FILENO)
+        _ = posix_spawn_file_actions_adddup2(&actions, errWrite, STDERR_FILENO)
+        _ = posix_spawn_file_actions_addclose(&actions, outRead)
+        _ = posix_spawn_file_actions_addclose(&actions, outWrite)
+        _ = posix_spawn_file_actions_addclose(&actions, errRead)
+        _ = posix_spawn_file_actions_addclose(&actions, errWrite)
+
+        if let workingDirectory, !workingDirectory.isEmpty {
+            var dirInfo = stat()
+            if stat(workingDirectory, &dirInfo) == 0, (dirInfo.st_mode & S_IFMT) == S_IFDIR {
+                _ = posix_spawn_file_actions_addchdir_np(&actions, workingDirectory)
+            }
+        }
+
+        // Start in a new session (own process group, no controlling terminal).
+        #if canImport(Darwin)
+        let spawnFlags = Int16(POSIX_SPAWN_SETSID | POSIX_SPAWN_CLOEXEC_DEFAULT)
+        #else
+        let spawnFlags = Int16(0x80) // POSIX_SPAWN_SETSID in glibc <spawn.h>
+        #endif
+        _ = posix_spawnattr_setflags(&attributes, spawnFlags)
+
+        var argv: [UnsafeMutablePointer<CChar>?] = ([executable] + arguments).map { strdup($0) } + [nil]
+        var envp: [UnsafeMutablePointer<CChar>?] = environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            argv.forEach { free($0) }
+            envp.forEach { free($0) }
+        }
+
+        var pid: pid_t = 0
+        let spawnResult = posix_spawn(&pid, executable, &actions, &attributes, &argv, &envp)
+        // Parent never writes to these ends.
+        _ = close(outWrite)
+        _ = close(errWrite)
+        guard spawnResult == 0, pid > 0 else {
+            _ = close(outRead)
+            _ = close(errRead)
+            return .failed(.notStarted, partialStdout: "")
         }
         defer {
-            try? stdoutPipe.fileHandleForReading.close()
-            try? stderrPipe.fileHandleForReading.close()
-        }
-        // Close our write ends so poll observes EOF as soon as the child exits.
-        try? stdoutPipe.fileHandleForWriting.close()
-        try? stderrPipe.fileHandleForWriting.close()
-
-        let pid = process.processIdentifier
-        let hasGroup = getpgid(pid) == pid
-        var hasExited = false
-
-        func waitExit(milliseconds: Int) -> Bool {
-            if hasExited { return true }
-            hasExited = ended.wait(timeout: .now() + .milliseconds(max(0, milliseconds))) == .success
-            return hasExited
+            _ = close(outRead)
+            _ = close(errRead)
         }
 
-        func terminateChild() {
-            _ = waitExit(milliseconds: 0)
-            if hasGroup {
-                _ = kill(-pid, SIGINT)
-            } else if !hasExited {
-                _ = kill(pid, SIGINT)
-            }
-            let graceDeadline = ContinuousClock.now + terminationGrace
-            while !waitExit(milliseconds: 20), ContinuousClock.now < graceDeadline {}
-            if hasGroup {
-                _ = kill(-pid, SIGKILL)
-            } else if !hasExited {
-                _ = kill(pid, SIGKILL)
-            }
-            _ = waitExit(milliseconds: 200)
-        }
+        _ = fcntl(outRead, F_SETFL, O_NONBLOCK)
+        _ = fcntl(errRead, F_SETFL, O_NONBLOCK)
 
         var stdoutData = Data()
         var stderrData = Data()
         var totalBytes = 0
         var sources = [
-            pollfd(fd: outFD, events: Int16(POLLIN), revents: 0),
-            pollfd(fd: errFD, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: outRead, events: Int16(POLLIN), revents: 0),
+            pollfd(fd: errRead, events: Int16(POLLIN), revents: 0),
         ]
         var chunk = [UInt8](repeating: 0, count: readBufferBytes)
+        var exitStatus: Int32?
 
-        while sources.contains(where: { $0.fd >= 0 }) {
+        func pollWaitNoHang() -> Bool {
+            if exitStatus != nil { return true }
+            var status: Int32 = 0
+            let waited = waitpid(pid, &status, WNOHANG)
+            if waited == pid {
+                exitStatus = status
+                return true
+            }
+            return false
+        }
+
+        func terminateSession() {
+            if pollWaitNoHang() { return }
+            _ = kill(-pid, SIGINT)
+            let graceDeadline = ContinuousClock.now + terminationGrace
+            while !pollWaitNoHang(), ContinuousClock.now < graceDeadline {
+                usleep(20_000)
+            }
+            if !pollWaitNoHang() {
+                _ = kill(-pid, SIGKILL)
+                var status: Int32 = 0
+                while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+                exitStatus = status
+            }
+        }
+
+        func drainReadyBytes() -> Bool {
+            for index in sources.indices where sources[index].fd >= 0 {
+                while true {
+                    let count = Self.posixRead(sources[index].fd, &chunk, chunk.count)
+                    if count < 0 {
+                        if errno == EINTR { continue }
+                        if errno == EAGAIN || errno == EWOULDBLOCK { break }
+                        sources[index].fd = -1
+                        break
+                    }
+                    if count == 0 {
+                        sources[index].fd = -1
+                        break
+                    }
+                    totalBytes += count
+                    if totalBytes > outputLimit {
+                        return false
+                    }
+                    if index == 0 {
+                        stdoutData.append(contentsOf: chunk.prefix(count))
+                    } else {
+                        stderrData.append(contentsOf: chunk.prefix(count))
+                    }
+                }
+            }
+            return true
+        }
+
+        while true {
+            if !drainReadyBytes() {
+                terminateSession()
+                return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
+            }
+
+            if pollWaitNoHang() {
+                // Direct child has exited; drain any bytes already buffered in the pipe and return its exit code
+                // without waiting for a detached grandchild that may still hold stdout/stderr open.
+                var drainPoll = sources
+                if drainPoll.contains(where: { $0.fd >= 0 }) {
+                    _ = poll(&drainPoll, nfds_t(drainPoll.count), 10)
+                    if !drainReadyBytes() {
+                        return .failed(.outputLimitExceeded, partialStdout: String(decoding: stdoutData, as: UTF8.self))
+                    }
+                }
+                break
+            }
+
             let remaining = remainingMilliseconds(until: deadline)
             if remaining <= 0 {
-                terminateChild()
-                return .failure(.timedOut)
+                terminateSession()
+                return .failed(.timedOut, partialStdout: String(decoding: stdoutData, as: UTF8.self))
             }
+
             let slice = Int32(min(remaining, Int(pollSliceMilliseconds)))
-            let ready = poll(&sources, nfds_t(sources.count), max(1, slice))
-            if ready < 0 {
-                if errno == EINTR { continue }
-                terminateChild()
-                return .failure(.terminated)
-            }
-            if ready == 0 { continue }
-            for index in sources.indices where sources[index].fd >= 0 && sources[index].revents != 0 {
-                let readCount = Self.posixRead(sources[index].fd, &chunk, chunk.count)
-                if readCount < 0 {
-                    if errno == EINTR { continue }
-                    terminateChild()
-                    return .failure(.terminated)
+            let hasOpenPipe = sources.contains(where: { $0.fd >= 0 })
+            if hasOpenPipe {
+                let ready = poll(&sources, nfds_t(sources.count), max(1, slice))
+                if ready < 0 && errno != EINTR {
+                    terminateSession()
+                    return .failed(.terminated, partialStdout: String(decoding: stdoutData, as: UTF8.self))
                 }
-                if readCount == 0 {
-                    sources[index].fd = -1
-                    continue
-                }
-                totalBytes += readCount
-                if totalBytes > outputLimit {
-                    terminateChild()
-                    return .failure(.outputLimitExceeded)
-                }
-                if index == 0 {
-                    stdoutData.append(contentsOf: chunk.prefix(readCount))
-                } else {
-                    stderrData.append(contentsOf: chunk.prefix(readCount))
-                }
+            } else {
+                usleep(UInt32(min(slice, 20)) * 1000)
             }
         }
 
-        while !waitExit(milliseconds: Int(pollSliceMilliseconds)) {
-            if remainingMilliseconds(until: deadline) <= 0 {
-                terminateChild()
-                return .failure(.timedOut)
-            }
+        guard let rawStatus = exitStatus else {
+            return .failed(.terminated, partialStdout: String(decoding: stdoutData, as: UTF8.self))
         }
-
-        guard process.terminationReason == .exit else {
-            return .failure(.terminated)
+        // Standard POSIX WIFEXITED / WEXITSTATUS decoding (portable across Darwin and glibc).
+        guard (rawStatus & 0x7F) == 0 else {
+            return .failed(.terminated, partialStdout: String(decoding: stdoutData, as: UTF8.self))
         }
-        return .success(AgentCLIRunResult(
-            exitCode: process.terminationStatus,
+        let code = (rawStatus >> 8) & 0xFF
+        return .completed(AgentCLIRunResult(
+            exitCode: code,
             stdout: String(decoding: stdoutData, as: UTF8.self),
             stderr: String(decoding: stderrData, as: UTF8.self)
         ))
+    }
+
+    private static func closeAll(_ fds: [Int32]) {
+        for fd in fds where fd >= 0 { _ = close(fd) }
     }
 
     private static func remainingMilliseconds(until deadline: ContinuousClock.Instant) -> Int {
