@@ -109,7 +109,10 @@ private let visible = CGRect(x: 0, y: 62, width: 1120, height: 718)
         #expect(m.wire(between: b, and: a) == wire && m.wire(between: b, and: c) == nil)
         #expect(m.setGoesBothWays(true, on: wire.id) && !m.setGoesBothWays(true, on: wire.id))
         #expect(m.document.wires.map(\.goesBothWays) == [true])
+        // Two with the same id could not be told apart, nor saved.
+        #expect(m.connect(b, to: c, id: wire.id) == nil)
         #expect(m.disconnect(wire.id) && !m.disconnect(wire.id) && m.document.wires.isEmpty)
+        #expect(m.connect(a, to: b, id: wire.id)?.id == wire.id)
     }
 
     @Test func `a terminal that closes takes its wires along, and no other`() throws {

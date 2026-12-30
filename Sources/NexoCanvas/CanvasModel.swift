@@ -204,12 +204,12 @@ public final class CanvasModel {
     public func wire(between a: UUID, and b: UUID) -> CanvasWire? { document.wires.first { $0.pair == [a, b] } }
 
     /// `nil` when one of them has no place here, or when they are already joined.
-    public func connect(_ source: UUID, to target: UUID, goesBothWays: Bool = false) -> CanvasWire? {
-        guard source != target, wire(between: source, and: target) == nil,
+    public func connect(_ source: UUID, to target: UUID, goesBothWays: Bool = false, id: UUID = UUID()) -> CanvasWire? {
+        guard source != target, wire(between: source, and: target) == nil, !document.wires.contains(where: { $0.id == id }),
               let start = terminalFrame(source), let end = terminalFrame(target)
         else { return nil }
         let wire = CanvasWire(
-            source: source, target: target, goesBothWays: goesBothWays, curve: WireCurve(from: start, to: end)
+            id: id, source: source, target: target, goesBothWays: goesBothWays, curve: WireCurve(from: start, to: end)
         )
         document.wires.append(wire)
         return wire

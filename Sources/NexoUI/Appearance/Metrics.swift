@@ -404,6 +404,66 @@ enum Metrics {
         static let previewEnd = CGSize(width: 16, height: 40)
         /// With less than this between the ends, it hangs less.
         static let previewReach: CGFloat = 105
+
+        /// The button that brings back the wire that left.
+        static let reconnectSize = CGSize(width: 180, height: 32)
+        static let reconnectBottom: CGFloat = 24
+    }
+
+    /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of
+    /// a line to the top of what comes next.
+    enum WirePanel {
+        static let routeTop: CGFloat = 21
+        static let arrow: CGFloat = 18
+        static let arrowGap: CGFloat = 16
+        static let nameAdvance: CGFloat = 28
+        static let placeAdvance: CGFloat = 34
+        /// Below a divider.
+        static let contentTop: CGFloat = 19
+
+        static let introAdvance: CGFloat = 28
+        static let companyPitch: CGFloat = 18
+        static let companyAdvance: CGFloat = 36
+        static let boxGap: CGFloat = 10
+        static let optionAdvance: CGFloat = 22
+        static let optionNoteAdvance: CGFloat = 32
+
+        static let statusTop: CGFloat = 39
+        static let statusIcon: CGFloat = 21
+        static let statusIconGap: CGFloat = 12
+        static let headingAdvance: CGFloat = 48
+        static let linePitch: CGFloat = 24
+        /// Of the lines below the heading, up to the divider.
+        static let linesHeight: CGFloat = 119
+        static let numberTop: CGFloat = 30
+        static let numberAdvance: CGFloat = 36
+        static let maxQuestionLines = 6
+        static let maxStatusLines = 3
+
+        static let queueTop: CGFloat = 23
+        static let queueAdvance: CGFloat = 26
+        static let waitedAdvance: CGFloat = 102
+
+        static let senderAdvance: CGFloat = 28
+        static let textPitch: CGFloat = 22
+        static let textToNote: CGFloat = 24
+        static let textToDivider: CGFloat = 30
+        static let noteToDivider: CGFloat = 28
+        static let textToFile: CGFloat = 46
+        static let fileAdvance: CGFloat = 24
+        static let noteGap: CGFloat = 12
+
+        static let footerTop: CGFloat = 10
+        static let footerBottom: CGFloat = 32
+        static let buttonGap: CGFloat = 12
+        static let fade: CGFloat = 28
+        static let cancelWidth: CGFloat = 108
+        static let connectWidth: CGFloat = 161
+        static let disconnectWidth: CGFloat = 148
+        static let canvasWidth: CGFloat = 135
+        static let statusWidth: CGFloat = 214
+        static let cancelQuestionWidth: CGFloat = 155
+        static let conversationWidth: CGFloat = 195
     }
 
     /// What can be done to the selected terminals.

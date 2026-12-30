@@ -210,6 +210,8 @@ struct SwiftUIButton: View {
 struct SwiftUICheckBox: View {
     let isOn: Bool
     var isEnabled = true
+    /// Out of a list, where its border is darker.
+    var isAlone = false
     let tokens: Tokens
 
     var body: some View {
@@ -221,7 +223,8 @@ struct SwiftUICheckBox: View {
                 if isOn {
                     SwiftUIIcon(icon: .check, size: Metrics.CheckBox.rowSide, color: tokens.primaryButtonText)
                 } else {
-                    shape.strokeBorder(tokens.fieldBorder.swiftUI, lineWidth: Metrics.border)
+                    let border = isAlone ? tokens.checkBoxBorder : tokens.fieldBorder
+                    shape.strokeBorder(border.swiftUI, lineWidth: Metrics.border)
                 }
             }
             .frame(width: Metrics.CheckBox.rowSide, height: Metrics.CheckBox.rowSide)

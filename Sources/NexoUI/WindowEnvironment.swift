@@ -24,6 +24,8 @@ struct WindowEnvironment {
         try DataStore(base: $0, appVersion: $1).openWindow(willCapture: $2)
     }
     var connectIfRunning: (@Sendable () async throws -> Channel)?
+    /// Carries what the terminals ask each other. `nil` while nothing does, and then no wire can be made or seen.
+    var wires: (any WireService)?
     /// What the canvas shows besides the terminals.
     var elementTypes: [ElementType] = []
     var revealFolder: @MainActor (String) -> Void = { folder in
