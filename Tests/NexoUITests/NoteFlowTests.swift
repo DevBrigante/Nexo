@@ -499,6 +499,29 @@ struct NoteFlowTests {
         }
     }
 
+    @Test func `a list that gets much shorter while it is scrolled has the boxes of what is left`() async throws {
+        let desk = await NoteDesk(), note = try desk.draw(), history = try #require(note.text.undoManager)
+        let short = "Lista\ntarefa 1\ntarefa 2", long = "Lista\n" + (1...60).map { "tarefa \($0)" }.joined(separator: "\n")
+        desk.write(long, in: note)
+        try desk.pick(.convert(to: .tasks), in: note)
+        let start = (short as NSString).length, end = (long as NSString).length
+        func scrollToEnd() { note.text.scrollRangeToVisible(NSRange(location: end, length: 0)) }
+        scrollToEnd()
+        try #require(note.text.visibleRect.minY > 0)
+        try await pause(history)
+        note.text.setSelectedRange(NSRange(location: start, length: end - start))
+        note.text.deleteBackward(nil)
+        #expect(note.note.text == short && note.paper.boxes.count == 2)
+        try await pause(history)
+        history.undo()
+        #expect(note.note.text == long && !note.paper.boxes.isEmpty)
+        // Also when the change does not come from the keyboard.
+        scrollToEnd()
+        try #require(note.text.visibleRect.minY > 0)
+        note.paper.show(Note(id: note.note.id, kind: .tasks, text: short), problem: nil)
+        #expect(note.text.string == short && note.paper.boxes.count == 2)
+    }
+
     enum WayIn: CaseIterable { case newLine, text, click }
 
     @Test(arguments: WayIn.allCases)

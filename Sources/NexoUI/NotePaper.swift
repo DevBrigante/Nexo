@@ -150,6 +150,8 @@ final class NotePaper: NSView {
 
     /// One beside each task in view, and beside the empty line where the next one is about to be written.
     func placeBoxes() {
+        // Who changes the text places them again when it is done.
+        guard text.hasLinesOfText else { return }
         typealias N = Metrics.Note
         let rows = !isList ? [] : text.visibleRows().filter { row in
             row.line > 0 && (!text.isBlank(row.line) || (row.line == text.currentLine && window?.firstResponder === text))
