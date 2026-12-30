@@ -449,10 +449,16 @@ enum Metrics {
         static let besideWidth: CGFloat = 120
         static let disconnectWidth: CGFloat = 148
 
-        /// A panel with less than this is short: less above the names, and less to each side of the divider below them.
+        /// A panel with less than this is short: less above the names, less to each side of the divider below them, less below
+        /// the buttons, and a shorter fade.
         static let shortHeight: CGFloat = 500
         static let shortTopCut: CGFloat = 8
         static let shortCut: CGFloat = 6
+        static let shortFooterBottom: CGFloat = 20
+        static let shortFade: CGFloat = 12
+
+        /// Of each branch, in what the person allows.
+        static let branchLetters = 28
     }
 
     /// What can be done to the selected terminals.

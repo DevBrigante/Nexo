@@ -541,7 +541,7 @@ struct WireScreensTests {
         for (theme, size, frame, primary) in [
             (NSAppearance.Name.aqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 930, y: 659)),
             (.darkAqua, Metrics.window, CGRect(x: 670, y: 70, width: 430, height: 636), CGPoint(x: 930, y: 659)),
-            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352), CGPoint(x: 450, y: 367)),
+            (.aqua, Metrics.minWindow, CGRect(x: 190, y: 62, width: 430, height: 352), CGPoint(x: 450, y: 379)),
         ] {
             pair.scene.window.appearance = NSAppearance(named: theme)
             pair.canvas.viewDidChangeEffectiveAppearance()
@@ -556,6 +556,10 @@ struct WireScreensTests {
             #expect(shot.color(Int(primary.x), Int(primary.y)).isClose(tokens.primaryButtonBackground))
             #expect(shot.color(Int(primary.x) - 143, Int(primary.y)).isClose(tokens.buttonBackground))
             #expect(shot.color(Int(frame.minX) + 34, Int(primary.y)).isClose(tokens.dialogBackground))
+            // How far they are from the bottom.
+            let end = Int(frame.maxY) - (size == Metrics.minWindow ? 20 : 32)
+            #expect(shot.color(Int(primary.x), end - 3).isClose(tokens.primaryButtonBackground), "\(theme.rawValue) \(size)")
+            #expect(shot.color(Int(primary.x), end + 3).isClose(tokens.dialogBackground), "\(theme.rawValue) \(size)")
             pair.scene.esc()
         }
     }
@@ -580,9 +584,14 @@ struct WireScreensTests {
         }
         func hasText(_ row: [ColorValue]) -> Bool { row.contains { !$0.isClose(background) } }
 
-        for (route, reason) in [
-            (Self.route(), WireText.reopened), (Self.route(name, name, ("feat/filtros", "fix/timeout")), nil),
-        ] as [(WireRoute, String?)] {
+        // As long as a branch may be there.
+        let long = ("feat/filtros-da-tela-inicial", "fix/tempo-limite-do-servidor")
+        try #require(long.0.count == W.branchLetters && long.1.count == W.branchLetters)
+        for (route, reason, lines) in [
+            // Two of the notice, and what is above it.
+            (Self.route(), WireText.reopened, 4...4), (Self.route(name, name, ("feat/filtros", "fix/timeout")), nil, 4...4),
+            (Self.route(name, name, long), WireText.reopened, 5...6),
+        ] as [(WireRoute, String?, ClosedRange<Int>)] {
             // With room for everything, and with nothing below the notice.
             scene.window.setContentSize(Metrics.window)
             var panel = try show(route, reason, canGoBothWays: false)
@@ -591,8 +600,7 @@ struct WireScreensTests {
                 guard let shot = try? scene.screenshot() else { return false }
                 whole = (top..<top + 200).map { row($0, of: panel, shot) }
                 let texts = whole.map { hasText($0) }
-                // Two lines of the notice, and two above it.
-                return texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) } == 4 && texts.last == false
+                return lines.contains(texts.indices.count { texts[$0] && ($0 == 0 || !texts[$0 - 1]) }) && texts.last == false
             })
             let height = try #require(whole.lastIndex { hasText($0) }) + 1
 
@@ -601,6 +609,8 @@ struct WireScreensTests {
             #expect(panel.size == CGSize(width: 430, height: 352))
             // The top is shorter there, and the rest is the same.
             let shortTop = top - Int(W.shortTopCut + W.shortCut * 2)
+            // The buttons are 20 from the bottom, and the fade has 12 and ends 10 above them.
+            #expect(shortTop + height <= 352 - 20 - Int(Metrics.Dialog.buttonHeight) - 10 - 12)
             #expect(await waitUntil {
                 guard let shot = try? scene.screenshot() else { return false }
                 return (0..<height).allSatisfy { y in
@@ -722,6 +732,15 @@ struct WireScreensTests {
         let apart = Self.route(name, name, ("feat/filtros", "fix/timeout")), together = Self.route(name, name)
         #expect(apart.sourceAsks == "Claude Code de feat/filtros pode perguntar, e o de fix/timeout responde.")
         #expect(apart.targetAsks == "O de fix/timeout também pode perguntar")
+        // Only there. The line of the project, and its tip, have the whole name.
+        let long = Self.route(name, name, ("feat/filtros-da-tela-inicial-do-app", "fix/tempo-limite-do-servidor"))
+        #expect(long.sourceAsks
+            == "Claude Code de feat/filtros-d…nicial-do-app pode perguntar, e o de fix/tempo-limite-do-servidor responde.")
+        #expect(long.targetAsks == "O de fix/tempo-limite-do-servidor também pode perguntar")
+        #expect(long.place == "app-pedidos / feat/filtros-da-tela-inicial-do-app → fix/tempo-limite-do-servidor")
+        let back = Self.route(name, name, ("fix/timeout", "feat/filtros-da-tela-inicial-do-app"))
+        #expect(back.targetAsks == "O de feat/filtros-d…nicial-do-app também pode perguntar")
+        #expect(back.targetName.alone == "Claude Code de feat/filtros-da-tela-inicial-do-app")
         #expect(together.sourceAsks == "Claude Code pode perguntar, e o outro responde.")
         #expect(together.targetAsks == "O outro também pode perguntar")
         #expect(apart.targetName.alone == "Claude Code de fix/timeout" && together.targetName.alone == "O outro Claude Code")

@@ -163,7 +163,7 @@ private struct WirePanelView: View {
     private typealias P = Metrics.AgentPanel
     private typealias W = Metrics.WirePanel
     @Bindable var model: WirePanelModel
-    /// In a short window, the top takes less room.
+    /// In a short window, what is around the content takes less room.
     @State private var isShort = false
     private var tokens: Tokens { Tokens.of(model.theme) }
 
@@ -235,7 +235,7 @@ private struct WirePanelView: View {
                     colors: [tokens.dialogBackground.swiftUI.opacity(0), tokens.dialogBackground.swiftUI],
                     startPoint: .top, endPoint: .bottom
                 )
-                .frame(height: W.fade)
+                .frame(height: isShort ? W.shortFade : W.fade)
                 .allowsHitTesting(false)
                 .accessibilityHidden(true)
             }
@@ -420,7 +420,7 @@ private struct WirePanelView: View {
         .padding(.leading, P.contentLeading)
         .padding(.trailing, P.contentTrailing)
         .padding(.top, W.footerTop)
-        .padding(.bottom, W.footerBottom)
+        .padding(.bottom, isShort ? W.shortFooterBottom : W.footerBottom)
     }
 
     private func style(of button: WireButton) -> SwiftUIButton.Style {

@@ -46,16 +46,19 @@ struct WireRoute: Equatable, Sendable {
 
     // MARK: What the person allows
 
+    /// The whole name is in the tip of `place`.
+    private func short(_ branch: String) -> String { truncateMiddle(branch, to: Metrics.WirePanel.branchLetters) }
+
     var sourceAsks: String {
         guard isSameAgent else { return "\(source) pode perguntar, e o \(target) responde." }
         guard !hasOnePlace, let sourcePlace, let targetPlace else { return "\(source) pode perguntar, e o outro responde." }
-        return "\(source) de \(sourcePlace) pode perguntar, e o de \(targetPlace) responde."
+        return "\(source) de \(short(sourcePlace)) pode perguntar, e o de \(short(targetPlace)) responde."
     }
 
     var targetAsks: String {
         guard isSameAgent else { return "\(target) também pode perguntar" }
         guard !hasOnePlace, let targetPlace else { return "O outro também pode perguntar" }
-        return "O de \(targetPlace) também pode perguntar"
+        return "O de \(short(targetPlace)) também pode perguntar"
     }
 
     // MARK: What the person does next
