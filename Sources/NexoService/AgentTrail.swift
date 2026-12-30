@@ -209,6 +209,21 @@ struct AgentTrail: Sendable {
         }
     }
 
+    /// The one that this process is in, as long as there is no doubt about it.
+    func conversation(of run: ProcessRun) -> String? {
+        entries.first { $0.run == run }.flatMap { $0.isDoubtful ? nil : $0.conversation?.id }
+    }
+
+    /// Whether an agent that is still here is in this conversation, as far as it is known.
+    func isOpen(_ id: String, of agent: Agent) -> Bool {
+        entries.contains { $0.agent == agent && $0.conversation?.id == id && !$0.isDoubtful && $0.gone == nil && $0.run.isAlive }
+    }
+
+    /// The processes of this agent that are still here, also the ones that are not in front.
+    func running(_ agent: Agent) -> [ProcessRun] {
+        entries.filter { $0.agent == agent && $0.gone == nil && $0.run.isAlive }.map(\.run)
+    }
+
     /// Whether an agent here had this conversation at the same time. From then on nobody can tell who said what in it.
     mutating func share(_ use: ConversationUse) -> Bool {
         var isShared = false
@@ -328,7 +343,7 @@ struct AgentTrail: Sendable {
                 if asking.isDoubtful { throw AgentFailure(.conversationUnknown, agent: asking.agent) }
                 continue
             }
-            guard !shared.contains(Shared(agent: entry.agent, id: conversation.id)) else { throw AgentFailure(.conversationUnreadable, agent: entry.agent) }
+            guard !shared.contains(Shared(agent: entry.agent, id: conversation.id)) else { throw AgentFailure(.conversationShared, agent: entry.agent) }
             if let i = found.firstIndex(where: { $0.agent == entry.agent && $0.id == conversation.id }) {
                 // The work in it began with the first of them.
                 found[i].began = entry.began

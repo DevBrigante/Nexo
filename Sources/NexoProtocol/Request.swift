@@ -75,6 +75,15 @@ public enum Request: Equatable, Sendable {
     /// What the person said to the `HandoffQuestion` with this `id`. A yes is for that one time. Answers `Done`, or `tooLate`
     /// when the question was already settled, and then nothing goes out because of it.
     case answerHandoff(UUID, allow: Bool)
+    /// What the person allowed between two terminals. With the `id` of one that is there, changes what is allowed in it. The
+    /// service looks at everything again. Answers a `WireOutcome`.
+    case connectWire(Wire)
+    /// Cuts it at once, with all that waits in it, and ends nothing else. Answers a `WireCut`, also for one that is gone.
+    case disconnectWire(UUID)
+    /// Only of a question that still waits. Answers `Done`, or `tooLate` when it already went.
+    case cancelQuestion(UUID)
+    /// The person wants the two agents to go on, and what waited goes, in its order. Answers `Done`, or `tooLate` when the wire is gone.
+    case continueWire(UUID)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -253,6 +262,14 @@ extension Request: Codable {
             self = .answerHandoff(
                 try payload.decode(UUID.self, forKey: Key("id")), allow: try payload.decode(Bool.self, forKey: Key("allow"))
             )
+        case "connectWire":
+            self = .connectWire(try payload().decode(Wire.self, forKey: Key("wire")))
+        case "disconnectWire":
+            self = .disconnectWire(try payload().decode(UUID.self, forKey: Key("id")))
+        case "cancelQuestion":
+            self = .cancelQuestion(try payload().decode(UUID.self, forKey: Key("id")))
+        case "continueWire":
+            self = .continueWire(try payload().decode(UUID.self, forKey: Key("id")))
         default:
             throw NexoError.unknownRequest
         }
@@ -379,6 +396,18 @@ extension Request: Codable {
             var payload = payload("answerHandoff")
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(allow, forKey: Key("allow"))
+        case .connectWire(let wire):
+            var payload = payload("connectWire")
+            try payload.encode(wire, forKey: Key("wire"))
+        case .disconnectWire(let id):
+            var payload = payload("disconnectWire")
+            try payload.encode(id, forKey: Key("id"))
+        case .cancelQuestion(let id):
+            var payload = payload("cancelQuestion")
+            try payload.encode(id, forKey: Key("id"))
+        case .continueWire(let id):
+            var payload = payload("continueWire")
+            try payload.encode(id, forKey: Key("id"))
         }
     }
 }

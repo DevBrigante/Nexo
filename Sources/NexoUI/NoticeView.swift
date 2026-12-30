@@ -94,6 +94,22 @@ enum CanvasNotice: Equatable, Sendable {
     /// The same, when opening it in another way would not help.
     case codexUnchecked(TerminalID, to: Agent)
     case commandCopied
+    /// The person let go of a wire where it came from.
+    case wireToItself
+    /// The wire that is already between these two.
+    case wireExists(UUID, Agent, Agent)
+    case wireDoesNotAnswer(Agent)
+    /// To or from a Codex that Nexo does not follow.
+    case wireNotLinked
+    case wireWithoutAgent
+    /// They changed their mind before the wire came back.
+    case wireStillApart
+    /// The person has just connected these two.
+    case wireReady(WireRoute)
+    /// Too many messages went through this one without the person.
+    case wirePaused(UUID, WireRoute)
+    /// The service did not answer.
+    case wireNotMade, wireNotRemoved, wireNotCancelled, wireNotResumed
 
     var text: String { text(nameLetters: .max) }
 
@@ -148,11 +164,37 @@ enum CanvasNotice: Equatable, Sendable {
         case .codexUnknown: "A conversa do Codex não foi reconhecida. Nada foi enviado."
         case .codexUnchecked: "Esta versão do Codex ainda não foi conferida. Nada foi enviado."
         case .commandCopied: "Copiado."
+        case .wireToItself: "Escolha outro terminal para conectar."
+        case .wireExists(_, let source, let target) where source == target:
+            "Os dois \(source.displayName) já estão conectados."
+        case .wireExists(_, let source, let target): "\(source.displayName) e \(target.displayName) já estão conectados."
+        case .wireDoesNotAnswer(let agent): "O \(agent.displayName) não recebe perguntas pelo cabo."
+        case .wireNotLinked: "Este Codex não está ligado ao Nexo. O cabo não foi criado."
+        case .wireWithoutAgent: "O cabo só liga terminais com um agente aberto."
+        case .wireStillApart: "Os terminais continuam independentes."
+        case .wireNotMade: "Não foi possível conectar os terminais. Tente de novo."
+        case .wireNotRemoved: "Não foi possível desconectar os terminais. Tente de novo."
+        case .wireNotCancelled: "Não foi possível cancelar a pergunta. Tente de novo."
+        case .wireReady(let route): route.ready
+        case .wirePaused(_, let route): route.paused
+        case .wireNotResumed: "Não foi possível tirar o cabo da pausa. Tente de novo."
         }
     }
 
     /// For VoiceOver, and in the help tag.
     var wholeText: String { if case .handoffRefused(let refusal) = self { refusal.wholeText } else { text } }
+
+    /// About the terminals on the screen, and nothing to tell in another project.
+    var isAboutWire: Bool {
+        switch self {
+        case .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireNotMade,
+             .wireNotRemoved, .wireNotCancelled, .wireReady, .wirePaused, .wireNotResumed: true
+        default: false
+        }
+    }
+
+    /// Gone for good when another one takes its place: the wire on the canvas goes on saying it.
+    var givesWay: Bool { if case .wirePaused = self { true } else { false } }
 
     /// How something that takes a while ended, and not what the person has just done.
     var isResult: Bool {
@@ -170,12 +212,14 @@ enum CanvasNotice: Equatable, Sendable {
         case .update(.offline), .update(.problem): .error
         case .update: .neutral
         case .folderMissing, .destinationChanged, .removalStopped, .withoutTerminals, .handoffRefused, .codexUnknown,
-             .codexUnchecked: .warning
-        case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied: .neutral
+             .codexUnchecked, .wirePaused: .warning
+        case .reconnecting, .layout, .alreadyOpen, .removing, .handoffWaiting, .codexCanContinue, .commandCopied,
+             .wireToItself, .wireExists, .wireDoesNotAnswer, .wireNotLinked, .wireWithoutAgent, .wireStillApart, .wireReady: .neutral
         case .folderLocated, .areaRemoved, .merged: .success
         case .shellFailedToOpen, .shellFailedToReopen, .noService, .serviceStopped, .otherVersion, .layoutNotSaved,
              .otherLayoutNotSaved, .listNotSaved, .newerList, .listFull, .textNotSaved, .textNotRemoved, .newerLayout,
-             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: .error
+             .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireNotMade, .wireNotRemoved,
+             .wireNotCancelled, .wireNotResumed: .error
         }
     }
 
@@ -183,7 +227,8 @@ enum CanvasNotice: Equatable, Sendable {
     var isRounder: Bool {
         switch self {
         case .shellFailedToOpen, .layoutNotSaved, .alreadyOpen, .folderLocated(_, true), .areaRemoved, .merged,
-             .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)), .layout(.done(.distribute, _, _)): true
+             .wireToItself, .wireExists, .wireStillApart, .layout(.undone), .layout(.redone), .layout(.done(.align, _, _)),
+             .layout(.done(.distribute, _, _)): true
         case .layout(.done(_, let count, _)): count > 1
         default: false
         }
@@ -192,7 +237,7 @@ enum CanvasNotice: Equatable, Sendable {
     /// Notices with a stronger outline and no minimum width.
     var hasStrongOutline: Bool {
         switch self {
-        case .alreadyOpen, .folderLocated, .merged: true
+        case .alreadyOpen, .folderLocated, .merged, .wireToItself, .wireExists, .wireStillApart: true
         default: false
         }
     }
@@ -204,13 +249,17 @@ enum CanvasNotice: Equatable, Sendable {
         case .noService, .otherVersion, .layoutNotSaved, .otherLayoutNotSaved, .listNotSaved, .shellFailedToReopen, .withoutTerminals:
             "Tentar de novo"
         case .folderMissing: "Localizar"
-        case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied: nil
+        case .reconnecting, .textNotSaved, .removing, .codexUnchecked, .commandCopied, .wireDoesNotAnswer,
+             .wireWithoutAgent, .wireNotMade, .wireNotRemoved, .wireNotCancelled, .wireReady, .wireNotResumed: nil
         // This one says what to do, and stays until the person has read it.
         case .handoffRefused(let refusal): refusal.reason == .toResume ? "Entendi" : nil
         case .handoffWaiting: "Revisar…"
-        case .codexCanContinue, .codexUnknown: "Ver como…"
+        case .codexCanContinue, .codexUnknown, .wireNotLinked: "Ver como…"
+        case .wireExists: "Ver conversa"
+        case .wirePaused: "Continuar"
         case .shellFailedToOpen, .destinationChanged, .serviceStopped, .textNotRemoved, .newerLayout, .newerList,
-             .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost: "Voltar"
+             .listFull, .damagedLayout, .placesLost, .newerSession, .unreadableSession, .terminalsLost, .wireToItself,
+             .wireStillApart: "Voltar"
         case .alreadyOpen: "Ver projetos"
         case .folderLocated: "Ver pasta"
         case .areaRemoved: "Ver branches"
@@ -346,7 +395,7 @@ final class NoticeBoard {
     func notify(_ notice: CanvasNotice) {
         let wasShown = notices.last == notice
         dropMessage()
-        notices.removeAll { $0 == notice }
+        notices.removeAll { $0 == notice || $0.givesWay }
         // The update remains available from the menu while the project or service still needs attention.
         if case .update(.available) = notice, let index = notices.firstIndex(where: {
             switch $0 {
@@ -366,6 +415,13 @@ final class NoticeBoard {
         } else {
             announce(notice)
         }
+    }
+
+    /// Comes back when `other` leaves, unless something else took its place by then. The person had already heard of it.
+    func put(_ notice: CanvasNotice, under other: CanvasNotice) {
+        guard !has(notice), let index = notices.firstIndex(of: other) else { return }
+        notices.insert(notice, at: index)
+        show()
     }
 
     private func announce(_ notice: CanvasNotice) {

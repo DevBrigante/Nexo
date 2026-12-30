@@ -4,7 +4,7 @@ import MachO
 import NexoProtocol
 
 /// The `nexo-mcp` program, which an agent in a terminal of Nexo starts to ask for the earlier work there. Which terminal it is in,
-/// and who is asking, is up to the service. Its only option is the one of `AntigravityHook`.
+/// and who is asking, is up to the service. Its only options are the ones of `AntigravityHook` and `ClaudeHook`.
 public enum HelperProgram {
     /// More than the service takes at most, and less than the 3 minutes after which the agent gives up.
     static let patience = Duration.seconds(172)
@@ -19,6 +19,11 @@ public enum HelperProgram {
             }
             // Something may still be on its way, and the end of the program as usual would take the ground from under it.
             _exit(0)
+        }
+        if arguments.count == 2, arguments[1] == ClaudeHook.option {
+            ClaudeHook.run(input: STDIN_FILENO, output: STDERR_FILENO) {
+                await AgentDoorClient(address: .standard(), service: serviceBeside()).listen()
+            }
         }
         guard arguments.count <= 1 else { return EX_USAGE }
 

@@ -376,6 +376,93 @@ enum Metrics {
         static let lassoRadius: CGFloat = 3
     }
 
+    /// What joins two terminals, and what pulling one shows.
+    enum Wire {
+        /// In the document, as the rest of the wire.
+        static let thickness: CGFloat = 3
+        static let inactiveDash: [CGFloat] = [6, 6]
+        /// The circle with the direction, and the arrow in it.
+        static let sign: CGFloat = 28
+        static let arrow: CGFloat = 16
+        /// To each side of the line, on the screen.
+        static let clickDistance: CGFloat = 8
+
+        static let port: CGFloat = 13
+        /// How far from its middle it takes a press.
+        static let portTarget: CGFloat = 10
+        /// From the top of the frame, in the document. The same for where the preview touches the other terminal.
+        static let portOffset: CGFloat = 142
+        static let targetOffset: CGFloat = 116
+        static let targetDot: CGFloat = 15
+        /// From the other frame to its outline, and what the corners have more than the ones of the frame.
+        static let targetDistance: CGFloat = 2
+        static let targetRadius: CGFloat = 1
+        static let previewThickness: CGFloat = 2
+        static let previewDash: [CGFloat] = [5, 4]
+        /// From each end to the point that pulls the curve there.
+        static let previewStart = CGSize(width: 10, height: 64)
+        static let previewEnd = CGSize(width: 16, height: 40)
+        /// With less than this between the ends, it hangs less.
+        static let previewReach: CGFloat = 105
+
+        /// The button that brings back the wire that left.
+        static let reconnectSize = CGSize(width: 180, height: 32)
+        static let reconnectBottom: CGFloat = 24
+    }
+
+    /// What is about one wire. The card, its header and its sides are the ones of `AgentPanel`. An advance goes from the top of
+    /// a line to the top of what comes next.
+    enum WirePanel {
+        static let routeTop: CGFloat = 21
+        static let arrow: CGFloat = 18
+        static let arrowGap: CGFloat = 16
+        static let nameAdvance: CGFloat = 28
+        static let placeAdvance: CGFloat = 34
+        /// At most, for the name of the project beside two branches that do not fit.
+        static let projectWidth: CGFloat = 126
+        /// Below a divider.
+        static let contentTop: CGFloat = 19
+
+        /// Of the lines that stand out, up to what explains them.
+        static let titleAdvance: CGFloat = 22
+        static let emptyAdvance: CGFloat = 24
+        static let reasonAdvance: CGFloat = 30
+        static let introAdvance: CGFloat = 28
+        static let companyPitch: CGFloat = 18
+        static let companyAdvance: CGFloat = 36
+        static let boxGap: CGFloat = 10
+        static let optionAdvance: CGFloat = 22
+        static let optionNoteAdvance: CGFloat = 32
+
+        static let senderAdvance: CGFloat = 28
+        static let textPitch: CGFloat = 20
+        static let textToNote: CGFloat = 24
+        static let textToDivider: CGFloat = 30
+        static let noteToDivider: CGFloat = 28
+        static let noteGap: CGFloat = 12
+
+        static let footerTop: CGFloat = 10
+        static let footerBottom: CGFloat = 32
+        static let buttonGap: CGFloat = 12
+        static let fade: CGFloat = 28
+        static let cancelWidth: CGFloat = 108
+        static let primaryWidth: CGFloat = 161
+        /// Of the other one, and of the one that is alone.
+        static let besideWidth: CGFloat = 120
+        static let disconnectWidth: CGFloat = 148
+
+        /// A panel with less than this is short: less above the names, less to each side of the divider below them, less below
+        /// the buttons, and a shorter fade.
+        static let shortHeight: CGFloat = 500
+        static let shortTopCut: CGFloat = 8
+        static let shortCut: CGFloat = 6
+        static let shortFooterBottom: CGFloat = 20
+        static let shortFade: CGFloat = 12
+
+        /// Of each branch, in what the person allows.
+        static let branchLetters = 28
+    }
+
     /// What can be done to the selected terminals.
     enum SelectionBar {
         static let y: CGFloat = 59

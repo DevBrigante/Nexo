@@ -1,6 +1,7 @@
 import CNexoPosix
 import Dispatch
 import Foundation
+import NexoHandoff
 import NexoProcess
 import NexoProtocol
 
@@ -27,6 +28,7 @@ public actor ServiceCore {
     private let integrator: WorktreeIntegrator
     private let findConversation: ConversationFinding
     private let lookAtLeft: LeftAgentLooking
+    private let lookAtClaude: ClaudeWatching
     /// `nil` without a folder for them, and then no Codex is linked.
     nonisolated let codex: CodexServers?
     /// By name. Each one stays for as long as its terminal, or its server.
@@ -41,6 +43,8 @@ public actor ServiceCore {
     private let codexReadings = FreshReadings<CodexLink.Look, CodexServers.Found>(
         queue: DispatchQueue(label: "nexo.codex-conversation", attributes: .concurrent)
     )
+    /// Talks to the servers about the questions of other agents, one at a time for each.
+    private let codexQuestions = DispatchQueue(label: "nexo.codex-question", attributes: .concurrent)
     private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
@@ -80,6 +84,17 @@ public actor ServiceCore {
     private let desk: HandoffDesk
     private var waiters: [UUID: (answer: CheckedContinuation<Result<Void, AgentFailure>, Never>, limit: Task<Void, Never>)] = [:]
     private var packageEnd: Task<Void, Never>?
+    /// The wires between terminals, and what goes by in them.
+    private let wires: WireDesk
+    /// The agents that wait for an answer, by the question.
+    private var askers: [UUID: [UUID: (answer: CheckedContinuation<Void, Never>, limit: Task<Void, Never>)]] = [:]
+    /// The hook of each Claude Code that ended its turn.
+    private var listeners: [HandoffAsker: Listener] = [:]
+    private var tendingWires: Task<Void, Never>?
+    /// The agents that are being looked at.
+    private var tended: Set<HandoffAsker> = []
+    /// Since when each one has a question and does nothing.
+    private var idleSince: [HandoffAsker: ContinuousClock.Instant] = [:]
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
 
@@ -120,6 +135,15 @@ public actor ServiceCore {
         /// An agent that was here for less than this, and never said a conversation, had none.
         var shortestAgent = AgentTrail.shortest
         var handoffs = HandoffDesk.Limits()
+        /// How long an agent waits for the answer of another one in the same call, for the same reason as `handoffLimit`.
+        var answerLimit = Duration.seconds(160)
+        /// Between two looks at who has a question to get or to answer. With none, nobody looks.
+        var wirePause = Duration.seconds(1)
+        /// A Claude Code that was interrupted ends its turn without saying so.
+        var interruption = Duration.seconds(10)
+        /// How long a Claude Code that has just opened may take to say which conversation it is in.
+        var arrival = Duration.seconds(10)
+        var wires = WireDesk.Limits()
     }
 
     /// Without a `store`, everything stays in memory.
@@ -147,6 +171,7 @@ public actor ServiceCore {
         integrator: WorktreeIntegrator? = nil,
         findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current(),
         lookAtLeft: @escaping LeftAgentLooking = ConversationFinder.ofAccount().leftAgents(),
+        lookAtClaude: @escaping ClaudeWatching = ConversationFinder.ofAccount().claudeMoments(),
         codex: CodexServers? = nil
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
@@ -165,8 +190,10 @@ public actor ServiceCore {
         self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
         self.findConversation = findConversation
         self.lookAtLeft = lookAtLeft
+        self.lookAtClaude = lookAtClaude
         self.codex = codex
         desk = HandoffDesk(limits: timing.handoffs)
+        wires = WireDesk(limits: timing.wires)
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -250,6 +277,12 @@ public actor ServiceCore {
                         }
                     }
                     process.send(bytes)
+                    // Whoever presses Return there sees what goes on.
+                    if bytes.contains(0x0D) {
+                        lookAtPaused { [$0.first.terminal, $0.second.terminal].contains(id) }
+                        wires.personActed(in: id)
+                        tellWires()
+                    }
                 }
             } else {
                 break
@@ -262,7 +295,10 @@ public actor ServiceCore {
         localFiles.cancel(channel)
         windows[key] = nil
         comparer.cancel(connection: key)
-        if !hasWindowToAsk { settle(desk.endQuestions(), as: .noWindow) }
+        if !hasWindowToAsk {
+            settle(desk.endQuestions(), as: .noWindow)
+            endWires(as: .noWindow) { _ in true }
+        }
         checkIdle()
     }
 
@@ -470,6 +506,21 @@ public actor ServiceCore {
             }
         case .answerHandoff(let id, let allow):
             send(answerHandoff(id, allow), call.n, window)
+        case .connectWire(let wire):
+            send(.success(connect(wire)), call.n, window)
+        case .disconnectWire(let id):
+            let cut = wires.disconnect(id)
+            tellWires()
+            send(.success(cut), call.n, window)
+        case .cancelQuestion(let id):
+            let isCanceled = wires.cancel(id)
+            tellWires()
+            send(isCanceled ? .success(Done()) : Result<Done, NexoError>.failure(.tooLate), call.n, window)
+        case .continueWire(let id):
+            lookAtPaused { $0.id == id }
+            let isThere = wires.goOn(id)
+            tellWires()
+            send(isThere ? .success(Done()) : Result<Done, NexoError>.failure(.tooLate), call.n, window)
         }
     }
 
@@ -540,6 +591,10 @@ public actor ServiceCore {
         if hasTextToRemove { send(.textRemoval(done: false), window) }
         window.hasList = true
         for question in desk.questions { send(.handoffAsked(question), window) }
+        // Nobody sees the ones that were set aside.
+        endWires(as: .terminalClosed) { terminals[$0.terminal]?.kept != nil }
+        for wire in wires.wires { send(.wire(wire), window) }
+        for question in wires.questions { send(.wireQuestion(question), window) }
     }
 
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
@@ -932,11 +987,14 @@ public actor ServiceCore {
         guard terminal.isUntouched || terminal.kept != nil else { return remove(id, terminating: false) }
         linger(terminal)
         endHandoffs(as: .unavailable) { $0.terminal == id }
+        endListeners { $0.terminal == id }
+        endWires(as: .terminalClosed) { $0.terminal == id }
         terminal.isUntouched = false
         terminal.process = nil
         terminal.state.pid = 0
         terminal.state.program = nil
         terminal.state.agent = nil
+        terminal.state.wireRole = .noAgent
         terminal.state.hidesInput = false
         terminal.state.situation = terminal.kept == nil ? .shellFailed : .folderMissing
         let text = terminal.emulator.savedText(limit: TerminalStore.textLimit)
@@ -1199,6 +1257,9 @@ public actor ServiceCore {
         linger(terminal)
         endHandoffs(as: .unavailable) { $0.terminal == id }
         desk.forget(id)
+        endListeners { $0.terminal == id }
+        endWires(as: .terminalClosed) { $0.terminal == id }
+        wires.forget(id)
         if terminating {
             terminate(terminal)
             forget([id])
@@ -1251,7 +1312,9 @@ public actor ServiceCore {
     @discardableResult
     private func refresh(_ terminal: LiveTerminal) -> Bool {
         let folder = terminal.state.folder
-        guard terminal.refresh() else { return false }
+        let isOther = terminal.refresh(), role = wireRole(in: terminal)
+        guard isOther || terminal.state.wireRole != role else { return false }
+        terminal.state.wireRole = role
         if terminal.state.folder != folder { saveList() }
         return true
     }
@@ -1300,6 +1363,8 @@ public actor ServiceCore {
             if !windows.isEmpty { readBranch(terminal) }
         }
         endHandoffs(as: .unavailable) { !$0.run.isAlive }
+        endListeners { !$0.run.isAlive }
+        endWires(as: .agentChanged) { !$0.run.isAlive }
         tendCodexes()
         updatePower()
     }
@@ -1338,6 +1403,8 @@ public actor ServiceCore {
         terminal.trail.note(seen, at: now(), .now)
         // The text was for the agent that was there before.
         endHandoffs(as: .unavailable) { $0.terminal == id && $0.run != seen.run }
+        // The same for what the person allowed.
+        endWires(as: .agentChanged) { $0.terminal == id && $0.run != seen.run }
         offerCodex(seen, in: terminal)
         guard !terminal.isFindingConversation else { return }
         terminal.isFindingConversation = true
@@ -1756,6 +1823,433 @@ public actor ServiceCore {
         }
     }
 
+    // MARK: Wires between two agents
+
+    /// The person allowed it with what the window showed. What counts is who is there now.
+    private func connect(_ wire: Wire) -> WireOutcome {
+        let ends = [wire.first, wire.second]
+        check(Set(ends.map(\.terminal)))
+        var parties: [WireParty] = [], projects: Set<UUID> = []
+        for end in ends {
+            guard let terminal = terminals[end.terminal], terminal.kept == nil, terminal.process != nil else {
+                return .refused(.unknownTerminal, terminal: end.terminal)
+            }
+            guard let seen = terminal.agentInFront, seen.agent == end.agent, seen.run.isAlive else {
+                return .refused(.agentChanged, terminal: end.terminal)
+            }
+            guard wireRole(in: terminal) != .notLinked else {
+                return .refused(.codexNotLinked, terminal: end.terminal)
+            }
+            projects.insert(terminal.state.project)
+            parties.append(WireParty(who: HandoffAsker(terminal: end.terminal, order: terminal.order, run: seen.run), agent: seen.agent))
+        }
+        guard projects.count == 1 else { return .refused(.otherProject, terminal: nil) }
+        let outcome = wires.connect(wire, parties[0], parties[1])
+        tellWires()
+        return outcome
+    }
+
+    private func wireRole(in terminal: LiveTerminal) -> WireRole {
+        guard terminal.process != nil, let seen = terminal.agentInFront else { return .noAgent }
+        switch seen.agent {
+        case .antigravity: return .onlyAsks
+        case .codex: return link(of: seen, in: terminal)?.server == nil ? .notLinked : .asksAndAnswers
+        case .claudeCode: return .asksAndAnswers
+        }
+    }
+
+    /// Before a pause ends: with another agent in one of the terminals there is nothing to go on with.
+    private func lookAtPaused(_ isWanted: (Wire) -> Bool) {
+        let paused = wires.wires.filter { $0.isPaused && isWanted($0.wire) }
+        if !paused.isEmpty { check(Set(paused.flatMap { [$0.wire.first.terminal, $0.wire.second.terminal] })) }
+    }
+
+    private func endWires(as reason: WireEnding, where isOver: (HandoffAsker) -> Bool) {
+        wires.end(as: reason) { isOver($0.who) }
+        tellWires()
+    }
+
+    /// The windows hear of all that changed, and whoever waits for an answer goes on when there is nothing else to wait for.
+    private func tellWires() {
+        for one in wires.takeNews() {
+            switch one {
+            case .wire(let state): tellWire(.wire(state))
+            case .ended(let id, let reason, let questions):
+                tellWire(.wireEnded(id, reason))
+                questions.forEach { resumeAskers(of: $0) }
+            case .question(let question):
+                tellWire(.wireQuestion(question))
+                if !question.state.isOpen { resumeAskers(of: question.id) }
+            }
+        }
+        tendWires()
+    }
+
+    private func tellWire(_ event: Event) {
+        for window in windows.values where window.hasList { send(event, window) }
+    }
+
+    /// The agent of a wire, as the system told of who asks. Counts the request, whatever comes of it.
+    private func wired(_ caller: AgentCaller) throws(AgentFailure) -> HandoffAsker {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        // One that another agent started is not the one that the person connected.
+        guard caller.isDirect, let terminal = terminals[caller.terminal], terminal.process?.pid == caller.shell.pid else {
+            throw AgentFailure(.unrecognized)
+        }
+        guard wires.admit(caller.terminal, at: .now) else { throw AgentFailure(.tooMany) }
+        return HandoffAsker(terminal: caller.terminal, order: terminal.order, run: caller.run)
+    }
+
+    /// Each question belongs to the conversation that asked it and to the one that got it: with `/clear`, for one, the same process goes
+    /// to another that knows nothing of it. `nil` when the agent did not say it, or left a doubt. Then it asks for nothing.
+    private func conversation(of who: HandoffAsker, _ agent: Agent) async -> String? {
+        guard let terminal = terminal(of: who) else { return nil }
+        switch agent {
+        case .claudeCode:
+            for attempt in 0..<3 {
+                // It may be in the middle of a write.
+                if attempt > 0 { try? await Task.sleep(for: .milliseconds(50)) }
+                if let moment = await lookAtClaude(who.run) { return moment.id }
+            }
+            return nil
+        case .codex: return link(of: SeenAgent(agent: .codex, run: who.run), in: terminal)?.titleStart
+        case .antigravity: return terminal.trail.conversation(of: who.run)
+        }
+    }
+
+    /// Who asks, and where. Counts the request, whatever comes of it.
+    private func place(of caller: AgentCaller) async throws(AgentFailure) -> (who: HandoffAsker, conversation: String?) {
+        let who = try wired(caller), conversation = await conversation(of: who, caller.agent)
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        return (who, conversation)
+    }
+
+    /// Whom this agent is connected to, and what it was asked. The oldest questions stay out when there are many.
+    func connectedAgents(to caller: AgentCaller) async throws(AgentFailure) -> (agents: [ConnectedAgent], questions: [ReceivedQuestion]) {
+        let (who, conversation) = try await place(of: caller)
+        return (
+            wires.others(than: who).map(describe),
+            wires.received(by: who, in: conversation).suffix(5).map {
+                ReceivedQuestion(id: $0.question.id, from: describe($0.from), text: $0.question.text)
+            }
+        )
+    }
+
+    private func describe(_ other: WireDesk.Other) -> ConnectedAgent {
+        let sender = sender(other.party)
+        return ConnectedAgent(
+            id: other.wire, agent: sender.agent, folder: sender.folder, branch: sender.branch, mayAsk: other.mayAsk,
+            mayBeAsked: other.mayBeAsked
+        )
+    }
+
+    private func sender(_ party: WireParty) -> WireText {
+        let state = terminals[party.who.terminal]?.state
+        return WireText(agent: party.agent, folder: state?.folder ?? "", branch: state?.branch)
+    }
+
+    /// Returns with the answer, or when there will be none for now, or when there is no time to wait for more. A question that is
+    /// given up before it went does not go.
+    func ask(_ caller: AgentCaller, wire: UUID?, _ text: String) async throws(AgentFailure) -> AskedQuestion {
+        let (who, conversation) = try await place(of: caller)
+        // The person may go to another one before anyone looks at the question.
+        let receiver = try wires.receiver(from: who, wire), destination = await self.conversation(of: receiver.who, receiver.agent)
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard try wires.receiver(from: who, wire) == receiver else { throw AgentFailure(.notConnected) }
+        defer { tellWires() }
+        let id = try wires.ask(
+            who, in: conversation, to: destination, wire: wire, text: HandoffText.speech(text), on: now(), at: .now
+        )
+        tellWires()
+        // The person may take long, and hears of it from the agent.
+        let asked = try question(id, of: who, in: conversation)
+        guard asked.state != .waiting(.paused) else { return asked }
+        await waitForAnswer(to: id)
+        if Task.isCancelled { _ = wires.cancel(id, as: .askerGaveUp) }
+        return try question(id, of: who, in: conversation)
+    }
+
+    func readAnswer(_ caller: AgentCaller, to id: UUID) async throws(AgentFailure) -> AskedQuestion {
+        let (who, conversation) = try await place(of: caller)
+        if try question(id, of: who, in: conversation).state.isOpen { await waitForAnswer(to: id) }
+        return try question(id, of: who, in: conversation)
+    }
+
+    private func question(_ id: UUID, of who: HandoffAsker, in conversation: String?) throws(AgentFailure) -> AskedQuestion {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard let (question, other) = wires.asked(id, by: who, in: conversation) else { throw AgentFailure(.questionUnknown) }
+        return AskedQuestion(id: id, to: describe(other), state: question.state)
+    }
+
+    func answer(_ caller: AgentCaller, _ id: UUID, _ text: String) async throws(AgentFailure) {
+        let (who, conversation) = try await place(of: caller)
+        try wires.answer(id, by: who, in: conversation, text: HandoffText.speech(text), on: now(), at: .now)
+        tellWires()
+    }
+
+    /// Right after looking at the question, with nothing to wait for in between.
+    private func waitForAnswer(to id: UUID) async {
+        let place = UUID()
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { answer in
+                askers[id, default: [:]][place] = (answer, Task {
+                    try? await Task.sleep(for: timing.answerLimit)
+                    if !Task.isCancelled { stopWaiting(place, for: id) }
+                })
+            }
+        } onCancel: {
+            Task { await self.stopWaiting(place, for: id) }
+        }
+    }
+
+    private func stopWaiting(_ place: UUID, for id: UUID) {
+        guard let (answer, limit) = askers[id]?.removeValue(forKey: place) else { return }
+        if askers[id]?.isEmpty == true { askers[id] = nil }
+        limit.cancel()
+        answer.resume()
+    }
+
+    private func resumeAskers(of id: UUID) {
+        for place in askers[id]?.keys.map(\.self) ?? [] { stopWaiting(place, for: id) }
+    }
+
+    // MARK: Getting a question to an agent
+
+    private struct Listener {
+        let place: UUID
+        let answer: CheckedContinuation<CodexServers.Message?, Never>
+        /// Of the agent. Without a window nobody else looks.
+        let exit: any DispatchSourceProcess
+    }
+
+    /// The hook of a Claude Code that just ended its turn. Returns with a question to show it, or with nothing when there is no more
+    /// reason to wait: the agent or its terminal is gone, or another turn ended and this one has another hook.
+    func listen(_ caller: AgentCaller, _ place: UUID) async throws(AgentFailure) -> CodexServers.Message? {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard caller.agent == .claudeCode, caller.isDirect, let terminal = terminals[caller.terminal],
+              terminal.process?.pid == caller.shell.pid, caller.run.isAlive else { throw AgentFailure(.unrecognized) }
+        let who = HandoffAsker(terminal: caller.terminal, order: terminal.order, run: caller.run)
+        endListeners { $0 == who }
+        // Whatever it had to answer was of the turn that is over.
+        wires.endedTurn(who)
+        tellWires()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { answer in
+                let exit = DispatchSource.makeProcessSource(identifier: who.run.pid, eventMask: .exit, queue: queue)
+                exit.setEventHandler { [weak self] in
+                    self?.assumeIsolated { core in
+                        core.endListeners { $0 == who }
+                        core.check([who.terminal])
+                    }
+                }
+                exit.activate()
+                listeners[who] = Listener(place: place, answer: answer, exit: exit)
+            }
+        } onCancel: {
+            Task { await self.stopListening(place) }
+        }
+    }
+
+    private func stopListening(_ place: UUID) { endListeners { listeners[$0]?.place == place } }
+
+    private func endListeners(where isOver: (HandoffAsker) -> Bool) {
+        for who in listeners.keys.filter(isOver) { wake(who, with: nil) }
+    }
+
+    private func wake(_ who: HandoffAsker, with message: CodexServers.Message?) {
+        guard let listener = listeners.removeValue(forKey: who) else { return }
+        listener.exit.cancel()
+        listener.answer.resume(returning: message)
+    }
+
+    /// False when the wire was cut after `listen` gave this one.
+    func mayGo(_ id: UUID) -> Bool { wires.isLeaving(id) }
+
+    enum Handover: Sendable {
+        case taken
+        /// It went to the hook, and no word of it came back. Claude Code may have it, and so it does not go again.
+        case untold
+        case notSent
+    }
+
+    /// What came of what `listen` gave to a hook.
+    func handedOver(_ id: UUID, _ handover: Handover) {
+        switch handover {
+        case .taken: wires.arrived(id, on: now())
+        case .untold: wires.lost(id, on: now())
+        case .notSent: wires.returned(id)
+        }
+        tellWires()
+    }
+
+    /// For the tests, which have to know when one waits.
+    var listenerCount: Int { listeners.count }
+    /// Also for them: what the screen of the Codex there shows.
+    func linkedTitle(of terminal: TerminalID) -> String? { codexes.values.first { $0.terminal == terminal }?.titleStart }
+
+    /// Looks from time to time at each question that is open and at the agent that has it, and only while there is one.
+    private func tendWires() {
+        guard tendingWires == nil, !wires.expected.isEmpty, phase != .ending else { return }
+        tendingWires = Task {
+            while !wires.expected.isEmpty, phase != .ending {
+                wires.expire(at: .now)
+                tellWires()
+                for party in wires.expected where tended.insert(party.who).inserted {
+                    Task {
+                        party.agent == .codex ? await tendCodex(party.who) : await tendClaude(party.who)
+                        tended.remove(party.who)
+                    }
+                }
+                try? await Task.sleep(for: timing.wirePause)
+            }
+            idleSince = [:]
+            tendingWires = nil
+        }
+    }
+
+    /// What was asked in another conversation goes no more.
+    private func lookAtAskers(of who: HandoffAsker) async {
+        for asker in wires.askers(of: who) {
+            if let conversation = await conversation(of: asker.who, asker.agent) { wires.isIn(conversation, asker.who) }
+        }
+    }
+
+    /// With the same conversation in two terminals, nobody could tell which of the two agents would hear the question.
+    private func isOpenElsewhere(_ id: String, of agent: Agent, than who: HandoffAsker) -> Bool {
+        terminals.values.contains { $0.state.id != who.terminal && $0.trail.isOpen(id, of: agent) } || agent == .codex && codexes.values.contains {
+            $0.terminal != who.terminal && $0.interface.isAlive && $0.hasScreen && $0.titleStart.map(id.hasPrefix) == true
+        }
+    }
+
+    /// The Claude Codes of the other terminals, as the system tells now.
+    private func claudes(awayFrom who: HandoffAsker) -> Set<HandoffAsker> {
+        var found: Set<HandoffAsker> = []
+        for terminal in terminals.values where terminal.state.id != who.terminal && terminal.process != nil {
+            var runs = terminal.trail.running(.claudeCode)
+            // One that nobody saw yet.
+            if let seen = terminal.process?.look().agent, seen.agent == .claudeCode, seen.run.isAlive { runs.append(seen.run) }
+            for run in runs { found.insert(HandoffAsker(terminal: terminal.state.id, order: terminal.order, run: run)) }
+        }
+        return found
+    }
+
+    /// Where these are, as each one says now. `nil` while one that has just opened did not say it. Another that does not say it is only
+    /// in what is already known of it.
+    private func conversations(of claudes: Set<HandoffAsker>) async -> Set<String>? {
+        await withTaskGroup(of: (ProcessRun, String?).self) { group in
+            for one in claudes { group.addTask { (one.run, await self.conversation(of: one, .claudeCode)) } }
+            var found: Set<String> = [], isMissing = false
+            for await (run, conversation) in group {
+                if let conversation {
+                    found.insert(conversation)
+                } else if (0..<timing.arrival / .seconds(1)).contains(now().timeIntervalSince(run.start)) {
+                    isMissing = true
+                }
+            }
+            return isMissing ? nil : found
+        }
+    }
+
+    private func tendClaude(_ who: HandoffAsker) async {
+        await lookAtAskers(of: who)
+        let place = listeners[who]?.place
+        // What is known of the others is from their last output, and one may have opened this conversation since. This comes first: what
+        // this one says of itself has to be the last thing that is read.
+        let others = place == nil || wires.next(for: who) == nil ? [] : claudes(awayFrom: who), taken = await conversations(of: others)
+        let moment = await lookAtClaude(who.run)
+        if let moment { wires.isIn(moment.id, who) }
+        defer { tellWires() }
+        if wires.isAnswering(who) {
+            guard moment?.isIdle == true else {
+                idleSince[who] = nil
+                return
+            }
+            // The question may have got there just now. With its next hook there, the turn has already ended by itself.
+            let since = idleSince[who] ?? .now
+            idleSince[who] = since
+            if .now - since >= timing.interruption { wires.endedTurn(who) }
+            return
+        }
+        idleSince[who] = nil
+        guard let place, listeners[who]?.place == place else { return wires.hold(for: who, .notListening) }
+        guard let moment, moment.isIdle else { return wires.hold(for: who, .busy) }
+        guard taken?.contains(moment.id) != true, !isOpenElsewhere(moment.id, of: .claudeCode, than: who) else {
+            return wires.hold(for: who, .openElsewhere)
+        }
+        // One came meanwhile, or did not say where it is yet, or the question came. The next look is soon.
+        guard taken != nil, claudes(awayFrom: who).isSubset(of: others) else { return }
+        guard let message = nextMessage(for: who, in: moment.id, { $0.reminder($1, $2) }) else { return }
+        wake(who, with: message)
+    }
+
+    private func tendCodex(_ who: HandoffAsker) async {
+        await lookAtAskers(of: who)
+        guard let codex, let terminal = terminal(of: who), let link = link(of: SeenAgent(agent: .codex, run: who.run), in: terminal),
+              link.hasScreen, let start = link.titleStart else {
+            wires.hold(for: who, .notListening)
+            return tellWires()
+        }
+        // Before asking the server, which may take a while: meanwhile the person may go from this one to another.
+        wires.isIn(start, who)
+        let delivery = await withCheckedContinuation { answer in
+            codexQuestions.async { [self] in
+                answer.resume(returning: codex.deliver(to: link, until: .init(awakeFor: .seconds(5))) { choose(for: who, link, $0) })
+            }
+        }
+        if let id = wires.leaving(to: who) {
+            switch delivery {
+            case .delivered: wires.arrived(id, on: now())
+            case .returned: wires.returned(id)
+            case .refused: wires.refused(by: who)
+            case .lost, .nothing, .unreachable: wires.lost(id, on: now())
+            }
+        } else if delivery == .refused {
+            wires.refused(by: who)
+        }
+        tellWires()
+    }
+
+    /// Never from the queue of the terminals, which it waits for: between this and the question leaving there is nothing else.
+    private nonisolated func choose(for who: HandoffAsker, _ link: CodexLink, _ look: CodexServers.Look) -> CodexServers.Message? {
+        queue.sync {
+            assumeIsolated { core in
+                defer { core.tellWires() }
+                // While the server answered, the person may have gone to another conversation, or left.
+                guard core.isOnScreen(look.conversation, of: link, who) else {
+                    if let start = core.codexes[link.name]?.titleStart { core.wires.isIn(start, who) }
+                    core.wires.hold(for: who, .notListening)
+                    return nil
+                }
+                core.wires.isIn(look.conversation, who)
+                if look.isOver { core.wires.endedTurn(who) }
+                guard !core.isOpenElsewhere(look.conversation, of: .codex, than: who) else {
+                    core.wires.hold(for: who, .openElsewhere)
+                    return nil
+                }
+                guard look.isFree else {
+                    core.wires.hold(for: who, .busy)
+                    return nil
+                }
+                return core.nextMessage(for: who, in: look.conversation) { $0.message($1, $2) }
+            }
+        }
+    }
+
+    /// The same Codex, with the same server, in front and with this conversation in its title.
+    private func isOnScreen(_ conversation: String, of link: CodexLink, _ who: HandoffAsker) -> Bool {
+        guard let terminal = terminal(of: who), let group = terminal.process?.foregroundGroup(), let now = codexes[link.name],
+              now.terminal == who.terminal, now.interface == link.interface, now.interface.isAlive, getpgid(now.interface.pid) == group,
+              now.server == link.server, now.hasScreen, let start = now.titleStart else { return false }
+        return conversation.hasPrefix(start)
+    }
+
+    /// What goes to this one now. From here on it may have gone.
+    private func nextMessage(for who: HandoffAsker, in conversation: String, _ write: (WireText, String, UUID) -> String) -> CodexServers.Message? {
+        guard phase != .ending, terminal(of: who) != nil, who.run.isAlive, let (question, from) = wires.next(for: who),
+              wires.begin(question.id, in: conversation) else { return nil }
+        return CodexServers.Message(id: question.id, text: write(sender(from), question.text, question.id))
+    }
+
     // MARK: Power
 
     private func updatePower() {
@@ -2093,6 +2587,8 @@ public actor ServiceCore {
     private func closeShells() {
         phase = .ending
         endHandoffs(as: .serviceEnding) { _ in true }
+        endListeners { _ in true }
+        endWires(as: .serviceEnding) { _ in true }
         packageEnd?.cancel()
         packageEnd = nil
         maker.stop()

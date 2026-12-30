@@ -34,6 +34,15 @@ public struct AgentDoorClient: Sendable {
         return await send(frame, within: limit).flatMap { AgentMessage.readCodexAnswer($0).map(Result.success) ?? .failure(.lost) }
     }
 
+    /// Waits for as long as it takes for a question to the agent that this runs in, and says that it got here. `nil` when there will
+    /// be none: the service is not there, does not know who asks, or has another one that waits in this place.
+    public func listen() async -> String? {
+        guard let frame = try? AgentMessage.encode(AgentRequest.listen) else { return nil }
+        guard case .success(let answer) = await exchange(frame, saying: AgentMessage.taken) else { return nil }
+        guard case .woken(let text)? = AgentMessage.readAnswer(answer) else { return nil }
+        return text
+    }
+
     /// The limit is of all of it, also of what only blocks a thread: getting there, and finding out who answered.
     private func send(_ frame: Frame, within limit: Duration) async -> Result<Frame, Failure> {
         let (results, result) = AsyncStream.makeStream(of: Result<Frame, Failure>.self, bufferingPolicy: .bufferingOldest(1))
@@ -53,8 +62,8 @@ public struct AgentDoorClient: Sendable {
         return await results.first { _ in true } ?? .failure(.lost)
     }
 
-    /// Ends with its task.
-    private func exchange(_ frame: Frame) async -> Result<Frame, Failure> {
+    /// Ends with its task. `receipt` goes back when the answer is of the service, and it is the one to close after that.
+    private func exchange(_ frame: Frame, saying receipt: Frame? = nil) async -> Result<Frame, Failure> {
         guard let service, let descriptor = try? connect() else { return .failure(.notRunning) }
         guard ServiceAddress.isSameUser(descriptor) else {
             close(descriptor)
@@ -71,6 +80,11 @@ public struct AgentDoorClient: Sendable {
         guard let answer else { return .failure(.lost) }
         // It was the last to use the socket, by writing this.
         guard channel.isPeer(running: service) else { return .failure(.notConfirmed) }
+        if let receipt {
+            channel.send(receipt)
+            // Closing now could leave it behind.
+            _ = try? await channel.next()
+        }
         return .success(answer)
     }
 }

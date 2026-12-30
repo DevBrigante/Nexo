@@ -191,6 +191,11 @@ struct AgentChannelPaths: Equatable, Sendable {
         AgentTextSanitizer.posixSingleQuoted(cleanMCPHelperPath) + " antigravity-hook"
     }
 
+    /// Shell command placed in Claude Code `hooks/hooks.json` (`Stop`).
+    var claudeHookCommand: String {
+        AgentTextSanitizer.posixSingleQuoted(cleanMCPHelperPath) + " claude-hook"
+    }
+
     func normalizedPath(_ raw: String) -> String {
         let stripped = AgentTextSanitizer.stripTrailingSlash(raw)
         let resolved = URL(filePath: stripped).standardizedFileURL.resolvingSymlinksInPath().path(percentEncoded: false)
@@ -244,6 +249,15 @@ enum AgentVersionStatus: Equatable, Sendable {
 
 /// Supported CLI version bounds, kept in one place for updates.
 enum AgentVersionPolicy {
+    /// The first one of Claude Code whose hooks run beside the agent and wake it, with `asyncRewake`. Its notes do not say when that
+    /// came: this is from the published packages. An older one would not know the word and would hold each turn until the hook ends.
+    static let firstClaudeThatWakes = AgentCLIVersion(major: 2, minor: 1, patch: 69)
+
+    /// Whether a question may get to an agent of this version.
+    static func takesQuestions(_ agent: AgentCLIKind, _ version: AgentCLIVersion) -> Bool {
+        agent.supportsReceivingWireQuestions && (agent != .claudeCode || version >= firstClaudeThatWakes)
+    }
+
     static func evaluate(_ agent: AgentCLIKind, versionOutput: String) -> AgentVersionStatus {
         let cleaned = AgentTextSanitizer.sanitize(versionOutput, allowNewlines: false)
         guard !cleaned.isEmpty else { return .didNotRespond }
@@ -311,6 +325,8 @@ struct AgentInstallPlan: Equatable, Sendable {
     /// Monospace target files shown in the confirmation dialog.
     let targetFiles: [String]
     let snapshot: AgentPreFlightSnapshot
+    /// Whether the plugin goes with the hook that waits for questions.
+    var hasQuestionHook = true
 }
 
 /// Kind of confirmation dialog opened from the panel.
@@ -349,6 +365,8 @@ enum AgentInstallStatus: Equatable, Sendable {
     case removing
     case appMoved
     case pluginFolderMissing
+    /// The plugin of Claude Code is there and works, from before it could get questions.
+    case claudeOutdated
     case foreignConflict
     case configUnreadable(file: String, unchanged: Bool = true)
     case versionCheckFailed
@@ -375,7 +393,7 @@ enum AgentInstallStatus: Equatable, Sendable {
         case .notInstalled(let note):
             return note != nil
         case .preparing, .installing, .removing, .ready, .disabledByUser, .appMoved,
-             .pluginFolderMissing, .foreignConflict, .configUnreadable, .versionCheckFailed,
+             .pluginFolderMissing, .claudeOutdated, .foreignConflict, .configUnreadable, .versionCheckFailed,
              .antigravityIncompleteCopy, .versionUnrecognized, .versionTooOld, .cliMissing,
              .codexDefaultReady:
             return false
@@ -390,6 +408,11 @@ struct AgentEntryState: Equatable, Identifiable, Sendable {
     var executablePath: String?
     var status: AgentInstallStatus
     var lastRefusal: AgentRefusalRecord?
+    /// False for a version that nothing can wake. The rest works in it.
+    var takesQuestions = true
+    /// The plugin is there without what wakes the agent, and has to be installed again for that. The disk says so, whatever the
+    /// CLI answered.
+    var lacksQuestionHook = false
 }
 
 /// Exact presentation derived from an `AgentEntryState` for rendering, tooltips, and VoiceOver.
@@ -491,6 +514,11 @@ struct AgentRowPresentation: Equatable, Sendable {
             primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
             noteText = "Faltam arquivos do auxiliar do \(name). Reinstale para voltar a usar."
             noteTone = .failure
+
+        case .claudeOutdated:
+            primaryAction = hostAction("Reinstalar…", AgentRowAction.reinstall)
+            noteText = "O auxiliar do \(name) está desatualizado. Reinstale para ele receber perguntas pelo cabo."
+            noteTone = .warning
 
         case .foreignConflict:
             noteText = host.map { AgentConnectionCopy.foreignConflictNote(for: $0, paths: paths) }
@@ -609,7 +637,15 @@ struct AgentRowPresentation: Equatable, Sendable {
         } else {
             available = "Disponível"
         }
-        let receiveValue = agent.supportsReceivingWireQuestions ? available : "Não disponível nesta CLI"
+        let receiveValue = if !agent.supportsReceivingWireQuestions {
+            "Não disponível nesta CLI"
+        } else if !entry.takesQuestions {
+            "Não disponível nesta versão"
+        } else if !isTooOld, !isPaused, entry.lacksQuestionHook {
+            "Depois de reinstalar"
+        } else {
+            available
+        }
         let capabilities = [
             Capability(label: "Continuar entre agentes", value: available),
             Capability(label: "Fazer perguntas pelo cabo", value: available),
@@ -657,7 +693,11 @@ enum AgentPluginWriter {
         case ioError
     }
 
-    static func writeClaudePlugin(paths: AgentChannelPaths) throws(WriteFailure) {
+    /// How long the hook of a turn of Claude Code may wait for a question, in seconds. The next turn starts another wait.
+    private static let claudeHookTimeout = 7 * 24 * 60 * 60
+
+    /// Without the hook, the plugin only has what it had before there were questions.
+    static func writeClaudePlugin(paths: AgentChannelPaths, hasQuestionHook: Bool = true) throws(WriteFailure) {
         let root = paths.claudePluginDirectory
         let marketplaceFolder = root.appending(path: ".claude-plugin", directoryHint: .isDirectory)
         let pluginFolder = root.appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
@@ -665,6 +705,12 @@ enum AgentPluginWriter {
 
         try ensurePrivateDirectoryChain(from: paths.dataBase, to: marketplaceFolder)
         try ensurePrivateDirectoryChain(from: paths.dataBase, to: pluginManifestFolder)
+        let hooksFolder = pluginFolder.appending(path: "hooks", directoryHint: .isDirectory)
+        if hasQuestionHook {
+            try ensurePrivateDirectoryChain(from: paths.dataBase, to: hooksFolder)
+        } else if unlink(hooksFolder.appending(path: "hooks.json").path(percentEncoded: false)) != 0, errno != ENOENT {
+            throw .ioError
+        }
 
         let marketplaceObject: [String: Any] = [
             "name": paths.channel.claudeMarketplaceName,
@@ -689,9 +735,19 @@ enum AgentPluginWriter {
             ],
         ]
 
+        // It runs beside the agent, which waits for nothing, and wakes it only for a question of a connected agent.
+        let hookHandler: [String: Any] = [
+            "type": "command",
+            "command": paths.claudeHookCommand,
+            "asyncRewake": true,
+            "timeout": claudeHookTimeout,
+        ]
+        let hooksObject: [String: Any] = ["hooks": ["Stop": [["hooks": [hookHandler]]]]]
+
         try writeJSONAtomically(marketplaceObject, to: marketplaceFolder.appending(path: "marketplace.json"))
         try writeJSONAtomically(pluginObject, to: pluginManifestFolder.appending(path: "plugin.json"))
         try writeJSONAtomically(mcpObject, to: pluginFolder.appending(path: ".mcp.json"))
+        if hasQuestionHook { try writeJSONAtomically(hooksObject, to: hooksFolder.appending(path: "hooks.json")) }
     }
 
     static func writeAntigravityPlugin(paths: AgentChannelPaths) throws(WriteFailure) {
@@ -842,6 +898,9 @@ enum AgentDiskInspector {
     struct Inspection: Equatable, Sendable {
         let diskState: AgentDiskState
         let fingerprint: String
+        /// Only of Claude Code. Without it the plugin is whole for a version that nothing can wake, and for the others it is from before.
+        /// True as well while there is no plugin to have it.
+        var hasQuestionHook = true
     }
 
     private enum RawFileRead {
@@ -884,6 +943,12 @@ enum AgentDiskInspector {
                 .appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
                 .appending(path: ".mcp.json", directoryHint: .notDirectory)
         )
+        let localHooksData = readPrivateRegularFile(
+            paths.claudePluginDirectory
+                .appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
+                .appending(path: "hooks", directoryHint: .isDirectory)
+                .appending(path: "hooks.json", directoryHint: .notDirectory)
+        )
 
         let fingerprint = [
             jsonFingerprint(settingsRead),
@@ -891,16 +956,23 @@ enum AgentDiskInspector {
             fingerprintPart(localMarketplaceData),
             fingerprintPart(localPluginData),
             fingerprintPart(localMCPData),
+            fingerprintPart(localHooksData),
             paths.normalizedPath(paths.cleanMCPHelperPath),
         ].joined(separator: "|")
 
+        let localHook = localHooksData.flatMap(extractClaudeHookCommand)
+        // Nobody can tell whether the plugin is on. What is in its folder can.
+        let mayLackHook = localPluginData != nil && localHook == nil
         if case .unreadable = settingsRead {
-            return Inspection(diskState: .configUnreadable(file: "~/.claude/settings.json"), fingerprint: fingerprint)
+            return Inspection(
+                diskState: .configUnreadable(file: "~/.claude/settings.json"),
+                fingerprint: fingerprint, hasQuestionHook: !mayLackHook
+            )
         }
         if case .unreadable = knownRead {
             return Inspection(
                 diskState: .configUnreadable(file: "~/.claude/plugins/known_marketplaces.json"),
-                fingerprint: fingerprint
+                fingerprint: fingerprint, hasQuestionHook: !mayLackHook
             )
         }
 
@@ -929,7 +1001,7 @@ enum AgentDiskInspector {
             return Inspection(diskState: .notInstalled, fingerprint: fingerprint)
         case .ours:
             if enabledValue == false {
-                return Inspection(diskState: .disabledByUser, fingerprint: fingerprint)
+                return Inspection(diskState: .disabledByUser, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
             }
             guard enabledValue == true else {
                 return Inspection(diskState: .claudeMarketplaceOnly, fingerprint: fingerprint)
@@ -938,15 +1010,14 @@ enum AgentDiskInspector {
             guard localMarketplaceData != nil,
                   localPluginData != nil,
                   let localMCPData,
-                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName)
+                  let localCommand = extractMCPCommand(from: localMCPData, serverName: paths.channel.pluginName),
+                  localHooksData == nil || localHook != nil
             else {
-                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint)
+                return Inspection(diskState: .pluginFolderMissing, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
             }
             let expectedHelper = paths.normalizedPath(paths.cleanMCPHelperPath)
-            if paths.normalizedPath(localCommand) != expectedHelper {
-                return Inspection(diskState: .appMoved, fingerprint: fingerprint)
-            }
-            return Inspection(diskState: .ready, fingerprint: fingerprint)
+            let isHere = paths.normalizedPath(localCommand) == expectedHelper && (localHook ?? paths.claudeHookCommand) == paths.claudeHookCommand
+            return Inspection(diskState: isHere ? .ready : .appMoved, fingerprint: fingerprint, hasQuestionHook: localHook != nil)
         }
     }
 
@@ -1165,6 +1236,15 @@ enum AgentDiskInspector {
         return false
     }
 
+    private static func extractClaudeHookCommand(from data: Data) -> String? {
+        guard let root = parseJSONObject(data),
+              let hooks = root["hooks"] as? [String: Any],
+              let groups = hooks["Stop"] as? [[String: Any]],
+              let handlers = groups.first?["hooks"] as? [[String: Any]]
+        else { return nil }
+        return handlers.first?["command"] as? String
+    }
+
     private static func extractAntigravityHookCommands(
         from data: Data,
         pluginName: String
@@ -1376,6 +1456,8 @@ enum AgentDiskInspector {
 
 /// Plans install/uninstall commands and executes them with re-read checks, disk truth after every step, rollback, and error translation.
 struct AgentConnectionService: Sendable {
+    private static let antigravityManifestLeftover =
+        "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json."
     static let commandTimeout = Duration.seconds(30)
     static let versionTimeout = Duration.seconds(5)
     static let commandOutputLimit = 64 << 10
@@ -1402,18 +1484,19 @@ struct AgentConnectionService: Sendable {
 
     /// Updates Nexo's own Claude Code plugin folder on app launch when the plugin is already installed and its folder
     /// points to an older helper path or version, with no prompt and no CLI command. Never re-enables a disabled plugin
-    /// and never recreates a missing plugin folder silently.
+    /// and never recreates a missing plugin folder silently. A hook does not enter an agent without the person, and so a plugin
+    /// without one stays without it.
     @discardableResult
     func syncInstalledClaudePluginIfNeeded() -> Bool {
         let inspection = AgentDiskInspector.inspect(.claudeCode, paths: paths)
         switch inspection.diskState {
         case .appMoved:
-            return (try? AgentPluginWriter.writeClaudePlugin(paths: paths)) != nil
+            return (try? AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: inspection.hasQuestionHook)) != nil
         case .ready:
             guard AgentDiskInspector.claudePluginVersion(paths: paths) != AgentPluginWriter.normalizedSemver(paths.appVersion) else {
                 return false
             }
-            return (try? AgentPluginWriter.writeClaudePlugin(paths: paths)) != nil
+            return (try? AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: inspection.hasQuestionHook)) != nil
         default:
             return false
         }
@@ -1429,25 +1512,23 @@ struct AgentConnectionService: Sendable {
             guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
                 continue
             }
-            let status = await inspectEntryStatus(agent, executable: executable, environment: environment)
-            entries.append(AgentEntryState(
-                agent: agent,
-                executablePath: executable,
-                status: status,
-                lastRefusal: previousRefusals[agent]
-            ))
+            var entry = await inspectEntry(agent, executable: executable, environment: environment)
+            entry.lastRefusal = previousRefusals[agent]
+            entries.append(entry)
         }
         return entries
     }
 
     /// Re-runs ONLY the version check and disk inspection for one CLI (used by "Tentar de novo" on `.versionCheckFailed`).
-    func recheckAgent(_ agent: AgentCLIKind) async -> AgentInstallStatus {
+    func recheckAgent(_ agent: AgentCLIKind) async -> AgentEntryState {
         let searchPaths = await runner.searchPaths(home: paths.cleanHome)
         guard let executable = runner.findExecutable(named: agent.binaryName, in: searchPaths) else {
-            return .cliMissing
+            return AgentEntryState(
+                agent: agent, executablePath: nil, status: .cliMissing, lacksQuestionHook: lacksQuestionHook(agent)
+            )
         }
         let environment = SystemAgentCLIRunner.commandEnvironment(home: paths.cleanHome, paths: searchPaths)
-        return await inspectEntryStatus(agent, executable: executable, environment: environment)
+        return await inspectEntry(agent, executable: executable, environment: environment)
     }
 
     /// Read-only preparation: validates CLI, version, and disk state, and builds the confirmation request.
@@ -1474,9 +1555,10 @@ struct AgentConnectionService: Sendable {
         }
 
         let versionStatus = await checkVersion(host.cli, executable: executable, environment: environment)
+        let takesQuestions: Bool
         switch versionStatus {
-        case .supported:
-            break
+        case .supported(let version):
+            takesQuestions = AgentVersionPolicy.takesQuestions(host.cli, version)
         case .didNotRespond:
             return .blocked(.versionCheckFailed)
         case .unrecognized:
@@ -1485,7 +1567,8 @@ struct AgentConnectionService: Sendable {
             return .blocked(.versionTooOld(isInstalled: isInstalledState(inspection.diskState)))
         }
 
-        let plan = buildInstallPlan(for: host, executable: executable, inspection: inspection)
+        var plan = buildInstallPlan(for: host, executable: executable, inspection: inspection)
+        plan.hasQuestionHook = takesQuestions
         switch host {
         case .claudeCode:
             return .confirm(.installClaude(plan))
@@ -1516,7 +1599,8 @@ struct AgentConnectionService: Sendable {
             return .finished(.disabledByUser)
         }
 
-        let freshPlan = buildInstallPlan(for: plan.host, executable: executable, inspection: currentInspection)
+        var freshPlan = buildInstallPlan(for: plan.host, executable: executable, inspection: currentInspection)
+        freshPlan.hasQuestionHook = plan.hasQuestionHook
         if freshPlan.snapshot != plan.snapshot {
             switch plan.host {
             case .claudeCode:
@@ -1533,12 +1617,12 @@ struct AgentConnectionService: Sendable {
         do {
             switch plan.host {
             case .claudeCode:
-                try AgentPluginWriter.writeClaudePlugin(paths: paths)
+                try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: plan.hasQuestionHook)
             case .antigravity:
                 try AgentPluginWriter.writeAntigravityPlugin(paths: paths)
             }
         } catch {
-            return .finished(writePluginFailureStatus(for: plan.host))
+            return .finished(writePluginFailureStatus(for: plan))
         }
 
         switch plan.host {
@@ -1600,7 +1684,8 @@ struct AgentConnectionService: Sendable {
         case .claudeCode:
             let folderPath = paths.claudePluginPath
             let displayFolder = AgentTextSanitizer.shellDisplayPath(folderPath, home: paths.cleanHome)
-            if inspection.diskState == .appMoved || inspection.diskState == .pluginFolderMissing {
+            // Also to put the hook in a plugin that is whole without it.
+            if [.appMoved, .pluginFolderMissing].contains(inspection.diskState) || (inspection.diskState == .ready && !inspection.hasQuestionHook) {
                 isReinstall = true
                 commands = [
                     ["plugin", "uninstall", paths.channel.claudePluginSpec],
@@ -1912,7 +1997,7 @@ struct AgentConnectionService: Sendable {
                 }
                 if AgentDiskInspector.hasAntigravityManifestEntry(paths: paths) {
                     return .installFailed(
-                        message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.",
+                        message: Self.antigravityManifestLeftover,
                         detail: detail
                     )
                 }
@@ -1934,13 +2019,28 @@ struct AgentConnectionService: Sendable {
 
     // MARK: Inspection & Error Translation
 
+    private func inspectEntry(_ agent: AgentCLIKind, executable: String, environment: [String: String]) async -> AgentEntryState {
+        var takesQuestions = true
+        let status = await inspectEntryStatus(agent, executable: executable, environment: environment, takesQuestions: &takesQuestions)
+        return AgentEntryState(
+            agent: agent, executablePath: executable, status: status, takesQuestions: takesQuestions,
+            lacksQuestionHook: lacksQuestionHook(agent)
+        )
+    }
+
+    private func lacksQuestionHook(_ agent: AgentCLIKind) -> Bool {
+        AgentPluginHost(agent).map { !AgentDiskInspector.inspect($0, paths: paths).hasQuestionHook } ?? false
+    }
+
     private func inspectEntryStatus(
         _ agent: AgentCLIKind,
         executable: String,
-        environment: [String: String]
+        environment: [String: String],
+        takesQuestions: inout Bool
     ) async -> AgentInstallStatus {
         // Nothing of Nexo is kept in the folder of Codex, so there is nothing to look for there.
-        let diskState = AgentPluginHost(agent).map { AgentDiskInspector.inspect($0, paths: paths).diskState }
+        let inspection = AgentPluginHost(agent).map { AgentDiskInspector.inspect($0, paths: paths) }
+        let diskState = inspection?.diskState
         if case .configUnreadable(let file)? = diskState {
             return .configUnreadable(file: file)
         }
@@ -1960,8 +2060,16 @@ struct AgentConnectionService: Sendable {
             return .versionUnrecognized(isInstalled: isInstalled)
         case .tooOld:
             return .versionTooOld(isInstalled: isInstalled)
-        case .supported:
-            break
+        case .supported(let version):
+            takesQuestions = AgentVersionPolicy.takesQuestions(agent, version)
+        }
+        if agent == .claudeCode, let inspection, inspection.diskState == .ready || inspection.diskState == .appMoved,
+           inspection.hasQuestionHook != takesQuestions {
+            // From before the hook, or of an older version. The person reinstalls: a new hook does not enter an agent by itself.
+            if takesQuestions { return .claudeOutdated }
+            // Claude Code went back to a version that would wait for the hook at the end of each turn.
+            guard (try? AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)) != nil else { return .pluginFolderMissing }
+            return .ready(justInstalled: false)
         }
 
         guard let diskState else { return .codexDefaultReady }
@@ -2016,24 +2124,36 @@ struct AgentConnectionService: Sendable {
 
     private func isInstalledState(_ state: AgentDiskState) -> Bool {
         switch state {
-        case .ready, .disabledByUser, .appMoved, .pluginFolderMissing, .claudeMarketplaceOnly, .antigravityFolderOnly:
+        case .ready, .disabledByUser, .appMoved, .pluginFolderMissing, .claudeMarketplaceOnly,
+             .antigravityFolderOnly:
             return true
         case .notInstalled, .foreignConflict, .configUnreadable, .antigravityIncompleteCopy:
             return false
         }
     }
 
-    private func writePluginFailureStatus(for host: AgentPluginHost) -> AgentInstallStatus {
-        switch host {
+    private func writePluginFailureStatus(for plan: AgentInstallPlan) -> AgentInstallStatus {
+        if plan.isReinstall {
+            // Nothing ran, and the one from before is where it was.
+            return .installFailed(
+                message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. "
+                    + "O que já estava no \(plan.host.cli.displayName) continua lá.",
+                detail: nil
+            )
+        }
+        switch plan.host {
         case .claudeCode:
             return .installFailed(
                 message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. O plugin do Nexo não está ligado.",
                 detail: nil
             )
+        case .antigravity where AgentDiskInspector.hasAntigravityManifestEntry(paths: paths):
+            // Of an earlier installation, whose folder is gone.
+            return .installFailed(message: Self.antigravityManifestLeftover, detail: nil)
         case .antigravity:
             return .installFailed(
-                message: "Não foi instalado. Nada do Nexo ficou no Antigravity.",
-                detail: "não foi possível preparar a pasta do plugin"
+                message: "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.",
+                detail: nil
             )
         }
     }

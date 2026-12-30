@@ -43,8 +43,10 @@ final class CanvasView: NSView {
     var onDismissMap: (() -> Void)?
     /// The person opened "Conexão entre agentes…" from the Nexo menu.
     var onToggleAgentConnectionPanel: (() -> Void)?
-    /// The person dismissed the agent connection panel (Esc, X, or click outside).
-    var onDismissAgentConnectionPanel: (() -> Void)?
+    /// The person dismissed the panel at the side with Esc or a click outside.
+    var onDismissSidePanel: (() -> Void)?
+    /// This one left the canvas, whatever took it away.
+    var onSidePanelGone: ((SidePanelHostView) -> Void)?
     /// The panel left the canvas, whatever took it away: the person, a question, or another card in its place.
     var onPanelGone: (() -> Void)?
     /// The same, of the one of the worktrees.
@@ -61,6 +63,10 @@ final class CanvasView: NSView {
     var onInput: (() -> Void)?
     /// A key while the canvas has the keyboard.
     var onKey: ((CanvasKey) -> Void)?
+    /// The person clicked this wire.
+    var onWireClick: ((UUID) -> Void)?
+    /// They want back the wire that has just left.
+    var onReconnect: (() -> Void)?
     /// Esc gave an element back the size it had.
     var onCancelResize: (() -> Void)?
 
@@ -76,6 +82,7 @@ final class CanvasView: NSView {
     )
     /// Shows while there are elements or empty areas and none is in view.
     private(set) var showItems: ActionButton?
+    private(set) var reconnectButton: ActionButton?
     /// Shows while an element is enlarged.
     private(set) lazy var exitButton = ActionButton("Voltar ao canvas", style: .canvas, theme: theme)
     /// The element that takes the whole canvas. The camera waits as it was.
@@ -91,8 +98,11 @@ final class CanvasView: NSView {
     private(set) var worktreePanel: WorktreePanelHostView?
     private(set) var searchPanel: SearchPanelHostView?
     private(set) var mapPanel: MapPanelHostView?
-    private(set) var agentConnectionPanel: AgentConnectionPanelHostView?
+    private(set) var sidePanel: SidePanelHostView?
+    var agentConnectionPanel: AgentConnectionPanelHostView? { sidePanel as? AgentConnectionPanelHostView }
+    var wirePanel: WirePanelHostView? { sidePanel as? WirePanelHostView }
     private(set) var areaViews: [AreaView] = []
+    private(set) var wireViews: [WireView] = []
     private(set) var welcomeView: WelcomeHostView?
     private(set) var openingView: OpeningHostView?
     private(set) var notice: NoticeView?
@@ -109,6 +119,8 @@ final class CanvasView: NSView {
     private var allFrames: [ElementFrameView] = []
     /// Area labels and empty boxes stay behind all frames.
     private let areasLayer = WorldView()
+    /// Between terminals, and behind them.
+    private let wiresLayer = WorldView()
     /// Only frames, so that reordering them does not disturb what sits above.
     private let framesLayer = WorldView()
     private let previewLayer = WorldView()
@@ -123,6 +135,7 @@ final class CanvasView: NSView {
     private let highlightedFrameLayer = WorldView()
     private let dialogLayer = LayerView()
     private(set) lazy var arrange = ArrangeInteraction(canvas: self)
+    private(set) lazy var wiring = WireInteraction(canvas: self)
 
     /// `notifications` is where macOS tells about the app.
     init(theme: Theme, notifications: NotificationCenter = .default) {
@@ -140,8 +153,8 @@ final class CanvasView: NSView {
         addSubview(emptyCanvasView)
         // From the bottom to the top.
         for layerView in [
-            areasLayer, framesLayer, previewLayer, arrange.overlay, overlayLayer, welcomeLayer, noticeLayer, loadingLayer,
-            panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
+            areasLayer, wiresLayer, framesLayer, previewLayer, arrange.overlay, wiring.overlay, overlayLayer, welcomeLayer,
+            noticeLayer, loadingLayer, panelLayer, openingLayer, backdropLayer, highlightedFrameLayer, dialogLayer,
         ] {
             layerView.frame = bounds
             layerView.autoresizingMask = [.width, .height]
@@ -195,8 +208,13 @@ final class CanvasView: NSView {
             syncDialogHighlight()
             framesLayer.subviews = newValue.filter { $0 !== highlightedFrame }
             takeLostKeyboard()
-            if !arrange.hasItsElements { cancelArranging() }
+            if !arrange.hasItsElements || !wiring.hasItsElements { cancelArranging() }
+            for view in newValue where view.moreActions == nil {
+                view.moreActions = { [weak self, id = view.elementID] in self?.wiring.actions(from: id) ?? [] }
+                view.onFocusChange = { [weak self] in self?.wiring.refresh() }
+            }
             hideOtherFrames()
+            placeWires()
             updateChromeVisibility()
             contentChanged()
             updateShowItems()
@@ -224,6 +242,7 @@ final class CanvasView: NSView {
         for view in elementViews {
             if let frame = frames[view.elementID] { view.frame = frame }
         }
+        placeWires()
         onFramesPlaced?()
         contentChanged()
         // The X may still be under the pointer, in another place.
@@ -248,6 +267,39 @@ final class CanvasView: NSView {
         updateShowItems()
     }
 
+    /// Updates the wires between the terminals.
+    func show(wires: [WireDisplay]) {
+        guard wires != wireViews.map(\.display) else { return }
+        let existing = Dictionary(uniqueKeysWithValues: wireViews.map { ($0.display.wire.id, $0) })
+        wireViews = wires.map { display in
+            if let view = existing[display.wire.id] {
+                view.update(display)
+                return view
+            }
+            let view = WireView(display, theme: theme)
+            view.onClick = { [weak self] in self?.onWireClick?(display.wire.id) }
+            view.isCovered = { [weak self] in self?.isCovered != false }
+            return view
+        }
+        wiresLayer.subviews = wireViews
+        placeWires()
+        contentChanged()
+    }
+
+    /// Each one goes where its two frames are now, also in the middle of a gesture.
+    private func placeWires() {
+        guard !wireViews.isEmpty else { return }
+        let frames = Dictionary(uniqueKeysWithValues: elementViews.map { ($0.elementID, documentFrame(of: $0)) })
+        for view in wireViews {
+            let wire = view.display.wire
+            guard let source = frames[wire.source], let target = frames[wire.target] else {
+                view.place(nil, scale: camera.scale)
+                continue
+            }
+            view.place(wire.curve.fitted(from: source, to: target).path(from: source, to: target), scale: camera.scale)
+        }
+    }
+
     /// Where a frame is in the document, also while the element takes the whole canvas.
     func documentFrame(of frameView: ElementFrameView) -> CGRect {
         frameView === enlarged ? savedFrame : frameView.frame
@@ -258,11 +310,13 @@ final class CanvasView: NSView {
 
     /// The same, of an area of the document.
     func shown(_ area: CGRect) -> CGRect { shownCamera.toView(area) }
+    func shownPoint(_ point: CGPoint) -> CGPoint { shown(CGRect(origin: point, size: .zero)).origin }
 
     /// Something came or left under the pointer, which may not move for a while.
     private func contentChanged() {
         layoutSubtreeIfNeeded()
         arrange.refresh()
+        wiring.refresh()
         elementViews.forEach { $0.updateHover() }
         updateCursor()
     }
@@ -292,13 +346,14 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
-        show(agentConnectionPanel: nil)
+        show(sidePanel: nil)
         show(enlarged: nil)
         isContentDrag = false
         cancelGestures()
         cancelArranging()
         deactivateTool()
         show(areas: [])
+        show(wires: [])
         elementViews = []
         show(selection: [], canUndo: false)
     }
@@ -322,7 +377,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
-        show(agentConnectionPanel: nil)
+        show(sidePanel: nil)
         enlarged?.frame = savedFrame
         enlarged?.isEnlarged = false
         enlarged = replacement
@@ -359,7 +414,9 @@ final class CanvasView: NSView {
         worktreeBar.isHidden = !showCanvasChrome
         searchButton.isHidden = !showCanvasChrome
         areasLayer.isHidden = !showCanvasChrome || (modal as? DialogView)?.hidesAreas == true
+        wiresLayer.isHidden = areasLayer.isHidden
         zoomControls.isHidden = !showCanvasChrome
+        reconnectButton?.isHidden = !showCanvasChrome
         exitButton.isHidden = enlarged == nil || welcomeView != nil
         enlargedLabel?.isHidden = exitButton.isHidden
         emptyCanvasView.isHidden = !showCanvasChrome || !elementViews.isEmpty || !areaViews.isEmpty || isToolActive
@@ -407,6 +464,7 @@ final class CanvasView: NSView {
     func show(_ camera: Camera) {
         self.camera = camera
         applyCamera()
+        placeWires()
         zoomControls.show(scale: camera.scale)
         contentChanged()
         // The X is still under the pointer, in another place.
@@ -415,7 +473,7 @@ final class CanvasView: NSView {
     }
 
     private func applyCamera() {
-        [areasLayer, framesLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
+        [areasLayer, wiresLayer, framesLayer, previewLayer, highlightedFrameLayer].forEach { $0.show(shownCamera) }
         modal?.needsLayout = true
         needsDisplay = true
     }
@@ -428,10 +486,15 @@ final class CanvasView: NSView {
     /// Behind something the person has to leave first. The menu still works then, and nothing it does may reach the elements.
     var isCovered: Bool { hasCard || window?.attachedSheet != nil }
 
-    /// In the middle of something that a question would cancel: moving, resizing or selecting elements, drawing one, selecting
-    /// text, or going to another project.
-    var isBusy: Bool { isArranging || isDrawing || isToolActive || isContentDrag || isChangingWorkspace }
+    /// In the middle of something that a question would cancel: moving, resizing, selecting or joining elements, drawing one,
+    /// selecting text, or going to another project.
+    var isBusy: Bool {
+        isArranging || isDrawing || isToolActive || isContentDrag || isChangingWorkspace || wiring.isChoosing
+    }
     private var wasBusy = false
+
+    /// The choice of a terminal with the keyboard started or ended.
+    func wiringChanged() { busyMayHaveChanged() }
 
     private func busyMayHaveChanged() {
         let ended = wasBusy && !isBusy
@@ -452,7 +515,8 @@ final class CanvasView: NSView {
     /// Whether the commands about the elements work: the tool, undo and redo, and going from one to another. The panels
     /// take keys of their own.
     var takesCommands: Bool {
-        canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil && agentConnectionPanel == nil
+        canMoveCamera && workspacePanel == nil && worktreePanel == nil && searchPanel == nil && sidePanel == nil
+            && !wiring.isChoosing
     }
     /// Whether there is a project to go to.
     var hasProjects = false
@@ -477,7 +541,7 @@ final class CanvasView: NSView {
     }
     var visibleNoticeButton: ActionButton? {
         guard modal == nil, loading == nil, openingView == nil, searchPanel == nil, workspacePanel == nil, worktreePanel == nil,
-              agentConnectionPanel == nil, window?.attachedSheet == nil else { return nil }
+              sidePanel == nil, window?.attachedSheet == nil else { return nil }
         return notice?.button
     }
 
@@ -491,7 +555,7 @@ final class CanvasView: NSView {
     /// What has a list of its own, the one on top first. A question without a list has nothing to scroll.
     private var cards: [NSView] {
         let cards: [NSView?] = [
-            modalCard, openingView, searchPanel, workspacePanel, worktreePanel, agentConnectionPanel, mapPanel, welcomeView,
+            modalCard, openingView, searchPanel, workspacePanel, worktreePanel, sidePanel, mapPanel, welcomeView,
         ]
         return cards.compactMap { $0 }
     }
@@ -638,6 +702,30 @@ final class CanvasView: NSView {
         contentChanged()
     }
 
+    /// Below the place of the notices, while the wire that left may still come back.
+    func show(reconnect isShown: Bool) {
+        guard isShown != (reconnectButton != nil) else { return }
+        reconnectButton?.removeFromSuperview()
+        reconnectButton = nil
+        if isShown {
+            let button = ActionButton("Conectar novamente", style: .canvasPrimary, theme: theme)
+            button.onClick = { [weak self] in self?.onReconnect?() }
+            button.isHidden = zoomControls.isHidden
+            overlayLayer.addSubview(button, positioned: .below, relativeTo: toolbar)
+            reconnectButton = button
+            placeReconnectButton()
+        }
+        contentChanged()
+    }
+
+    private func placeReconnectButton() {
+        let size = Metrics.Wire.reconnectSize
+        reconnectButton?.frame = CGRect(
+            x: (bounds.midX - size.width / 2).rounded(), y: bounds.maxY - Metrics.Wire.reconnectBottom - size.height,
+            width: size.width, height: size.height
+        )
+    }
+
     private func placeShowItems() {
         guard let showItems else { return }
         typealias S = Metrics.ShowItems
@@ -654,7 +742,7 @@ final class CanvasView: NSView {
     /// of its own.
     var hasCard: Bool {
         modal != nil || loading != nil || workspacePanel != nil || worktreePanel != nil || searchPanel != nil
-            || agentConnectionPanel != nil || openingView != nil || welcomeView != nil
+            || sidePanel != nil || openingView != nil || welcomeView != nil
     }
 
     /// Every card comes and goes through here. While there is one, what the person types is not for an element; once there is
@@ -673,7 +761,7 @@ final class CanvasView: NSView {
 
     private func restoreWelcomeFocus() {
         guard modal == nil, openingView == nil, loading == nil, searchPanel == nil, workspacePanel == nil,
-              worktreePanel == nil, agentConnectionPanel == nil, mapPanel == nil, let welcomeView else { return }
+              worktreePanel == nil, sidePanel == nil, mapPanel == nil, let welcomeView else { return }
         if window?.firstResponder !== welcomeView { window?.makeFirstResponder(welcomeView) }
     }
 
@@ -691,7 +779,7 @@ final class CanvasView: NSView {
             deactivateTool()
             show(searchPanel: nil)
             show(mapPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             // The field may take a moment to come, and what is typed until then is not for the terminal either.
@@ -714,18 +802,20 @@ final class CanvasView: NSView {
             deactivateTool()
             show(searchPanel: nil)
             show(mapPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             window?.makeFirstResponder(self)
         }
     }
 
-    func show(agentConnectionPanel replacement: AgentConnectionPanelHostView?) {
-        guard replacement != nil || agentConnectionPanel != nil else { return }
+    func show(sidePanel replacement: SidePanelHostView?) {
+        guard replacement != nil || sidePanel != nil else { return }
         changeCards {
-            agentConnectionPanel?.removeFromSuperview()
-            agentConnectionPanel = replacement
+            let previous = sidePanel
+            previous?.removeFromSuperview()
+            sidePanel = replacement
+            if let previous { onSidePanelGone?(previous) }
             guard let replacement else { return placePanelAndNotice() }
             cancelArranging()
             deactivateTool()
@@ -751,7 +841,7 @@ final class CanvasView: NSView {
             show(panel: nil)
             show(worktreePanel: nil)
             show(mapPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             panelLayer.addSubview(replacement)
             replacement.place(in: bounds)
             window?.makeFirstResponder(self)
@@ -771,7 +861,7 @@ final class CanvasView: NSView {
             show(panel: nil)
             show(worktreePanel: nil)
             show(searchPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             panelLayer.addSubview(replacement)
             placePanelAndNotice()
             if elementViews.contains(where: \.isFocused) { window?.makeFirstResponder(self) }
@@ -795,7 +885,7 @@ final class CanvasView: NSView {
                 show(worktreePanel: nil)
                 show(searchPanel: nil)
                 show(mapPanel: nil)
-                show(agentConnectionPanel: nil)
+                show(sidePanel: nil)
                 welcomeLayer.addSubview(replacement)
                 replacement.place(in: bounds)
             }
@@ -817,7 +907,7 @@ final class CanvasView: NSView {
             show(worktreePanel: nil)
             show(searchPanel: nil)
             show(mapPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             openingLayer.addSubview(replacement)
             replacement.place(in: bounds)
         }
@@ -835,7 +925,7 @@ final class CanvasView: NSView {
             show(worktreePanel: nil)
             show(searchPanel: nil)
             show(mapPanel: nil)
-            show(agentConnectionPanel: nil)
+            show(sidePanel: nil)
             replacement.frame = bounds
             replacement.autoresizingMask = [.width, .height]
             loadingLayer.addSubview(replacement)
@@ -871,7 +961,7 @@ final class CanvasView: NSView {
             workspacePanel?.place(in: panelArea)
             worktreePanel?.place(in: bounds, endingBefore: worktreesEnd)
             mapPanel?.place(in: bounds, endingBefore: mapEnd)
-            agentConnectionPanel?.place(in: bounds, endingBefore: agentEnd)
+            sidePanel?.place(in: bounds, endingBefore: agentEnd)
             searchPanel?.place(in: bounds)
             emptyCanvasView.noticeTop = notice?.frame.minY
         }
@@ -885,7 +975,7 @@ final class CanvasView: NSView {
         }
         guard let panel = workspacePanel?.frame(fitting: bounds)
             ?? worktreePanel?.frame(fitting: bounds)
-            ?? agentConnectionPanel?.frame(fitting: bounds)
+            ?? sidePanel?.frame(fitting: bounds)
             ?? mapPanel?.frame(fitting: bounds),
               notice.frame.intersects(panel) else { return }
         var free = bounds
@@ -930,7 +1020,7 @@ final class CanvasView: NSView {
         show(worktreePanel: nil)
         show(searchPanel: nil)
         show(mapPanel: nil)
-        show(agentConnectionPanel: nil)
+        show(sidePanel: nil)
         replacement.frame = bounds
         replacement.autoresizingMask = [.width, .height]
         dialogLayer.addSubview(replacement)
@@ -1004,9 +1094,11 @@ final class CanvasView: NSView {
         case drawing(AreaDrawing)
         /// To move, to resize or to select. `arrange` has the rest.
         case arranging
+        /// To pull a wire. `wiring` has the rest.
+        case wiring
         /// What is left of a press that ended before the release.
         case cancelled
-        /// The same, when `arrange` had it. It still counts as the gesture until the release.
+        /// The same, when `arrange` or `wiring` had it. It still counts as the gesture until the release.
         case arrangingCancelled
     }
 
@@ -1053,6 +1145,7 @@ final class CanvasView: NSView {
         cancelArranging()
         if isArranging { press = .cancelled }
         arrange.pointerMoved(to: nil)
+        wiring.pointerMoved(to: nil)
     }
 
     @objc private func appCameToFront() {
@@ -1136,9 +1229,9 @@ final class CanvasView: NSView {
                 onDismissWorktreePanel?()
                 return true
             }
-            if let agentConnectionPanel {
-                if agentConnectionPanel.frame.contains(point) {
-                    agentConnectionPanel.model.hideFocusRing()
+            if let sidePanel {
+                if sidePanel.frame.contains(point) {
+                    sidePanel.keys.hideFocusRing()
                     return false
                 }
                 if !workspaceBar.isHidden, workspaceBar.frame.contains(point) {
@@ -1154,7 +1247,7 @@ final class CanvasView: NSView {
                     return true
                 }
                 press = .cancelled
-                onDismissAgentConnectionPanel?()
+                onDismissSidePanel?()
                 return true
             }
             if let mapPanel, mapPanel.frame.contains(point) {
@@ -1174,6 +1267,11 @@ final class CanvasView: NSView {
                 press = .drawing(AreaDrawing(from: start, slack: CanvasMetrics.clickSlack / camera.scale))
                 onGesture?()
                 onStartDrawing?(start)
+            } else if let source = wiring.source(at: point) {
+                // Before the edge that resizes, which goes on above and below the port.
+                press = .wiring
+                wiring.press(source, at: point)
+                onGesture?()
             } else if event.modifierFlags.contains(.shift), let frameView = arrange.selectable(at: point) {
                 press = .arranging
                 arrange.pressToSelect(frameView, at: point)
@@ -1238,6 +1336,15 @@ final class CanvasView: NSView {
             pointer = bounds.contains(point) ? point : nil
             arrange.release()
             updateCursor(endingCanvasGesture: true)
+        case (.leftMouseDragged, .wiring):
+            pointer = bounds.contains(point) ? point : nil
+            if pointer == nil { appliedCursor = nil }
+            wiring.drag(to: point)
+        case (.leftMouseUp, .wiring):
+            press = .none
+            pointer = bounds.contains(point) ? point : nil
+            wiring.release(at: point)
+            updateCursor(endingCanvasGesture: true)
         case (.leftMouseDragged, .forwarded(let target)):
             target?.mouseDragged(with: event)
         case (.leftMouseUp, .forwarded(let target)):
@@ -1289,13 +1396,13 @@ final class CanvasView: NSView {
                 tookKey = true
                 return true
             }
-            if let panel = agentConnectionPanel, modal == nil, openingView == nil, loading == nil,
-               takesAgentConnectionPanelKey(event, in: panel) {
+            if let panel = sidePanel, modal == nil, openingView == nil, loading == nil,
+               takesSidePanelKey(event, in: panel) {
                 tookKey = true
                 return true
             }
             if let welcome = welcomeView, modal == nil, openingView == nil, loading == nil,
-               searchPanel == nil, workspacePanel == nil, worktreePanel == nil, agentConnectionPanel == nil,
+               searchPanel == nil, workspacePanel == nil, worktreePanel == nil, sidePanel == nil,
                mapPanel == nil, window?.attachedSheet == nil,
                takesWelcomeKey(event, in: welcome) {
                 tookKey = true
@@ -1391,18 +1498,18 @@ final class CanvasView: NSView {
         }
     }
 
-    private func takesAgentConnectionPanelKey(_ event: NSEvent, in panel: AgentConnectionPanelHostView) -> Bool {
+    private func takesSidePanelKey(_ event: NSEvent, in panel: SidePanelHostView) -> Bool {
         guard event.modifierFlags.intersection([.command, .control, .option]).isEmpty else { return false }
         switch event.charactersIgnoringModifiers {
         case "\t":
-            panel.model.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
+            panel.keys.moveFocus(step: event.modifierFlags.contains(.shift) ? -1 : 1)
             return true
         case "\u{19}":
-            panel.model.moveFocus(step: -1)
+            panel.keys.moveFocus(step: -1)
             return true
         case "\r", "\u{03}", " ":
             tookSpace = event.charactersIgnoringModifiers == " "
-            if !event.isARepeat { panel.model.activateFocused() }
+            if !event.isARepeat { panel.keys.activateFocused() }
             return true
         case String(UnicodeScalar(NSDownArrowFunctionKey)!):
             panel.scrollList(by: Metrics.AgentPanel.scrollStep)
@@ -1513,6 +1620,11 @@ final class CanvasView: NSView {
             if isEsc { deactivateTool() }
             return true
         }
+        if wiring.isChoosing, modal == nil {
+            guard event.modifierFlags.isDisjoint(with: [.command, .control, .option]) else { return false }
+            wiring.takeKey(event)
+            return true
+        }
         guard isEsc, modal == nil else { return false }
         if openingView != nil {
             onCancelReading?()
@@ -1532,8 +1644,8 @@ final class CanvasView: NSView {
             onDismissWorktreePanel?()
             return true
         }
-        if agentConnectionPanel != nil {
-            onDismissAgentConnectionPanel?()
+        if sidePanel != nil {
+            onDismissSidePanel?()
             return true
         }
         if isToolActive {
@@ -1555,7 +1667,7 @@ final class CanvasView: NSView {
     /// From the press to the release, also after it was cancelled.
     var isArranging: Bool {
         switch press {
-        case .arranging, .arrangingCancelled: true
+        case .arranging, .wiring, .arrangingCancelled: true
         case .none, .forwarded, .drawing, .cancelled: false
         }
     }
@@ -1567,6 +1679,14 @@ final class CanvasView: NSView {
     /// Returns what was being done to the frames, or `nil` if it was nothing or still a click.
     @discardableResult
     func cancelArranging() -> ArrangeGesture.Kind? {
+        if case .wiring = press {
+            press = .arrangingCancelled
+            wiring.cancel()
+            updateCursor(endingCanvasGesture: true)
+            return nil
+        }
+        // With the keyboard there is no press.
+        wiring.cancel()
         guard case .arranging = press else { return nil }
         press = .arrangingCancelled
         let kind = arrange.cancel()
@@ -1580,6 +1700,20 @@ final class CanvasView: NSView {
         if let window = window as? CanvasWindow, window.zone(at: convert(point, to: nil)) != .canvas { return false }
         guard let found = view(at: point), !(found is Clickable) else { return false }
         return found === self || found.isDescendant(of: framesLayer)
+    }
+
+    /// Whether a press here may be for the port of a terminal.
+    func canPullWire(at point: CGPoint) -> Bool {
+        guard !isToolActive, reachesElements(at: point), !(view(at: point) is IconButton) else { return false }
+        return (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) ?? .canvas == .canvas
+    }
+
+    /// Whether the canvas and its elements are what is here, with no bar, notice, panel or button of the window on top.
+    func reachesElements(at point: CGPoint) -> Bool {
+        guard !isCovered, !isOpeningData, enlarged == nil, !isControl(point), let found = view(at: point),
+              (window as? CanvasWindow)?.zone(at: convert(point, to: nil)) != .macButton else { return false }
+        // Another wire may leave from right there.
+        return found === self || found is WireView || found.isDescendant(of: framesLayer)
     }
 
     /// The element that has one of its bars here, also when a view inside the frame draws them.
@@ -1603,8 +1737,8 @@ final class CanvasView: NSView {
     /// is canvas for the tool, and without it a click there does nothing.
     private func isControl(_ point: CGPoint) -> Bool {
         [
-            toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, arrange.bar, mapPanel,
-            isToolActive ? nil : notice,
+            toolbar, workspaceBar, worktreeBar, searchButton, zoomControls, exitButton, showItems, reconnectButton, arrange.bar,
+            mapPanel, isToolActive ? nil : notice,
         ].contains {
             $0?.isHidden == false && $0?.frame.contains(point) == true
         } || noticeButton(at: point) != nil
@@ -1704,10 +1838,12 @@ final class CanvasView: NSView {
     private func updateCursor(endingCanvasGesture: Bool = false, leavingCanvas: Bool = false, isMove: Bool = false) {
         guard ownsPointer else {
             arrange.pointerMoved(to: nil)
+            wiring.pointerMoved(to: nil)
             appliedCursor = nil
             return
         }
-        arrange.pointerMoved(to: pointer)
+        wiring.pointerMoved(to: pointer)
+        arrange.pointerMoved(to: pointer.flatMap { wiring.source(at: $0) } == nil && wiring.cursorInUse == nil ? pointer : nil)
         var shown = cursorInUse ?? pointer.flatMap(cursor)
         // Out of the canvas, reset to the arrow only when a canvas gesture ends or the drawing cursor leaves.
         if shown == nil, pointer == nil {
@@ -1730,7 +1866,7 @@ final class CanvasView: NSView {
     /// Of the gesture, wherever the pointer goes. `nil` while there is none.
     private var cursorInUse: NSCursor? {
         if case .drawing = press { return Cursors.drawing }
-        return arrange.cursorInUse
+        return wiring.cursorInUse ?? arrange.cursorInUse
     }
 
     /// `nil` at the edges, where macOS shows how the window resizes, and over what is inside an element that sets its own.
@@ -1742,6 +1878,7 @@ final class CanvasView: NSView {
         }
         if isToolActive, !isControl(point), isPreparing(at: point) { return .arrow }
         if isToolActive, !isControl(point) { return Cursors.drawing }
+        if wiring.source(at: point) != nil { return .pointingHand }
         if let cursor = arrange.cursor(at: point) { return cursor }
         let found = view(at: point)
         if let button = found as? Clickable { return button.isEnabled ? .pointingHand : .arrow }
@@ -1785,7 +1922,7 @@ final class CanvasView: NSView {
         if let cursorInUse { return cursorInUse }
         guard let pointer else { return nil }
         // The edge that resizes takes a little of the text.
-        if pointerReaches(screen) { return arrange.cursor(at: pointer) }
+        if pointerReaches(screen) { return wiring.source(at: pointer) != nil ? .pointingHand : arrange.cursor(at: pointer) }
         // At the edges it is the one macOS already shows.
         return cursor(at: pointer) ?? .current
     }
@@ -1818,16 +1955,19 @@ final class CanvasView: NSView {
         emptyCanvasView.apply(newTheme)
         zoomControls.apply(newTheme)
         showItems?.apply(newTheme)
+        reconnectButton?.apply(newTheme)
         exitButton.apply(newTheme)
         enlargedLabel?.apply(newTheme)
         areaViews.forEach { $0.apply(newTheme) }
+        wireViews.forEach { $0.apply(newTheme) }
         elementViews.forEach { $0.apply(newTheme) }
         preview?.apply(newTheme)
         arrange.apply(newTheme)
+        wiring.apply(newTheme)
         tip?.apply(newTheme)
         workspacePanel?.apply(newTheme)
         worktreePanel?.apply(newTheme)
-        agentConnectionPanel?.apply(newTheme)
+        sidePanel?.apply(newTheme)
         searchPanel?.apply(newTheme)
         mapPanel?.apply(newTheme)
         welcomeView?.apply(newTheme)
@@ -1844,7 +1984,7 @@ final class CanvasView: NSView {
         if let openingView { return [openingView] }
         if let loading { return [loading] }
         if let searchPanel { return [searchPanel] }
-        if let panel: NSView = workspacePanel ?? worktreePanel ?? agentConnectionPanel ?? mapPanel {
+        if let panel: NSView = workspacePanel ?? worktreePanel ?? sidePanel ?? mapPanel {
             var children: [Any] = [panel]
             if !workspaceBar.isHidden { children.append(workspaceBar) }
             if !worktreeBar.isHidden { children.append(worktreeBar) }
@@ -1896,6 +2036,7 @@ final class CanvasView: NSView {
         zoomControls.place(in: bounds)
         worktreeBar.place(in: bounds, zoomMinX: zoomControls.frame.minX)
         placeShowItems()
+        placeReconnectButton()
         welcomeView?.place(in: bounds)
         openingView?.place(in: bounds)
         placePanelAndNotice()

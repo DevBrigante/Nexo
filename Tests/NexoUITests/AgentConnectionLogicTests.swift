@@ -818,6 +818,199 @@ struct AgentConnectionLogicTests {
         #expect(missingPres.statusText != "Pronto")
     }
 
+    // MARK: Claude hooks/hooks.json
+
+    @Test func `claude plugin waits for questions in a Stop hook that runs beside the agent`() throws {
+        let box = try TempSandbox()
+        let paths = box.paths(helperPath: "/Applications/It's Nexo.app/Contents/MacOS/nexo-mcp")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        let file = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks/hooks.json")
+        var info = stat()
+        #expect(lstat(file.path(percentEncoded: false), &info) == 0 && info.st_mode & 0o777 == 0o600)
+        let root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let events = try #require(root["hooks"] as? [String: Any])
+        // One at the start of a session would hold the first message of the person.
+        #expect(Array(events.keys) == ["Stop"])
+        let handler = try #require(((events["Stop"] as? [[String: Any]])?.first?["hooks"] as? [[String: Any]])?.first)
+        #expect(handler["type"] as? String == "command" && handler["asyncRewake"] as? Bool == true)
+        #expect(handler["command"] as? String == #"'/Applications/It'\''s Nexo.app/Contents/MacOS/nexo-mcp' claude-hook"#)
+        // Without one of its own, the hook would end after ten minutes.
+        #expect(try #require(handler["timeout"] as? Int) > 24 * 60 * 60)
+    }
+
+    /// A hook runs in the agent of the person, and only gets there with their yes.
+    @Test func `a claude plugin from before the hook asks to be reinstalled, and is not changed silently`() async throws {
+        let box = try TempSandbox()
+        let old = box.paths(appVersion: "1.0.0"), paths = box.paths(appVersion: "1.1.0")
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 0")
+        try AgentPluginWriter.writeClaudePlugin(paths: old)
+        try box.writeClaudeInstalledFiles(paths: old)
+        let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks", directoryHint: .isDirectory)
+        try FileManager.default.removeItem(at: hooks)
+
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        // The rest of it follows the app, and the hook does not come along.
+        #expect(service.syncInstalledClaudePluginIfNeeded())
+        #expect(!FileManager.default.fileExists(atPath: hooks.path(percentEncoded: false)))
+        #expect(AgentDiskInspector.claudePluginVersion(paths: paths) == "1.1.0")
+        let entry = try #require(await service.discover().first)
+        #expect(entry.status == .claudeOutdated)
+        let row = AgentRowPresentation.make(from: entry, paths: paths)
+        #expect(row.primaryAction?.action == .reinstall(.claudeCode) && row.noteTone == .warning && row.statusText == nil)
+        #expect(row.noteText == "O auxiliar do Claude Code está desatualizado. Reinstale para ele receber perguntas pelo cabo.")
+        #expect(row.capabilities.map(\.value) == ["Disponível", "Disponível", "Depois de reinstalar"])
+        let inspection = AgentDiskInspector.inspect(.claudeCode, paths: paths)
+        #expect(service.buildInstallPlan(for: .claudeCode, executable: "/fake/claude", inspection: inspection).isReinstall)
+        // Also with the app in another place.
+        let moved = box.paths(helperPath: "/Applications/Nexo2.app/Contents/MacOS/nexo-mcp")
+        let there = AgentConnectionService(paths: moved, runner: box.runner())
+        #expect(try #require(await there.discover().first).status == .claudeOutdated)
+        // A hook that cannot be read is another thing.
+        try box.writeFile(hooks.appending(path: "hooks.json"), text: "{}")
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .pluginFolderMissing)
+
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).diskState == .ready)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: moved).diskState == .appMoved)
+    }
+
+    @Test func `while the hook is missing, the panel says that questions come after installing again`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        var entry = try #require(await service.discover().first)
+        #expect(entry.status == .claudeOutdated && entry.lacksQuestionHook)
+        func receives() -> String? { AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value }
+        // What the panel shows of it while it is tried, and when that fails.
+        for status in [AgentInstallStatus.claudeOutdated, .preparing, .installing, .installFailed(message: "x", detail: nil)] {
+            entry.status = status
+            #expect(receives() == "Depois de reinstalar")
+        }
+        entry.status = .versionTooOld(isInstalled: true)
+        #expect(receives() == "Não disponível nesta versão")
+        entry.status = .disabledByUser
+        #expect(receives() == "Em pausa")
+        // One that failed with the hook in place promises what it did before.
+        entry.status = .installFailed(message: "x", detail: nil)
+        entry.lacksQuestionHook = false
+        #expect(receives() == "Disponível")
+
+        // The rest of the plugin may be damaged too.
+        let folder = paths.claudePluginDirectory.appending(path: paths.channel.pluginName, directoryHint: .isDirectory)
+        try FileManager.default.removeItem(at: folder.appending(path: ".mcp.json"))
+        let damaged = AgentDiskInspector.inspect(.claudeCode, paths: paths)
+        #expect(damaged.diskState == .pluginFolderMissing && !damaged.hasQuestionHook)
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(AgentDiskInspector.inspect(.claudeCode, paths: paths).hasQuestionHook)
+        #expect(try #require(await service.discover().first).lacksQuestionHook == false)
+    }
+
+    @Test func `the disk says whether the hook is missing, whatever the CLI answers`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        let script = box.binDir.appending(path: "claude")
+        func answer(_ body: String) throws { try box.installScript(named: "claude", body: body) }
+        func row(_ entry: AgentEntryState) -> String? {
+            AgentRowPresentation.make(from: entry, paths: paths).capabilities.last?.value
+        }
+        /// When the panel opens, and when the person asks for the version again.
+        func looks() async throws -> [AgentEntryState] {
+            [try #require(await service.discover().first), await service.recheckAgent(.claudeCode)]
+        }
+        let silent = "exit 1", known = "printf '2.1.358\\n'", unknown = "printf '3.0.0\\n'"
+
+        // Not installed, there is nothing to install again.
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && !$0.lacksQuestionHook })
+
+        try AgentPluginWriter.writeClaudePlugin(paths: paths, hasQuestionHook: false)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Depois de reinstalar" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy {
+            $0.status == .versionUnrecognized(isInstalled: true) && $0.lacksQuestionHook && row($0) == "Em pausa"
+        })
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .claudeOutdated && row($0) == "Depois de reinstalar" })
+        try FileManager.default.removeItem(at: script)
+        let missing = await service.recheckAgent(.claudeCode)
+        #expect(missing.status == .cliMissing && row(missing) == "Depois de reinstalar")
+
+        // Turned off by the person, or with a file of the Claude Code that nobody can read.
+        try answer(known)
+        try box.writeClaudeInstalledFiles(paths: paths, enabled: false)
+        #expect(try await looks().allSatisfy { $0.lacksQuestionHook && row($0) == "Em pausa" })
+        try box.writeFile(paths.claudeSettingsFile, text: "{")
+        #expect(try await looks().allSatisfy { row($0) == "Depois de reinstalar" })
+        try box.writeClaudeInstalledFiles(paths: paths)
+
+        // Nexo only puts the hook there for a version that it wakes, and takes it away from one that it does not.
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        try answer(silent)
+        #expect(try await looks().allSatisfy { $0.status == .versionCheckFailed && row($0) == "Disponível" })
+        try answer(unknown)
+        #expect(try await looks().allSatisfy { !$0.lacksQuestionHook && row($0) == "Em pausa" })
+
+        // Without its folder the plugin has no hook either.
+        try FileManager.default.removeItem(at: paths.claudePluginDirectory)
+        try answer(known)
+        #expect(try await looks().allSatisfy { $0.status == .pluginFolderMissing && row($0) == "Depois de reinstalar" })
+    }
+
+    @Test func `only a Claude Code that a hook wakes takes questions`() {
+        func takes(_ agent: AgentCLIKind, _ patch: Int) -> Bool {
+            AgentVersionPolicy.takesQuestions(agent, AgentCLIVersion(major: 2, minor: 1, patch: patch))
+        }
+        #expect(!takes(.claudeCode, 68) && takes(.claudeCode, 69) && takes(.claudeCode, 358))
+        #expect(takes(.codex, 0) && !takes(.antigravity, 358))
+    }
+
+    /// An older one would not know what `asyncRewake` is, and would hold the end of each turn for the hook.
+    @Test func `an older Claude Code gets the plugin without the hook, and the panel promises no questions`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        func use(_ version: String) throws {
+            try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '\(version)\\n'; exit 0; fi; exit 0")
+        }
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        func receiving() async throws -> (status: AgentInstallStatus, value: String?, others: [String]) {
+            let entry = try #require(await service.discover().first)
+            let values = AgentRowPresentation.make(from: entry, paths: paths).capabilities.map(\.value)
+            return (entry.status, values.last, values.dropLast())
+        }
+        let hooks = paths.claudePluginDirectory.appending(path: "\(paths.channel.pluginName)/hooks/hooks.json").path(percentEncoded: false)
+        try use("2.1.68")
+        guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+            Issue.record("nothing to confirm")
+            return
+        }
+        #expect(!plan.hasQuestionHook)
+        try box.writeClaudeInstalledFiles(paths: paths)
+        // The files that this program would write are already there, and so it asks again before it does anything.
+        guard case .changedNeedsReconfirmation(.installClaude(let again)) = await service.executeInstall(confirmed: plan) else {
+            Issue.record("went on with another plan")
+            return
+        }
+        #expect(await service.executeInstall(confirmed: again) == .finished(.ready(justInstalled: true)))
+        #expect(!FileManager.default.fileExists(atPath: hooks))
+        var row = try await receiving()
+        #expect(row.status == .ready(justInstalled: false) && row.value == "Não disponível nesta versão")
+        #expect(row.others == ["Disponível", "Disponível"])
+
+        // With a newer one there is something to install again.
+        try use("2.1.69")
+        row = try await receiving()
+        #expect(row.status == .claudeOutdated && row.value == "Depois de reinstalar")
+        try AgentPluginWriter.writeClaudePlugin(paths: paths)
+        #expect(try await receiving().status == .ready(justInstalled: false))
+
+        // And one that goes back does not stay with a hook that would hold it.
+        try use("2.1.68")
+        #expect(try await receiving().status == .ready(justInstalled: false))
+        #expect(!FileManager.default.fileExists(atPath: hooks))
+    }
+
     // MARK: Review Item 12 — Antigravity hooks.json & Shell Quoting
 
     @Test func `antigravity writes hooks.json with SessionStart, Stop, timeout 5, and single-quote shell escaping`() async throws {
@@ -1188,6 +1381,73 @@ struct AgentConnectionLogicTests {
         #expect(presentation.capabilities[2].value == "Não disponível nesta CLI")
     }
 
+    @Test func `without its own folder for the plugin nexo does not run agy, and does not blame it`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        // Something else is in the place of the folder.
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        guard case .finished(let status) = await service.executeInstall(confirmed: plan) else {
+            Issue.record("expected an end"); return
+        }
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        let presentation = AgentRowPresentation.make(
+            from: AgentEntryState(agent: .antigravity, executablePath: nil, status: status), paths: paths
+        )
+        #expect(presentation.noteText
+            == "Não foi instalado. O Nexo não conseguiu preparar a pasta do plugin. Nada do Nexo ficou no Antigravity.")
+        #expect(presentation.cliErrorSuffix == nil && presentation.fullDetail?.contains("agy") != true)
+        #expect(presentation.primaryAction?.title == "Tentar de novo")
+    }
+
+    /// The folder of the plugin was deleted by hand, and its line in the file of the Antigravity was not.
+    @Test func `without its own folder for the plugin nexo does not say that nothing is left where a line of it is`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        let ran = box.root.appending(path: "agy-ran")
+        try box.installScript(named: "agy", body: """
+        if [ "$1" = "--version" ]; then printf 'agy 1.6.5\\n'; exit 0; fi
+        printf 'x' > "\(ran.path(percentEncoded: false))"
+        exit 1
+        """)
+        let manifest = "{\"imports\":[{\"name\":\"\(paths.channel.pluginName)\"}]}"
+        try box.writeFile(paths.antigravityImportManifestFile, text: manifest)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installAntigravity(let plan)) = await service.prepareInstall(for: .antigravity) else {
+            Issue.record("expected installAntigravity"); return
+        }
+        #expect(!plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.antigravityPluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi instalado. Pode ter sobrado uma linha do Nexo em ~/.gemini/config/import_manifest.json.", detail: nil
+        )))
+        #expect(!FileManager.default.fileExists(atPath: ran.path(percentEncoded: false)))
+        #expect(try String(contentsOf: paths.antigravityImportManifestFile, encoding: .utf8) == manifest)
+    }
+
+    @Test func `without its own folder for the plugin, installing again says that the one from before stays`() async throws {
+        let box = try TempSandbox(), paths = box.paths()
+        try box.installScript(named: "claude", body: "if [ \"$1\" = \"--version\" ]; then printf '2.1.358\\n'; exit 0; fi; exit 1")
+        try box.writeClaudeInstalledFiles(paths: paths)
+        let service = AgentConnectionService(paths: paths, runner: box.runner())
+        guard case .confirm(.installClaude(let plan)) = await service.prepareInstall(for: .claudeCode) else {
+            Issue.record("expected installClaude"); return
+        }
+        #expect(plan.isReinstall)
+        try box.writeFile(URL(filePath: paths.claudePluginPath), text: "x")
+        #expect(await service.executeInstall(confirmed: plan) == .finished(.installFailed(
+            message: "Não foi reinstalado. O Nexo não conseguiu preparar a pasta do plugin. O que já estava no Claude Code continua lá.",
+            detail: nil
+        )))
+    }
+
     @Test func `antigravity undeletable folder yields 22 for remove and deleted folder on failed uninstall yields 02 note`() async throws {
         let box = try TempSandbox()
         let paths = box.paths()
@@ -1345,7 +1605,8 @@ struct AgentConnectionLogicTests {
 
         let statuses: [AgentInstallStatus] = [
             .notInstalled(), .preparing, .installing, .ready(justInstalled: false), .disabledByUser, .removing, .appMoved,
-            .pluginFolderMissing, .foreignConflict, .configUnreadable(file: "f"), .installFailed(message: "m", detail: nil),
+            .pluginFolderMissing, .claudeOutdated, .foreignConflict, .configUnreadable(file: "f"),
+            .installFailed(message: "m", detail: nil),
             .removeFailed(message: "m", detail: nil), .versionUnrecognized(isInstalled: false), .versionUnrecognized(isInstalled: true),
             .versionTooOld(isInstalled: false), .versionTooOld(isInstalled: true), .cliMissing, .codexDefaultReady,
         ]
@@ -1390,9 +1651,9 @@ struct AgentConnectionLogicTests {
         #expect(row.accessibilitySummary.contains("continua como é. Continuar entre agentes: ") && !row.accessibilitySummary.contains(".."))
 
         try installCodex(printing: "codex-cli 1.0.0")
-        #expect(await service.recheckAgent(.codex) == .versionUnrecognized(isInstalled: false))
+        #expect(await service.recheckAgent(.codex).status == .versionUnrecognized(isInstalled: false))
         try installCodex(printing: "codex-cli 0.179.0")
-        #expect(await service.recheckAgent(.codex) == .versionTooOld(isInstalled: false))
+        #expect(await service.recheckAgent(.codex).status == .versionTooOld(isInstalled: false))
 
         #expect(box.readLog() == ["--version", "--version", "--version"])
         chmod(configPath, 0o600)
@@ -1427,6 +1688,7 @@ struct AgentConnectionLogicTests {
         #expect(!AgentInstallStatus.disabledByUser.isStickyOutcome)
         #expect(!AgentInstallStatus.appMoved.isStickyOutcome)
         #expect(!AgentInstallStatus.pluginFolderMissing.isStickyOutcome)
+        #expect(!AgentInstallStatus.claudeOutdated.isStickyOutcome)
         #expect(!AgentInstallStatus.foreignConflict.isStickyOutcome)
         #expect(!AgentInstallStatus.configUnreadable(file: "~/.claude/settings.json").isStickyOutcome)
         #expect(!AgentInstallStatus.antigravityIncompleteCopy(folderPath: "/tmp/p").isStickyOutcome)

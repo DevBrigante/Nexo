@@ -53,13 +53,13 @@ extension Server {
         let core = ServiceCore(
             shell: { [shell] in shell }, store: store, onFinish: { exit(0) }, power: power,
             findConversation: finder.map { telling($0.current()) } ?? ConversationFinder.ofAccount().current(),
-            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), codex: finder?.codex
+            lookAtLeft: (finder ?? .ofAccount()).leftAgents(), lookAtClaude: (finder ?? .ofAccount()).claudeMoments(), codex: finder?.codex
         )
         if let finder {
             guard let address = ServiceAddress.given(),
                   let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
             let heard = address.folder.appending(path: "heard")
-            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder), onNotice: { id in
+            let door = AgentDoor(core: core, writer: ConversationWriter(), sources: .local(finder, helper: helperBeside()), onNotice: { id in
                 try? Data("\(id.uuidString.lowercased())\n".utf8).write(to: heard, options: .atomic)
             })
             accept(from: listener) { await door.receive($0) }

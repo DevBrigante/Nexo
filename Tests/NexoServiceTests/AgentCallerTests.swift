@@ -17,9 +17,9 @@ private final class Processes {
         agents[pid] = agent
     }
 
-    func find(_ caller: pid_t, among shells: [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal> {
+    func find(_ caller: pid_t, among shells: [AgentCaller.Shell], isHook: Bool = false) -> Result<AgentCaller, AgentCaller.Refusal> {
         do throws(AgentCaller.Refusal) {
-            return .success(try AgentCaller.find(caller, among: shells, of: Self.service, read: { pid in
+            return .success(try AgentCaller.find(caller, among: shells, of: Self.service, isHook: isHook, read: { pid in
                 reads += 1
                 beforeRead(reads)
                 return records[pid]
@@ -76,6 +76,33 @@ private final class Processes {
         processes.add(200, parent: 100, terminal: nil)
         processes.add(220, parent: 200, terminal: nil)
         #expect(find() == .failure(.otherTerminal))
+    }
+
+    /// Claude Code starts each hook in a session of its own.
+    @Test func `a hook may have no terminal, and everything else counts for it too`() throws {
+        func hook(_ caller: pid_t = 220) -> Result<AgentCaller, AgentCaller.Refusal> {
+            processes.find(caller, among: [one, other], isHook: true)
+        }
+        processes.add(210, parent: 200, .claudeCode)
+        // The shell that runs its line, and the helper.
+        processes.add(220, parent: 210, terminal: nil)
+        processes.add(221, parent: 220, terminal: nil)
+        for caller in [220, 221] as [pid_t] {
+            #expect(try hook(caller).get().run.pid == 210 && find(caller) == .failure(.otherTerminal))
+        }
+        // Left running by an agent that is gone.
+        processes.add(221, parent: 1, terminal: nil)
+        #expect(hook(221) == .failure(.outside))
+        // Another terminal is not none, and with an agent in between it is of that one.
+        processes.add(220, parent: 210, terminal: 8)
+        #expect(hook() == .failure(.otherTerminal))
+        processes.add(215, parent: 210, terminal: nil, .codex)
+        processes.add(220, parent: 215, terminal: nil)
+        #expect(hook() == .failure(.severalAgents))
+        // The agent itself has to be in the terminal.
+        processes.add(210, parent: 200, terminal: nil, .claudeCode)
+        processes.add(220, parent: 210, terminal: nil)
+        #expect(hook() == .failure(.otherTerminal))
     }
 
     @Test func `outside the terminals there is no answer`() {

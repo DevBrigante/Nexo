@@ -182,6 +182,8 @@ public struct PreparedHandoff: Equatable, Sendable {
         case .speech(.person): return "### A pessoa pediu ou decidiu [\(item.agentName)]\(s)"
         case .speech(.program): return "### Um programa pediu [\(item.agentName)]\(s)"
         case .speech(.agent): return "### O agente afirmou [\(item.agentName)]\(s)"
+        case .speech(.otherAgent(let name)): return "### O \(name) perguntou pelo cabo, de outro terminal [\(item.agentName)]\(s)"
+        case .speech(.unclear): return "### Texto recebido pelo cabo ou colado [\(item.agentName)]\(s)"
         case .interruption: return "### A pessoa interrompeu o agente [\(item.agentName)]"
         }
     }
@@ -295,6 +297,12 @@ public enum HandoffText {
         return clean.isEmpty ? nil : TextSanitizer.fit(clean, maxBytes: HandoffLimits.standard.maxBranchBytes).text
     }
 
+    /// What one agent says to another, as it is safe to show and to hand over: nothing that a terminal obeys, nothing that is not
+    /// seen, and none of the marks that an agent takes for its own system.
+    public static func speech(_ text: String) -> String {
+        TextSanitizer.cleanAndNeutralizeSpeech(text).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     /// Reads sources from newest to oldest within the internal 256 KiB package budget and freezes an immutable handoff.
     /// `commit` is for a folder that is on no branch, and `mayMiss` names the agents of which there may be a conversation that
     /// is not among the sources.
@@ -338,7 +346,7 @@ public enum HandoffText {
         for file in files {
             let fmt = TextSanitizer.formatQuotedMetadata(file.path, maxBytes: limits.maxFilePathBytes)
             if fmt.wasTruncated { anyFileCut = true }
-            fileLines.append("- [\(file.isCommitted ? "commit" : "pendente")] \(fmt.quoted)")
+            fileLines.append("- [\(file.isCommitted ? "com commit" : "sem commit")] \(fmt.quoted)")
         }
         var fileBytes = 0
         let keptFiles = fileLines.prefix { fileBytes += 1 + $0.utf8.count; return fileBytes <= limits.maxPackageBytes / 4 }.count

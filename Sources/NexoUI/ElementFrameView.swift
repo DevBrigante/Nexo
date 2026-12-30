@@ -14,6 +14,8 @@ class ElementFrameView: NSView {
     let headerHeight: CGFloat
     /// A click asks for the keyboard. What is inside has to say so too: its clicks do not come through here.
     var onClick: (() -> Void)?
+    /// What the canvas lets VoiceOver do with it.
+    var moreActions: (() -> [NSAccessibilityCustomAction])?
     /// On one of the bars.
     var onDoubleClick: (() -> Void)?
     /// The person took it off the canvas.
@@ -71,7 +73,13 @@ class ElementFrameView: NSView {
     // MARK: State
 
     /// Whether the keyboard is inside. The subclass says so.
-    var isFocused = false { didSet { updateOutline() } }
+    var isFocused = false {
+        didSet {
+            updateOutline()
+            if isFocused != oldValue { onFocusChange?() }
+        }
+    }
+    var onFocusChange: (() -> Void)?
     /// Whether the next action of the canvas is about it.
     var isSelected = false {
         didSet {
@@ -116,6 +124,10 @@ class ElementFrameView: NSView {
     }
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func accessibilityCustomActions() -> [NSAccessibilityCustomAction]? {
+        (super.accessibilityCustomActions() ?? []) + (moreActions?() ?? [])
+    }
 
     override func mouseDown(with event: NSEvent) {
         onClick?()

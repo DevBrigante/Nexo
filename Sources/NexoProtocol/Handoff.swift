@@ -48,6 +48,8 @@ public struct HandoffRefusal: Codable, Hashable, Sendable {
         /// The same, until the person opens the earlier agent here again and goes back to that conversation.
         case toResume
         case unreadable
+        /// It was open in two terminals at once. Closing one of them does not take apart what was said in each.
+        case shared
         /// Something else that goes in the text could not be read, or the text was not ready in time.
         case notGathered
     }
@@ -75,8 +77,21 @@ public enum AgentRequest: Equatable, Sendable {
     /// Which conversation the agent itself is in now. Only of Antigravity, which leaves it in no file. With `hasStarted`,
     /// something was already said in it.
     case conversation(id: UUID, hasStarted: Bool)
+    /// The agents that a wire connects to this one, and what they asked and still has no answer.
+    case connectedAgents
+    /// Asks the agent on the other side of this wire. Without `wire`, the only one that may be asked. The answer to this waits for
+    /// the one of the agent, for as long as there is time.
+    case ask(wire: UUID?, text: String)
+    /// Goes on waiting for the answer to a question that this same agent asked.
+    case readAnswer(UUID)
+    case answer(UUID, text: String)
+    /// Waits for a question to this agent, for as long as it takes. Only of the hook of Claude Code, at the end of a turn.
+    case listen
 
     public static let maxCursor = 512
+    /// Of a question and of an answer, in UTF-8: the same as one speech in what goes to the next agent of a terminal. A larger one
+    /// is refused whole.
+    public static let maxText = 64 << 10
 }
 
 public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
@@ -98,6 +113,8 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     /// The same, until the person opens that agent here again and goes back to the conversation.
     case conversationToResume
     case conversationUnreadable
+    /// It was open in two terminals at once, and nobody can tell what was said in each.
+    case conversationShared
     /// Git did not tell where the folder is, or which files changed.
     case filesUnreadable
     /// The text was not ready in time.
@@ -106,6 +123,21 @@ public enum AgentRefusal: String, Codable, CaseIterable, Sendable {
     case cursorExpired
     case unavailable
     case serviceEnding
+    /// No wire lets this agent do that.
+    case notConnected
+    /// Nobody can tell which conversation the one who asks is in, and so who may read the answer.
+    case askerUnknown
+    /// More than one agent may be asked, and the request does not say which.
+    case severalConnected
+    case textEmpty
+    case textTooLong
+    /// The other agent already waits for this one, maybe through others.
+    case wouldGoAround
+    /// Too many questions wait for that agent.
+    case queueFull
+    /// Of no question that this agent asked or got, or of one that went away with its wire.
+    case questionUnknown
+    case alreadyAnswered
 }
 
 public enum AgentAnswer: Equatable, Sendable {
@@ -115,6 +147,11 @@ public enum AgentAnswer: Equatable, Sendable {
     case nothingEarlier
     /// The conversation is known.
     case noted
+    case agents([ConnectedAgent], questions: [ReceivedQuestion])
+    /// The question as it is now. With an answer, or when there will be none for now.
+    case asked(AskedQuestion)
+    /// What the agent reads as it wakes. It only counts as delivered after `AgentMessage.taken`.
+    case woken(String)
     /// `agent` is the earlier one that it is about.
     case refused(AgentRefusal, agent: Agent? = nil)
 }
@@ -124,8 +161,16 @@ public enum AgentAnswer: Equatable, Sendable {
 /// The version comes first and by itself. A helper stays alive through an update of the app, and has to be told so.
 public enum AgentMessage {
     /// Of the body of a frame, in the direction of the service and back.
-    public static let requestLimit = 4 << 10
+    public static let requestLimit = 512 << 10
     public static let answerLimit = 1 << 20
+
+    /// The hook got the question, and is about to show it.
+    public static let taken = Frame(kind: .control, body: Data(#"{"taken":true}"#.utf8))
+
+    /// Whether it is of who only waits for a question, whatever its version is.
+    public static func isListening(_ frame: Frame) -> Bool {
+        frame.kind == .control && (try? JSONDecoder().decode(Listening.self, from: frame.body))?.listen != nil
+    }
 
     public static func encode(_ request: AgentRequest, version: Int = protocolVersion) throws -> Frame {
         switch request {
@@ -133,6 +178,11 @@ public enum AgentMessage {
             return try frame(Asked(version: version, previousContext: Position(cursor: cursor)))
         case .conversation(let id, let hasStarted):
             return try frame(Told(version: version, conversation: .init(id: id.uuidString.lowercased(), hasStarted: hasStarted)))
+        case .connectedAgents: return try frame(Wired(version: version, connectedAgents: Nothing()))
+        case .ask(let wire, let text): return try frame(Wired(version: version, ask: .init(id: wire, text: text)))
+        case .readAnswer(let id): return try frame(Wired(version: version, readAnswer: .init(id: id)))
+        case .answer(let id, let text): return try frame(Wired(version: version, answer: .init(id: id, text: text)))
+        case .listen: return try frame(Wired(version: version, listen: Nothing()))
         }
     }
 
@@ -146,6 +196,7 @@ public enum AgentMessage {
             guard let id = UUID(exactly: told.id) else { return .failure(AgentFailure(.invalidRequest)) }
             return .success(.conversation(id: id, hasStarted: told.hasStarted))
         }
+        if let wired = try? JSONDecoder().decode(Wired.self, from: frame.body), let request = wired.request { return .success(request) }
         guard let asked = try? JSONDecoder().decode(Asked.self, from: frame.body),
               asked.previousContext.cursor.map({ !$0.isEmpty && $0.utf8.count <= AgentRequest.maxCursor }) ?? true else {
             return .failure(AgentFailure(.invalidRequest))
@@ -158,6 +209,9 @@ public enum AgentMessage {
         case .page(let text, let next, let wasCut): try frame(Answered(page: Page(text: text, next: next, wasCut: wasCut)))
         case .nothingEarlier: try frame(Answered(nothingEarlier: true))
         case .noted: try frame(Answered(noted: true))
+        case .agents(let agents, let questions): try frame(Answered(agents: .init(connected: agents, questions: questions)))
+        case .asked(let question): try frame(Answered(asked: question))
+        case .woken(let text): try frame(Answered(woken: text))
         case .refused(let reason, let agent): try frame(Answered(refused: Refused(reason: reason.rawValue, agent: agent)))
         }
     }
@@ -170,6 +224,9 @@ public enum AgentMessage {
             return .refused(AgentRefusal(rawValue: refused.reason) ?? .unavailable, agent: refused.agent)
         }
         if answer.noted == true { return .noted }
+        if let agents = answer.agents { return .agents(agents.connected, questions: agents.questions) }
+        if let asked = answer.asked { return .asked(asked) }
+        if let text = answer.woken { return .woken(text) }
         return answer.nothingEarlier == true ? .nothingEarlier : nil
     }
 
@@ -189,6 +246,31 @@ public enum AgentMessage {
         var conversation: Conversation
     }
 
+    private struct Nothing: Codable {}
+    private struct Listening: Decodable { var listen: Nothing? }
+    /// Only one of these in each request.
+    private struct Wired: Codable {
+        struct Words: Codable {
+            var id: UUID?
+            var text: String?
+        }
+
+        var version: Int
+        var connectedAgents: Nothing?
+        var ask: Words?
+        var readAnswer: Words?
+        var answer: Words?
+        var listen: Nothing?
+
+        var request: AgentRequest? {
+            if connectedAgents != nil { return .connectedAgents }
+            if let text = ask?.text { return .ask(wire: ask?.id, text: text) }
+            if let id = readAnswer?.id { return .readAnswer(id) }
+            if let id = answer?.id, let text = answer?.text { return .answer(id, text: text) }
+            return listen == nil ? nil : .listen
+        }
+    }
+
     private struct Page: Codable {
         var text: String
         var next: String?
@@ -198,10 +280,17 @@ public enum AgentMessage {
         var reason: String
         var agent: Agent?
     }
+    private struct Agents: Codable {
+        var connected: [ConnectedAgent]
+        var questions: [ReceivedQuestion]
+    }
     private struct Answered: Codable {
         var page: Page?
         var nothingEarlier: Bool?
         var noted: Bool?
+        var agents: Agents?
+        var asked: AskedQuestion?
+        var woken: String?
         var refused: Refused?
     }
 

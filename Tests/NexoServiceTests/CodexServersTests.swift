@@ -35,6 +35,11 @@ final class ScriptedServer: @unchecked Sendable {
         case leaving, notTalking
     }
 
+    /// A message from outside, which waits for the turn to end.
+    struct Queued: Equatable {
+        let item: String, message: String, conversation: String, text: String
+    }
+
     private let lock = NSLock()
     private var heard: [[String: Any]] = [], connections = 0
     var home: String
@@ -45,6 +50,44 @@ final class ScriptedServer: @unchecked Sendable {
     var unknownMethods: Set<String> = []
     /// What it says when it cannot read.
     var brokenMethods: Set<String> = []
+    /// It does these, and leaves without saying so.
+    var untoldMethods: Set<String> = []
+    /// What it says of itself without a turn going on.
+    var rest: String {
+        get { lock.withLock { stillness } }
+        set { lock.withLock { stillness = newValue } }
+    }
+    private var stillness = "idle"
+    private var isActive = false, line: [Queued] = [], begun: [Queued] = []
+    /// Whether something in line starts as soon as nothing else goes on, and not only when it is told to.
+    var startsByItself = true
+    /// Whether what came from the line is in the turns that it tells of.
+    var tellsWhatStarted = true
+    /// Takes all out of the line without starting any, as Codex does with what it cannot read.
+    func discard() { lock.withLock { line = [] } }
+    /// Whether a turn goes on. With its end, the first in line starts.
+    var isWorking: Bool {
+        get { lock.withLock { isActive } }
+        set {
+            lock.withLock { isActive = newValue }
+            startNext()
+        }
+    }
+    var waiting: [Queued] { lock.withLock { line } }
+    var started: [Queued] { lock.withLock { begun } }
+    /// Leaves something in line, as the person does.
+    func leave(_ text: String, in id: String) {
+        lock.withLock { line.append(Queued(item: UUID().uuidString, message: UUID().uuidString, conversation: id, text: text)) }
+    }
+
+    private func startNext() {
+        lock.withLock {
+            guard !isActive, !line.isEmpty else { return }
+            isActive = true
+            begun.append(line.removeFirst())
+        }
+    }
+
     /// Happens before the answer to each one.
     var onAsked: @Sendable (_ method: String) -> Void = { _ in }
 
@@ -122,6 +165,7 @@ final class ScriptedServer: @unchecked Sendable {
             } else if method == "thread/read", let asked = (asked["params"] as? [String: Any])?["threadId"] as? String, conversations[asked] == nil {
                 say(["id": id, "error": ["code": -32600, "message": "thread not loaded: \(asked)"]])
             } else if let result = answer(method, asked["params"] as? [String: Any] ?? [:]) {
+                if untoldMethods.contains(method) { return }
                 say(["id": id, "result": result], inPieces: true)
             } else {
                 say(["id": id, "error": ["code": -32600, "message": "thread not found"]])
@@ -147,9 +191,17 @@ final class ScriptedServer: @unchecked Sendable {
             return page
         }
         guard let id = params["threadId"] as? String, let one = conversations[id] else { return nil }
-        if method == "thread/read" { return ["thread": ["id": one.answersAs ?? id, "cwd": one.folder, "ephemeral": one.isEphemeral]] }
+        if method == "thread/read" {
+            let status = isWorking ? ["type": "active", "activeFlags": [String]()] as [String: Any] : ["type": rest]
+            return ["thread": ["id": one.answersAs ?? id, "cwd": one.folder, "ephemeral": one.isEphemeral, "status": status] as [String: Any]]
+        }
+        if method.hasPrefix("thread/queue/") { return answerOfLine(method, params, id) }
         let start = Int(params["cursor"] as? String ?? "0")!, limit = params["limit"] as! Int
-        let all = one.turns.enumerated().reversed().map { index, text in
+        let asked = tellsWhatStarted ? started.filter { $0.conversation == id }.reversed().map { one -> [String: Any] in
+            let item: [String: Any] = ["type": "userMessage", "id": "u", "clientId": one.message, "content": [["type": "text", "text": one.text]]]
+            return ["id": "q", "items": [item]]
+        } : []
+        let all = asked + one.turns.enumerated().reversed().map { index, text in
             var turn: [String: Any] = ["text": text]
             if index < one.times.count { turn["startedAt"] = one.times[index] }
             return turn
@@ -157,6 +209,33 @@ final class ScriptedServer: @unchecked Sendable {
         var page: [String: Any] = ["data": Array(all.dropFirst(start).prefix(limit))]
         if start + limit < all.count { page["nextCursor"] = String(start + limit) }
         return page
+    }
+
+    private func answerOfLine(_ method: String, _ params: [String: Any], _ id: String) -> [String: Any]? {
+        func shown(_ one: Queued) -> [String: Any] {
+            ["id": one.item, "clientUserMessageId": one.message, "input": [["type": "text", "text": one.text]]]
+        }
+        let item = params["queuedSubmissionId"] as? String
+        switch method {
+        case "thread/queue/list": return ["data": waiting.filter { $0.conversation == id }.map(shown), "nextCursor": NSNull()]
+        case "thread/queue/add":
+            guard let message = params["clientUserMessageId"] as? String,
+                  let text = (params["input"] as? [[String: Any]])?.first?["text"] as? String else { return nil }
+            let one = Queued(item: UUID().uuidString, message: message, conversation: id, text: text)
+            lock.withLock { line.append(one) }
+            if startsByItself { startNext() }
+            return ["queuedSubmission": shown(one)]
+        case "thread/queue/start":
+            guard !isWorking, waiting.contains(where: { $0.item == item }) else { return nil }
+            startNext()
+            return ["turn": ["id": "t"]]
+        case "thread/queue/delete":
+            return ["deleted": lock.withLock {
+                defer { line.removeAll { $0.item == item } }
+                return line.contains { $0.item == item }
+            }]
+        default: return nil
+        }
     }
 
     // MARK: Bytes
@@ -922,6 +1001,139 @@ private let start = String(first.prefix(29))
                       "● " + start + "...", start + "…", "0198a4c2x1111-7000-8000-01234..."] {
             #expect(CodexLink.start(inTitle: title) == nil, "\(title)")
         }
+    }
+}
+
+/// Questions of other agents, for the Codex of a terminal.
+extension CodexServersTests {
+    private static let question = CodexServers.Message(id: UUID(), text: "Qual filtro?")
+    private var name: String { Self.question.id.uuidString.lowercased() }
+
+    /// What the server heard of the line, with what it was told each time.
+    private func asked(_ method: String) -> [[String: Any]] {
+        live.messages.filter { $0["method"] as? String == method }.compactMap { $0["params"] as? [String: Any] }
+    }
+
+    private func deliver(_ link: CodexLink? = nil, _ choose: @escaping @Sendable (CodexServers.Look) -> CodexServers.Message? = {
+        $0.isFree ? CodexServersTests.question : nil
+    }) throws -> CodexServers.Delivery {
+        try servers().deliver(to: link ?? titled(), until: .init(awakeFor: .seconds(10)), choose)
+    }
+
+    private func titled(_ start: String = start) throws -> CodexLink {
+        var link = try link()
+        link.titleStart = start
+        return link
+    }
+
+    @Test func `a question starts in the conversation on the screen, and changes nothing else in it`() throws {
+        #expect(try deliver { look in look == .init(conversation: first, isOver: true, isFree: true) ? Self.question : nil } == .delivered)
+        #expect(live.started.map(\.text) == ["Qual filtro?"] && live.started.map(\.message) == [name] && live.waiting.isEmpty)
+        #expect(live.started.first?.conversation == first)
+        // Neither the model, nor what is allowed, nor the folder.
+        #expect(asked("thread/queue/add").map { $0.keys.sorted() } == [["clientUserMessageId", "input", "threadId"]])
+        #expect(!live.methods.contains { $0.hasPrefix("turn/") || $0 == "thread/resume" })
+    }
+
+    @Test func `with a turn going on, or something of the person in line, nothing goes`() throws {
+        live.isWorking = true
+        #expect(try deliver() == .nothing)
+        live.isWorking = false
+        live.leave("depois", in: first)
+        #expect(try deliver() == .nothing)
+        #expect(live.waiting.map(\.text) == ["depois"] && live.started.isEmpty && asked("thread/queue/add").isEmpty)
+    }
+
+    /// As without quota: it says so until the next turn starts.
+    @Test func `after a turn that failed a question goes, unless something of the person is in line`() throws {
+        live.rest = "systemError"
+        #expect(try deliver { look in look == .init(conversation: first, isOver: true, isFree: true) ? Self.question : nil } == .delivered)
+        #expect(live.started.map(\.text) == ["Qual filtro?"])
+        live.isWorking = false
+        live.leave("depois", in: first)
+        let seen = Mutex<CodexServers.Look?>(nil)
+        #expect(try deliver { look in
+            seen.withLock { $0 = look }
+            return look.isFree ? Self.question : nil
+        } == .nothing)
+        #expect(seen.withLock { $0 } == .init(conversation: first, isOver: true, isFree: false))
+        #expect(live.waiting.map(\.text) == ["depois"] && live.started.count == 1)
+    }
+
+    @Test(arguments: ["active", "notLoaded", "somethingNew"])
+    func `in any other state nothing goes, and no turn is over`(state: String) throws {
+        live.rest = state
+        let seen = Mutex<CodexServers.Look?>(nil)
+        #expect(try deliver { look in
+            seen.withLock { $0 = look }
+            return look.isFree ? Self.question : nil
+        } == .nothing)
+        #expect(seen.withLock { $0 } == .init(conversation: first, isOver: false, isFree: false) && live.started.isEmpty)
+    }
+
+    /// The person was faster.
+    @Test func `one that finds a turn already going on is taken back`() throws {
+        live.onAsked = { [live] in if $0 == "thread/queue/add" { live.isWorking = true } }
+        #expect(try deliver() == .returned)
+        #expect(live.waiting.isEmpty && live.started.isEmpty)
+    }
+
+    @Test func `without a conversation to be sure of, nothing goes`() throws {
+        #expect(try deliver(link()) == .unreachable)
+        #expect(try deliver(titled("0198a4c2-9999-7000-8000-01234")) == .unreachable)
+        live.conversations[twin] = .init()
+        #expect(try deliver() == .unreachable)
+        live.conversations[twin] = nil
+        live.conversations[first]?.isEphemeral = true
+        #expect(try deliver() == .unreachable)
+        #expect(asked("thread/queue/add").isEmpty)
+    }
+
+    @Test(arguments: ["thread/queue/list", "thread/queue/add"])
+    func `a Codex that knows no line refuses, and nothing stays there`(method: String) throws {
+        live.unknownMethods = [method]
+        #expect(try deliver() == .refused)
+        #expect(live.waiting.isEmpty && live.started.isEmpty)
+    }
+
+    /// A connection that falls in the middle. By asking again there is no doubt, and nothing is sent twice.
+    @Test func `a connection that falls does not send the question twice`() throws {
+        live.untoldMethods = ["thread/queue/delete"]
+        let count = Mutex(0)
+        live.onAsked = { [live] method in
+            guard method == "thread/queue/delete" else { return }
+            if count.withLock({ $0 += 1; return $0 }) == 2 { live.untoldMethods = [] }
+        }
+        #expect(try deliver() == .delivered)
+        #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
+    }
+
+    @Test func `one that is told to start and does is delivered, with nothing else to ask`() throws {
+        live.startsByItself = false
+        live.tellsWhatStarted = false
+        #expect(try deliver() == .delivered)
+        #expect(live.started.map(\.message) == [name] && asked("thread/queue/delete").isEmpty)
+    }
+
+    /// Not being in line is no proof of a turn.
+    @Test func `one that left the line without a turn is lost, and is not sent again`() throws {
+        live.startsByItself = false
+        live.onAsked = { [live] in if $0 == "thread/queue/start" { live.discard() } }
+        #expect(try deliver() == .lost)
+        #expect(live.started.isEmpty && asked("thread/queue/add").count == 1)
+    }
+
+    @Test func `the answer that falls is found again in the turn with the id of the question`() throws {
+        live.untoldMethods = ["thread/queue/add"]
+        #expect(try deliver() == .delivered)
+        #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
+    }
+
+    @Test func `one that nobody can tell about is lost, and is not sent again`() throws {
+        live.untoldMethods = ["thread/queue/add"]
+        live.tellsWhatStarted = false
+        #expect(try deliver() == .lost)
+        #expect(live.started.count == 1 && asked("thread/queue/add").count == 1)
     }
 }
 

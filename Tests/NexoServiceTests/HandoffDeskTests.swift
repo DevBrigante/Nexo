@@ -118,6 +118,7 @@ import Testing
         #expect(told(unknown, asker(), at: 599) == nil)
         // Another reason is something else to know.
         #expect(told(unreadable, asker())?.reason == .unreadable && told(unreadable, asker()) == nil)
+        #expect(told(AgentFailure(.conversationShared, agent: .claudeCode), asker())?.reason == .shared)
         // An agent that is opened again and again is still the same one to the person.
         #expect(told(unknown, asker(2), at: 1) == nil)
         #expect(desk.end { $0 == asker() }.isEmpty)
@@ -141,7 +142,7 @@ import Testing
         #expect(told(back, asker(4)) == toResume && told(back, asker(4)) == nil)
         // The rest is between Nexo and the agent, or the person already knows.
         let known: [AgentRefusal] = [
-            .conversationUnknown, .conversationToResume, .conversationUnreadable, .filesUnreadable, .notGathered,
+            .conversationUnknown, .conversationToResume, .conversationUnreadable, .conversationShared, .filesUnreadable, .notGathered,
         ]
         for reason in AgentRefusal.allCases where !known.contains(reason) {
             #expect(told(AgentFailure(reason, agent: .claudeCode), asker(3)) == nil)

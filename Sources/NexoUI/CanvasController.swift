@@ -21,6 +21,8 @@ final class CanvasController {
     var onToolActivate: (() -> Void)?
     /// The worktrees, active area or area set of this project changed.
     var onWorktreesChange: (() -> Void)?
+    /// The person started something on the canvas, or wrote in a terminal.
+    var onGesture: (() -> Void)?
     /// The canvas items or areas changed while the map or search panel may be open.
     var onMapChange: (() -> Void)?
     /// The person asked for the panel of the worktrees.
@@ -440,9 +442,17 @@ final class CanvasController {
         canvasView.onCamera = { [weak self] in self?.moveCamera($0) }
         canvasView.onResize = { [weak self] in self?.windowResized() }
         canvasView.onLeaveEnlarged = { [weak self] in self?.leaveEnlarged() }
-        canvasView.onGesture = { [weak self] in self?.notices.dropMessage() }
+        canvasView.onGesture = { [weak self] in
+            self?.notices.dropMessage()
+            self?.onGesture?()
+        }
         canvasView.onCancelResize = { [weak self] in self?.notices.tell(.resizeCancelled) }
         canvasView.onKey = { [weak self] in self?.handle($0) }
+        canvasView.wiring.onConsider = { [weak self] target, wire in
+            guard let self else { return }
+            let display = canvasView.wireViews.first { $0.display.wire.id == wire }?.display
+            present(target, note: wire == nil ? nil : display?.look == .idle ? "cabo sem permissão" : "já conectado")
+        }
         canvasView.arrange.onArrange = { [weak self] in self?.arrange($0, $1) }
         canvasView.arrange.onSelect = { [weak self] in self?.pick($0) }
         canvasView.arrange.bar.align.onClick = { [weak self] in self?.arrangeSelection(.alignTop) }
@@ -509,7 +519,7 @@ final class CanvasController {
             switch $0 {
             case .newerLayout, .damagedLayout, .placesLost, .folderMissing, .shellFailedToReopen, .destinationChanged,
                  .removing, .areaRemoved, .merged: true
-            default: false
+            default: $0.isAboutWire
             }
         }
         if saveFailed {
@@ -658,7 +668,8 @@ final class CanvasController {
             if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
         case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
-             .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .disconnected: break
+             .event(.handoffSettled), .event(.handoffRefused), .event(.codex), .event(.wire), .event(.wireEnded), .event(.wireQuestion),
+             .disconnected: break
         }
     }
 
@@ -1645,7 +1656,10 @@ final class CanvasController {
         noteBranch(state)
         let frameView = TerminalFrameView(state: state, theme: canvasView.theme, home: environment.home, clipboard: environment.clipboard)
         frameView.frame = frame
-        frameView.surface.screen.onTyping = { [weak questions] in questions?.edited() }
+        frameView.surface.screen.onTyping = { [weak self, weak questions] in
+            questions?.edited()
+            self?.onGesture?()
+        }
         frameView.surface.onInput = { client.sendInput(id, $0) }
         frameView.surface.cursorAbove = { [weak canvasView] in canvasView?.cursorAbove($0) }
         frameView.surface.pointerReaches = { [weak canvasView] in canvasView?.pointerReaches($0) ?? true }
@@ -2119,10 +2133,10 @@ final class CanvasController {
     }
 
     /// The person got to this element without the mouse.
-    private func present(_ element: UUID) {
+    private func present(_ element: UUID, note: String? = nil) {
         guard let frameView = canvasView.elementView(element) else { return }
         reveal(frameView.frame)
-        environment().announce(frameView.spokenName)
+        environment().announce([frameView.spokenName, note].compactMap(\.self).joined(separator: ", "))
     }
 
     private func reorder() {
@@ -2148,6 +2162,37 @@ final class CanvasController {
     func toggleEnlargedFocused() {
         guard canToggleEnlarged, let target = elementInUse else { return }
         toggleEnlarged(target.elementID)
+    }
+
+    // MARK: Wires
+
+    /// The ones of the document. They stay in it while nothing can go through them.
+    var wires: [CanvasWire] { model.document.wires }
+
+    /// False when one of the terminals is gone, or there is already one between them.
+    func connect(_ wire: CanvasWire, goesBothWays: Bool) -> Bool {
+        guard model.connect(wire.source, to: wire.target, goesBothWays: goesBothWays, id: wire.id) != nil else { return false }
+        save()
+        return true
+    }
+
+    /// False when it is not there.
+    func setGoesBothWays(_ goesBothWays: Bool, on wire: UUID) -> Bool {
+        guard wires.contains(where: { $0.id == wire }) else { return false }
+        if model.setGoesBothWays(goesBothWays, on: wire) { save() }
+        return true
+    }
+
+    func disconnect(_ wire: UUID) { if model.disconnect(wire) { save() } }
+
+    /// Whether the terminal in use may be joined to another.
+    var canConnectTerminal: Bool {
+        canvasView.takesCommands && current.map { !canvasView.wiring.choices(from: $0).isEmpty } == true
+    }
+
+    /// The person picks the other one with the keyboard.
+    func connectTerminal() {
+        if canConnectTerminal, let current { canvasView.wiring.choose(from: current) }
     }
 
     var canReturnFocusToCanvas: Bool {

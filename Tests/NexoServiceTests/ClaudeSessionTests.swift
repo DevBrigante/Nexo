@@ -29,10 +29,9 @@ private final class Home {
 
     var session: URL { url.appending(path: ".claude/sessions/4321.json") }
 
-    func write(id: String = Home.id, pid: Int = 4321, folder: String? = nil, start: Any = "1798588800") throws {
-        let record: [String: Any] = [
-            "pid": pid, "sessionId": id, "cwd": folder ?? project, "procStart": start, "version": "2.1.356", "status": "idle",
-        ]
+    func write(id: String = Home.id, pid: Int = 4321, folder: String? = nil, start: Any = "1798588800", status: Any? = "idle") throws {
+        var record: [String: Any] = ["pid": pid, "sessionId": id, "cwd": folder ?? project, "procStart": start, "version": "2.1.356"]
+        record["status"] = status
         try JSONSerialization.data(withJSONObject: record).write(to: session)
     }
 
@@ -66,6 +65,23 @@ private final class Home {
         let next = "99999999-2222-3333-4444-555555555555"
         try home.write(id: next)
         #expect(home.find() == .success(.init(id: next, conversation: nil)))
+    }
+
+    /// Whoever does not say it could be in the middle of something.
+    @Test func `only one that says it is idle is taken as idle`() throws {
+        let home = try Home()
+        func moment() throws -> ClaudeSession.Moment { try ClaudeSession.moment(of: home.run, in: home.project, home: home.url) }
+        #expect(throws: ClaudeSession.Failure.missing) { try moment() }
+        try home.write()
+        #expect(try moment() == .init(id: Home.id, isIdle: true))
+        for status in ["busy", "waiting", "", 7, nil] as [Any?] {
+            try home.write(status: status)
+            #expect(try moment() == .init(id: Home.id, isIdle: false))
+            // The conversation does not depend on it.
+            #expect(home.find() == .success(.init(id: Home.id, conversation: nil)))
+        }
+        try home.write(start: "1798588801")
+        #expect(throws: ClaudeSession.Failure.otherProcess) { try moment() }
     }
 
     @Test func `a file of another process with the same number does not count`() throws {

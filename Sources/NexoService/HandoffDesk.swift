@@ -174,6 +174,7 @@ final class HandoffDesk {
         case .conversationUnknown: (reason, from) = (.unknown, [failure.agent].compactMap(\.self))
         case .conversationToResume: (reason, from) = (.toResume, [failure.agent].compactMap(\.self))
         case .conversationUnreadable: (reason, from) = (.unreadable, [failure.agent].compactMap(\.self))
+        case .conversationShared: (reason, from) = (.shared, [failure.agent].compactMap(\.self))
         case .filesUnreadable, .notGathered: (reason, from) = (.notGathered, Self.once(earlier))
         default: return nil
         }

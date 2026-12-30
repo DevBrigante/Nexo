@@ -54,6 +54,8 @@ final class ServiceConnection {
     private(set) var stranded: [StrandedFolder] = []
     /// What the agents wait for the person to say, from the oldest to the newest.
     private(set) var handoffs: [HandoffQuestion] = [] { didSet { if handoffs != oldValue { onHandoffsChange?() } } }
+    /// What goes on between the terminals that the person connected.
+    private(set) var wires = WireLedger() { didSet { if wires != oldValue { onWiresChange?() } } }
     /// What Nexo last refused to an agent of each kind, and when.
     private(set) var handoffRefusals: [Agent: (refusal: HandoffRefusal, date: Date)] = [:]
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
@@ -80,6 +82,8 @@ final class ServiceConnection {
     var onNotice: ((ServiceNotice) -> Void)?
     /// Whenever `handoffs` changes.
     var onHandoffsChange: (() -> Void)?
+    /// Whenever `wires` changes.
+    var onWiresChange: (() -> Void)?
     /// An agent asked, and got nothing without a question. Already in `handoffRefusals`.
     var onHandoffRefused: ((HandoffRefusal) -> Void)?
     /// About a Codex that is not linked to its terminal.
@@ -146,6 +150,7 @@ final class ServiceConnection {
         if case .ended = state {} else { state = .disconnected }
         terminals = []
         handoffs = []
+        wires = WireLedger()
         onTerminalsChange?()
     }
 
@@ -336,8 +341,12 @@ final class ServiceConnection {
     func forget(_ id: TerminalID) {
         terminals.removeAll { $0.id == id }
         handoffs.removeAll { $0.terminal == id }
+        wires.look(at: terminals)
         onTerminalsChange?()
     }
+
+    /// The person took it away.
+    func forget(wire id: UUID) { wires.forget(id) }
 
     // MARK: Connecting
 
@@ -664,6 +673,7 @@ final class ServiceConnection {
             } else {
                 terminals.append(state)
             }
+            wires.look(at: terminals)
             onTerminalsChange?()
         case .ended(let id): forget(id)
         case .storage(let saved): saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)
@@ -675,6 +685,9 @@ final class ServiceConnection {
             handoffRefusals[refusal.to] = (refusal, .now)
             onHandoffRefused?(refusal)
         case .codex(let notice): onCodexNotice?(notice)
+        case .wire(let live): wires.apply(live)
+        case .wireEnded(let id, let reason): wires.end(id, reason, among: terminals)
+        case .wireQuestion(let question): wires.apply(question)
         }
     }
 
@@ -688,6 +701,7 @@ final class ServiceConnection {
         terminalsBefore = terminals
         terminals = []
         handoffs = []
+        wires = WireLedger()
         onTerminalsChange?()
         onWaiting?(false)
         if !isEnding { recover() }
@@ -735,6 +749,7 @@ final class ServiceConnection {
             state = .ended
             terminals = []
             handoffs = []
+            wires = WireLedger()
             onTerminalsChange?()
             return .ended
         }

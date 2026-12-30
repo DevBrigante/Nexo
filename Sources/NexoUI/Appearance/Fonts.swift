@@ -103,6 +103,13 @@ enum Fonts {
     static var agentPanelBody: NSFont { inter(13, weight: 400) }
     static var agentPanelAction: NSFont { inter(13, weight: 600) }
     static var agentDialogMono: NSFont { mono(13, weight: 400) }
+    /// Of both ends of a wire, and of who said what in its conversation.
+    static var wireAgent: NSFont { inter(14, weight: 600) }
+    static var wirePlace: NSFont { inter(13, weight: 400) }
+    static var wireText: NSFont { inter(14, weight: 400) }
+    static var wireNote: NSFont { inter(13, weight: 400) }
+    static var wireCancel: NSFont { inter(13, weight: 600) }
+    static var wireTime: NSFont { inter(12, weight: 400) }
 
     /// Natural single-line height (`ascender - descender + leading`), matching CoreText and `TextLabel`.
     static func naturalLineHeight(of font: NSFont) -> CGFloat {

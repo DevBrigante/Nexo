@@ -4,15 +4,17 @@ import NexoProcess
 import NexoProtocol
 import Synchronization
 
-/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and which conversation that
-/// agent is in. Nothing here gets to the requests of the window.
+/// The socket of the agents: what was said in a terminal before, for the agent that is there now, which conversation that agent is
+/// in, and what it asks and answers through a wire. Nothing here gets to the requests of the window.
 ///
 /// One request in each connection. The service finds out by itself which terminal it came from, writes the text, asks the person,
 /// and only then lets it go. All the reading happens away from the queue of the terminals.
 final class AgentDoor: Sendable {
     struct Limits: Sendable {
-        /// Each one may be waiting for the person.
+        /// Each one may be waiting for the person, or for another agent.
         var connections = 16
+        /// The hooks that wait for a question, one for each Claude Code that is doing nothing.
+        var listeners = 64
         /// How many threads may be in the disk.
         var readings = 3
         var firstFrame = Duration.seconds(5)
@@ -45,8 +47,12 @@ final class AgentDoor: Sendable {
         var unfollowed: @Sendable ([UnfollowedCodex], GitCommand.Deadline, GitCommand.Stop) -> FollowedWork = { _, _, _ in
             FollowedWork(isMissing: true)
         }
+        /// The same as `caller`, for who only waits for a question.
+        var hook: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal> = { _, _ in .failure(.outside) }
+        /// Whether who waits runs the helper of this very app, and not something else that Claude Code started.
+        var isHelper: @Sendable (Channel) -> Bool = { _ in false }
 
-        static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
+        static func local(_ finder: ConversationFinder = .ofAccount(), helper: CodeHash? = nil) -> Sources {
             Sources(
                 peer: { $0.ownPeer },
                 caller: { pid, shells, linked in
@@ -75,7 +81,13 @@ final class AgentDoor: Sendable {
                 },
                 unfollowed: { passages, deadline, stop in
                     finder.codex?.follow(passages, until: deadline, stop: stop) ?? FollowedWork(isMissing: true)
-                }
+                },
+                hook: { pid, shells in
+                    do throws(AgentCaller.Refusal) { return .success(try AgentCaller.findHook(pid, among: shells)) } catch {
+                        return .failure(error)
+                    }
+                },
+                isHelper: { channel in helper.map(channel.isPeer) ?? false }
             )
         }
     }
@@ -95,6 +107,7 @@ final class AgentDoor: Sendable {
     /// How many have a place now.
     var placesTaken: Int { connections.withLock { $0 } }
     private let refusals = Mutex(0)
+    private let listeners = Mutex(0)
     private let readings = Mutex(0)
 
     /// Without a `writer`, nobody is asked, nothing is read, and every request that is recognized gets `unavailable`.
@@ -119,8 +132,9 @@ final class AgentDoor: Sendable {
             return true
         }
         guard hasRoom else { return await refuse(channel) }
-        await serve(channel)
+        let isListening = await serve(channel)
         connections.withLock { $0 -= 1 }
+        if let isListening { await listen(isListening, channel) }
     }
 
     /// Closing before the request arrives would take the answer away from who is still sending it. There is little time for that,
@@ -148,9 +162,14 @@ final class AgentDoor: Sendable {
         return try? AgentMessage.encode(AgentAnswer.refused(.tooMany))
     }
 
-    private func serve(_ channel: Channel) async {
+    /// The request of who only waits for a question comes back, with the channel still open: that takes no place from the others.
+    private func serve(_ channel: Channel) async -> Frame? {
         let first = Task { try? await channel.next() }
-        guard let frame = await Self.wait(for: first, limits.firstFrame, closing: channel) else { return channel.close() }
+        guard let frame = await Self.wait(for: first, limits.firstFrame, closing: channel) else {
+            channel.close()
+            return nil
+        }
+        if AgentMessage.isListening(frame) { return frame }
 
         let work = Task { () -> Frame? in
             if AgentMessage.isOfCodex(frame) { return try? AgentMessage.encode(await CodexDoor(core, sources.peer).answer(frame, channel)) }
@@ -168,6 +187,49 @@ final class AgentDoor: Sendable {
             _ = await Self.wait(for: end, limits.farewell, closing: channel)
         }
         channel.close()
+        await end.value
+        return nil
+    }
+
+    /// The hook of Claude Code, for as long as there is nothing to say to it. One that is not recognized ends at once.
+    private func listen(_ frame: Frame, _ channel: Channel) async {
+        defer { channel.close() }
+        let hasRoom = listeners.withLock { count in
+            guard count < limits.listeners else { return false }
+            count += 1
+            return true
+        }
+        guard hasRoom else { return }
+        defer { listeners.withLock { $0 -= 1 } }
+        // It only says that it got the question. Whatever else comes, or its end, is not that.
+        let receipt = Task { try? await channel.next() }
+        let work = Task { () -> (ProcessToken, AgentCaller, CodexServers.Message)? in
+            do throws(AgentFailure) {
+                let (peer, caller) = try await recognize(channel, isHook: true)
+                guard try AgentMessage.readRequest(frame).get() == .listen, let message = try await core.listen(caller, UUID()) else { return nil }
+                return (peer, caller, message)
+            } catch {
+                return nil
+            }
+        }
+        let end = Task {
+            _ = await receipt.value
+            work.cancel()
+        }
+        guard let (peer, caller, message) = await work.value else {
+            channel.close()
+            return await end.value
+        }
+        // As with any text, right before it leaves.
+        if let last = try? await recognize(channel, isHook: true), last == (peer, caller),
+           let answer = try? AgentMessage.encode(.woken(message.text)), await core.mayGo(message.id) {
+            channel.send(answer)
+            let isTaken = await Self.wait(for: receipt, limits.farewell, closing: channel) == AgentMessage.taken
+            await core.handedOver(message.id, isTaken ? .taken : .untold)
+        } else {
+            await core.handedOver(message.id, .notSent)
+            channel.close()
+        }
         await end.value
     }
 
@@ -192,6 +254,16 @@ final class AgentDoor: Sendable {
                 try await core.hear(id, hasStarted: hasStarted, from: caller)
                 onNotice(id)
                 return .noted
+            case .connectedAgents:
+                let found = try await core.connectedAgents(to: caller)
+                return .agents(found.agents, questions: found.questions)
+            case .ask(let wire, let text): return .asked(try await core.ask(caller, wire: wire, text))
+            case .readAnswer(let id): return .asked(try await core.readAnswer(caller, to: id))
+            case .answer(let id, let text):
+                try await core.answer(caller, id, text)
+                return .noted
+            // Not in a place like this one.
+            case .listen: throw AgentFailure(.invalidRequest)
             }
             guard let writer else { throw AgentFailure(.unavailable) }
             let asker = try await core.admit(caller)
@@ -301,11 +373,12 @@ final class AgentDoor: Sendable {
         return (work.conversations.joining(work.unfollowed, followed.conversations), followed)
     }
 
-    private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {
+    private func recognize(_ channel: Channel, isHook: Bool = false) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {
         let shells = await core.shells(), linked = await core.linkedCodexes()
         let found: (ProcessToken, AgentCaller)? = await withCheckedContinuation { answer in
             looking.async { [sources] in
-                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells, linked),
+                guard let peer = sources.peer(channel), !isHook || sources.isHelper(channel),
+                      case .success(let caller) = isHook ? sources.hook(peer.pid, shells) : sources.caller(peer.pid, shells, linked),
                       // In between, the number was of the same process, with the same program.
                       sources.peer(channel) == peer else { return answer.resume(returning: nil) }
                 answer.resume(returning: (peer, caller))

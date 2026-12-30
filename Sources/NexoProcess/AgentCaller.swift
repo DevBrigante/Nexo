@@ -58,12 +58,19 @@ public struct AgentCaller: Equatable, Sendable {
         try find(caller, among: shells, of: getpid(), read: ProcessRecord.read, agent: AgentRecognizer.agent)
     }
 
+    /// The same for a hook, which Claude Code starts in a session of its own, without a terminal. The agent still has the one of the
+    /// shell, and what lost its parent, as anything that was left running does, is still nobody.
+    public static func findHook(_ caller: pid_t, among shells: [Shell]) throws(Refusal) -> AgentCaller {
+        try find(caller, among: shells, of: getpid(), isHook: true, read: ProcessRecord.read, agent: AgentRecognizer.agent)
+    }
+
     static func find(
-        _ caller: pid_t, among shells: [Shell], of service: pid_t, read: (pid_t) -> ProcessRecord?, agent: (pid_t) -> Agent?
+        _ caller: pid_t, among shells: [Shell], of service: pid_t, isHook: Bool = false, read: (pid_t) -> ProcessRecord?,
+        agent: (pid_t) -> Agent?
     ) throws(Refusal) -> AgentCaller {
         let (terminal, records) = try climb(from: caller, among: shells, of: service, read: read)
         guard let asking = records.first, let shell = records.last else { throw .exited }
-        guard let device = shell.terminal, asking.terminal == device else { throw .otherTerminal }
+        guard let device = shell.terminal, asking.terminal == device || isHook && asking.terminal == nil else { throw .otherTerminal }
 
         // Not who asked, which is no agent whatever its name is. The shell too: `exec` may have put the agent in its place.
         let agents = records.dropFirst().compactMap { record in agent(record.run.pid).map { (agent: $0, record: record) } }

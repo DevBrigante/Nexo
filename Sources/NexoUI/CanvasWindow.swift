@@ -233,6 +233,7 @@ class CanvasWindow: NSWindow {
     @objc func focusTerminalBelow(_ sender: Any?) { run { $0.focusNeighbor(.down) } }
     @objc func toggleEnlargedTerminal(_ sender: Any?) { run { $0.toggleEnlargedFocused() } }
     @objc func returnFocusToCanvas(_ sender: Any?) { run { $0.returnFocusToCanvas() } }
+    @objc func connectTerminal(_ sender: Any?) { run { $0.connectTerminal() } }
 
     @objc func toggleWorktreePanel(_ sender: Any?) {
         canvasView.shortcutUsed()
@@ -267,6 +268,8 @@ class CanvasWindow: NSWindow {
             return controller?.canToggleEnlarged == true
         case #selector(returnFocusToCanvas):
             return controller?.canReturnFocusToCanvas == true
+        case #selector(connectTerminal):
+            return controller?.canConnectTerminal == true
         case #selector(undoLayout):
             return controller?.canUndoLayout == true
         case #selector(redoLayout):
