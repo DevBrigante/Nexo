@@ -63,7 +63,8 @@ extension DialogContent {
             buttons: [
                 Button(title: "Não enviar", width: Metrics.Dialog.alertBackWidth),
                 Button(title: "Enviar ao \(agent)", style: .primary, width: Metrics.Dialog.sendWidth),
-            ]
+            ],
+            sends: true
         )
     }
 

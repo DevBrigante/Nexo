@@ -93,6 +93,8 @@ struct DialogContent {
     var hidesAreas = false
     /// From left to right. The first one changes nothing: it gets the keyboard, and Esc and the X do the same.
     var buttons: [Button]
+    /// A yes sends something out of the Mac. See `Clickable.needsOwnClick`.
+    var sends = false
     /// The question goes away if this terminal ends.
     var terminal: TerminalID?
 }

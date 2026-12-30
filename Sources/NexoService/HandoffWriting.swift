@@ -7,7 +7,7 @@ struct ConversationSource: Sendable {
         case file(URL)
         /// Of an agent that has no file to read, and answers about itself. Each part comes as the agent gives it, from the most
         /// recent, and the cursor comes in the one before. Blocks its thread, and has to end by the deadline and as soon as the
-        /// stop is asked for: an agent that does not answer would keep the place of others.
+        /// stop is asked for: an agent that does not answer would keep the place of others. Then it throws `CancellationError`.
         case parts(@Sendable (_ cursor: String?, GitCommand.Deadline, GitCommand.Stop) throws -> Data)
     }
 
@@ -55,7 +55,7 @@ struct HandoffPackage: Sendable {
 protocol HandoffWriting: Sendable {
     /// All that goes in the text: what was said, from the oldest to the newest, where the folder is and the names of the
     /// files that changed. Blocks its thread, maybe for some seconds. No other part of a conversation is asked for past the
-    /// deadline, or after the stop. Throws `conversationUnreadable`, with the agent it is of.
+    /// deadline, or after the stop, which is `notGathered`. Throws `conversationUnreadable`, with the agent it is of.
     func prepare(
         sources: [ConversationSource], head: HandoffHead?, files: [HandoffFile], until deadline: GitCommand.Deadline,
         stop: GitCommand.Stop

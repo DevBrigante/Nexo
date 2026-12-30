@@ -106,7 +106,7 @@ import Testing
         #expect(desk.ask(waiter, about: package(), from: [.claudeCode], to: .codex, at: now) == nil)
     }
 
-    @Test func `the person hears of a refusal once, and again from another process or much later`() {
+    @Test func `the person hears of a refusal once, whoever asks in that terminal, and again much later`() {
         let desk = HandoffDesk()
         func told(_ failure: AgentFailure, _ asker: HandoffAsker, at second: Int = 0) -> HandoffRefusal? {
             desk.refusal(failure, of: asker, from: [.claudeCode, .antigravity, .claudeCode], to: .codex, at: now + .seconds(second))
@@ -118,14 +118,21 @@ import Testing
         #expect(told(unknown, asker(), at: 599) == nil)
         // Another reason is something else to know.
         #expect(told(unreadable, asker())?.reason == .unreadable && told(unreadable, asker()) == nil)
-        #expect(told(unknown, asker(), at: 600) == expected)
-        #expect(told(unknown, asker(2)) == expected)
+        // An agent that is opened again and again is still the same one to the person.
+        #expect(told(unknown, asker(2), at: 1) == nil)
         #expect(desk.end { $0 == asker() }.isEmpty)
-        #expect(told(unknown, asker()) == expected && told(unknown, asker(2)) == nil)
+        #expect(told(unknown, asker(3), at: 599) == nil)
+        #expect(told(unknown, asker(4), at: 600) == expected && told(unknown, asker(), at: 601) == nil)
+        // Another agent, or another terminal, is something else to know.
+        let other = desk.refusal(unknown, of: asker(), from: [], to: .antigravity, at: now + .seconds(601))
+        #expect(other?.to == .antigravity)
+        #expect(told(unknown, asker(in: TerminalID()), at: 601)?.reason == .unknown)
+        desk.forget(terminal)
+        #expect(told(unknown, asker(), at: 602) == expected)
         // This is about everything that would go.
         let notGathered = HandoffRefusal(terminal: terminal, from: [.claudeCode, .antigravity], to: .codex, reason: .notGathered)
         #expect(told(AgentFailure(.filesUnreadable), asker(4)) == notGathered && told(AgentFailure(.notGathered), asker(4)) == nil)
-        #expect(told(AgentFailure(.notGathered), asker(5)) == notGathered)
+        #expect(told(AgentFailure(.notGathered), asker(5)) == nil)
         // The rest is between Nexo and the agent, or the person already knows.
         let known: [AgentRefusal] = [.conversationUnknown, .conversationUnreadable, .filesUnreadable, .notGathered]
         for reason in AgentRefusal.allCases where !known.contains(reason) {

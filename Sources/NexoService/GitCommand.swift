@@ -134,14 +134,18 @@ struct GitCommand: Sendable {
         init(_ instant: ContinuousClock.Instant) { remaining = { (instant - .now) / .seconds(1) } }
 
         /// The time the Mac sleeps does not count.
-        init(awakeFor duration: Duration) {
-            let instant = SuspendingClock.now + duration
-            remaining = { (instant - .now) / .seconds(1) }
+        init(awakeFor duration: Duration) { self.init(duration, on: SuspendingClock()) }
+
+        init(_ duration: Duration, on clock: any Clock<Duration>) { remaining = Self.countdown(duration, clock) }
+
+        private static func countdown<C: Clock>(_ duration: Duration, _ clock: C) -> @Sendable () -> Double where C.Duration == Duration {
+            let instant = clock.now.advanced(by: duration)
+            return { clock.now.duration(to: instant) / .seconds(1) }
         }
 
         /// The first of the two to come.
-        func within(_ duration: Duration) -> Deadline {
-            let own = Deadline(awakeFor: duration), all = remaining
+        func within(_ duration: Duration, on clock: any Clock<Duration> = SuspendingClock()) -> Deadline {
+            let own = Deadline(duration, on: clock), all = remaining
             return Deadline(remaining: { min(own.remaining(), all()) })
         }
     }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Where the folder of a terminal is in its repository.
 public enum HandoffHead: Codable, Hashable, Sendable {
-    /// Whole, and without what is not seen.
+    /// As the text says it, letter by letter: without what is not seen, and with the end cut when it is too long.
     case branch(String)
     /// Its start, when there is no branch.
     case commit(String)

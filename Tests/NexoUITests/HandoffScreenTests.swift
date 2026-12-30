@@ -2,6 +2,7 @@ import AppKit
 import NexoCanvas
 @testable import NexoProcess
 @testable import NexoProtocol
+import NexoTestSupport
 @testable import NexoUI
 import Testing
 
@@ -43,11 +44,11 @@ struct HandoffScreenTests {
     private let toClaude = "O Claude Code pediu o trabalho do Codex."
     private let unknown = "Não deu para saber qual conversa é deste terminal. Nada foi enviado."
 
-    private func start(noticeDuration: Duration = .seconds(5)) async -> Scene {
+    private func start() async -> Scene {
         let service = TestService(), agents = agents
         let scene = Scene(
-            service: service, noticeDuration: noticeDuration,
-            projects: [Workspace(id: Scene.project, folder: Scene.home), other], connect: { try await agents.connect(to: service) }
+            service: service, projects: [Workspace(id: Scene.project, folder: Scene.home), other],
+            connect: { try await agents.connect(to: service) }
         )
         await scene.controller.start()
         return scene
@@ -266,6 +267,125 @@ struct HandoffScreenTests {
         #expect(scene.service.shells[0].typed.isEmpty && scene.canvas.notice == nil)
     }
 
+    /// macOS asks each view whether it takes the click that brings the window to the front.
+    @Test func `the click that brings the window to the front answers no question that sends`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try await ask(question, scene)
+        let dialog = try await scene.dialog(title)
+        for button in dialog.buttons { #expect(!button.acceptsFirstMouse(for: nil)) }
+        #expect(!dialog.closeButton.acceptsFirstMouse(for: nil))
+        // The next click is a click as any other.
+        scene.click(dialog.confirmButton)
+        #expect(await waitUntil { await agents.answers == [question.id: true] })
+        // The other questions stay as they were.
+        for content in [DialogContent.codex(.connect), .damagedLayout] {
+            let other = DialogView(content, theme: .light) { _ in }
+            #expect(other.closeButton.acceptsFirstMouse(for: nil))
+            for button in other.buttons { #expect(button.acceptsFirstMouse(for: nil)) }
+        }
+    }
+
+    @Test func `only a whole click on the button sends`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try await ask(question, scene)
+        let dialog = try await scene.dialog(title), send = scene.center(dialog.confirmButton)
+        func event(_ kind: NSEvent.EventType, clicks: Int = 1) throws -> NSEvent {
+            try #require(NSEvent.mouseEvent(
+                with: kind, location: scene.canvas.convert(send, to: nil), modifierFlags: [], timestamp: 0,
+                windowNumber: scene.window.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1
+            ))
+        }
+        // The press was on what was there before the question.
+        dialog.confirmButton.mouseUp(with: try event(.leftMouseUp))
+        #expect(scene.canvas.dialog === dialog)
+        // The second click of a double click whose first one was on something else, also when the canvas lets it through.
+        scene.click(at: send, clicks: 2)
+        dialog.confirmButton.mouseDown(with: try event(.leftMouseDown, clicks: 2))
+        dialog.confirmButton.mouseUp(with: try event(.leftMouseUp, clicks: 2))
+        #expect(scene.canvas.dialog === dialog)
+        // The question changes with the button pressed.
+        let next = self.question(frameView.id, to: .antigravity)
+        dialog.confirmButton.mouseDown(with: try event(.leftMouseDown))
+        try await agents.tell(.handoffSettled(question.id))
+        try await agents.tell(.handoffAsked(next))
+        let second = try await scene.dialog("Enviar o trabalho ao Antigravity?")
+        dialog.confirmButton.mouseUp(with: try event(.leftMouseUp))
+        second.confirmButton.mouseUp(with: try event(.leftMouseUp))
+        #expect(scene.canvas.dialog === second)
+        #expect(await agents.answers.isEmpty)
+        scene.click(second.confirmButton)
+        #expect(await waitUntil { await agents.answers == [next.id: true] })
+    }
+
+    @Test func `a question that already left does not answer the next one`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let questions = scene.controller.questions
+        var ofFirst: [Int?] = [], ofSecond: [Int?] = []
+        questions.show(.damagedLayout) { ofFirst.append($0) }
+        let first = try #require(scene.canvas.dialog)
+        questions.show(.codex(.connect)) { ofSecond.append($0) }
+        let second = try #require(scene.canvas.dialog)
+        try #require(first !== second)
+        for button in first.buttons {
+            #expect(!button.accessibilityPerformPress())
+            button.onClick?()
+        }
+        first.closeButton.onClick?()
+        #expect(scene.canvas.dialog === second && ofFirst == [nil] && ofSecond.isEmpty)
+        #expect(second.cancelButton.accessibilityPerformPress())
+        #expect(scene.canvas.dialog == nil && ofFirst == [nil] && ofSecond == [0])
+    }
+
+    @Test func `no key but Space alone presses the button, and only when it goes down`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        scene.clipboard.text = "ls"
+        try await ask(question, scene)
+        let dialog = try await scene.dialog(title)
+        scene.key("\t", code: 48)
+        try #require(scene.window.firstResponder === dialog.confirmButton)
+        for modifiers in [.control, .option, .command, [.control, .shift]] as [NSEvent.ModifierFlags] {
+            scene.key(" ", modifiers, code: 49)
+        }
+        scene.key(" ", code: 49, isRepeat: true)
+        scene.key("\r", code: 36)
+        scene.key("\u{03}", code: 76)
+        scene.key("v", .command, code: 9)
+        scene.key("a")
+        #expect(scene.canvas.dialog === dialog && scene.window.firstResponder === dialog.confirmButton)
+        #expect(await agents.answers.isEmpty)
+        scene.key(" ", code: 49)
+        #expect(await waitUntil { await agents.answers == [question.id: true] })
+        #expect(frameView.isFocused && scene.service.shells[0].typed.isEmpty)
+    }
+
+    @Test(arguments: [true, false])
+    func `leaving the app with the question open sends nothing, and staying brings it back`(stays: Bool) async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        scene.service.shells[0].inForeground = .program(name: "npm", agent: nil)
+        try await ask(question, scene)
+        _ = try await scene.dialog(title)
+        let quitting = scene.startQuitting(), leaving = try await scene.dialog("Encerrar o Nexo?")
+        scene.click(leaving.buttons[stays ? 0 : 1])
+        #expect(await quitting.value == !stays)
+        #expect(await agents.answers.isEmpty)
+        guard stays else {
+            #expect(scene.canvas.dialog == nil)
+            return
+        }
+        scene.click(try await scene.dialog(title).cancelButton)
+        #expect(await waitUntil { await agents.answers == [question.id: false] })
+        #expect(frameView.isFocused)
+    }
+
     @Test func `an agent of another terminal waits in a notice, which goes to it`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
@@ -281,8 +401,11 @@ struct HandoffScreenTests {
         let notice = try await scene.notice(toClaude)
         #expect(scene.canvas.dialog == nil && b.isFocused && scene.canvas.camera == camera)
 
+        let told = scene.announcements.count
         scene.click(try #require(notice.button))
         let dialog = try await scene.dialog("Enviar o trabalho ao Claude Code?")
+        // VoiceOver goes to the question, and nothing is said over it.
+        #expect(!scene.announcements.dropFirst(told).contains(a.spokenName))
         #expect(scene.canvas.bounds.contains(scene.shownFrame(a)) && scene.canvas.notice == nil)
         scene.click(dialog.cancelButton)
         #expect(await waitUntil { await agents.answers == [first.id: true, second.id: false] })
@@ -305,7 +428,7 @@ struct HandoffScreenTests {
         #expect(scene.canvas.dialog == nil && a.isFocused)
     }
 
-    enum Elsewhere: CaseIterable { case canvas, panel }
+    enum Elsewhere: CaseIterable { case canvas, search, projects, connections }
 
     @Test(arguments: Elsewhere.allCases)
     func `without a terminal in use it is a notice, also after one is`(place: Elsewhere) async throws {
@@ -314,7 +437,11 @@ struct HandoffScreenTests {
         let frameView = try await scene.open(), question = question(frameView.id)
         switch place {
         case .canvas: scene.window.returnFocusToCanvas(nil)
-        case .panel: try #require(scene.controller.openSearchPanel())
+        case .search: try #require(scene.controller.openSearchPanel())
+        case .projects: try #require(scene.controller.openPanel())
+        case .connections:
+            scene.controller.environment.agentCLIRunner = AgentConnectionScreensTests.ScriptedRunner()
+            try #require(scene.controller.openAgentConnectionPanel())
         }
         try #require(!frameView.isFocused)
         try await ask(question, scene)
@@ -325,10 +452,13 @@ struct HandoffScreenTests {
             try #require(frameView.isFocused)
             scene.controller.handoffs.resume()
             #expect(scene.canvas.dialog == nil && scene.canvas.notice === notice)
+        } else {
+            scene.controller.handoffs.resume()
+            #expect(scene.canvas.dialog == nil && scene.canvas.hasCard)
         }
         scene.controller.notices.onAction?(notice.notice)
         let dialog = try await scene.dialog(title)
-        #expect(scene.canvas.searchPanel == nil)
+        #expect(scene.canvas.searchPanel == nil && scene.canvas.workspacePanel == nil && scene.canvas.agentConnectionPanel == nil)
         scene.click(dialog.cancelButton)
         #expect(await waitUntil { await agents.answers == [question.id: false] })
         #expect(frameView.isFocused)
@@ -408,6 +538,108 @@ struct HandoffScreenTests {
         #expect(await waitUntil { scene.service.shells[0].typed == "ab" })
     }
 
+    @Test func `the question opens as soon as the pause of who wrote is over`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open()
+        var now = ContinuousClock.now
+        scene.controller.questions.now = { now }
+        scene.key("a")
+        now += .seconds(3)
+        try await ask(question(frameView.id), scene)
+        _ = try await scene.dialog(title)
+        #expect(scene.canvas.notice == nil)
+    }
+
+    enum Meanwhile: CaseIterable { case nothing, key, click, command, project }
+
+    /// The canvas is still loading when the person asks to see the question.
+    @Test(arguments: Meanwhile.allCases)
+    func `a question that was asked for only comes later if the person did nothing else`(meanwhile: Meanwhile) async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383), question = question(a.id)
+        try #require(b.isFocused)
+        try await ask(question, scene)
+        _ = try await scene.notice(waiting)
+        scene.canvas.show(loading: LoadingView(project: "app", progress: 0.5, theme: .light))
+        await scene.controller.handoffs.review(question)
+        #expect(scene.canvas.dialog == nil)
+        switch meanwhile {
+        case .nothing: break
+        case .key: scene.key("x")
+        case .click: scene.click(at: CGPoint(x: 60, y: 700))
+        case .command: scene.window.zoomCanvasIn(nil)
+        case .project:
+            await scene.controller.enter(other.id)
+            await scene.controller.enter(Scene.project)
+        }
+        scene.canvas.show(loading: nil)
+        scene.controller.handoffs.resume()
+        if meanwhile == .nothing {
+            _ = try await scene.dialog(title)
+        } else {
+            _ = try await scene.notice(waiting)
+            #expect(scene.canvas.dialog == nil)
+        }
+        #expect(await agents.answers.isEmpty)
+    }
+
+    /// As when the person goes on without the terminals, after Nexo closed by itself.
+    @Test func `without the terminal on the canvas the notice stays, and no question comes later by surprise`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        try #require(scene.controller.openSearchPanel())
+        try await ask(question, scene)
+        let notice = try await scene.notice(waiting)
+        scene.canvas.frameViews = []
+        scene.controller.notices.onAction?(notice.notice)
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice?.notice == notice.notice && scene.canvas.searchPanel != nil)
+
+        scene.canvas.frameViews = [frameView]
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog == nil && scene.canvas.searchPanel != nil)
+        // The person asks again.
+        scene.controller.notices.onAction?(notice.notice)
+        _ = try await scene.dialog(title)
+        #expect(scene.canvas.searchPanel == nil && scene.canvas.notice == nil)
+    }
+
+    @Test func `what the person asked to see comes before the others`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let a = try await scene.open(at: 30, 83), b = try await scene.open(at: 430, 383)
+        try #require(b.isFocused)
+        scene.canvas.show(loading: LoadingView(project: "app", progress: 0.5, theme: .light))
+        let first = question(b.id, from: [.codex], to: .claudeCode), wanted = question(a.id)
+        try await ask(first, scene)
+        try await ask(wanted, scene)
+        await scene.controller.handoffs.review(wanted)
+        #expect(scene.canvas.dialog == nil)
+        scene.canvas.show(loading: nil)
+        scene.controller.handoffs.resume()
+        scene.click(try await scene.dialog(title).cancelButton)
+        #expect(await waitUntil { await agents.answers == [wanted.id: false] })
+        _ = try await scene.notice(toClaude)
+    }
+
+    @Test func `with a question open nobody hears of another project before it ends`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), question = question(frameView.id)
+        await scene.controller.enter(other.id)
+        scene.controller.handoffs.show(.connect)
+        let guide = try await scene.dialog("Este Codex não está ligado ao Nexo")
+        let text = "O Codex pediu um trabalho em \(Workspace(id: Scene.project, folder: Scene.home).name)."
+        try await ask(question, scene)
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog === guide && scene.canvas.notice == nil && !scene.announcements.contains(text))
+        scene.esc()
+        _ = try await scene.notice(text)
+        #expect(scene.canvas.dialog == nil && scene.announcements.contains(text))
+    }
+
     @Test func `the notice leaves with who asked`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
@@ -453,6 +685,24 @@ struct HandoffScreenTests {
         #expect(scene.canvas.dialog == nil && scene.announcements.filter { $0 == waiting }.count == 1)
     }
 
+    @Test func `on the welcome screen nobody hears of it, and it waits for a project`() async throws {
+        let first = await start(), service = first.service, agents = agents
+        let frameView = try await first.open(), question = question(frameView.id)
+        first.controller.shutDown()
+        let gone = Workspace(id: UUID(), folder: "/private/none-\(UUID().uuidString)")
+        try first.listFile.write(WorkspaceList([gone, Workspace(id: Scene.project, folder: Scene.home), other]))
+        let scene = await first.reopen(connect: { try await agents.connect(to: service) })
+        defer { scene.controller.shutDown() }
+        try #require(await waitUntil { scene.canvas.welcomeView != nil && scene.canvas.dialog != nil })
+        scene.esc()
+        try await ask(question, scene)
+        scene.controller.handoffs.resume()
+        #expect(scene.canvas.dialog == nil && scene.canvas.notice == nil)
+        await scene.controller.enter(other.id)
+        _ = try await scene.notice("O Codex pediu um trabalho em \(Workspace(id: Scene.project, folder: Scene.home).name).")
+        #expect(scene.canvas.dialog == nil && scene.controller.document.id == other.id)
+    }
+
     @Test func `a terminal that ends on the way to it leaves no question`() async throws {
         let scene = await start()
         defer { scene.controller.shutDown() }
@@ -471,13 +721,17 @@ struct HandoffScreenTests {
     // MARK: What was refused
 
     @Test func `a refusal is told once, without the keyboard, and leaves by itself`() async throws {
-        let scene = await start(noticeDuration: .seconds(1))
+        let scene = await start(), clock = ManualClock()
         defer { scene.controller.shutDown() }
+        scene.controller.environment.noticeClock = clock
         let frameView = try await scene.open()
         let refusal = HandoffRefusal(terminal: frameView.id, from: [.claudeCode], to: .codex, reason: .unknown)
         try await agents.tell(.handoffRefused(refusal))
         #expect(await waitUntil { scene.announcements.contains(unknown) })
         #expect(frameView.isFocused && scene.canvas.dialog == nil)
+        try #require(await waitUntil { clock.waits == [.seconds(5)] })
+        #expect(scene.canvas.notice?.text.text == unknown)
+        clock.advance(by: .seconds(5))
         #expect(await waitUntil { scene.canvas.notice == nil })
         #expect(scene.controller.connection.handoffRefusals[.codex]?.refusal == refusal)
         #expect(scene.announced.filter { $0.text == unknown }.map(\.priority) == [.medium])
@@ -528,6 +782,24 @@ struct HandoffScreenTests {
         scene.click(try await scene.dialog("Este Codex não está ligado ao Nexo").confirmButton)
         #expect(scene.clipboard.text == "nexo codex resume")
         #expect(scene.service.shells[0].typed.isEmpty)
+    }
+
+    /// What it opens says "in the same terminal".
+    @Test func `the way to open Codex comes in the project of the terminal it is about`() async throws {
+        let scene = await start()
+        defer { scene.controller.shutDown() }
+        let frameView = try await scene.open(), handoffs = scene.controller.handoffs
+        await scene.controller.enter(other.id)
+        handoffs.codexNotRecognized(in: frameView.id, askedBy: .claudeCode, isChecked: false)
+        #expect(scene.canvas.notice == nil)
+        handoffs.offerCodex(in: frameView.id, from: .claudeCode)
+        let offer = try await scene.notice("O Codex pode continuar o trabalho do Claude Code.")
+        scene.click(try #require(offer.button))
+        _ = try await scene.dialog("Continuar no Codex")
+        #expect(scene.controller.document.id == Scene.project && scene.canvas.frameView(frameView.id) != nil)
+        scene.esc()
+        handoffs.codexNotRecognized(in: frameView.id, askedBy: .claudeCode, isChecked: false)
+        _ = try await scene.notice("Esta versão do Codex ainda não foi conferida. Nada foi enviado.")
     }
 
     @Test func `the notice about Codex leaves with the terminal, or with who asked`() async throws {

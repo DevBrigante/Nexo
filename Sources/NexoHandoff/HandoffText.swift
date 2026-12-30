@@ -278,6 +278,13 @@ public struct PreparedHandoff: Equatable, Sendable {
 }
 
 public enum HandoffText {
+    /// A branch as the text says it, for whoever also says it somewhere else: `prepare` leaves this name as it is. `nil` when
+    /// there is nothing to see in it.
+    public static func branchName(_ name: String) -> String? {
+        let clean = TextSanitizer.sanitizeSingleLine(name)
+        return clean.isEmpty ? nil : TextSanitizer.fit(clean, maxBytes: HandoffLimits.standard.maxBranchBytes).text
+    }
+
     /// Reads sources from newest to oldest within the internal 256 KiB package budget and freezes an immutable handoff.
     /// `commit` is for a folder that is on no branch.
     public static func prepare(
