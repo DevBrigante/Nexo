@@ -12,6 +12,7 @@ struct AgentConnectionScreensTests {
     private final class ScriptedRunner: AgentCLIRunning, @unchecked Sendable {
         struct State {
             var executables: [String: String] = [:]
+            var searchHandler: (@Sendable (String) async -> [String])?
             var handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)?
             var recorded: [(executable: String, arguments: [String])] = []
         }
@@ -20,16 +21,23 @@ struct AgentConnectionScreensTests {
 
         init(
             executables: [String: String] = [:],
+            searchHandler: (@Sendable (String) async -> [String])? = nil,
             handler: (@Sendable (String, [String]) async throws(AgentCLIRunFailure) -> AgentCLIRunResult)? = nil
         ) {
-            state = Mutex(State(executables: executables, handler: handler))
+            state = Mutex(State(executables: executables, searchHandler: searchHandler, handler: handler))
         }
 
         var recorded: [(executable: String, arguments: [String])] {
             state.withLock { $0.recorded }
         }
 
-        func searchPaths(home: String) async -> [String] { ["/fake/bin"] }
+        func searchPaths(home: String) async -> [String] {
+            let searchHandler = state.withLock { $0.searchHandler }
+            if let searchHandler {
+                return await searchHandler(home)
+            }
+            return ["/fake/bin"]
+        }
 
         func findExecutable(named name: String, in paths: [String]) -> String? {
             state.withLock { $0.executables[name] }
@@ -39,6 +47,7 @@ struct AgentConnectionScreensTests {
             executable: String,
             arguments: [String],
             environment: [String: String],
+            workingDirectory: String?,
             timeout: Duration,
             outputLimit: Int
         ) async throws(AgentCLIRunFailure) -> AgentCLIRunResult {
@@ -63,7 +72,7 @@ struct AgentConnectionScreensTests {
         )
     }
 
-    // MARK: Menu & Panel Geometry
+    // MARK: Menu, Panel Geometry, and Design Board Measurements
 
     @Test func `Nexo menu item validates and opens the panel at exact board frames in regular and narrow windows`() async throws {
         let scene = Scene()
@@ -93,21 +102,83 @@ struct AgentConnectionScreensTests {
         #expect(scene.canvas.agentConnectionPanel == nil)
     }
 
-    // MARK: Confirmation Dialogs Geometry & Keyboard (03, 04, 09, 17)
+    @Test func `panel typography, first divider, divider-to-name, and note advances match board measurements`() {
+        typealias P = Metrics.AgentPanel
+        let bodyFont = Fonts.agentPanelBody
+        let naturalHeight = Fonts.naturalLineHeight(of: bodyFont)
+        let introSpacing = Fonts.lineSpacing(for: bodyFont, pitch: P.introLineHeight)
+        let noteSpacing = Fonts.lineSpacing(for: bodyFont, pitch: P.noteLineHeight)
 
-    @Test func `confirmation dialogs match board widths, focus first neutral button, and fit 640x480`() async throws {
+        // Entrelinha = 18 using Inter's actual line height (~1.21, not 1.25).
+        #expect(abs((naturalHeight + introSpacing) - 18) < 0.01)
+        #expect(abs((naturalHeight + noteSpacing) - 18) < 0.01)
+
+        // First divider at y = 144 from panel top:
+        // header (56) + header divider (1) + contentTop (19) + 3-line intro (3*natural + 2*spacing) + bottom padding (introToDivider + spacing)
+        let introBlockHeight = 3 * naturalHeight + 2 * introSpacing + (P.introToDivider + introSpacing)
+        let firstDividerY = P.header + Metrics.border + P.contentTop + introBlockHeight
+        #expect(abs(firstDividerY - 144) < 0.01)
+
+        // Divider top to CLI name top = 18 (1 pt divider + 17 pt gap).
+        #expect(Metrics.border + P.dividerToRow == 18)
+
+        // Note of 1 line until next item = 22; note of 3 lines until next item = 58.
+        let oneLineNoteAdvance = naturalHeight + (P.noteBottom + noteSpacing)
+        let threeLineNoteAdvance = 3 * naturalHeight + 2 * noteSpacing + (P.noteBottom + noteSpacing)
+        #expect(abs(oneLineNoteAdvance - 22) < 0.01)
+        #expect(abs(threeLineNoteAdvance - 58) < 0.01)
+    }
+
+    // MARK: Confirmation Dialogs Geometry, Copy, Height 460, No Trailing Slash (03, 04, 09, 17, Reinstall)
+
+    @Test func `confirmation dialogs match board widths, height 460 for 03, no trailing slash, and exact copy`() async throws {
         let scene = Scene()
         let paths = samplePaths()
         let claudePlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
             .buildInstallPlan(for: .claudeCode, executable: "/fake/claude", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
+        let claudeReinstallPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
+            .buildInstallPlan(for: .claudeCode, executable: "/fake/claude", inspection: .init(diskState: .appMoved, fingerprint: "f"))
         let agyPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner())
             .buildInstallPlan(for: .antigravity, executable: "/fake/agy", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
         let codexPlan = AgentConnectionService(paths: paths, runner: ScriptedRunner(), includesCodex: true)
             .buildInstallPlan(for: .codex, executable: "/fake/codex", inspection: .init(diskState: .notInstalled, fingerprint: "f"))
 
+        // 03 (`cliAsk`) height = 460 and command path has no trailing slash.
+        let ask03Content = DialogContent.cliAskClaude(plan: claudePlan)
+        #expect(!claudePlan.displayCommands.joined(separator: "\n").contains("/plugins/claude/"))
+        let dialog03 = DialogView(ask03Content, theme: .light) { _ in }
+        scene.canvas.show(dialog: dialog03)
+        scene.window.layoutIfNeeded()
+        #expect(dialog03.card.frame.width == 490)
+        #expect(dialog03.card.frame.height == 460)
+        scene.canvas.show(dialog: nil)
+
+        // Reinstall confirmation matches Design copy.
+        let reinstallContent = DialogContent.cliAskClaude(plan: claudeReinstallPlan)
+        #expect(reinstallContent.title == "Reinstalar o auxiliar no Claude Code?")
+        #expect(reinstallContent.buttons.map(\.title) == ["Agora não", "Reinstalar"])
+        let reinstallTexts = reinstallContent.blocks.compactMap { block -> String? in
+            if case .support(let text) = block { return text }
+            return nil
+        }
+        #expect(reinstallTexts == [
+            "Eles gravam nos mesmos lugares da instalação: ~/.claude/settings.json e ~/.claude/plugins/. Login e credenciais não são tocados.",
+            "Vale para todos os projetos, quando o Claude Code abrir de novo.",
+        ])
+
+        // 17 (`cliAskAgy`) explicitly names both helper and hook ("auxiliar e o gancho").
+        let ask17Content = DialogContent.cliAskAntigravity(plan: agyPlan)
+        let ask17Support = ask17Content.blocks.compactMap { block -> String? in
+            if case .support(let text) = block { return text }
+            return nil
+        }.joined(separator: " ")
+        #expect(ask17Support.contains("auxiliar"))
+        #expect(ask17Support.contains("gancho"))
+
         let cases: [(DialogContent, String, String)] = [
-            (.cliAskClaude(plan: claudePlan), "Agora não", "Instalar"),
-            (.cliAskAntigravity(plan: agyPlan), "Agora não", "Instalar"),
+            (ask03Content, "Agora não", "Instalar"),
+            (reinstallContent, "Agora não", "Reinstalar"),
+            (ask17Content, "Agora não", "Instalar"),
             (.cliAskCodex(plan: codexPlan), "Agora não", "Ligar"),
             (.cliRemove(agent: .claudeCode, channel: .production), "Voltar", "Remover"),
             (.cliRemove(agent: .antigravity, channel: .production), "Voltar", "Remover"),
@@ -124,19 +195,14 @@ struct AgentConnectionScreensTests {
             #expect(dialog.buttons.count == 2)
             #expect(dialog.buttons[0].label.text == firstButton)
             #expect(dialog.buttons[1].label.text == secondButton)
-            // Focus starts on the button that changes nothing.
             #expect(scene.window.firstResponder === dialog.buttons[0])
 
-            // Narrow 640 × 480 window keeps the whole card inside bounds.
             scene.window.setContentSize(Metrics.minWindow)
             scene.window.layoutIfNeeded()
             #expect(dialog.card.frame.minY >= Metrics.AgentDialog.minMargin)
             #expect(dialog.card.frame.maxY <= Metrics.minWindow.height - Metrics.AgentDialog.minMargin + 1)
 
-            // Dark theme applies cleanly.
             dialog.apply(.dark)
-
-            // Esc answers 0 (cancel).
             scene.esc()
             #expect(answered == 0)
 
@@ -145,34 +211,55 @@ struct AgentConnectionScreensTests {
         }
     }
 
-    // MARK: End-to-End Panel States & Closing During 05 (`cliInstalling`)
+    // MARK: Review Item 8 — Sticky Last Outcome & Stale Discover Protection
 
-    @Test func `closing panel while installing does not cancel command and shows 06 ready when reopened`() async throws {
+    @Test func `closing panel while installing keeps running, preserves last outcome on reopen, and stale discover cannot overwrite it`() async throws {
         let tempHome = TestFolder.new("home")
         try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
         let tempBase = TestFolder.new("base")
-        let claudeDir = tempBase.appending(path: "plugins/claude", directoryHint: .isDirectory).path(percentEncoded: false)
+        let claudeDir = AgentTextSanitizer.stripTrailingSlash(
+            tempBase.appending(path: "plugins/claude", directoryHint: .isDirectory).path(percentEncoded: false)
+        )
         let settingsFile = tempHome.appending(path: ".claude/settings.json", directoryHint: .notDirectory)
 
         let releaseInstall = AsyncStream<Void>.makeStream()
         let startedInstall = AsyncStream<Void>.makeStream()
-        let runner = ScriptedRunner(executables: ["claude": "/fake/claude"]) { _, arguments in
-            if arguments == ["--version"] {
-                return AgentCLIRunResult(exitCode: 0, stdout: "2.1.358\n", stderr: "")
-            }
-            if arguments.first == "plugin", arguments.dropFirst().first == "marketplace" {
-                startedInstall.continuation.yield()
-                for await _ in releaseInstall.stream { break }
+        let finishedInstall = AsyncStream<Void>.makeStream()
+        let releaseStaleDiscover = AsyncStream<Void>.makeStream()
+        let blockNextSearch = Mutex(false)
+
+        let runner = ScriptedRunner(
+            executables: ["claude": "/fake/claude"],
+            searchHandler: { _ in
+                let shouldBlock = blockNextSearch.withLock { flag -> Bool in
+                    let current = flag
+                    flag = false
+                    return current
+                }
+                if shouldBlock {
+                    for await _ in releaseStaleDiscover.stream { break }
+                }
+                return ["/fake/bin"]
+            },
+            handler: { _, arguments in
+                if arguments == ["--version"] {
+                    return AgentCLIRunResult(exitCode: 0, stdout: "2.1.358\n", stderr: "")
+                }
+                if arguments.first == "plugin", arguments.dropFirst().first == "marketplace" {
+                    startedInstall.continuation.yield()
+                    for await _ in releaseInstall.stream { break }
+                    return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+                }
+                if arguments.first == "plugin", arguments.dropFirst().first == "install" {
+                    try? FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    let json = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(claudeDir)\"}}},\"enabledPlugins\":{\"nexo@nexo-local\":true}}\n"
+                    try? Data(json.utf8).write(to: settingsFile)
+                    finishedInstall.continuation.yield()
+                    return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
+                }
                 return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
             }
-            if arguments.first == "plugin", arguments.dropFirst().first == "install" {
-                try? FileManager.default.createDirectory(at: settingsFile.deletingLastPathComponent(), withIntermediateDirectories: true)
-                let json = "{\"extraKnownMarketplaces\":{\"nexo-local\":{\"source\":{\"source\":\"directory\",\"path\":\"\(claudeDir)\"}}},\"enabledPlugins\":{\"nexo@nexo-local\":true}}\n"
-                try? Data(json.utf8).write(to: settingsFile)
-                return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
-            }
-            return AgentCLIRunResult(exitCode: 0, stdout: "ok\n", stderr: "")
-        }
+        )
 
         let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
         scene.controller.environment.agentCLIRunner = runner
@@ -185,38 +272,199 @@ struct AgentConnectionScreensTests {
             scene.canvas.agentConnectionPanel?.model.entries.first?.agent == .claudeCode
         })
 
-        // Trigger "Instalar…" -> opens 03 (`cliAsk`) and hides panel.
         let panel = try #require(scene.canvas.agentConnectionPanel)
         panel.model.onAction(.install, .claudeCode)
         #expect(await waitUntil(.seconds(10)) {
             scene.canvas.dialog?.title.text == "Instalar o auxiliar no Claude Code?"
         })
         let dialog = try #require(scene.canvas.dialog)
-        #expect(scene.window.firstResponder === dialog.buttons[0])
 
-        // Confirm "Instalar" -> reopens panel in 05 (`cliInstalling`).
+        // Arm a stale discover that starts while the install is still running.
+        blockNextSearch.withLock { $0 = true }
         dialog.buttons[1].onClick?()
         #expect(await waitUntil(.seconds(10)) {
             scene.canvas.agentConnectionPanel?.model.entries.first?.status == .installing
         })
         for await _ in startedInstall.stream { break }
 
-        // Close panel while command is still running: operation continues.
+        // Close panel while command is running, then reopen so a stale discover starts before finish.
         scene.controller.closeAgentConnectionPanel()
         #expect(scene.canvas.agentConnectionPanel == nil)
-        #expect(scene.controller.agentConnection.hasInFlightOperations)
+        #expect(scene.controller.openAgentConnectionPanel())
 
-        // Let the install finish while panel is closed, then reopen and verify 06 (`cliReady`).
+        // Finish the install while the stale discover is still blocked.
         releaseInstall.continuation.yield()
         releaseInstall.continuation.finish()
+        for await _ in finishedInstall.stream { break }
         #expect(await waitUntil(.seconds(10)) {
-            !scene.controller.agentConnection.hasInFlightOperations
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true)
         })
 
+        // Now release the stale discover: it MUST NOT overwrite `.ready(justInstalled: true)`.
+        releaseStaleDiscover.continuation.yield()
+        releaseStaleDiscover.continuation.finish()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
+
+        // Close and reopen: last outcome persists until the next action.
+        scene.controller.closeAgentConnectionPanel()
         #expect(scene.controller.openAgentConnectionPanel())
-        let reopened = try #require(scene.canvas.agentConnectionPanel)
-        #expect(reopened.model.entries.first?.status == .ready(justInstalled: true))
+        #expect(scene.canvas.agentConnectionPanel?.model.entries.first?.status == .ready(justInstalled: true))
     }
+
+    // MARK: Review Item 10 — Focus Ring Guard on Space/Return & Retry on Removal
+
+    @Test func `space and return ignore unfocused panel and retry on removal runs removal`() async throws {
+        let scene = Scene()
+        let paths = samplePaths()
+        let entries: [AgentEntryState] = [
+            AgentEntryState(agent: .claudeCode, executablePath: "/fake/claude", status: .removeFailed(message: "Não foi removido.", detail: nil)),
+            AgentEntryState(
+                agent: .antigravity,
+                executablePath: "/fake/agy",
+                status: .antigravityPartialInstall(folderPath: "/tmp/sample-user/.gemini/config/plugins/nexo", detail: "denied")
+            ),
+        ]
+        var triggered: [(AgentRowAction, AgentCLIKind)] = []
+        var closed = false
+        let model = AgentConnectionPanelModel(
+            theme: .light,
+            paths: paths,
+            entries: entries,
+            onAction: { triggered.append(($0, $1)) },
+            onClose: { closed = true }
+        )
+        let host = AgentConnectionPanelHostView(model: model)
+        scene.canvas.show(agentConnectionPanel: host)
+        scene.window.layoutIfNeeded()
+
+        // Without visible focus ring (initial state on open), Space and Return do NOTHING.
+        #expect(!model.showsFocusRing)
+        scene.key(" ")
+        scene.key("\r")
+        #expect(triggered.isEmpty)
+        #expect(!closed)
+
+        #expect(model.focusOrder == [.action(.claudeCode), .action(.antigravity), .secondary(.antigravity), .close])
+
+        // First Tab focuses Claude "Tentar de novo" on removal failure -> `.retryRemove`.
+        scene.key("\t")
+        #expect(model.showsFocusRing && model.focus == .action(.claudeCode))
+        scene.key("\r")
+        #expect(triggered.last?.0 == .retryRemove)
+        #expect(triggered.last?.1 == .claudeCode)
+
+        // Tab -> Antigravity action, Tab -> Mostrar no Finder, Space activates it.
+        scene.key("\t")
+        #expect(model.focus == .action(.antigravity))
+        scene.key("\t")
+        #expect(model.focus == .secondary(.antigravity))
+        scene.key(" ")
+        #expect(triggered.last?.0 == .revealInFinder("/tmp/sample-user/.gemini/config/plugins/nexo"))
+        #expect(triggered.last?.1 == .antigravity)
+
+        // Tab -> close X, Space activates close.
+        scene.key("\t")
+        #expect(model.focus == .close)
+        scene.key(" ")
+        #expect(closed)
+
+        // Theme switch propagates to panel model.
+        scene.window.appearance = NSAppearance(named: .darkAqua)
+        scene.canvas.viewDidChangeEffectiveAppearance()
+        #expect(model.theme == .dark)
+    }
+
+    // MARK: Review Item 11 — Preparing State, Double-Click Coalescing, Abort on Panel Close or Other Modal
+
+    @Test func `preparing shows status, coalesces double clicks, and aborts if panel closes or another dialog opens`() async throws {
+        let tempHome = TestFolder.new("home")
+        try FileManager.default.createDirectory(at: tempHome, withIntermediateDirectories: true)
+        let tempBase = TestFolder.new("base")
+
+        let holdVersion = Mutex(false)
+        let versionStarted = AsyncStream<Void>.makeStream()
+        let releaseVersion = Mutex<AsyncStream<Void>.Continuation?>(nil)
+        let versionCalls = Mutex(0)
+
+        let runner = ScriptedRunner(executables: ["claude": "/fake/claude"]) { _, arguments in
+            if arguments == ["--version"] {
+                versionCalls.withLock { $0 += 1 }
+                let shouldHold = holdVersion.withLock { $0 }
+                if shouldHold {
+                    let stream = AsyncStream<Void>.makeStream()
+                    releaseVersion.withLock { $0 = stream.continuation }
+                    versionStarted.continuation.yield()
+                    for await _ in stream.stream { break }
+                }
+                return AgentCLIRunResult(exitCode: 0, stdout: "2.1.358\n", stderr: "")
+            }
+            return AgentCLIRunResult(exitCode: 0, stdout: "", stderr: "")
+        }
+
+        let scene = Scene(base: tempBase, home: tempHome.path(percentEncoded: false))
+        scene.controller.environment.agentCLIRunner = runner
+        await scene.controller.start()
+        defer { scene.controller.shutDown() }
+
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .notInstalled()
+        })
+
+        // 1. Double-clicking "Instalar…" shows `.preparing` ("Preparando…") and runs prepareInstall ONLY ONCE.
+        let beforeCalls = versionCalls.withLock { $0 }
+        holdVersion.withLock { $0 = true }
+        let panel = try #require(scene.canvas.agentConnectionPanel)
+        panel.model.onAction(.install, .claudeCode)
+        panel.model.onAction(.install, .claudeCode)
+        #expect(panel.model.entries.first?.status == .preparing)
+        #expect(panel.model.presentations.first?.statusText == "Preparando…")
+        for await _ in versionStarted.stream { break }
+        #expect(versionCalls.withLock { $0 } == beforeCalls + 1)
+
+        // Closing panel while preparing aborts the prompt: dialog must NOT open when version finishes.
+        scene.controller.closeAgentConnectionPanel()
+        holdVersion.withLock { $0 = false }
+        releaseVersion.withLock { cont in
+            cont?.yield()
+            cont?.finish()
+            cont = nil
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(scene.canvas.dialog == nil)
+
+        // 2. Opening another modal while preparing also aborts the CLI confirmation dialog.
+        #expect(scene.controller.openAgentConnectionPanel())
+        #expect(await waitUntil(.seconds(10)) {
+            scene.canvas.agentConnectionPanel?.model.entries.first?.status == .notInstalled()
+        })
+        holdVersion.withLock { $0 = true }
+        scene.canvas.agentConnectionPanel?.model.onAction(.install, .claudeCode)
+        for await _ in versionStarted.stream { break }
+
+        let otherDialog = DialogView(
+            DialogContent(
+                title: "Outra pergunta",
+                text: "Texto",
+                secondary: "",
+                buttons: [.init(title: "Voltar"), .init(title: "OK")]
+            ),
+            theme: .light
+        ) { _ in }
+        scene.canvas.show(dialog: otherDialog)
+
+        holdVersion.withLock { $0 = false }
+        releaseVersion.withLock { cont in
+            cont?.yield()
+            cont?.finish()
+            cont = nil
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(scene.canvas.dialog === otherDialog)
+    }
+
+    // MARK: Handoff Refusals in Panel
 
     @Test func `the last refusal is below the name of who asked, also when it came with the panel closed`() async throws {
         let home = TestFolder.new("home")
@@ -241,58 +489,9 @@ struct AgentConnectionScreensTests {
         #expect(note(.claudeCode) == "Às 14:42, nada foi enviado: a conversa não foi identificada.")
         #expect(note(.antigravity) == nil)
 
-        // As the service tells it, with the panel open.
-        let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .unreadable)
+        // As the service tells it, with the panel open (including `.notGathered`).
+        let toAntigravity = HandoffRefusal(terminal: TerminalID(), from: [.claudeCode], to: .antigravity, reason: .notGathered)
         scene.controller.connection.onHandoffRefused?(toAntigravity)
-        #expect(note(.antigravity)?.hasSuffix(", nada foi enviado: não deu para ler a conversa.") == true)
-    }
-
-    @Test func `panel keyboard Tab navigation cycles through actions and close button, and dark theme updates model`() async throws {
-        let scene = Scene()
-        let paths = samplePaths()
-        let entries: [AgentEntryState] = [
-            AgentEntryState(agent: .claudeCode, executablePath: "/fake/claude", status: .ready(justInstalled: false)),
-            AgentEntryState(
-                agent: .antigravity,
-                executablePath: "/fake/agy",
-                status: .antigravityPartialInstall(folderPath: "/tmp/sample-user/.gemini/config/plugins/nexo", detail: "denied")
-            ),
-        ]
-        var triggered: [(AgentRowAction, AgentCLIKind)] = []
-        var closed = false
-        let model = AgentConnectionPanelModel(
-            theme: .light,
-            paths: paths,
-            entries: entries,
-            onAction: { triggered.append(($0, $1)) },
-            onClose: { closed = true }
-        )
-        let host = AgentConnectionPanelHostView(model: model)
-        scene.canvas.show(agentConnectionPanel: host)
-        scene.window.layoutIfNeeded()
-
-        #expect(model.focusOrder == [.action(.claudeCode), .action(.antigravity), .secondary(.antigravity), .close])
-
-        // Tab -> Claude Remover…, Tab -> Antigravity Tentar de novo, Tab -> Mostrar no Finder, Space activates it.
-        scene.key("\t")
-        #expect(model.showsFocusRing && model.focus == .action(.claudeCode))
-        scene.key("\t")
-        #expect(model.focus == .action(.antigravity))
-        scene.key("\t")
-        #expect(model.focus == .secondary(.antigravity))
-        scene.key(" ")
-        #expect(triggered.last?.0 == .revealInFinder("/tmp/sample-user/.gemini/config/plugins/nexo"))
-        #expect(triggered.last?.1 == .antigravity)
-
-        // Tab -> close X, Space activates close.
-        scene.key("\t")
-        #expect(model.focus == .close)
-        scene.key(" ")
-        #expect(closed)
-
-        // Theme switch propagates to panel model.
-        scene.window.appearance = NSAppearance(named: .darkAqua)
-        scene.canvas.viewDidChangeEffectiveAppearance()
-        #expect(model.theme == .dark)
+        #expect(note(.antigravity)?.hasSuffix(", nada foi enviado: não deu para reunir o trabalho.") == true)
     }
 }
