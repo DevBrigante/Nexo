@@ -2221,7 +2221,7 @@ public actor ServiceCore {
                     return nil
                 }
                 core.wires.isIn(look.conversation, who)
-                if look.isFree { core.wires.endedTurn(who) }
+                if look.isOver { core.wires.endedTurn(who) }
                 guard !core.isOpenElsewhere(look.conversation, of: .codex, than: who) else {
                     core.wires.hold(for: who, .openElsewhere)
                     return nil
