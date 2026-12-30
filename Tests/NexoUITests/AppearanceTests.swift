@@ -143,6 +143,7 @@ struct ContrastTests {
             ("ring of the keyboard", t.accent, t.dialogBackground),
             ("ring of the keyboard on the canvas", t.accent, t.canvas),
             ("switch that is off", t.trackBorder, t.dialogBackground),
+            ("map inactive terminal", t.mapInactiveTerminal, t.mapSurface),
             ("wire", t.wire, t.canvas),
             ("paused wire", t.wirePaused, t.canvas),
             ("wire that may type", t.wireTyping, t.canvas),
