@@ -52,6 +52,8 @@ final class ServiceConnection {
     private var isRecovering = false
     /// The folders of removals that stopped halfway, as the service last told.
     private(set) var stranded: [StrandedFolder] = []
+    /// What the agents wait for the person to say, from the oldest to the newest.
+    private(set) var handoffs: [HandoffQuestion] = [] { didSet { if handoffs != oldValue { onHandoffsChange?() } } }
     /// The ones that wait where Nexo put them, and that the person already saw. The service goes on telling them.
     private var seenFolders: [StrandedFolder] = []
     /// The ones that the person dismissed, wherever they are said to be now. One leaves when the service did not take it.
@@ -74,6 +76,8 @@ final class ServiceConnection {
     var onTerminalsChange: (() -> Void)?
     /// What the service says of one terminal. `terminals` already counts on it.
     var onNotice: ((ServiceNotice) -> Void)?
+    /// Whenever `handoffs` changes.
+    var onHandoffsChange: (() -> Void)?
     /// The service is gone. The terminals come back with the next one.
     var onLost: (() -> Void)?
     /// After `onLost`, there is another one.
@@ -135,8 +139,18 @@ final class ServiceConnection {
         client?.close()
         if case .ended = state {} else { state = .disconnected }
         terminals = []
+        handoffs = []
         onTerminalsChange?()
     }
+
+    /// What the person said. The question leaves at once, and a yes is good for the text that was ready when it came.
+    func answer(_ question: HandoffQuestion, allow: Bool) {
+        guard let client, handoffs.contains(question) else { return }
+        settle(question.id)
+        client.post(.answerHandoff(question.id, allow: allow))
+    }
+
+    private func settle(_ id: UUID) { handoffs.removeAll { $0.id == id } }
 
     @MainActor
     private final class RestoreReply {
@@ -648,6 +662,8 @@ final class ServiceConnection {
         case .storage(let saved): saved ? notices.dismiss(.textNotSaved) : notices.notify(.textNotSaved)
         case .textRemoval(let done): done ? notices.dismiss(.textNotRemoved) : notices.notify(.textNotRemoved)
         case .replacementRefused: break
+        case .handoffAsked(let question): if !handoffs.contains(where: { $0.id == question.id }) { handoffs.append(question) }
+        case .handoffSettled(let id): settle(id)
         }
     }
 
@@ -660,6 +676,7 @@ final class ServiceConnection {
         state = .disconnected
         terminalsBefore = terminals
         terminals = []
+        handoffs = []
         onTerminalsChange?()
         onWaiting?(false)
         if !isEnding { recover() }
@@ -706,6 +723,7 @@ final class ServiceConnection {
             client?.close()
             state = .ended
             terminals = []
+            handoffs = []
             onTerminalsChange?()
             return .ended
         }

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Checks an assembled Nexo.app: no library of someone else loads in it, the service has no options, and only its own window
-# talks to it. Prints no path. Ends with 0 only when nothing failed and the socket was proved, and with 75 when nothing failed
+# Checks an assembled Nexo.app: no library of someone else loads in it, the service has no options, only its own window talks
+# to it, and the helper of the agents gets nothing outside a terminal of Nexo. Prints no path. Ends with 0 only when nothing failed and the socket was proved, and with 75 when nothing failed
 # but this Mac refuses the socket. With System Integrity Protection off the libraries cannot be proved: it says so, and goes on.
 set -euo pipefail
 export LC_ALL=C
@@ -15,6 +15,7 @@ app=$(cd "$1" && pwd)
 probes=$(cd "$(dirname "$0")/probes" && pwd)
 window="$app/Contents/MacOS/Nexo"
 service="$app/Contents/MacOS/nexo-service"
+helper="$app/Contents/MacOS/nexo-mcp"
 
 # The path of a socket has at most 103 bytes, and the temporary folder may take most of them.
 temporary=${TMPDIR:-/tmp}
@@ -53,7 +54,7 @@ run() {
 }
 
 # 1. The signature.
-for program in "$window" "$service"; do
+for program in "$window" "$service" "$helper"; do
     name=$(basename "$program")
     codesign --verify --strict "$program" 2>/dev/null || fail "$name: invalid signature"
     codesign -d --verbose=2 "$program" 2>&1 | grep -E '^CodeDirectory .*flags=0x[0-9a-f]+\([^)]*runtime' >/dev/null ||
@@ -91,6 +92,8 @@ keeps_out() {
 # An option makes the service leave at once, long after the libraries are in.
 loads "$work/unprotected" --probe || fail "the test library does not load even without the protection (SIP: $sip)"
 keeps_out nexo-service "$service" --probe
+keeps_out nexo-mcp "$helper" --probe
+[ "$code" = 64 ] || fail "nexo-mcp: takes an option"
 keeps_out Nexo "$window" --check-resources
 [ "$code" = 0 ] || fail "Nexo: does not start with DYLD_INSERT_LIBRARIES set (SIP: $sip)"
 if [ "$sip" = disabled ]; then
@@ -108,7 +111,8 @@ refuses --trust 00
 refuses --store
 refuses --plugged-in
 refuses --shell /usr/bin/false
-for option in --store --plugged-in "--trust 00" "--shell /usr/bin/false"; do
+refuses --agents /
+for option in --store --plugged-in "--trust 00" "--shell /usr/bin/false" "--agents /"; do
     # shellcheck disable=SC2086
     refuses $option --descriptors 3
     # shellcheck disable=SC2086
@@ -140,4 +144,28 @@ closed
 {"body":{"ok":{"terminals":[],"version":N}},"n":1}'
 [ "$(sed -E 's/"version":[0-9]+/"version":N/' "$work/output")" = "$expected" ] ||
     fail "nexo-service: another program gets more than the version"
+
+# 5. The other socket: this script runs in no terminal of that service, so the helper is told only that. By now the service may
+# have left by itself, and then the window starts another.
+# asks: one request, and the input stays open until the answer comes, because the helper leaves with whoever started it.
+asks() {
+    {
+        echo '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"previous_context","arguments":{}}}'
+        for ((j = 0; j < 80; j++)); do
+            if [ -s "$work/output" ]; then break; fi
+            sleep 0.1
+        done
+    } | "$helper"
+}
+answer() { printf '{"id":1,"jsonrpc":"2.0","result":{"content":[{"text":"%s","type":"text"}],"isError":true}}' "$1"; }
+closed=$(answer "O Nexo não está aberto, ou não aceita pedidos de agentes.")
+unrecognized=$(answer "O Nexo não reconheceu este agente em nenhum dos seus terminais. Nada foi enviado.")
+for tries in 1 2 3; do
+    run asks
+    [ "$code" = 0 ] || fail "nexo-mcp: did not answer"
+    if [ "$(cat "$work/output")" != "$closed" ] || [ "$tries" = 3 ]; then break; fi
+    run "$window" --check-service
+    [ "$code" = 0 ] || fail "Nexo: does not confirm its own service"
+done
+[ "$(cat "$work/output")" = "$unrecognized" ] || fail "nexo-service: a program outside its terminals is not refused"
 if [ "$sip" != disabled ]; then echo "protection: ok"; fi

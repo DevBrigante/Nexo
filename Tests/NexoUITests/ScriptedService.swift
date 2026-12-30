@@ -17,6 +17,8 @@ final class ScriptedService: Sendable {
         /// The shell exits right behind the answer to `open`.
         var exitsAtOnce = false
         fileprivate(set) var isOpening = false
+        /// What the window said to each question of an agent.
+        fileprivate(set) var handoffAnswers: [UUID: Bool] = [:]
     }
 
     let script = Mutex(Script())
@@ -64,6 +66,9 @@ final class ScriptedService: Sendable {
             }
         case .inspectFolder(let folder, _): send(FolderReport.ready(path: folder, git: .notChecked), call.n, channel)
         case .clock: send(0, call.n, channel)
+        case .answerHandoff(let id, let allow):
+            script.withLock { $0.handoffAnswers[id] = allow }
+            send(Done(), call.n, channel)
         default:
             let refusal = Result<Done, NexoError>.failure(.serviceUnavailable)
             if let frame = try? Message.encode(refusal, n: call.n) { channel.send(frame) }

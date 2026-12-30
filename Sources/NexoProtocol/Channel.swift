@@ -1,3 +1,4 @@
+import CNexoPosix
 import Dispatch
 import Foundation
 
@@ -234,6 +235,25 @@ public final class Channel: @unchecked Sendable {
             var count: Int
             repeat { count = recv(descriptor, &byte, 1, MSG_PEEK | MSG_DONTWAIT) } while count < 0 && errno == EINTR
             return count > 0 || (count < 0 && errno == EAGAIN)
+        }
+    }
+
+    /// Who used the other side last, as long as that process opened it by itself. `nil` when it did not, which is how one gets a
+    /// socket from another, and when it has exited.
+    package var ownPeer: ProcessToken? {
+        lock.withLock {
+            // As in `closeNow`, the number is still of this socket.
+            guard !closed, let peer = ProcessToken(peerOf: descriptor), peer.opened(peerOf: descriptor) else { return nil }
+            return peer
+        }
+    }
+
+    /// Whether macOS confirms that who used the other side last runs this code.
+    func isPeer(running code: CodeHash) -> Bool {
+        lock.withLock {
+            var identity = audit_token_t()
+            guard !closed, nexo_peer_token(descriptor, &identity) == 0 else { return false }
+            return code.isRunning(in: identity)
         }
     }
 

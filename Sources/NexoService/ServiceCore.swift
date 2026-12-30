@@ -25,6 +25,7 @@ public actor ServiceCore {
     private let maker: WorktreeMaker
     private let comparer: WorktreeComparer
     private let integrator: WorktreeIntegrator
+    private let findConversation: ConversationFinding
     private let localFiles = LocalFileRequests()
     private let store: TerminalStore?
     private let git: LocalGit
@@ -60,6 +61,10 @@ public actor ServiceCore {
     private var lastOpening = 0
     /// How many times one waited. For the tests, which have to know when.
     private(set) var waitsForOpenings = 0
+    /// What the agents ask the person for, and who waits for each answer.
+    private let desk: HandoffDesk
+    private var waiters: [UUID: (answer: CheckedContinuation<Result<Void, AgentFailure>, Never>, limit: Task<Void, Never>)] = [:]
+    private var packageEnd: Task<Void, Never>?
     /// Since when nothing the shells started is alive, with no window.
     private var quietSince: SuspendingClock.Instant?
 
@@ -94,6 +99,10 @@ public actor ServiceCore {
         var localFilesLimit = Duration.seconds(10 * 60)
         /// How long a removal waits for the shells on their way. macOS may be asking the person about a folder.
         var openingLimit = Duration.seconds(45)
+        /// How long an agent waits for the person. Whoever started it gives up on it after 3 minutes, and everything else that
+        /// the request needs has to fit in them too.
+        var handoffLimit = Duration.seconds(140)
+        var handoffs = HandoffDesk.Limits()
     }
 
     /// Without a `store`, everything stays in memory.
@@ -118,7 +127,8 @@ public actor ServiceCore {
         findPlace: @escaping FolderPlacing = WorktreeReader.localPlace(),
         maker: WorktreeMaker = WorktreeMaker(git: GitCommand()),
         comparer: WorktreeComparer = WorktreeComparer(git: GitCommand()),
-        integrator: WorktreeIntegrator? = nil
+        integrator: WorktreeIntegrator? = nil,
+        findConversation: @escaping ConversationFinding = ConversationFinder.ofAccount().current()
     ) {
         queue = DispatchSerialQueue(label: "nexo.core")
         self.shell = shell
@@ -134,6 +144,8 @@ public actor ServiceCore {
         self.maker = maker
         self.comparer = comparer
         self.integrator = integrator ?? WorktreeIntegrator(git: GitCommand(), maker: maker)
+        self.findConversation = findConversation
+        desk = HandoffDesk(limits: timing.handoffs)
         self.git = git
         self.idleTimeout = idleTimeout
         self.onFinish = onFinish
@@ -155,6 +167,8 @@ public actor ServiceCore {
         let channel: Channel
         var attached: Set<TerminalID> = []
         var versionMismatch = false
+        /// It asked for the terminals, and shows what is asked about them.
+        var hasList = false
         /// Attached, but without output until their snapshot goes out. One at a time and in this order, so that none waits
         /// forever, no matter how many there are or how much they print.
         var awaitingSnapshot: [TerminalID] = []
@@ -227,6 +241,7 @@ public actor ServiceCore {
         localFiles.cancel(channel)
         windows[key] = nil
         comparer.cancel(connection: key)
+        if !hasWindowToAsk { settle(desk.endQuestions(), as: .noWindow) }
         checkIdle()
     }
 
@@ -432,6 +447,8 @@ public actor ServiceCore {
                 send(answer, call.n, window)
                 didFinishOpening(opening)
             }
+        case .answerHandoff(let id, let allow):
+            send(answerHandoff(id, allow), call.n, window)
         }
     }
 
@@ -500,6 +517,8 @@ public actor ServiceCore {
         if phase != .readOnly, !loaded.isUnread { loaded = TerminalStore.Loaded() }
         if storageFailing { send(.storage(saved: false), window) }
         if hasTextToRemove { send(.textRemoval(done: false), window) }
+        window.hasList = true
+        for question in desk.questions { send(.handoffAsked(question), window) }
     }
 
     private func send(_ result: Result<some Encodable, NexoError>, _ n: Int, _ window: Window) {
@@ -567,6 +586,10 @@ public actor ServiceCore {
         var readingBranchOf: String?
         /// Counts these readings. The person may leave a folder and come back before the first one ends.
         var branchReading = 0
+        /// The agents that were in front, for as long as this service lives.
+        var trail = AgentTrail()
+        /// Of the one in front now.
+        var isFindingConversation = false
 
         /// Goes up with the output. The text on the disk is the one of `savedRevision`.
         var textRevision = 0
@@ -761,6 +784,7 @@ public actor ServiceCore {
                 terminal.kept = terminal.entry
                 terminal.textSave?.cancel()
                 terminal.textSave = nil
+                endHandoffs(as: .noWindow) { $0.terminal == state.id }
             } else {
                 if terminal.kept != nil {
                     terminal.kept = nil
@@ -877,6 +901,7 @@ public actor ServiceCore {
         guard let terminal = terminals[id] else { return }
         guard terminal.isUntouched || terminal.kept != nil else { return remove(id, terminating: false) }
         linger(terminal)
+        endHandoffs(as: .unavailable) { $0.terminal == id }
         terminal.isUntouched = false
         terminal.process = nil
         terminal.state.pid = 0
@@ -1138,6 +1163,8 @@ public actor ServiceCore {
         guard let terminal = terminals.removeValue(forKey: id) else { return }
         terminal.textSave?.cancel()
         linger(terminal)
+        endHandoffs(as: .unavailable) { $0.terminal == id }
+        desk.forget(id)
         if terminating {
             terminate(terminal)
             forget([id])
@@ -1227,9 +1254,11 @@ public actor ServiceCore {
             guard let terminal = terminals[id] else { continue }
             if refresh(terminal) { notify(.changed(terminal.state)) }
             if terminal.state.program != nil { quietSince = nil }
+            follow(terminal)
             // Without a window, only the program matters, and it is no reason to keep going to the disk.
             if !windows.isEmpty { readBranch(terminal) }
         }
+        endHandoffs(as: .unavailable) { !$0.run.isAlive }
         updatePower()
     }
 
@@ -1250,6 +1279,174 @@ public actor ServiceCore {
             guard terminal.state.folder == folder, terminal.state.branch != branch else { return }
             terminal.state.branch = branch
             notify(.changed(terminal.state))
+        }
+    }
+
+    // MARK: What an agent asks for
+
+    /// Keeps who is in front and the conversation it is in. The last look comes after the last output, and so after the last
+    /// change of conversation.
+    private func follow(_ terminal: LiveTerminal) {
+        guard terminal.state.agent != nil, let seen = terminal.process?.agentInFront() else { return }
+        let id = terminal.state.id
+        terminal.trail.note(seen, at: now(), .now)
+        // The text was for the agent that was there before.
+        endHandoffs(as: .unavailable) { $0.terminal == id && $0.run != seen.run }
+        guard !terminal.isFindingConversation else { return }
+        terminal.isFindingConversation = true
+        Task {
+            await findConversation(of: seen, in: terminal)
+            terminal.isFindingConversation = false
+        }
+    }
+
+    private func findConversation(of seen: SeenAgent, in terminal: LiveTerminal) async {
+        let reading = await findConversation(seen)
+        terminal.trail.know(reading, of: seen.run)
+    }
+
+    /// Who an agent has to descend from. The ones set aside too: that nobody can see them is an answer, and not a doubt.
+    func shells() -> [AgentCaller.Shell] {
+        terminals.values.compactMap { terminal in
+            terminal.process.map { AgentCaller.Shell(terminal: terminal.state.id, pid: $0.pid) }
+        }
+    }
+
+    /// The terminal that the agent was recognized in, still the same one and with its shell.
+    private func terminal(of asker: HandoffAsker) -> LiveTerminal? {
+        terminals[asker.terminal].flatMap { $0.order == asker.order && $0.process != nil ? $0 : nil }
+    }
+
+    /// Counts the request, whatever comes of it.
+    func admit(_ caller: AgentCaller) throws(AgentFailure) -> HandoffAsker {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard let terminal = terminals[caller.terminal], terminal.process?.pid == caller.shell.pid else {
+            throw AgentFailure(.unrecognized)
+        }
+        guard desk.admit(caller.terminal, at: .now) else { throw AgentFailure(.tooMany) }
+        return HandoffAsker(terminal: caller.terminal, order: terminal.order, run: caller.run)
+    }
+
+    /// True with a yes, also after waiting for the one of a question that was already open. False when there is no text yet, and
+    /// then `place` is where to bring it.
+    func startHandoff(_ asker: HandoffAsker, _ place: UUID) async throws(AgentFailure) -> Bool {
+        let terminal = try live(asker)
+        let (start, replaced) = desk.start(asker, hasWindow: terminal.kept == nil && hasWindowToAsk, waiter: place, at: .now)
+        settle([replaced].compactMap(\.self), as: .unavailable)
+        switch start {
+        case .allowed: return true
+        case .prepare: return false
+        case .refused(let reason): throw AgentFailure(reason)
+        case .joined:
+            try await waitForPerson(place).get()
+            return true
+        }
+    }
+
+    private func live(_ asker: HandoffAsker) throws(AgentFailure) -> LiveTerminal {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard let terminal = terminal(of: asker), asker.run.isAlive else { throw AgentFailure(.unavailable) }
+        return terminal
+    }
+
+    struct EarlierWork: Sendable {
+        /// From the oldest to the newest.
+        let conversations: [PastConversation]
+        /// There were others before, and nobody remembers them.
+        let hasLostOldest: Bool
+        let folder: String
+        let branch: String?
+    }
+
+    /// What was said in this terminal before who asks. Still nothing of it was read.
+    func earlierWork(for caller: AgentCaller, _ asker: HandoffAsker) async throws(AgentFailure) -> EarlierWork {
+        let terminal = try live(asker), seen = SeenAgent(agent: caller.agent, run: caller.run)
+        // It may have asked before anyone looked, and in the same conversation as an earlier one.
+        terminal.trail.note(seen, at: now(), .now)
+        terminal.trail.heard(from: seen.run)
+        await findConversation(of: seen, in: terminal)
+        guard try live(asker) === terminal else { throw AgentFailure(.unavailable) }
+        return EarlierWork(
+            conversations: try terminal.trail.conversations(before: caller.chain), hasLostOldest: terminal.trail.hasLostOldest,
+            folder: terminal.state.folder, branch: terminal.state.branch
+        )
+    }
+
+    /// The text is ready, and from here on it does not change. Returns with a yes.
+    func askPerson(_ place: UUID, about package: HandoffPackage, from agents: [Agent], to agent: Agent) async throws(AgentFailure) {
+        guard phase != .ending else { throw AgentFailure(.serviceEnding) }
+        guard hasWindowToAsk else { throw AgentFailure(.noWindow) }
+        guard let question = desk.ask(place, about: package, from: agents, to: agent, at: .now) else {
+            throw AgentFailure(.unavailable)
+        }
+        for window in windows.values where window.hasList { send(.handoffAsked(question), window) }
+        expirePackages()
+        try await waitForPerson(place).get()
+    }
+
+    /// Right after the question, with nothing to wait for in between: an answer has to find who waits for it. Cancelling the task
+    /// leaves the question on the screen.
+    private func waitForPerson(_ place: UUID) async -> Result<Void, AgentFailure> {
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { answer in
+                waiters[place] = (answer, Task {
+                    try? await Task.sleep(for: timing.handoffLimit)
+                    if !Task.isCancelled { leaveHandoff(place) }
+                })
+            }
+        } onCancel: {
+            Task { await self.leaveHandoff(place) }
+        }
+    }
+
+    /// Whoever is in this place does not wait anymore.
+    func leaveHandoff(_ place: UUID) {
+        desk.leave(place)
+        resume(place, .failure(AgentFailure(.noAnswer)))
+    }
+
+    private func resume(_ place: UUID, _ result: Result<Void, AgentFailure>) {
+        guard let (answer, limit) = waiters.removeValue(forKey: place) else { return }
+        limit.cancel()
+        answer.resume(returning: result)
+    }
+
+    /// Right before a part of it leaves. `nil` without a yes that still holds.
+    func package(for asker: HandoffAsker) -> HandoffPackage? {
+        guard (try? live(asker)) != nil else { return nil }
+        return desk.package(for: asker, at: .now)
+    }
+
+    /// None stays in memory past its time.
+    private func expirePackages() {
+        guard packageEnd == nil else { return }
+        packageEnd = Task {
+            while let end = desk.nextEnd {
+                try? await Task.sleep(until: end, clock: .continuous)
+                settle(desk.expire(at: .now), as: .unavailable)
+            }
+            packageEnd = nil
+        }
+    }
+
+    private var hasWindowToAsk: Bool { windows.values.contains { $0.hasList } }
+
+    private func answerHandoff(_ id: UUID, _ allow: Bool) -> Result<Done, NexoError> {
+        endHandoffs(as: .unavailable) { !$0.run.isAlive }
+        guard let settled = desk.answer(id, allow: allow, at: .now) else { return .failure(.tooLate) }
+        notify(.handoffSettled(settled.id))
+        if let place = settled.waiter { resume(place, allow ? .success(()) : .failure(AgentFailure(.denied))) }
+        return .success(Done())
+    }
+
+    private func endHandoffs(as reason: AgentRefusal, where isOver: (HandoffAsker) -> Bool) {
+        settle(desk.end(where: isOver), as: reason)
+    }
+
+    private func settle(_ settled: [HandoffDesk.Settled], as reason: AgentRefusal) {
+        for one in settled {
+            notify(.handoffSettled(one.id))
+            if let waiter = one.waiter { resume(waiter, .failure(AgentFailure(reason))) }
         }
     }
 
@@ -1589,6 +1786,7 @@ public actor ServiceCore {
     /// back.
     private func closeShells() {
         phase = .ending
+        endHandoffs(as: .serviceEnding) { _ in true }
         maker.stop()
         comparer.stop()
         integrator.stop()

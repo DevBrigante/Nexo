@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .executable(name: "Nexo", targets: ["Nexo"]),
         .executable(name: "nexo-service", targets: ["nexo-service"]),
+        .executable(name: "nexo-mcp", targets: ["nexo-mcp"]),
     ],
     dependencies: [
         // The 1.99.6 with a fix. `Vendor/SwiftTerm/UPSTREAM.txt` tells why, and how to go back to the official one.
@@ -23,6 +24,7 @@ let package = Package(
         .target(name: "NexoUpdate"),
         .target(name: "NexoProtocol", dependencies: ["CNexoPosix"]),
         .target(name: "NexoProcess", dependencies: ["CNexoPosix", "NexoProtocol"]),
+        .target(name: "NexoMCP", dependencies: ["NexoProtocol"]),
         .target(name: "NexoTerminal", dependencies: [.product(name: "SwiftTerm", package: "SwiftTerm")]),
         .target(
             name: "NexoService",
@@ -39,6 +41,7 @@ let package = Package(
         ),
         .executableTarget(name: "Nexo", dependencies: ["NexoUI"]),
         .executableTarget(name: "nexo-service", dependencies: ["NexoService"]),
+        .executableTarget(name: "nexo-mcp", dependencies: ["NexoMCP"]),
         .testTarget(name: "NexoStorageTests", dependencies: ["NexoStorage", "NexoTestSupport"]),
         // Stands for the real agents in the tests, and never goes into the app.
         .executableTarget(name: "fake-agent"),
@@ -46,11 +49,12 @@ let package = Package(
         .executableTarget(name: "fake-peer", dependencies: ["NexoProtocol"]),
         .target(name: "NexoTestSupport", dependencies: ["CNexoPosix", "NexoProtocol", "NexoService"], path: "Tests/NexoTestSupport"),
         .testTarget(name: "NexoProtocolTests", dependencies: ["NexoProtocol", "NexoTestSupport", "fake-peer"]),
+        .testTarget(name: "NexoMCPTests", dependencies: ["NexoMCP", "NexoProtocol", "NexoTestSupport", "nexo-mcp"]),
         .testTarget(
             name: "NexoServiceTests",
             dependencies: [
                 "NexoService", "NexoStorage", "NexoCanvas", "NexoProtocol", "NexoProcess", "NexoTestSupport", "CNexoPosix", "nexo-service",
-                "fake-agent", "fake-peer",
+                "nexo-mcp", "fake-agent", "fake-peer",
             ],
             resources: [.copy("V1")]
         ),

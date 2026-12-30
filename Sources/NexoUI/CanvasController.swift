@@ -657,7 +657,8 @@ final class CanvasController {
             updateSecureInput()
             if frameView != nil { onMapChange?() }
         case .event(.ended(let id)): removeTerminal(id)
-        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .disconnected: break
+        case .event(.storage), .event(.textRemoval), .event(.replacementRefused), .event(.handoffAsked),
+             .event(.handoffSettled), .disconnected: break
         }
     }
 

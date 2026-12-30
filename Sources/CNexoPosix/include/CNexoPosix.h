@@ -37,6 +37,19 @@ int nexo_peer_token(int descriptor, audit_token_t *token);
 int nexo_peer_opened_socket(int descriptor, pid_t peer);
 /// 1 also when the system does not tell.
 int nexo_is_traced(pid_t pid);
+
+/// A process as it is now, all from one look of the system. The number may be of another process later, and only together with
+/// when it started does it tell which one this is.
+struct nexo_process {
+    pid_t pid, parent;
+    int64_t start_seconds;
+    int32_t start_microseconds;
+    /// Of its controlling terminal, and -1 without one.
+    int32_t terminal;
+};
+/// Works for the processes of any user. With ESRCH the process has exited, even if nobody has noticed it yet.
+int nexo_read_process(pid_t pid, struct nexo_process *found);
+
 /// Puts /dev/null in the place of 0, 1 and 2 when they are sockets, so that this process never uses one it did not open.
 int nexo_drop_standard_sockets(void);
 

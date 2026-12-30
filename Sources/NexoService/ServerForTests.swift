@@ -12,6 +12,9 @@ extension Server {
     /// `--trust <hash>` says which program is the window, in the place of the `Nexo` in the same folder.
     /// `--store` keeps the terminals in the folder of `NEXO_HOME`, as the service of the app does. `--plugged-in` does not
     /// depend on where the Mac is plugged. All of them come before `--shell`.
+    ///
+    /// `--agents <home>` also opens the socket of the agents, in the folder of `NEXO_HOME`. The conversations are the ones of
+    /// Claude Code in `home`, and the text only has their names.
     static func runForTests(_ arguments: [String]) -> Int32 {
         let options = Array(arguments.prefix { $0 != "--shell" })
         func value(of option: String) -> String? {
@@ -32,7 +35,17 @@ extension Server {
         }
         let shell = shell(from: arguments)
         let power = MacPower(assumesPluggedIn: options.contains("--plugged-in"))
-        let core = ServiceCore(shell: { shell }, store: store, onFinish: { exit(0) }, power: power)
+        let finder = value(of: "--agents").map { ConversationFinder(home: URL(filePath: $0, directoryHint: .isDirectory)) }
+        let core = ServiceCore(
+            shell: { shell }, store: store, onFinish: { exit(0) }, power: power,
+            findConversation: (finder ?? .ofAccount()).current()
+        )
+        if let finder {
+            guard let address = ServiceAddress.given(), (try? address.prepareFolder()) != nil,
+                  let listener = try? address.startListeningToAgents() else { return EX_UNAVAILABLE }
+            let door = AgentDoor(core: core, writer: NamesOnly(), sources: .local(finder))
+            accept(from: listener) { await door.receive($0) }
+        }
         let reception = Reception(core: core, gate: StrangerGate(), check: PeerCheck(expected: window))
         answerSignals(core, reception)
         for descriptor in inherited {
@@ -58,6 +71,17 @@ extension Server {
         shell.environment["SHELL"] = shell.path
         shell.options = Array(arguments[(i + 2)...])
         return shell
+    }
+}
+
+/// Writes which conversations, branch and files came to it, and nothing that is in them.
+private struct NamesOnly: HandoffWriting {
+    func prepare(_ contents: HandoffContents) throws(AgentFailure) -> HandoffPackage {
+        let sources = contents.sources.map { "\($0.agent.rawValue) \($0.id)" }
+        let text = (sources + [contents.branch ?? "-"] + contents.files.map(\.path)).joined(separator: "\n")
+        return HandoffPackage(size: text.utf8.count, leftOutBeginning: false) { cursor, _ in
+            cursor == nil ? HandoffPage(text: text, next: nil, wasCut: false) : nil
+        }
     }
 }
 

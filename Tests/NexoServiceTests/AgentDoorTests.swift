@@ -1,0 +1,487 @@
+import Foundation
+@testable import NexoProcess
+@testable import NexoProtocol
+@testable import NexoService
+import Synchronization
+import Testing
+
+/// Writes a text of two pages, in the place of the real reading. Each one says which writing it came from.
+private final class Writer: HandoffWriting {
+    private let state = Mutex<(contents: [HandoffContents], package: Result<HandoffPackage, AgentFailure>?)>(([], nil))
+    var contents: [HandoffContents] { state.withLock { $0.contents } }
+    var count: Int { contents.count }
+    /// In the place of the two pages.
+    func answer(_ package: Result<HandoffPackage, AgentFailure>?) { state.withLock { $0.package = package } }
+
+    func prepare(_ contents: HandoffContents) throws(AgentFailure) -> HandoffPackage {
+        let (count, package) = state.withLock { state in
+            state.contents.append(contents)
+            return (state.contents.count, state.package)
+        }
+        return try package?.get() ?? Self.pages(count)
+    }
+
+    static func pages(_ count: Int, leftOutBeginning: Bool = false) -> HandoffPackage {
+        HandoffPackage(size: 100, leftOutBeginning: leftOutBeginning) { cursor, limit in
+            guard limit == 24_000 else { return nil }
+            return switch cursor {
+            case nil: HandoffPage(text: "O-QUE-FOI-DITO \(count)", next: "p2", wasCut: false)
+            case "p2": HandoffPage(text: "ANTES \(count)", next: nil, wasCut: false)
+            default: nil
+            }
+        }
+    }
+}
+
+/// What the system and the disk say.
+private final class Facts: Sendable {
+    /// Who the next requests come from. `nil` is a program that is not recognized.
+    let caller = Mutex<AgentCaller?>(nil)
+    let peer = Mutex<ProcessToken?>(ProcessToken(pid: 4242, version: 1))
+    let files = Mutex<Result<(files: [HandoffFile], isWhole: Bool), AgentFailure>>(
+        .success(([HandoffFile(path: "novo.txt", isCommitted: false)], true))
+    )
+    let isGone = Mutex(false)
+}
+
+/// A service with one terminal, where Claude Code was before and Codex is now. The system, the disk and Git are of the test.
+private final class House: Sendable {
+    let core: ServiceCore
+    let door: AgentDoor
+    let factory = Factory()
+    let writer = Writer()
+    let terminal = TerminalID()
+    let facts = Facts()
+
+    static let conversation = "11111111-2222-3333-4444-555555555555"
+    /// It is alive, which is all that is looked at.
+    static let codex = ProcessRecord.read(getpid())!.run
+    static let claude = ProcessRun(pid: 999_999, seconds: 1, microseconds: 0)
+
+    init(
+        limits: AgentDoor.Limits = AgentDoor.Limits(), timing: ServiceCore.Timing = ServiceCore.Timing(), hasWriter: Bool = true,
+        conversation: AgentTrail.Reading = .found(id: House.conversation, folder: "/private/tmp", hasStarted: true)
+    ) {
+        let factory = factory, facts = facts
+        core = ServiceCore(
+            shell: { UserShell(path: "/bin/zsh", environment: [:]) }, idleTimeout: .seconds(60), timing: timing, power: FakePower(),
+            opener: { _, folder, _, queue throws(NexoError) in factory.create(queue, folder: folder) },
+            inspectFolder: { await inspector(nil).inspect($0, $1) },
+            findConversation: { $0.agent == .claudeCode ? conversation : .nothing }
+        )
+        let sources = AgentDoor.Sources(
+            peer: { _ in facts.peer.withLock { $0 } },
+            caller: { _, _ in facts.caller.withLock { $0.map { .success($0) } ?? .failure(.outside) } },
+            conversations: { conversations in
+                if facts.isGone.withLock({ $0 }) { return .failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)) }
+                return .success(conversations.map {
+                    ConversationSource(agent: $0.agent, id: $0.id, file: URL(filePath: "/a"), began: $0.began)
+                })
+            },
+            files: { _, _, _, _ in facts.files.withLock { $0 } }
+        )
+        door = AgentDoor(core: core, writer: hasWriter ? writer : nil, limits: limits, sources: sources)
+    }
+
+    /// The terminal with a window that shows it.
+    func open() async throws -> (NexoClient, Inbox) {
+        let (client, inbox) = try window(core)
+        _ = try await client.request(.list, as: Session.self)
+        _ = try await NexoServiceTests.open(client, terminal)
+        return (client, inbox)
+    }
+
+    /// Claude Code was in front, and then Codex.
+    func switchAgents(_ inbox: Inbox) async throws {
+        let shell = factory.created[0]
+        for seen in [SeenAgent(agent: .claudeCode, run: Self.claude), SeenAgent(agent: .codex, run: Self.codex)] {
+            shell.putInFront(seen)
+            shell.emit("x")
+            try #require(await waitUntil { await inbox.states(self.terminal).last?.agent == seen.agent })
+        }
+        recognize()
+    }
+
+    func recognize(_ run: ProcessRun = House.codex, _ agent: Agent = .codex) {
+        let shell = ProcessRun(pid: factory.created[0].pid, seconds: 1, microseconds: 0)
+        facts.caller.withLock { $0 = AgentCaller(terminal: terminal, shell: shell, agent: agent, run: run, chain: [run, shell]) }
+    }
+
+    func connect() throws -> Channel {
+        let (agentSide, serviceSide) = try socketPair()
+        Task { await door.receive(serviceSide) }
+        return Channel(descriptor: agentSide, inputLimit: AgentMessage.answerLimit)
+    }
+
+    func ask(_ cursor: String? = nil) async throws -> AgentAnswer? {
+        let channel = try connect()
+        defer { channel.close() }
+        channel.send(try AgentMessage.encode(.previousContext(cursor: cursor)))
+        return try await channel.next().flatMap(AgentMessage.readAnswer)
+    }
+
+    /// The open question, once there is one that is not in `earlier`.
+    func question(_ inbox: Inbox, after earlier: [UUID] = []) async throws -> HandoffQuestion {
+        var found: HandoffQuestion?
+        _ = await waitUntil {
+            for case .handoffAsked(let question) in await inbox.events where !earlier.contains(question.id) { found = question }
+            return found != nil
+        }
+        return try #require(found)
+    }
+}
+
+private extension Inbox {
+    func hasSettled(_ question: HandoffQuestion) -> Bool { events.contains(.handoffSettled(question.id)) }
+    var questions: [HandoffQuestion] { events.compactMap { if case .handoffAsked(let question) = $0 { question } else { nil } } }
+}
+
+private func first(_ count: Int = 1) -> AgentAnswer { .page(text: "O-QUE-FOI-DITO \(count)", next: "p2", wasCut: false) }
+private func second(_ count: Int = 1) -> AgentAnswer { .page(text: "ANTES \(count)", next: nil, wasCut: false) }
+
+@Suite(.timeLimit(.minutes(2))) struct AgentDoorTests {
+    @Test func `with a yes that text goes out, page by page, and nothing else is asked`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(question.terminal == house.terminal && question.from == [.claudeCode] && question.to == .codex && !question.leftOutBeginning)
+        // It is already written, and nobody has it.
+        #expect(house.writer.count == 1)
+        #expect(try await house.ask("p2") == .refused(.cursorExpired))
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        #expect(await waitUntil { await inbox.hasSettled(question) })
+
+        #expect(try await house.ask("p2") == second())
+        #expect(try await house.ask("p3") == .refused(.cursorExpired))
+        // Again from the start, it is the same text: what was said since then is not in it.
+        #expect(try await house.ask() == first())
+        #expect(try await house.ask("p2") == second())
+        #expect(await inbox.questions == [question])
+        let contents = house.writer.contents
+        #expect(contents.count == 1 && contents[0].sources.map(\.id) == [House.conversation])
+        #expect(contents[0].files.map(\.path) == ["novo.txt"])
+        // Answered already.
+        #expect(try await !client.answer(question, allow: true))
+    }
+
+    @Test func `after a no nothing goes, and the same agent does not ask again by itself`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(try await client.answer(question, allow: false))
+        #expect(try await answer == .refused(.denied))
+        for _ in 0..<3 { #expect(try await house.ask() == .refused(.denied)) }
+        #expect(try await house.ask("p2") == .refused(.cursorExpired))
+        #expect(await inbox.questions == [question])
+        #expect(house.writer.count == 1)
+    }
+
+    @Test func `the same agent opened again is another text and another question`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+        // The parent of these tests, which is alive too.
+        let again = try #require(ProcessRecord.read(getppid())).run
+        house.factory.created[0].putInFront(SeenAgent(agent: .codex, run: again))
+        house.recognize(again)
+        #expect(try await house.ask("p2") == .refused(.cursorExpired))
+        // Nobody can tell the conversation of the Codex before it.
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .codex))
+        // With another one in front, the first does not have its text anymore either.
+        house.recognize()
+        house.factory.created[0].emit("x")
+        #expect(await waitUntil { (try? await house.ask("p2")) == .refused(.cursorExpired) })
+    }
+
+    @Test func `whoever is not recognized hears only that, whatever it says`() async throws {
+        let house = House()
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        house.facts.caller.withLock { $0 = nil }
+        #expect(try await house.ask() == .refused(.unrecognized))
+        let channel = try house.connect()
+        channel.send(Frame(kind: .control, body: Data("{".utf8)))
+        #expect(try await channel.next().flatMap(AgentMessage.readAnswer) == .refused(.unrecognized))
+        channel.close()
+
+        house.recognize()
+        house.facts.peer.withLock { $0 = nil }
+        #expect(try await house.ask() == .refused(.unrecognized))
+        #expect(house.writer.count == 0)
+        #expect(await inbox.questions.isEmpty)
+    }
+
+    @Test func `a program that takes the place of the agent during the question gets nothing`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        house.facts.peer.withLock { $0 = ProcessToken(pid: 4242, version: 2) }
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == .refused(.unrecognized))
+    }
+
+    @Test func `requests of the window, other versions and noise are refused`() async throws {
+        let house = House()
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        func answer(_ frame: Frame) async throws -> AgentAnswer? {
+            let channel = try house.connect()
+            defer { channel.close() }
+            channel.send(frame)
+            return try? await channel.next().flatMap(AgentMessage.readAnswer)
+        }
+        for request in [Request.list, .shutdownService, .close(house.terminal, evenIfRunning: true), .hello(version: protocolVersion)] {
+            #expect(try await answer(Message.encode(request, n: 1)) == .refused(.invalidRequest))
+        }
+        #expect(try await answer(AgentMessage.encode(.previousContext(cursor: nil), version: 27)) == .refused(.versionMismatch))
+        #expect(try await answer(Frame(kind: .control, body: Data("[]".utf8))) == .refused(.invalidRequest))
+        #expect(try await answer(Frame(kind: .input, terminal: house.terminal, bytes: Data("exit\r".utf8))) == .refused(.invalidRequest))
+        // Larger than any request: it is not even read.
+        #expect(try await answer(Frame(kind: .control, body: Data(count: AgentMessage.requestLimit + 1))) == nil)
+        #expect(house.factory.created[0].typed.isEmpty && !house.factory.created[0].terminated)
+        // And the door goes on.
+        #expect(try await house.ask("p9") == .refused(.cursorExpired))
+    }
+
+    @Test func `without a window nobody is asked`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        client.close()
+        #expect(await waitUntil { (try? await house.ask()) == .refused(.noWindow) })
+    }
+
+    @Test func `a window that leaves with the question open is an answer, and with another one it goes on`() async throws {
+        let house = House()
+        let (first, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let (second, other) = try window(house.core)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        // The one that comes later hears of it with the list.
+        _ = try await second.request(.list, as: Session.self)
+        #expect(try await house.question(other) == question)
+        first.close()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await !other.hasSettled(question))
+        second.close()
+        #expect(try await answer == .refused(.noWindow))
+    }
+
+    @Test func `without an answer the agent goes on, and a later yes is for its next request`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffLimit = .milliseconds(300)
+        let house = House(timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        for _ in 0..<2 { #expect(try await house.ask() == .refused(.noAnswer)) }
+        let question = try await house.question(inbox)
+        #expect(await inbox.questions == [question])
+        #expect(await !inbox.hasSettled(question))
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await house.ask() == first())
+        #expect(house.writer.count == 1)
+    }
+
+    @Test func `a text nobody answers about, or uses, does not stay in memory`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffLimit = .milliseconds(100)
+        timing.handoffs.package = .milliseconds(600)
+        let house = House(timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        #expect(try await house.ask() == .refused(.noAnswer))
+        let question = try await house.question(inbox)
+        #expect(await waitUntil { await inbox.hasSettled(question) })
+        #expect(try await !client.answer(question, allow: true))
+        #expect(try await house.ask("p2") == .refused(.cursorExpired))
+    }
+
+    @Test func `two requests at the same time are one question`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        let question = try await house.question(inbox)
+        #expect(try await house.ask() == .refused(.alreadyAsking))
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+    }
+
+    @Test func `an agent that leaves in the middle leaves the question for the next request`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let channel = try house.connect()
+        channel.send(try AgentMessage.encode(.previousContext(cursor: nil)))
+        let question = try await house.question(inbox)
+        channel.close()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await !inbox.hasSettled(question))
+        async let answer = house.ask()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(try await client.answer(question, allow: true))
+        #expect(try await answer == first())
+    }
+
+    @Test func `a second request in the same connection ends it`() async throws {
+        let house = House()
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        let channel = try house.connect()
+        let request = try AgentMessage.encode(.previousContext(cursor: nil))
+        channel.send(request)
+        _ = try await house.question(inbox)
+        channel.send(request)
+        #expect(try await channel.next() == nil)
+    }
+
+    @Test func `the question goes away with the terminal, and with another agent in front`() async throws {
+        for isClosed in [true, false] {
+            let house = House()
+            let (client, inbox) = try await house.open()
+            try await house.switchAgents(inbox)
+            async let answer = house.ask()
+            let question = try await house.question(inbox)
+            if isClosed {
+                _ = try await client.request(.close(house.terminal, evenIfRunning: true), as: CloseResult.self)
+            } else {
+                let next = SeenAgent(agent: .antigravity, run: ProcessRun(pid: 999_998, seconds: 1, microseconds: 0))
+                house.factory.created[0].putInFront(next)
+                house.factory.created[0].emit("x")
+            }
+            #expect(try await answer == .refused(.unavailable))
+            #expect(await waitUntil { await inbox.hasSettled(question) })
+            #expect(try await !client.answer(question, allow: true))
+        }
+    }
+
+    @Test func `the end of the service is an answer`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        async let answer = house.ask()
+        _ = try await house.question(inbox)
+        _ = try await client.request(.shutdownService, as: Done.self)
+        #expect(try await answer == .refused(.serviceEnding))
+        #expect(try await house.ask() != first())
+    }
+
+    @Test func `nobody is asked about a text that could not be written whole`() async throws {
+        let house = House()
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        house.facts.isGone.withLock { $0 = true }
+        #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
+        house.facts.isGone.withLock { $0 = false }
+        house.facts.files.withLock { $0 = .failure(AgentFailure(.filesUnreadable)) }
+        #expect(try await house.ask() == .refused(.filesUnreadable))
+        #expect(house.writer.count == 0)
+        house.facts.files.withLock { $0 = .success(([], true)) }
+        house.writer.answer(.failure(AgentFailure(.conversationUnreadable, agent: .claudeCode)))
+        #expect(try await house.ask() == .refused(.conversationUnreadable, agent: .claudeCode))
+        // More than one may have.
+        house.writer.answer(.success(HandoffPackage(size: HandoffPackage.limit + 1, leftOutBeginning: false) { _, _ in nil }))
+        #expect(try await house.ask() == .refused(.unavailable))
+        #expect(await inbox.questions.isEmpty)
+    }
+
+    @Test func `what stays is said to the person and to the agent`() async throws {
+        for isBeginning in [true, false] {
+            let house = House()
+            let (client, inbox) = try await house.open()
+            try await house.switchAgents(inbox)
+            // The beginning of the conversation, or the names of some files.
+            house.writer.answer(.success(Writer.pages(1, leftOutBeginning: isBeginning)))
+            house.facts.files.withLock { $0 = .success(([], isBeginning)) }
+            async let answer = house.ask()
+            let question = try await house.question(inbox)
+            #expect(question.leftOutBeginning == isBeginning)
+            #expect(try await client.answer(question, allow: true))
+            #expect(try await answer == .page(text: "O-QUE-FOI-DITO 1", next: "p2", wasCut: true))
+        }
+    }
+
+    @Test func `a page much larger than what was asked for does not leave`() async throws {
+        let house = House()
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        house.writer.answer(.success(HandoffPackage(size: 100, leftOutBeginning: false) { _, _ in
+            HandoffPage(text: String(repeating: "a", count: 65 << 10), next: nil, wasCut: false)
+        }))
+        async let answer = house.ask()
+        #expect(try await client.answer(house.question(inbox), allow: true))
+        #expect(try await answer == .refused(.unavailable))
+    }
+
+    @Test func `an earlier agent nobody can tell the conversation of is a refusal with its name`() async throws {
+        let house = House(conversation: .doubtful)
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        #expect(try await house.ask() == .refused(.conversationUnknown, agent: .claudeCode))
+    }
+
+    @Test func `the first agent of a terminal finds nothing before it`() async throws {
+        let house = House()
+        _ = try await house.open()
+        house.recognize()
+        #expect(try await house.ask() == .nothingEarlier)
+    }
+
+    @Test func `without who writes the text nobody is asked`() async throws {
+        let house = House(hasWriter: false)
+        let (_, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        #expect(try await house.ask() == .refused(.unavailable))
+    }
+
+    @Test func `an agent that does not stop asking is held back`() async throws {
+        var timing = ServiceCore.Timing()
+        timing.handoffs.requests = 3
+        let house = House(timing: timing)
+        let (client, inbox) = try await house.open()
+        try await house.switchAgents(inbox)
+        for _ in 0..<3 { #expect(try await house.ask("p") == .refused(.cursorExpired)) }
+        for cursor in ["p", nil] { #expect(try await house.ask(cursor) == .refused(.tooMany)) }
+        #expect(try await client.request(.list, as: Session.self).terminals.count == 1)
+    }
+
+    @Test func `connections that say nothing are closed, and only so many fit`() async throws {
+        var limits = AgentDoor.Limits()
+        limits.connections = 2
+        limits.firstFrame = .milliseconds(800)
+        let house = House(limits: limits)
+        var silent: [Channel] = []
+        // A request may get there before the silent ones, and take the place of one.
+        let isFull = try await waitUntil {
+            silent.append(try house.connect())
+            return try await house.ask() == .refused(.tooMany)
+        }
+        #expect(isFull)
+        for channel in silent { #expect(try await channel.next() == nil) }
+        #expect(await waitUntil { (try? await house.ask()) == .refused(.unrecognized) })
+    }
+
+    @Test func `an agent that never takes the answer does not keep its place`() async throws {
+        var limits = AgentDoor.Limits()
+        limits.connections = 1
+        limits.farewell = .milliseconds(300)
+        let house = House(limits: limits)
+        let channel = try house.connect()
+        channel.send(try AgentMessage.encode(.previousContext(cursor: nil)))
+        #expect(try await channel.next().flatMap(AgentMessage.readAnswer) == .refused(.unrecognized))
+        #expect(try await channel.next() == nil)
+        #expect(await waitUntil { (try? await house.ask()) == .refused(.unrecognized) })
+    }
+}

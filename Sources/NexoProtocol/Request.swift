@@ -72,6 +72,9 @@ public enum Request: Equatable, Sendable {
     /// A new shell for a terminal that only shows its text. `isChosen` when the person showed this very folder, and not only
     /// the one of the project: then what is in it does not have to be the worktree the terminal was opened in.
     case reopen(TerminalID, folder: String, isChosen: Bool = false)
+    /// What the person said to the `HandoffQuestion` with this `id`. A yes is for that one time. Answers `Done`, or `tooLate`
+    /// when the question was already settled, and then nothing goes out because of it.
+    case answerHandoff(UUID, allow: Bool)
 }
 
 /// Response to `hello`, with a frozen format.
@@ -245,6 +248,11 @@ extension Request: Codable {
                 try id(payload), folder: try payload.decode(String.self, forKey: Key("folder")),
                 isChosen: try payload.decode(Bool.self, forKey: Key("isChosen"))
             )
+        case "answerHandoff":
+            let payload = try payload()
+            self = .answerHandoff(
+                try payload.decode(UUID.self, forKey: Key("id")), allow: try payload.decode(Bool.self, forKey: Key("allow"))
+            )
         default:
             throw NexoError.unknownRequest
         }
@@ -367,6 +375,10 @@ extension Request: Codable {
             try payload.encode(id, forKey: Key("id"))
             try payload.encode(folder, forKey: Key("folder"))
             try payload.encode(isChosen, forKey: Key("isChosen"))
+        case .answerHandoff(let id, let allow):
+            var payload = payload("answerHandoff")
+            try payload.encode(id, forKey: Key("id"))
+            try payload.encode(allow, forKey: Key("allow"))
         }
     }
 }

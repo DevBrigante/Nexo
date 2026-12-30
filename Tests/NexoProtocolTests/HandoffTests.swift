@@ -1,0 +1,133 @@
+import Foundation
+@testable import NexoProtocol
+import Testing
+
+@Suite(.timeLimit(.minutes(1))) struct HandoffTests {
+    private func text(_ frame: Frame) -> String { String(decoding: frame.body, as: UTF8.self) }
+    private func request(_ json: String) -> Result<AgentRequest, AgentFailure> {
+        AgentMessage.readRequest(Frame(kind: .control, body: Data(json.utf8)))
+    }
+
+    /// A helper stays alive through an update, and talks to a service of another version.
+    @Test func `the request says its version first of all`() throws {
+        #expect(try text(AgentMessage.encode(.previousContext(cursor: nil))) == #"{"previousContext":{},"version":28}"#)
+        for cursor in [nil, "v1:3:ab"] {
+            let frame = try AgentMessage.encode(.previousContext(cursor: cursor))
+            #expect(AgentMessage.readRequest(frame) == .success(.previousContext(cursor: cursor)))
+        }
+        #expect(request(#"{"version":27,"somethingElse":{}}"#) == .failure(AgentFailure(.versionMismatch)))
+        #expect(request(#"{"version":29}"#) == .failure(AgentFailure(.versionMismatch)))
+    }
+
+    @Test func `nothing else is a request`() throws {
+        let long = String(repeating: "a", count: AgentRequest.maxCursor + 1)
+        for json in [
+            "", "{", "[]", "{}", #"{"version":"28"}"#, #"{"version":28}"#, #"{"version":28,"previousContext":{"cursor":7}}"#,
+            #"{"version":28,"previousContext":{"cursor":""}}"#, #"{"version":28,"previousContext":{"cursor":"\#(long)"}}"#,
+            #"{"n":1,"body":{"list":{}}}"#,
+        ] {
+            #expect(request(json) == .failure(AgentFailure(.invalidRequest)))
+        }
+        let frame = try AgentMessage.encode(.previousContext(cursor: nil))
+        #expect(AgentMessage.readRequest(Frame(kind: .input, body: frame.body)) == .failure(AgentFailure(.invalidRequest)))
+        // The largest one fits.
+        let largest = try AgentMessage.encode(.previousContext(cursor: String(repeating: "\u{1}", count: AgentRequest.maxCursor)))
+        #expect(largest.body.count <= AgentMessage.requestLimit)
+    }
+
+    @Test func `every answer comes back equal, and one of a later version is still a refusal`() throws {
+        var answers: [AgentAnswer] = AgentRefusal.allCases.map { .refused($0) }
+        answers += [
+            .refused(.conversationUnreadable, agent: .claudeCode), .nothingEarlier, .page(text: "", next: nil, wasCut: false),
+            .page(text: "olá\n\"\\\u{1}", next: "p", wasCut: true),
+        ]
+        for answer in answers { #expect(AgentMessage.readAnswer(try AgentMessage.encode(answer)) == answer) }
+        func read(_ json: String) -> AgentAnswer? { AgentMessage.readAnswer(Frame(kind: .control, body: Data(json.utf8))) }
+        #expect(read(#"{"refused":{"reason":"somethingNew"}}"#) == .refused(.unavailable))
+        #expect(read("{}") == nil && read("[") == nil)
+    }
+
+    @Test func `the bytes of the question and of its answer`() throws {
+        let id = try #require(UUID(uuidString: "11111111-2222-3333-4444-555555555555"))
+        #expect(try text(Message.encode(.answerHandoff(id, allow: true), n: 3))
+            == #"{"body":{"answerHandoff":{"allow":true,"id":"11111111-2222-3333-4444-555555555555"}},"n":3}"#)
+        #expect(try text(Message.encode(.handoffSettled(id)))
+            == #"{"body":{"event":{"handoffSettled":{"_0":"11111111-2222-3333-4444-555555555555"}}},"n":0}"#)
+        // Without what was answered, nothing is allowed.
+        for json in [#"{"id":"11111111-2222-3333-4444-555555555555"}"#, #"{"allow":true}"#] {
+            let call = try Message.readCall(Data(#"{"n":1,"body":{"answerHandoff":\#(json)}}"#.utf8))
+            #expect(call.request == nil)
+        }
+    }
+
+    // MARK: The side of the helper
+
+    /// A service that is this very program, in a socket with a name.
+    private func service(_ answer: @escaping @Sendable (Channel) async -> Void) throws -> (address: ServiceAddress, listener: Int32) {
+        let address = ServiceAddress(base: URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory))
+        try address.prepareFolder()
+        let listener = try address.startListeningToAgents()
+        Thread.detachNewThread {
+            while true {
+                let descriptor = accept(listener, nil, nil)
+                guard descriptor >= 0 else { return }
+                Task { await answer(Channel(descriptor: descriptor, inputLimit: AgentMessage.requestLimit)) }
+            }
+        }
+        return (address, listener)
+    }
+
+    private func end(_ address: ServiceAddress, _ listener: Int32) {
+        shutdown(listener, SHUT_RDWR)
+        close(listener)
+        try? FileManager.default.removeItem(at: address.base)
+    }
+
+    private static let hasSocket: Bool = {
+        // On CI it is never skipped.
+        if ProcessInfo.processInfo.environment["GITHUB_ACTIONS"] == "true" { return true }
+        let address = ServiceAddress(base: URL(filePath: "/tmp/nx-\(UUID().uuidString.prefix(8))", directoryHint: .isDirectory))
+        defer { try? FileManager.default.removeItem(at: address.base) }
+        return !address.refusesSocket
+    }()
+
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"))
+    func `the socket of the agents is only of this user, and the helper only believes the service of its app`() async throws {
+        let (address, listener) = try service { channel in
+            if (try? await channel.next()) != nil, let frame = try? AgentMessage.encode(.nothingEarlier) { channel.send(frame) }
+            _ = try? await channel.next()
+            channel.close()
+        }
+        defer { end(address, listener) }
+        var info = stat()
+        #expect(lstat(address.agentSocketFile.path, &info) == 0 && info.st_mode & S_IFMT == S_IFSOCK && info.st_mode & 0o777 == 0o600)
+        #expect(lstat(address.folder.path, &info) == 0 && info.st_mode & 0o777 == 0o700)
+        #expect(address.agentSocketFile != address.socketFile)
+
+        let own = try #require(CodeHash.ofSelf()), request = AgentRequest.previousContext(cursor: nil)
+        #expect(await AgentDoorClient(address: address, service: own).ask(request, within: .seconds(30)) == .success(.nothingEarlier))
+        let other = CodeHash(hex: String(repeating: "ab", count: 20))
+        #expect(await AgentDoorClient(address: address, service: other).ask(request, within: .seconds(30)) == .failure(.notConfirmed))
+        #expect(await AgentDoorClient(address: address, service: nil).ask(request, within: .seconds(30)) == .failure(.notRunning))
+        let nobody = ServiceAddress(base: address.base.appending(path: "nobody"))
+        #expect(await AgentDoorClient(address: nobody, service: own).ask(request, within: .seconds(30)) == .failure(.notRunning))
+    }
+
+    @Test(.enabled(if: hasSocket, "the system refused the Unix socket"))
+    func `a service that does not answer, leaves or says something else does not hold the helper`() async throws {
+        let own = try #require(CodeHash.ofSelf()), request = AgentRequest.previousContext(cursor: nil)
+        func ask(within limit: Duration, _ answer: @escaping @Sendable (Channel) async -> Void) async throws
+            -> Result<AgentAnswer, AgentDoorClient.Failure> {
+            let (address, listener) = try service(answer)
+            defer { end(address, listener) }
+            return await AgentDoorClient(address: address, service: own).ask(request, within: limit)
+        }
+        #expect(try await ask(within: .milliseconds(300)) { _ = try? await $0.next(); _ = try? await $0.next() } == .failure(.late))
+        #expect(try await ask(within: .seconds(30)) { $0.close() } == .failure(.lost))
+        #expect(try await ask(within: .seconds(30)) { channel in
+            channel.send(Frame(kind: .control, body: Data("{}".utf8)))
+            _ = try? await channel.next()
+            _ = try? await channel.next()
+        } == .failure(.lost))
+    }
+}

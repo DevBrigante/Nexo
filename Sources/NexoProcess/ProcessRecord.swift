@@ -1,0 +1,69 @@
+import CNexoPosix
+import Foundation
+import NexoProtocol
+
+/// One process, and no other that gets the same number later.
+public struct ProcessRun: Hashable, Sendable {
+    public let pid: pid_t
+    /// Since 1970.
+    public let seconds: Int64
+    public let microseconds: Int32
+
+    public init(pid: pid_t, seconds: Int64, microseconds: Int32) {
+        self.pid = pid
+        self.seconds = seconds
+        self.microseconds = microseconds
+    }
+
+    /// Whether it is still there.
+    public var isAlive: Bool { ProcessRecord.read(pid)?.run == self }
+}
+
+/// What the system tells of a process, in a single look.
+public struct ProcessRecord: Equatable, Sendable {
+    public let run: ProcessRun
+    public let parent: pid_t
+    /// The controlling terminal. `nil` without one.
+    public let terminal: Int32?
+
+    public init(run: ProcessRun, parent: pid_t, terminal: Int32?) {
+        self.run = run
+        self.parent = parent
+        self.terminal = terminal
+    }
+
+    /// `nil` when it has exited, or when the system does not tell.
+    public static func read(_ pid: pid_t) -> ProcessRecord? {
+        var found = nexo_process()
+        guard pid > 0, nexo_read_process(pid, &found) == 0, found.pid == pid else { return nil }
+        return ProcessRecord(
+            run: ProcessRun(pid: pid, seconds: found.start_seconds, microseconds: found.start_microseconds),
+            parent: found.parent, terminal: found.terminal == -1 ? nil : found.terminal
+        )
+    }
+
+    /// Where the process is. `nil` when the system does not tell, and then `errno` says why.
+    public static func folder(of pid: pid_t) -> String? {
+        var folder = [CChar](repeating: 0, count: Int(PATH_MAX))
+        guard nexo_process_folder(pid, &folder, folder.count) == 0 else { return nil }
+        return String(decoding: folder.prefix { $0 != 0 }.map(UInt8.init(bitPattern:)), as: UTF8.self)
+    }
+}
+
+/// An agent in the foreground of a terminal, and the process it is.
+public struct SeenAgent: Equatable, Sendable {
+    public let agent: Agent
+    public let run: ProcessRun
+
+    public init(agent: Agent, run: ProcessRun) {
+        self.agent = agent
+        self.run = run
+    }
+
+    /// `nil` without one in the group.
+    public static func inGroup(_ group: pid_t) -> SeenAgent? {
+        guard let found = AgentRecognizer.find(in: SeenProcess.members(of: group), invokedName: ProgramName.invokedName),
+              let record = ProcessRecord.read(found.pid) else { return nil }
+        return SeenAgent(agent: found.agent, run: record.run)
+    }
+}

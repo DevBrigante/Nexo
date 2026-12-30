@@ -30,6 +30,11 @@ enum AgentRecognizer {
     /// The shallowest one in the tree wins, so a `codex` that Claude Code calls does not take its place. `invokedName` is
     /// asked only when the system name says nothing.
     static func recognize(_ group: [SeenProcess], invokedName: (pid_t) -> String?) -> Agent? {
+        find(in: group, invokedName: invokedName)?.agent
+    }
+
+    /// The same, with the process it is.
+    static func find(in group: [SeenProcess], invokedName: (pid_t) -> String?) -> (agent: Agent, pid: pid_t)? {
         let parents = Dictionary(group.map { ($0.pid, $0.parent) }) { first, _ in first }
         func depth(_ process: SeenProcess) -> Int {
             var depth = 0, next = process.parent
@@ -44,10 +49,15 @@ enum AgentRecognizer {
             .sorted { ($0.depth, $0.process.pid) < ($1.depth, $1.process.pid) }
         for (_, process) in ordered {
             if let agent = process.systemName.flatMap({ names[$0] }) ?? invokedName(process.pid).flatMap({ names[$0] }) {
-                return agent
+                return (agent, process.pid)
             }
         }
         return nil
+    }
+
+    /// Of one process, whatever is around it.
+    static func agent(in pid: pid_t) -> Agent? {
+        ProgramName.systemName(pid).flatMap { names[$0] } ?? ProgramName.invokedName(pid).flatMap { names[$0] }
     }
 }
 

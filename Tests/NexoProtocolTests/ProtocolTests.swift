@@ -13,7 +13,7 @@ import Testing
     }
 
     @Test func `the bytes of hello, its response and shutdownService do not change`() throws {
-        #expect(protocolVersion == 27 && firstVersionCheckingPeers == 9)
+        #expect(protocolVersion == 28 && firstVersionCheckingPeers == 9)
         #expect(try Message.encode(.hello(version: 1), n: 1).encoded
             == bytes(#"{"body":{"hello":{"version":1}},"n":1}"#))
         #expect(try Message.encode(.shutdownService, n: 2).encoded
@@ -53,6 +53,7 @@ import Testing
             .attach(id), .detach(id), .resize(id, Grid(columns: 80, rows: 24)), .close(id, evenIfRunning: true),
             .quit(confirmed: [id, TerminalID()]), .quit(confirmed: [], saving: false, until: 5000), .clock, .systemExit,
             .reopen(id, folder: "/tmp/naïve folder"), .reopen(id, folder: "/tmp", isChosen: true),
+            .answerHandoff(UUID(), allow: true), .answerHandoff(UUID(), allow: false),
             .worktrees(folder: "/tmp/-loja \"2\";\naçaí"),
             .branches(folder: "/tmp/naïve folder"),
             .checkWorktree(WorktreePlan(
@@ -240,7 +241,8 @@ import Testing
         ])] { #expect(try roundTrip(result) == result) }
         for event in [
             Event.storage(saved: false), .storage(saved: true), .textRemoval(done: false), .textRemoval(done: true),
-            .replacementRefused, .changed(state),
+            .replacementRefused, .changed(state), .handoffSettled(UUID()),
+            .handoffAsked(HandoffQuestion(id: UUID(), terminal: id, from: [.claudeCode, .antigravity], to: .codex)),
         ] {
             #expect(try Message.readEvent(Message.encode(event).body) == event)
         }

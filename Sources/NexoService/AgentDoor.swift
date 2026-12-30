@@ -1,0 +1,255 @@
+import Dispatch
+import Foundation
+import NexoProcess
+import NexoProtocol
+import Synchronization
+
+/// The socket of the agents: what was said in a terminal before, for the agent that is there now, and nothing else. Nothing here
+/// gets to the requests of the window.
+///
+/// One request in each connection. The service finds out by itself which terminal it came from, writes the text, asks the person,
+/// and only then lets it go. All the reading happens away from the queue of the terminals.
+final class AgentDoor: Sendable {
+    struct Limits: Sendable {
+        /// Each one may be waiting for the person.
+        var connections = 16
+        /// How many threads may be in the disk.
+        var readings = 3
+        var firstFrame = Duration.seconds(5)
+        /// For the request of who finds no place, and then for the answer to be taken.
+        var refusal = Duration.seconds(1)
+        /// To find the files of the conversations.
+        var search = Duration.seconds(2)
+        /// To ask Git, and then to have the whole text.
+        var git = Duration.seconds(5)
+        var writing = Duration.seconds(15)
+        /// Until the agent takes the answer.
+        var farewell = Duration.seconds(10)
+        /// In bytes of UTF-8. A page is at most this, and what comes much larger is a mistake that does not leave.
+        var page = 24_000
+        var largestPage = 64 << 10
+    }
+
+    /// What the system and the disk tell.
+    struct Sources: Sendable {
+        /// Who is on the other side.
+        var peer: @Sendable (Channel) -> ProcessToken?
+        var caller: @Sendable (pid_t, [AgentCaller.Shell]) -> Result<AgentCaller, AgentCaller.Refusal>
+        var conversations: @Sendable ([PastConversation]) -> Result<[ConversationSource], AgentFailure>
+        var files: @Sendable (_ folder: String, _ since: Date, GitCommand.Deadline, GitCommand.Stop)
+            -> Result<(files: [HandoffFile], isWhole: Bool), AgentFailure>
+
+        static func local(_ finder: ConversationFinder = .ofAccount()) -> Sources {
+            Sources(
+                peer: { $0.ownPeer },
+                caller: { pid, shells in
+                    do throws(AgentCaller.Refusal) { return .success(try AgentCaller.find(pid, among: shells)) } catch { return .failure(error) }
+                },
+                conversations: { conversations in
+                    do throws(AgentFailure) { return .success(try finder.sources(of: conversations)) } catch { return .failure(error) }
+                },
+                files: { folder, start, deadline, stop in
+                    do throws(AgentFailure) {
+                        guard let git = GitCommand() else { throw AgentFailure(.filesUnreadable) }
+                        return .success(try ChangedFiles(git: git, stop: stop).list(in: folder, since: start, until: deadline))
+                    } catch {
+                        return .failure(error)
+                    }
+                }
+            )
+        }
+    }
+
+    private let core: ServiceCore
+    private let writer: (any HandoffWriting)?
+    private let limits: Limits
+    private let sources: Sources
+    /// One look at a time: a flood of requests takes one thread.
+    private let looking = DispatchQueue(label: "nexo.agent-caller")
+    private let disk = DispatchQueue(label: "nexo.handoff", attributes: .concurrent)
+    private let connections = Mutex(0)
+    private let refusals = Mutex(0)
+    private let readings = Mutex(0)
+
+    /// Without a `writer`, nobody is asked, nothing is read, and every request that is recognized gets `unavailable`.
+    init(core: ServiceCore, writer: (any HandoffWriting)? = nil, limits: Limits = Limits(), sources: Sources = .local()) {
+        self.core = core
+        self.writer = writer
+        self.limits = limits
+        self.sources = sources
+    }
+
+    /// Takes ownership of the descriptor. Returns when the connection is over.
+    func receive(_ descriptor: Int32) async {
+        let channel = Channel(descriptor: descriptor, inputLimit: AgentMessage.requestLimit)
+        let hasRoom = connections.withLock { count in
+            guard count < limits.connections else { return false }
+            count += 1
+            return true
+        }
+        guard hasRoom else { return await refuse(channel) }
+        await serve(channel)
+        connections.withLock { $0 -= 1 }
+    }
+
+    /// Closing before the request arrives would take the answer away from who is still sending it. There is little time for that,
+    /// and only for as many as the ones that have a place.
+    private func refuse(_ channel: Channel) async {
+        let hasRoom = refusals.withLock { count in
+            guard count < limits.connections else { return false }
+            count += 1
+            return true
+        }
+        guard hasRoom else { return channel.close() }
+        let first = Task { try? await channel.next() }
+        if await Self.wait(for: first, limits.refusal, closing: channel) != nil,
+           let frame = try? AgentMessage.encode(.refused(.tooMany)) {
+            channel.send(frame)
+            let end = Task { _ = try? await channel.next() }
+            await Self.wait(for: end, limits.refusal, closing: channel)
+        }
+        channel.close()
+        refusals.withLock { $0 -= 1 }
+    }
+
+    private func serve(_ channel: Channel) async {
+        let first = Task { try? await channel.next() }
+        guard let frame = await Self.wait(for: first, limits.firstFrame, closing: channel) else { return channel.close() }
+
+        let work = Task { await self.answer(frame, channel) }
+        // The other side left, or sent something else, which it has no reason to.
+        let end = Task {
+            _ = try? await channel.next()
+            work.cancel()
+        }
+        let answer = await work.value
+        if !work.isCancelled, let frame = try? AgentMessage.encode(answer) {
+            channel.send(frame)
+            // It looks at who answered before it leaves.
+            _ = await Self.wait(for: end, limits.farewell, closing: channel)
+        }
+        channel.close()
+        await end.value
+    }
+
+    /// Closing the channel ends the task.
+    private static func wait<Value: Sendable>(for task: Task<Value, Never>, _ limit: Duration, closing channel: Channel) async -> Value {
+        let timer = Task {
+            try? await Task.sleep(for: limit)
+            if !Task.isCancelled { channel.close() }
+        }
+        defer { timer.cancel() }
+        return await task.value
+    }
+
+    private func answer(_ frame: Frame, _ channel: Channel) async -> AgentAnswer {
+        do throws(AgentFailure) {
+            let (peer, caller) = try await recognize(channel)
+            // Only now is what it says looked at. Whoever is not recognized hears nothing else.
+            let cursor = switch try AgentMessage.readRequest(frame).get() { case .previousContext(let cursor): cursor }
+            guard let writer else { throw AgentFailure(.unavailable) }
+            let asker = try await core.admit(caller)
+            if cursor == nil, try await !allow(asker, caller, writer) { return .nothingEarlier }
+
+            let (lastPeer, lastCaller) = try await recognize(channel)
+            guard lastPeer == peer, lastCaller == caller else { throw AgentFailure(.unrecognized) }
+            guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+            // The last look, right before it leaves. From here on there is nothing to wait for.
+            guard let package = await core.package(for: asker), let page = package.page(cursor, limits.page) else {
+                throw AgentFailure(cursor == nil ? .unavailable : .cursorExpired)
+            }
+            guard page.text.utf8.count <= limits.largestPage,
+                  page.next.map({ !$0.isEmpty && $0.utf8.count <= AgentRequest.maxCursor }) ?? true
+            else { throw AgentFailure(.unavailable) }
+            return .page(text: page.text, next: page.next, wasCut: page.wasCut || package.leftOutBeginning)
+        } catch {
+            return error.answer
+        }
+    }
+
+    /// Has the text written and the person asked, unless that was done before for this same process. False when there is nothing
+    /// to ask about.
+    private func allow(_ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting) async throws(AgentFailure) -> Bool {
+        let place = UUID()
+        if try await core.startHandoff(asker, place) { return true }
+        do throws(AgentFailure) {
+            guard let (package, agents) = try await prepare(asker, caller, writer) else {
+                await core.leaveHandoff(place)
+                return false
+            }
+            try await core.askPerson(place, about: package, from: agents, to: caller.agent)
+            return true
+        } catch {
+            await core.leaveHandoff(place)
+            throw error
+        }
+    }
+
+    /// `nil` when nothing was said before.
+    private func prepare(
+        _ asker: HandoffAsker, _ caller: AgentCaller, _ writer: any HandoffWriting
+    ) async throws(AgentFailure) -> (HandoffPackage, [Agent])? {
+        let work = try await core.earlierWork(for: caller, asker)
+        let found = await onDisk(within: limits.search) { [sources] in sources.conversations(work.conversations) }
+        let conversations = try (found ?? .failure(AgentFailure(.unavailable))).get()
+        guard let began = conversations.map(\.began).min() else { return nil }
+
+        let stop = GitCommand.Stop()
+        defer { stop.ask() }
+        let written = await onDisk(within: limits.writing) { [sources, limits] () -> Result<HandoffPackage, AgentFailure> in
+            do throws(AgentFailure) {
+                let changed = try sources.files(work.folder, began, .init(awakeFor: limits.git), stop).get()
+                let contents = HandoffContents(sources: conversations, branch: work.branch, files: changed.files)
+                var package = try writer.prepare(contents)
+                guard package.size <= HandoffPackage.limit else { throw AgentFailure(.unavailable) }
+                package.leftOutBeginning = package.leftOutBeginning || work.hasLostOldest
+                if !changed.isWhole {
+                    package.page = { [page = package.page] cursor, limit in
+                        page(cursor, limit).map { HandoffPage(text: $0.text, next: $0.next, wasCut: true) }
+                    }
+                }
+                return .success(package)
+            } catch {
+                return .failure(error)
+            }
+        }
+        guard !Task.isCancelled else { throw AgentFailure(.unavailable) }
+        return (try (written ?? .failure(AgentFailure(.unavailable))).get(), conversations.map(\.agent))
+    }
+
+    private func recognize(_ channel: Channel) async throws(AgentFailure) -> (ProcessToken, AgentCaller) {
+        let shells = await core.shells()
+        let found: (ProcessToken, AgentCaller)? = await withCheckedContinuation { answer in
+            looking.async { [sources] in
+                guard let peer = sources.peer(channel), case .success(let caller) = sources.caller(peer.pid, shells),
+                      // In between, the number was of the same process, with the same program.
+                      sources.peer(channel) == peer else { return answer.resume(returning: nil) }
+                answer.resume(returning: (peer, caller))
+            }
+        }
+        guard let found else { throw AgentFailure(.unrecognized) }
+        return found
+    }
+
+    /// `nil` past the limit, and with too many others there: a stuck disk never holds more than those threads.
+    private func onDisk<Value: Sendable>(within limit: Duration, _ work: @escaping @Sendable () -> Value) async -> Value? {
+        let hasRoom = readings.withLock { count in
+            guard count < limits.readings else { return false }
+            count += 1
+            return true
+        }
+        guard hasRoom else { return nil }
+        let (values, value) = AsyncStream.makeStream(of: Value.self)
+        disk.async {
+            value.yield(work())
+            value.finish()
+            self.readings.withLock { $0 -= 1 }
+        }
+        let timer = Task {
+            try? await Task.sleep(for: limit, clock: .suspending)
+            value.finish()
+        }
+        defer { timer.cancel() }
+        return await values.first { _ in true }
+    }
+}

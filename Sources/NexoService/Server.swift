@@ -33,22 +33,31 @@ public enum Server {
         // Before the socket: whoever finds the service may already ask it to end.
         answerSignals(core, reception)
         guard let listener = try? address.startListening() else { return EX_UNAVAILABLE }
+        accept(from: listener) { await reception.receive($0) }
+        // The terminals do not depend on it.
+        if let listener = try? address.startListeningToAgents() {
+            let door = AgentDoor(core: core)
+            accept(from: listener) { await door.receive($0) }
+        }
+        Task { await core.start() }
+        dispatchMain()
+    }
 
+    /// Of the same user, for as long as the process lives.
+    static func accept(from listener: Int32, _ receive: @escaping @Sendable (Int32) async -> Void) {
         let source = DispatchSource.makeReadSource(fileDescriptor: listener, queue: .global())
         source.setEventHandler {
             // As in `answer`.
             withExtendedLifetime(source) {}
-            let descriptor = accept(listener, nil, nil)
+            let descriptor = Darwin.accept(listener, nil, nil)
             guard descriptor >= 0 else { return }
             guard ServiceAddress.isSameUser(descriptor) else {
                 close(descriptor)
                 return
             }
-            Task { await reception.receive(descriptor) }
+            Task { await receive(descriptor) }
         }
         source.activate()
-        Task { await core.start() }
-        dispatchMain()
     }
 
     static func maker(in folder: URL) -> WorktreeMaker {

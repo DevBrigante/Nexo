@@ -42,7 +42,7 @@ assemble() {
     name=$(plutil -extract CFBundleName raw -o - "$staging/$channel.plist")
     app="$staging/$name.app"
     mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
-    cp "$BIN/Nexo" "$BIN/nexo-service" "$app/Contents/MacOS/"
+    cp "$BIN/Nexo" "$BIN/nexo-service" "$BIN/nexo-mcp" "$app/Contents/MacOS/"
     cp "$staging/$channel.plist" "$app/Contents/Info.plist"
     cp -R Sources/NexoUI/Resources/Fonts "$app/Contents/Resources/Fonts"
     for bundle in "$BIN"/*.bundle; do
@@ -55,9 +55,11 @@ assemble() {
 
     # Removes the linker signature before signing.
     codesign --remove-signature "$app/Contents/MacOS/nexo-service"
+    codesign --remove-signature "$app/Contents/MacOS/nexo-mcp"
     codesign --remove-signature "$app/Contents/MacOS/Nexo"
-    # With the hardened runtime and no entitlement, macOS keeps the libraries of others out of both.
+    # With the hardened runtime and no entitlement, macOS keeps the libraries of others out of all of them.
     codesign -s - --options runtime "$app/Contents/MacOS/nexo-service"
+    codesign -s - --options runtime "$app/Contents/MacOS/nexo-mcp"
     codesign -s - --options runtime "$app"
     codesign --verify --strict "$app"
 

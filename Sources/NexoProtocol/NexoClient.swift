@@ -115,6 +115,16 @@ public actor NexoClient {
         return clock + Int((ContinuousClock.now.duration(to: deadline) / .milliseconds(1)).rounded(.down))
     }
 
+    /// What the person said. False when it came too late, and nothing goes out because of it.
+    public func answer(_ question: HandoffQuestion, allow: Bool) async throws -> Bool {
+        do {
+            _ = try await request(.answerHandoff(question.id, allow: allow), as: Done.self)
+            return true
+        } catch NexoError.tooLate {
+            return false
+        }
+    }
+
     /// Sends right away, before anything sent after this call. Nobody waits for the response, and it is ignored.
     public nonisolated func post(_ request: Request) {
         // Requests that wait start at 1.

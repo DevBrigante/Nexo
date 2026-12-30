@@ -26,6 +26,8 @@ public struct ServiceAddress: Sendable {
     public var folder: URL { base.appending(path: "service", directoryHint: .isDirectory) }
     public var lockFile: URL { folder.appending(path: "lock") }
     public var socketFile: URL { folder.appending(path: "nexo.sock") }
+    /// For the agents in the terminals. What comes in there never gets to what the window can do.
+    public var agentSocketFile: URL { folder.appending(path: "agents.sock") }
 
     /// Creates the folders with 0700. For a folder that already exists, only removes the access of others.
     public func prepareFolder() throws(NexoError) {
@@ -44,20 +46,30 @@ public struct ServiceAddress: Sendable {
     }
 
     /// Opens the service socket. Fails if nobody is listening.
-    public func connect() throws(NexoError) -> Int32 {
+    public func connect() throws(NexoError) -> Int32 { try connect(to: socketFile) }
+
+    /// Opens the socket of the agents.
+    public func connectAsAgent() throws(NexoError) -> Int32 { try connect(to: agentSocketFile) }
+
+    private func connect(to file: URL) throws(NexoError) -> Int32 {
         do {
-            return try Self.openSocket(socketFile) { descriptor, address, size in Darwin.connect(descriptor, address, size) }
+            return try Self.openSocket(file) { descriptor, address, size in Darwin.connect(descriptor, address, size) }
         } catch {
             throw .serviceUnavailable
         }
     }
 
     /// Starts listening on the socket. Call it only while holding the lock: an old socket is deleted.
-    public func startListening() throws(NexoError) -> Int32 {
-        unlink(socketFile.path(percentEncoded: false))
-        guard let descriptor = try? Self.openSocket(socketFile, { descriptor, address, size in bind(descriptor, address, size) })
+    public func startListening() throws(NexoError) -> Int32 { try startListening(at: socketFile) }
+
+    /// The same, for the agents.
+    public func startListeningToAgents() throws(NexoError) -> Int32 { try startListening(at: agentSocketFile) }
+
+    private func startListening(at file: URL) throws(NexoError) -> Int32 {
+        unlink(file.path(percentEncoded: false))
+        guard let descriptor = try? Self.openSocket(file, { descriptor, address, size in bind(descriptor, address, size) })
         else { throw .serviceUnavailable }
-        guard chmod(socketFile.path(percentEncoded: false), 0o600) == 0, listen(descriptor, 16) == 0 else {
+        guard chmod(file.path(percentEncoded: false), 0o600) == 0, listen(descriptor, 16) == 0 else {
             close(descriptor)
             throw .serviceUnavailable
         }

@@ -216,6 +216,21 @@ int nexo_is_traced(pid_t pid) {
     return process_record(pid, &info) != 0 || (info.kp_proc.p_flag & P_TRACED) != 0;
 }
 
+int nexo_read_process(pid_t pid, struct nexo_process *found) {
+    struct kinfo_proc info;
+    if (process_record(pid, &info) != 0) return -1;
+    if (info.kp_proc.p_stat == SZOMB || (info.kp_proc.p_flag & P_WEXIT) != 0) {
+        errno = ESRCH;
+        return -1;
+    }
+    found->pid = info.kp_proc.p_pid;
+    found->parent = info.kp_eproc.e_ppid;
+    found->start_seconds = info.kp_proc.p_starttime.tv_sec;
+    found->start_microseconds = info.kp_proc.p_starttime.tv_usec;
+    found->terminal = info.kp_eproc.e_tdev;
+    return 0;
+}
+
 int nexo_drop_standard_sockets(void) {
     for (int descriptor = 0; descriptor < 3; descriptor++) {
         struct stat info;
