@@ -186,6 +186,31 @@ extension DialogContent {
                 note: lost,
                 buttons: saveButtons
             )
+        case .filesLate(let names):
+            let isOne = names.count == 1
+            return DialogContent(
+                layout: .closing,
+                title: "Salvar \(files(names)) antes de sair?",
+                text: isOne ? "Esta nota tem alterações ainda não gravadas." : "Estas notas têm alterações ainda não gravadas.",
+                secondary: "Os terminais continuam rodando no Mac.",
+                buttons: [
+                    Button(title: "Cancelar", width: D.cancelWidth),
+                    Button(title: "Salvar e sair", style: .primary, width: D.closeWidth),
+                ]
+            )
+        case .filesUndecided(let names):
+            let isOne = names.count == 1
+            return DialogContent(
+                title: "Sair sem salvar \(files(names))?",
+                text: isOne ? "O arquivo não recebeu suas últimas alterações."
+                    : "Os arquivos não receberam suas últimas alterações.",
+                secondary: isOne ? "O rascunho fica neste Mac, para você revisar quando voltar."
+                    : "Os rascunhos ficam neste Mac, para você revisar quando voltar.",
+                buttons: [
+                    Button(title: "Cancelar", width: D.alertBackWidth),
+                    Button(title: "Sair e manter rascunho", style: .primary, width: D.alertPrimaryWidth),
+                ]
+            )
         case .silentService:
             return DialogContent(
                 title: "O serviço do Nexo não respondeu",
@@ -197,6 +222,66 @@ extension DialogContent {
                 ]
             )
         }
+    }
+
+    private static func files(_ names: [String]) -> String {
+        names.count == 1 ? ProgramList.short(CleanName.clean(names[0])) : "\(names.count) notas"
+    }
+
+    /// The file of a note is not where it was. `hasText` when Nexo still has what it said.
+    static func markdownLost(_ name: String, hasText: Bool) -> DialogContent {
+        let locate = Button(title: "Localizar arquivo…", style: .primary, width: Metrics.Dialog.locateWidth)
+        let back = Button(title: "Voltar", width: Metrics.Dialog.locateBackWidth)
+        return DialogContent(
+            layout: .locate, title: "Onde está \(files([name]))?", spokenTitle: "Onde está \(CleanName.clean(name))?",
+            text: "O arquivo foi movido ou excluído.",
+            secondary: hasText ? "O último conteúdo está preservado aqui." : "Nada foi apagado pelo Nexo.",
+            note: hasText ? "Selecione o arquivo ou salve uma cópia." : "Selecione o arquivo para continuar.",
+            buttons: hasText ? [back, Button(title: "Salvar uma cópia…"), locate] : [back, locate]
+        )
+    }
+
+    private static func aboutMarkdown(_ title: String, _ text: String, _ secondary: String, _ action: String) -> DialogContent {
+        DialogContent(
+            title: title, text: text, secondary: secondary,
+            buttons: [
+                Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+                Button(title: action, style: .primary, width: Metrics.Dialog.alertPrimaryWidth),
+            ]
+        )
+    }
+
+    static let markdownDenied = aboutMarkdown(
+        "Acesso à nota revogado", "O arquivo está em uma pasta sem permissão de leitura.",
+        "Permita a leitura no Finder ou escolha onde ele está.", "Localizar arquivo"
+    )
+
+    static let markdownWrong = aboutMarkdown(
+        "O arquivo selecionado é diferente", "O conteúdo não corresponde ao último arquivo lido.",
+        "As duas versões ficam disponíveis para comparação.", "Comparar versões"
+    )
+
+    /// What the person had written in the file when the window ended.
+    static func markdownDraft(_ name: String) -> DialogContent {
+        aboutMarkdown(
+            "O Nexo fechou inesperadamente", "Foi encontrado um rascunho local de \(files([name])).",
+            "Compare com o arquivo em disco antes de salvar.", "Revisar rascunho"
+        )
+    }
+
+    /// The person takes the note off the canvas, and only Nexo has some of what is in it.
+    static func markdownRemoval(_ name: String, isEdited: Bool) -> DialogContent {
+        DialogContent(
+            layout: .save, title: "Remover \(files([name])) do canvas?", spokenTitle: "Remover \(CleanName.clean(name)) do canvas?",
+            text: isEdited ? "O arquivo não recebeu suas últimas alterações." : "O arquivo não foi encontrado.",
+            secondary: isEdited ? "Ao remover, o rascunho delas se perde."
+                : "Ao remover, o último conteúdo guardado aqui se perde.",
+            buttons: [
+                Button(title: "Voltar", width: Metrics.Dialog.alertBackWidth),
+                Button(title: "Remover", style: .destructive, width: Metrics.Dialog.saveRetryWidth),
+                Button(title: "Salvar uma cópia…", style: .primary, width: Metrics.Dialog.saveRetryWidth),
+            ]
+        )
     }
 
     static let damagedLayout = DialogContent(
